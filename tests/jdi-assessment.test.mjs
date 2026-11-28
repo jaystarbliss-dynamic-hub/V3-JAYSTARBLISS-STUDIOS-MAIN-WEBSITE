@@ -1906,6 +1906,232 @@ test("resolveCanonicalExamStatus and isExamPastEffectiveDeadline honor manuallyO
   assert.equal(resolveCanonicalExamStatus(openedAfterPastDueDate, nowMs), "active");
 });
 
+test("isStudentEligibleForWork ignores 'General' class placeholders and generic plan/program labels for partner-school students", () => {
+  const schoolExam = {
+    audienceScope: "school",
+    schoolId: "sch_ccis_doc",
+    schoolName: "Christy Caleb International School",
+    targetClasses: ["Grade 6"],
+    className: "Grade 6",
+    program: "Music",
+    programType: "music",
+    status: "active",
+  };
+
+  // Student has stale className: "General" from fallback login, while grade holds "Grade 6",
+  // and plan/program hold generic non-programme labels ("School Partner", "General").
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_ccis_01",
+        schoolId: "sch_ccis_doc",
+        schoolName: "Christy Caleb International School",
+        className: "General",
+        class: "General",
+        grade: "Grade 6",
+        plan: "School Partner",
+        program: "General",
+      },
+      schoolExam
+    ),
+    true
+  );
+
+  // Student whose real class in classLevel is Grade 5 should still not match a Grade 6 exam
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_ccis_02",
+        schoolId: "sch_ccis_doc",
+        schoolName: "Christy Caleb International School",
+        className: "General",
+        classLevel: "Grade 5",
+        plan: "School Partner",
+      },
+      schoolExam
+    ),
+    false
+  );
+});
+
+test("isStudentEligibleForWork matches targetClasses, UK/US Programme/Program spelling, and nested subPrograms", () => {
+  const smartTechiesExam = {
+    audienceScope: "school",
+    schoolId: "sch_ccis_001",
+    schoolName: "Christy Caleb International School",
+    targetClasses: ["Grade 7"],
+    program: "Technology Programme",
+    subProgram: "Smart Techies Programme",
+    status: "active",
+  };
+
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "student_anakwuba_francis",
+        schoolId: "sch_ccis_001",
+        schoolName: "Christy Caleb International School",
+        grade: "Grade 7",
+        programs: [
+          {
+            programName: "Technology Program",
+            subPrograms: [
+              { subProgramName: "Smart Techies Program" },
+            ],
+          },
+        ],
+      },
+      smartTechiesExam
+    ),
+    true
+  );
+
+  // Student in another class at the same school should not match Grade 7 targetClasses
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "student_other_grade",
+        schoolId: "sch_ccis_001",
+        schoolName: "Christy Caleb International School",
+        grade: "Grade 5",
+        programs: [
+          {
+            programName: "Technology Program",
+            subPrograms: [{ subProgramName: "Smart Techies Program" }],
+          },
+        ],
+      },
+      smartTechiesExam
+    ),
+    false
+  );
+});
+
+test("resolveCanonicalExamStatus treats an exam with past availableUntil as active after manual reopen", () => {
+  const nowMs = Date.parse("2026-11-28T18:30:00.000Z");
+  const expiredBeforeReopen = {
+    status: "active",
+    availableUntil: "2026-11-27T18:00:00.000Z",
+  };
+  assert.equal(isExamPastEffectiveDeadline(expiredBeforeReopen, nowMs), true);
+  assert.equal(resolveCanonicalExamStatus(expiredBeforeReopen, nowMs), "completed");
+
+  const reopenedExam = {
+    ...expiredBeforeReopen,
+    status: "active",
+    manuallyReopenedAt: "2026-11-28T18:10:00.000Z",
+    closureReason: null,
+  };
+  assert.equal(isExamPastEffectiveDeadline(reopenedExam, nowMs), false);
+  assert.equal(resolveCanonicalExamStatus(reopenedExam, nowMs), "active");
+});
+
+test("isStudentEligibleForWork matches Grade 7 Christy Caleb students for Smart Techies exams with targetProgramIds, compact school names, and notifiedExamIds", () => {
+  const smartTechiesV2 = {
+    id: "exam_smart_techies_v2",
+    title: "FIRST TERM SMART TECHIES EXAMINATION 2026/2027 v.2",
+    recipientMode: "SCHOOL_CLASS",
+    schoolId: "sch_ccis_01",
+    targetSchoolIds: ["sch_ccis_01"],
+    schoolName: "Christy Caleb International School",
+    targetClass: "Grade 7",
+    classIds: ["Grade 7"],
+    programId: "root-technology-programme",
+    programTitle: "Technology Programme",
+    subProgramName: "Smart Techies Programme",
+    targetProgramIds: ["root-technology-programme"],
+    targetProgramTitles: ["Technology Programme"],
+    status: "active",
+  };
+
+  // 1. Partner-school Grade 7 student with compact school name "ChristyCaleb" and different tech track label
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "std_francis_01",
+        schoolId: "sch_ccis_legacy",
+        schoolName: "ChristyCaleb",
+        class: "Grade 7",
+        programIds: ["prog_smart_techies_custom_id"],
+        programTitles: ["Coding & Robotics"],
+      },
+      smartTechiesV2
+    ),
+    true
+  );
+
+  // 2. Partner-school student who received the in-app notification (notifiedExamIds) is always eligible
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "std_notified_01",
+        notifiedExamIds: ["exam_smart_techies_v2"],
+        schoolName: "Christy Caleb International School",
+        class: "Grade 7",
+      },
+      smartTechiesV2
+    ),
+    true
+  );
+
+  // 3. Excluded student is still blocked even if notifiedExamIds contains the exam
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "std_excluded_01",
+        notifiedExamIds: ["exam_smart_techies_v2"],
+        schoolId: "sch_ccis_01",
+        class: "Grade 7",
+      },
+      {
+        ...smartTechiesV2,
+        excludedStudentIds: ["std_excluded_01"],
+      }
+    ),
+    false
+  );
+
+  // 4. A Grade 8 exam with the same title ("FIRST TERM SMART TECHIES EXAMINATION 2026/2027", passcode DFN6CQ)
+  // must NEVER appear for a Grade 7 student, even if notifiedExamIds contains the Grade 8 exam ID
+  const grade8SmartTechiesExam = {
+    ...smartTechiesV2,
+    id: "exam_smart_techies_grade8_dfn6cq",
+    title: "FIRST TERM SMART TECHIES EXAMINATION 2026/2027",
+    targetClass: "Grade 8",
+    className: "Grade 8",
+    classIds: ["Grade 8"],
+  };
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "std_francis_01",
+        notifiedExamIds: ["exam_smart_techies_v2", "exam_smart_techies_grade8_dfn6cq"],
+        schoolId: "sch_ccis_01",
+        schoolName: "Christy Caleb International School",
+        class: "Grade 7",
+      },
+      grade8SmartTechiesExam
+    ),
+    false
+  );
+});
+
+test("resolveCanonicalExamStatus ignores stale pre-creation dueDate and unclosed completion from duplicated assessments", () => {
+  const nowMs = Date.parse("2026-11-28T19:00:00.000Z");
+  const duplicatedExamWithInheritedDueDate = {
+    id: "examination-copy-m41abc",
+    title: "FIRST TERM SMART TECHIES EXAMINATION 2026/2027 v.2",
+    status: "completed",
+    dueDate: "2026-07-15",
+    createdAt: "2026-11-28T17:00:00.000Z",
+    manuallyOpenedAt: "2026-11-28T17:05:00.000Z",
+    closureReason: null,
+  };
+  assert.equal(isExamPastEffectiveDeadline(duplicatedExamWithInheritedDueDate, nowMs), false);
+  assert.equal(resolveCanonicalExamStatus(duplicatedExamWithInheritedDueDate, nowMs), "active");
+});
+
+
 
 
 

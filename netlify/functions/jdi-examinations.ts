@@ -59,25 +59,119 @@ const adminRoles = [
   "SUPER_ADMIN",
   "SUPERADMIN",
   "ADMIN",
+  "ACADEMIC_ADMIN",
+  "ACADEMIC_SUPPORT_ADMIN",
+  "CMS_ADMIN",
   "CONTENT_ADMIN",
   "EDUCATION_ADMIN",
   "SERVICES_ADMIN",
   "MARKETING_ADMIN",
   "SUPPORT_ADMIN",
+  "FINANCE_ADMIN",
+  "BILLING_ADMIN",
+  "DIRECTOR",
 ];
+const KNOWN_ADMIN_EMAILS = new Set([
+  "johnrufai242@gmail.com",
+  "admin@jaystarbliss.com",
+  "admin@jaystarbliss-studios.name.ng",
+  "admin@jaystar.com",
+]);
 
 async function caller(event: any) {
   applyRequestDatabaseHeader(event.headers as any);
   const token = bearer(event);
   if (!token) throw new Error("AUTH");
   const decoded = await adminAuth.verifyIdToken(token);
-  const snap = await adminDb.collection("users").doc(decoded.uid).get();
-  if (!snap.exists) throw new Error("PROFILE");
-  const user = snap.data() || {};
+  const emailLower = String(decoded.email || "").toLowerCase().trim();
+  const hasAdminClaim = decoded.admin === true || decoded.isAdmin === true || decoded.super_admin === true;
+
+  let userSnap: FirebaseFirestore.DocumentSnapshot | null = null;
+  let dbFailed = false;
+  try {
+    userSnap = await adminDb.collection("users").doc(decoded.uid).get();
+  } catch (err) {
+    console.warn("[jdi-examinations] Primary users/{uid} lookup failed:", err);
+    dbFailed = true;
+  }
+
+  let user: Record<string, any> | null = userSnap?.exists ? userSnap.data() || {} : null;
+
+  if (!user && !dbFailed) {
+    const [adminSnap, tutorSnap, staffSnap, schoolSnap, studentSnap, indStudentSnap] = await Promise.all([
+      adminDb.collection("admins").doc(decoded.uid).get().catch(() => null),
+      adminDb.collection("tutors").doc(decoded.uid).get().catch(() => null),
+      adminDb.collection("staff").doc(decoded.uid).get().catch(() => null),
+      adminDb.collection("schools").doc(decoded.uid).get().catch(() => null),
+      adminDb.collection("students").doc(decoded.uid).get().catch(() => null),
+      adminDb.collection("individualStudents").doc(decoded.uid).get().catch(() => null),
+    ]);
+
+    if (adminSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "SUPER_ADMIN", status: "ACTIVE", ...(adminSnap.data() || {}) };
+    } else if (tutorSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "STAFF", status: "ACTIVE", ...(tutorSnap.data() || {}) };
+    } else if (staffSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "STAFF", status: "ACTIVE", ...(staffSnap.data() || {}) };
+    } else if (schoolSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "SCHOOL", schoolId: schoolSnap.id, status: "ACTIVE", ...(schoolSnap.data() || {}) };
+    } else if (studentSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "STUDENT", studentDocId: studentSnap.id, status: "ACTIVE", ...(studentSnap.data() || {}) };
+    } else if (indStudentSnap?.exists) {
+      user = { uid: decoded.uid, email: emailLower, role: "STUDENT", studentDocId: indStudentSnap.id, status: "ACTIVE", ...(indStudentSnap.data() || {}) };
+    } else {
+      const queries: Array<Promise<{ roleHint: string; snap: any }>> = [
+        adminDb.collection("students").where("firebaseUid", "==", decoded.uid).limit(1).get().then(snap => ({ roleHint: "STUDENT", snap })).catch(() => ({ roleHint: "STUDENT", snap: null })),
+        adminDb.collection("individualStudents").where("firebaseUid", "==", decoded.uid).limit(1).get().then(snap => ({ roleHint: "STUDENT", snap })).catch(() => ({ roleHint: "STUDENT", snap: null })),
+        adminDb.collection("users").where("firebaseUid", "==", decoded.uid).limit(1).get().then(snap => ({ roleHint: "", snap })).catch(() => ({ roleHint: "", snap: null })),
+        adminDb.collection("tutors").where("firebaseUid", "==", decoded.uid).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+        adminDb.collection("staff").where("firebaseUid", "==", decoded.uid).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+      ];
+      if (emailLower) {
+        queries.push(
+          adminDb.collection("users").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "", snap })).catch(() => ({ roleHint: "", snap: null })),
+          adminDb.collection("admins").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "SUPER_ADMIN", snap })).catch(() => ({ roleHint: "SUPER_ADMIN", snap: null })),
+          adminDb.collection("tutors").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+          adminDb.collection("staff").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null }))
+        );
+      }
+      const results = await Promise.all(queries);
+      for (const res of results) {
+        const docSnap = res.snap?.docs?.[0];
+        if (docSnap) {
+          const data = docSnap.data() || {};
+          user = {
+            uid: decoded.uid,
+            email: emailLower,
+            ...(res.roleHint ? { role: res.roleHint } : {}),
+            ...(res.roleHint === "STUDENT" ? { studentDocId: docSnap.id } : {}),
+            status: "ACTIVE",
+            ...data,
+          };
+          break;
+        }
+      }
+    }
+  }
+
+  if (!user) {
+    if (KNOWN_ADMIN_EMAILS.has(emailLower) || hasAdminClaim) {
+      user = { uid: decoded.uid, email: emailLower, role: "SUPER_ADMIN", status: "ACTIVE" };
+    } else if (dbFailed) {
+      throw new Error("FALLBACK_UNAVAILABLE");
+    } else {
+      throw new Error("PROFILE");
+    }
+  }
+
   if (["DISABLED", "SUSPENDED", "BANNED"].includes(norm(user.accountStatus || user.status))) {
     throw new Error("INACTIVE");
   }
-  return { uid: decoded.uid, email: String(decoded.email || user.email || "").toLowerCase(), role: norm(user.role), user };
+  const resolvedRole =
+    KNOWN_ADMIN_EMAILS.has(emailLower) || hasAdminClaim
+      ? "SUPER_ADMIN"
+      : norm(user.role || (typeof decoded.role === "string" ? decoded.role : ""));
+  return { uid: decoded.uid, email: String(emailLower || user.email || "").toLowerCase(), role: resolvedRole, user };
 }
 
 async function getStudent(uid: string, userDoc?: Record<string, any>): Promise<{ id: string; data: Record<string, any> } | null> {
@@ -517,17 +611,25 @@ export const handler: Handler = async event => {
       const schoolId = String(
         student.data.schoolId || student.data.school_id || student.data.schoolDocId || c.user.schoolId || ""
       ).trim();
-      const studentClassRaw = String(
-        student.data.class ||
-          student.data.className ||
-          student.data.grade ||
-          student.data.classLevel ||
-          student.data.classId ||
-          student.data.class_id ||
-          c.user.class ||
-          c.user.className ||
-          ""
-      ).trim();
+      const PLACEHOLDER_CLASS_SET = new Set(["general", "none", "n/a", "na", "unassigned", "unknown"]);
+      const classCandidates = [
+        student.data.class,
+        student.data.className,
+        student.data.grade,
+        student.data.classLevel,
+        student.data.level,
+        student.data.classId,
+        student.data.class_id,
+        c.user.class,
+        c.user.className,
+        c.user.grade,
+      ]
+        .map(v => String(v || "").trim())
+        .filter(Boolean);
+      const studentClassRaw =
+        classCandidates.find(val => !PLACEHOLDER_CLASS_SET.has(val.toLowerCase())) ||
+        classCandidates[0] ||
+        "";
       const studentClassNormalized = normalizeClassName(studentClassRaw);
 
       const resolvedSchoolName = schoolId
@@ -554,55 +656,99 @@ export const handler: Handler = async event => {
             ]);
             schDoc = bySid?.docs?.[0] || byScode?.docs?.[0] || byCode?.docs?.[0] || null;
           }
-          if (!schDoc?.exists && resolvedSchoolName) {
-            const byName = await adminDb
-              .collection("schools")
-              .where("name", "==", resolvedSchoolName)
-              .limit(1)
-              .get()
-              .catch(() => null);
-            schDoc = byName?.docs?.[0] || null;
+          if (!schDoc?.exists && (resolvedSchoolName || schoolId)) {
+            const normTarget = String(resolvedSchoolName || schoolId).replace(/\s+/g, " ").trim().toLowerCase();
+            const compactTarget = normTarget.replace(/[^a-z0-9]+/g, "");
+            const allSchoolsSnap = await adminDb.collection("schools").limit(250).get().catch(() => null);
+            schDoc =
+              (allSchoolsSnap?.docs || []).find((d: any) => {
+                const sd = d.data() || {};
+                return [sd.name, sd.schoolName, sd.institutionName, d.id, sd.schoolId, sd.schoolCode].some(v => {
+                  const candidate = String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
+                  if (!candidate) return false;
+                  if (candidate === normTarget) return true;
+                  const compactCand = candidate.replace(/[^a-z0-9]+/g, "");
+                  return Boolean(
+                    compactTarget &&
+                      compactCand &&
+                      (compactTarget === compactCand ||
+                        (compactTarget.length >= 10 &&
+                          compactCand.length >= 10 &&
+                          (compactTarget.includes(compactCand) || compactCand.includes(compactTarget))))
+                  );
+                });
+              }) || null;
           }
+          const collectSchoolPrograms = (entry: any, depth = 0) => {
+            if (!entry || depth > 4) return;
+            if (typeof entry === "string" && entry.trim()) {
+              schoolProgramTitles.add(entry.trim());
+              return;
+            }
+            if (Array.isArray(entry)) {
+              entry.forEach(item => collectSchoolPrograms(item, depth + 1));
+              return;
+            }
+            if (typeof entry === "object") {
+              [entry.id, entry.programId, entry.code].forEach(val => {
+                const s = String(val || "").trim();
+                if (s) schoolProgramIds.add(s);
+              });
+              [entry.name, entry.title, entry.programName, entry.programTitle, entry.subProgramName, entry.category].forEach(val => {
+                const s = String(val || "").trim();
+                if (s) schoolProgramTitles.add(s);
+              });
+              [entry.programs, entry.registeredPrograms, entry.subPrograms, entry.children, entry.tracks].forEach(nested => {
+                if (Array.isArray(nested)) collectSchoolPrograms(nested, depth + 1);
+              });
+            }
+          };
+          const schoolProgramLookupIds = new Set<string>();
+          if (schoolId) schoolProgramLookupIds.add(schoolId);
           if (schDoc?.exists) {
             canonicalSchoolId = schDoc.id;
             const sd = schDoc.data() || {};
-            [schDoc.id, sd.schoolId, sd.code, sd.schoolCode, sd.name, sd.schoolName, sd.institutionName]
+            [schDoc.id, sd.schoolId, sd.code, sd.schoolCode]
+              .map(v => String(v || "").trim())
+              .filter(Boolean)
+              .forEach(v => {
+                schoolAliases.add(v);
+                schoolProgramLookupIds.add(v);
+              });
+            [sd.name, sd.schoolName, sd.institutionName]
               .map(v => String(v || "").trim())
               .filter(Boolean)
               .forEach(v => schoolAliases.add(v));
-            if (Array.isArray(sd.programs)) {
-              sd.programs.forEach((p: any) => {
-                if (typeof p === "string" && p.trim()) schoolProgramTitles.add(p.trim());
-                else if (p && typeof p === "object") {
-                  if (p.id) schoolProgramIds.add(String(p.id).trim());
-                  if (p.programId) schoolProgramIds.add(String(p.programId).trim());
-                  if (p.name) schoolProgramTitles.add(String(p.name).trim());
-                  if (p.title) schoolProgramTitles.add(String(p.title).trim());
-                }
+            collectSchoolPrograms(sd.programs);
+            collectSchoolPrograms(sd.registeredPrograms);
+          }
+          if (schoolProgramLookupIds.size > 0) {
+            try {
+              const spSnaps = await Promise.all(
+                Array.from(schoolProgramLookupIds)
+                  .slice(0, 6)
+                  .map(sid =>
+                    adminDb
+                      .collection("schoolPrograms")
+                      .where("schoolId", "==", sid)
+                      .limit(100)
+                      .get()
+                      .catch(() => null)
+                  )
+              );
+              spSnaps.forEach(spSnap => {
+                spSnap?.docs?.forEach(spDoc => {
+                  const sp = spDoc.data() || {};
+                  schoolProgramIds.add(spDoc.id);
+                  collectSchoolPrograms(sp);
+                });
               });
+            } catch {
+              // ignore
             }
           }
         } catch {
           // ignore
-        }
-        if (canonicalSchoolId) {
-          try {
-            const spSnap = await adminDb
-              .collection("schoolPrograms")
-              .where("schoolId", "==", canonicalSchoolId)
-              .limit(100)
-              .get()
-              .catch(() => null);
-            spSnap?.docs?.forEach(spDoc => {
-              const sp = spDoc.data() || {};
-              schoolProgramIds.add(spDoc.id);
-              if (sp.programId) schoolProgramIds.add(String(sp.programId).trim());
-              if (sp.title) schoolProgramTitles.add(String(sp.title).trim());
-              if (sp.name) schoolProgramTitles.add(String(sp.name).trim());
-            });
-          } catch {
-            // ignore
-          }
         }
       }
 
@@ -670,6 +816,37 @@ export const handler: Handler = async event => {
         registerSnap(snap, source);
       });
 
+      const notifiedExamIds = new Set<string>();
+      try {
+        const identityList = Array.from(studentIdentitySet).slice(0, 6);
+        const notifSnaps = await Promise.all(
+          identityList.flatMap(sid => [
+            adminDb.collection("notifications").where("recipientId", "==", sid).limit(50).get().catch(() => null),
+            adminDb.collection("notifications").where("studentId", "==", sid).limit(50).get().catch(() => null),
+            adminDb.collection("jdiNotifications").where("recipientUid", "==", sid).limit(50).get().catch(() => null),
+          ])
+        );
+        const allMergedExams = Array.from(mergedExamMap.values());
+        notifSnaps.forEach(nSnap => {
+          nSnap?.docs?.forEach((nd: any) => {
+            const n = nd.data() || {};
+            const directExamId = String(n.examId || n.assessmentId || "").trim();
+            if (directExamId) notifiedExamIds.add(directExamId);
+            const docIdStr = String(nd.id || "");
+            if (docIdStr) {
+              allMergedExams.forEach(rawEx => {
+                const exId = String(rawEx.id || "").trim();
+                if (exId && docIdStr.includes(exId)) {
+                  notifiedExamIds.add(exId);
+                }
+              });
+            }
+          });
+        });
+      } catch {
+        // ignore
+      }
+
       const rows = Array.from(mergedExamMap.values())
         .map(raw => {
           const canonicalStatus = resolveCanonicalExamStatus(raw, now);
@@ -692,6 +869,7 @@ export const handler: Handler = async event => {
               id: student.id,
               uid: c.uid,
               studentIds: Array.from(studentIdentitySet),
+              notifiedExamIds: Array.from(notifiedExamIds),
               schoolId: canonicalSchoolId || schoolId,
               schoolAliases: Array.from(schoolAliases),
               schoolName: resolvedSchoolName,
@@ -865,18 +1043,60 @@ export const handler: Handler = async event => {
 
       const studentSchoolName = schoolId
         ? await resolveSchoolNameById(schoolId, student.data.schoolName || c.user.schoolName || "")
-        : "";
+        : resolvePartnerSchoolName(student.data.schoolName || c.user.schoolName || "");
+      const passcodeStudentIdentitySet = new Set<string>(
+        [student.id, c.uid, student.data.studentDocId, student.data.firebaseUid, student.data.userId, c.user.studentDocId]
+          .map(v => String(v || "").trim())
+          .filter(Boolean)
+      );
+      const passcodeNotifiedExamIds = new Set<string>();
+      try {
+        const identityList = Array.from(passcodeStudentIdentitySet).slice(0, 6);
+        const notifSnaps = await Promise.all(
+          identityList.flatMap(sid => [
+            adminDb.collection("notifications").where("recipientId", "==", sid).limit(30).get().catch(() => null),
+            adminDb.collection("jdiNotifications").where("recipientUid", "==", sid).limit(30).get().catch(() => null),
+          ])
+        );
+        notifSnaps.forEach(nSnap => {
+          nSnap?.docs?.forEach((nd: any) => {
+            const n = nd.data() || {};
+            const directExamId = String(n.examId || n.assessmentId || "").trim();
+            if (directExamId) passcodeNotifiedExamIds.add(directExamId);
+            if (String(nd.id || "").includes(examId)) passcodeNotifiedExamIds.add(examId);
+          });
+        });
+      } catch {
+        // ignore
+      }
+      const passcodeSchoolAliases = Array.from(
+        new Set(
+          [schoolId, student.data.schoolDocId, student.data.schoolCode, studentSchoolName, student.data.schoolName]
+            .map(v => String(v || "").trim())
+            .filter(Boolean)
+        )
+      );
       const assigned = isStudentEligibleForWork(
         {
           id: student.id,
           uid: c.uid,
+          studentIds: Array.from(passcodeStudentIdentitySet),
+          notifiedExamIds: Array.from(passcodeNotifiedExamIds),
           schoolId,
+          schoolAliases: passcodeSchoolAliases,
           schoolName: studentSchoolName,
           class: studentClass,
+          grade: student.data.grade,
+          classLevel: student.data.classLevel,
+          className: student.data.className,
+          programIds: student.data.programIds,
           selectedProgramIds: student.data.selectedProgramIds,
           assignedProgramIds: student.data.assignedProgramIds,
           assignedTrackIds: student.data.assignedTrackIds,
           enrolledProgramIds: student.data.enrolledProgramIds,
+          enrolledPrograms: student.data.enrolledPrograms,
+          programs: student.data.programs,
+          subjects: student.data.subjects,
           programId: student.data.programId || c.user.programId,
           programName: student.data.programName || c.user.programName,
           track: student.data.track || student.data.plan || c.user.track,
@@ -1442,6 +1662,7 @@ export const handler: Handler = async event => {
         ...(body.primaryCategory !== undefined ? { primaryCategory: String(body.primaryCategory || "") } : {}),
         classIds: normalizedClassIds,
         targetClass: normalizedClassIds[0] || (audienceType === "school" ? "All Classes" : "Individual"),
+        className: normalizedClassIds[0] || (audienceType === "school" ? "All Classes" : "Individual"),
         workType: validatedWorkType || body.workType || existingDoc?.workType || "EXAMINATION",
         title,
         subject,
@@ -1476,6 +1697,20 @@ export const handler: Handler = async event => {
         availableFrom: body.availableFrom ? String(body.availableFrom) : null,
         availableUntil: body.availableUntil ? String(body.availableUntil) : null,
         status,
+        ...(status === "active"
+          ? {
+              manuallyOpenedAt:
+                body.manuallyOpenedAt ||
+                existingDoc?.manuallyOpenedAt ||
+                (fromTime === null || fromTime <= Date.now() ? new Date().toISOString() : null),
+              ...(body.manuallyReopenedAt
+                ? { manuallyReopenedAt: String(body.manuallyReopenedAt) }
+                : existingDoc?.status === "completed" || existingDoc?.status === "closed"
+                  ? { manuallyReopenedAt: new Date().toISOString() }
+                  : {}),
+              closureReason: null,
+            }
+          : {}),
         passcode,
         passcodeSalt: salt,
         passcodeHash: hashCode(salt, passcode),

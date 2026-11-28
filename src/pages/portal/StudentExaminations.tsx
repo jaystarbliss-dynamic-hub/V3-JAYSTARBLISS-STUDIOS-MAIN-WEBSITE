@@ -9,7 +9,6 @@ import {
   CircleAlert,
   CalendarDays,
   ArrowRight,
-  Bell,
   ExternalLink,
   CheckCircle2,
   Lock,
@@ -54,7 +53,12 @@ import {
 import { ExamListSkeleton } from "../../components/ui/Skeleton";
 import EmbeddedLearningMedia from "../../components/portal/EmbeddedLearningMedia";
 import { getFriendlyErrorMessage, logInternalDiagnostic } from "../../utils/friendlyErrors";
-import { getPortalCache, setPortalCache } from "../../lib/portalDataCache";
+import {
+  buildActiveSessionScopeKey,
+  getPortalCache,
+  setPortalCache,
+} from "../../lib/portalDataCache";
+import { getActiveImpersonation, getEffectiveAuth } from "../../utils/impersonation";
 
 type ExamCard = {
   id: string;
@@ -106,7 +110,6 @@ export default function StudentExaminations() {
   const [tab, setTab] = useState<"active" | "upcoming" | "completed">("active");
   const [workTypeTab, setWorkTypeTab] = useState<"ALL" | WorkType>("ALL");
   const [exams, setExams] = useState<ExamCard[]>([]);
-  const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [passcodes, setPasscodes] = useState<Record<string, string>>({});
   const [visible, setVisible] = useState<Record<string, boolean>>({});
@@ -143,6 +146,11 @@ export default function StudentExaminations() {
 
   // 1. Resolve Current Student Identity & School Aliases (across users, individualStudents, students, schools, and schoolPrograms)
   const resolveStudentContext = async (forceRefresh = false) => {
+    const effective = getEffectiveAuth();
+    const activeImp = getActiveImpersonation();
+    const isMasquerading = Boolean(effective.isMasquerading && activeImp?.targetUser);
+    const impTarget = isMasquerading ? activeImp?.targetUser : null;
+
     const cachedCtx = !forceRefresh
       ? getPortalCache<{
           id: string;
@@ -155,12 +163,12 @@ export default function StudentExaminations() {
           name: string;
           programIds?: string[];
           programTitles?: string[];
-        }>("student_exam_context_v2", "student", 15 * 60 * 1000)
+        }>("student_exam_context_v5", "student", 15 * 60 * 1000)
       : null;
     if (
       cachedCtx?.data &&
       cachedCtx.isFresh &&
-      (cachedCtx.data.schoolId || cachedCtx.data.class) &&
+      (cachedCtx.data.schoolId || cachedCtx.data.schoolName || cachedCtx.data.class) &&
       Array.isArray(cachedCtx.data.studentIds) &&
       cachedCtx.data.studentIds.length > 0
     ) {
@@ -168,43 +176,71 @@ export default function StudentExaminations() {
       return cachedCtx.data;
     }
     const user = auth.currentUser;
-    const cachedSchId =
-      sessionStorage.getItem("schoolId") ||
-      sessionStorage.getItem("studentSchoolId") ||
-      sessionStorage.getItem("schoolDocId") ||
-      "";
-    const cachedSchName =
-      sessionStorage.getItem("schoolName") ||
-      sessionStorage.getItem("studentSchoolName") ||
-      "";
-    const cachedClass = sessionStorage.getItem("studentClass") || "";
-    const cachedDocId =
-      sessionStorage.getItem("studentDocId") ||
-      localStorage.getItem("jaystar_cached_student_doc_id") ||
-      "";
-    const cachedUsername =
-      sessionStorage.getItem("studentUsername") ||
-      localStorage.getItem("jaystar_cached_student_username") ||
-      "";
-    const cachedName =
-      sessionStorage.getItem("userName") ||
-      localStorage.getItem("jaystar_cached_user_name") ||
-      "";
+    const adminAuthUid = user?.uid || "";
+    const cachedSchId = isMasquerading
+      ? String(effective.effectiveSchoolId || impTarget?.schoolId || "").trim()
+      : sessionStorage.getItem("schoolId") ||
+        sessionStorage.getItem("studentSchoolId") ||
+        sessionStorage.getItem("schoolDocId") ||
+        "";
+    const cachedSchName = isMasquerading
+      ? String(impTarget?.schoolName || "").trim()
+      : sessionStorage.getItem("schoolName") ||
+        sessionStorage.getItem("studentSchoolName") ||
+        "";
+    const cachedClass = isMasquerading
+      ? String(effective.effectiveClass || impTarget?.class || impTarget?.classLevel || "").trim()
+      : sessionStorage.getItem("studentClass") || "";
+    const cachedDocId = isMasquerading
+      ? String(effective.effectiveStudentDocId || impTarget?.studentDocId || impTarget?.id || "").trim()
+      : sessionStorage.getItem("studentDocId") ||
+        localStorage.getItem("jaystar_cached_student_doc_id") ||
+        "";
+    const cachedUsername = isMasquerading
+      ? ""
+      : sessionStorage.getItem("studentUsername") ||
+        localStorage.getItem("jaystar_cached_student_username") ||
+        "";
+    const cachedName = isMasquerading
+      ? String(effective.effectiveName || impTarget?.name || "").trim()
+      : sessionStorage.getItem("userName") ||
+        localStorage.getItem("jaystar_cached_user_name") ||
+        "";
 
-    const resolvedUid =
-      user?.uid ||
-      sessionStorage.getItem("userId") ||
-      localStorage.getItem("jaystar_cached_user_id") ||
-      "";
+    const PLACEHOLDER_CLASSES = new Set(["general", "none", "n/a", "na", "unassigned", "unknown"]);
+    const pickRealClass = (...candidates: unknown[]) => {
+      let fallback = "";
+      for (const c of candidates) {
+        const s = String(c ?? "").trim();
+        if (!s) continue;
+        if (!fallback) fallback = s;
+        if (!PLACEHOLDER_CLASSES.has(s.toLowerCase())) return s;
+      }
+      return fallback;
+    };
+
+    const rawImpersonatedUid = isMasquerading
+      ? String(effective.effectiveUid || impTarget?.uid || "").trim()
+      : "";
+    let resolvedUid = isMasquerading
+      ? rawImpersonatedUid && rawImpersonatedUid !== adminAuthUid
+        ? rawImpersonatedUid
+        : ""
+      : user?.uid ||
+        sessionStorage.getItem("userId") ||
+        localStorage.getItem("jaystar_cached_user_id") ||
+        "";
     let resolvedDocId = cachedDocId;
     let resolvedSchId = cachedSchId;
     let resolvedSchName = cachedSchName;
-    let resolvedClass = cachedClass;
+    let resolvedClass = pickRealClass(cachedClass);
     let resolvedName = cachedName;
     const studentIdSet = new Set<string>();
     const addStudentId = (val: unknown) => {
       const s = String(val ?? "").trim();
-      if (s) studentIdSet.add(s);
+      if (!s) return;
+      if (isMasquerading && adminAuthUid && s === adminAuthUid) return;
+      studentIdSet.add(s);
     };
     addStudentId(resolvedUid);
     addStudentId(cachedDocId);
@@ -215,6 +251,39 @@ export default function StudentExaminations() {
     const addAlias = (val: unknown) => {
       const s = String(val ?? "").trim();
       if (s && s !== "private" && s !== "none") aliasSet.add(s);
+    };
+    const collectProgramEntry = (entry: any, depth = 0) => {
+      if (!entry || depth > 4) return;
+      if (typeof entry === "string") {
+        const s = entry.trim();
+        if (s) programTitleSet.add(s);
+        return;
+      }
+      if (Array.isArray(entry)) {
+        entry.forEach((item) => collectProgramEntry(item, depth + 1));
+        return;
+      }
+      if (typeof entry === "object") {
+        [entry.id, entry.programId, entry.code].forEach((val) => {
+          const s = String(val || "").trim();
+          if (s) programIdSet.add(s);
+        });
+        [
+          entry.title,
+          entry.name,
+          entry.programName,
+          entry.programTitle,
+          entry.subProgramName,
+          entry.category,
+          entry.subject,
+        ].forEach((val) => {
+          const s = String(val || "").trim();
+          if (s) programTitleSet.add(s);
+        });
+        [entry.subPrograms, entry.children, entry.tracks, entry.programs].forEach((nested) => {
+          if (Array.isArray(nested)) collectProgramEntry(nested, depth + 1);
+        });
+      }
     };
     const collectPrograms = (rec: any) => {
       if (!rec) return;
@@ -236,7 +305,9 @@ export default function StudentExaminations() {
       [
         rec.programName,
         rec.programTitle,
+        rec.subProgramName,
         rec.program,
+        rec.category,
         rec.track,
         rec.learningTrack,
         rec.plan,
@@ -245,64 +316,97 @@ export default function StudentExaminations() {
         const s = String(val || "").trim();
         if (s) programTitleSet.add(s);
       });
-      [rec.enrolledPrograms, rec.programs, rec.subjects].forEach((arr) => {
-        if (!Array.isArray(arr)) return;
-        arr.forEach((ep: any) => {
-          if (typeof ep === "string" && ep.trim()) {
-            programTitleSet.add(ep.trim());
-          } else if (ep && typeof ep === "object") {
-            if (ep.id) programIdSet.add(String(ep.id).trim());
-            if (ep.programId) programIdSet.add(String(ep.programId).trim());
-            if (ep.title) programTitleSet.add(String(ep.title).trim());
-            if (ep.name) programTitleSet.add(String(ep.name).trim());
-            if (ep.subject) programTitleSet.add(String(ep.subject).trim());
-          }
-        });
+      [
+        rec.enrolledPrograms,
+        rec.programs,
+        rec.registeredPrograms,
+        rec.selectedPrograms,
+        rec.subPrograms,
+        rec.subjects,
+      ].forEach((arr) => {
+        if (Array.isArray(arr)) collectProgramEntry(arr, 0);
       });
     };
     addAlias(cachedSchId);
     addAlias(cachedSchName);
 
     try {
-      if (resolvedUid) {
-        const userDocSnap = await getDoc(doc(db, "users", resolvedUid)).catch(() => null);
-        if (userDocSnap?.exists()) {
-          const udata = userDocSnap.data();
-          collectPrograms(udata);
-          if (udata.studentDocId) {
-            resolvedDocId = udata.studentDocId;
-            addStudentId(udata.studentDocId);
+      const allDbs = getAllClientDatabases();
+      if (resolvedUid && (!isMasquerading || resolvedUid !== adminAuthUid)) {
+        const userSnaps = await Promise.all(
+          allDbs.map((dbInst) => getDoc(doc(dbInst, "users", resolvedUid)).catch(() => null))
+        );
+        for (const userDocSnap of userSnaps) {
+          if (userDocSnap?.exists()) {
+            const udata = userDocSnap.data();
+            const uRole = String(udata?.role || "").toUpperCase();
+            const isNonStudentUser =
+              isMasquerading &&
+              uRole &&
+              !["STUDENT", "SCHOLAR", "CADET", "INDIVIDUAL_STUDENT"].includes(uRole);
+            if (!isNonStudentUser) {
+              collectPrograms(udata);
+              if (udata.studentDocId) {
+                if (!resolvedDocId) resolvedDocId = udata.studentDocId;
+                addStudentId(udata.studentDocId);
+              }
+              if (udata.studentId) addStudentId(udata.studentId);
+              if (udata.schoolId || udata.schoolDocId || udata.school_id) {
+                resolvedSchId = udata.schoolId || udata.schoolDocId || udata.school_id;
+                addAlias(udata.schoolId);
+                addAlias(udata.schoolDocId);
+                addAlias(udata.school_id);
+              }
+              if (udata.schoolCode) addAlias(udata.schoolCode);
+              if (udata.schoolName || udata.school) {
+                resolvedSchName = udata.schoolName || udata.school;
+                addAlias(udata.schoolName);
+                addAlias(udata.school);
+              }
+              const userRealClass = pickRealClass(
+                udata.class,
+                udata.className,
+                udata.grade,
+                udata.classLevel,
+                udata.level
+              );
+              if (userRealClass) {
+                resolvedClass = pickRealClass(userRealClass, resolvedClass);
+              }
+              if (udata.name || udata.fullName) resolvedName = udata.name || udata.fullName;
+            }
           }
-          if (udata.studentId) addStudentId(udata.studentId);
-          if (udata.schoolId || udata.schoolDocId || udata.school_id) {
-            resolvedSchId = udata.schoolId || udata.schoolDocId || udata.school_id;
-            addAlias(udata.schoolId);
-            addAlias(udata.schoolDocId);
-            addAlias(udata.school_id);
-          }
-          if (udata.schoolCode) addAlias(udata.schoolCode);
-          if (udata.schoolName) {
-            resolvedSchName = udata.schoolName;
-            addAlias(udata.schoolName);
-          }
-          if (udata.class || udata.grade || udata.className) {
-            resolvedClass = udata.class || udata.grade || udata.className;
-          }
-          if (udata.name || udata.fullName) resolvedName = udata.name || udata.fullName;
         }
       }
 
       const populateFromStudentDoc = (sData: any, docId: string) => {
         if (!sData) return;
         addStudentId(docId);
-        if (sData.firebaseUid) addStudentId(sData.firebaseUid);
-        if (sData.userId) addStudentId(sData.userId);
+        if (sData.firebaseUid) {
+          addStudentId(sData.firebaseUid);
+          if (!resolvedUid && (!isMasquerading || sData.firebaseUid !== adminAuthUid)) {
+            resolvedUid = String(sData.firebaseUid).trim();
+          }
+        }
+        if (sData.userId) {
+          addStudentId(sData.userId);
+          if (!resolvedUid && (!isMasquerading || sData.userId !== adminAuthUid)) {
+            resolvedUid = String(sData.userId).trim();
+          }
+        }
         if (sData.uid) addStudentId(sData.uid);
         if (sData.studentDocId) addStudentId(sData.studentDocId);
         if (!resolvedDocId || resolvedDocId === resolvedUid) resolvedDocId = docId;
         collectPrograms(sData);
-        if (sData.class || sData.grade || sData.className || sData.classLevel) {
-          resolvedClass = sData.class || sData.grade || sData.className || sData.classLevel;
+        const docRealClass = pickRealClass(
+          sData.class,
+          sData.className,
+          sData.grade,
+          sData.classLevel,
+          sData.level
+        );
+        if (docRealClass) {
+          resolvedClass = pickRealClass(docRealClass, resolvedClass);
         }
         if (sData.schoolId || sData.schoolDocId || sData.school_id) {
           resolvedSchId = sData.schoolId || sData.schoolDocId || sData.school_id;
@@ -314,75 +418,116 @@ export default function StudentExaminations() {
           addAlias(sData.schoolCode);
           addAlias(sData.school);
         }
-        if (sData.schoolName) {
-          resolvedSchName = sData.schoolName;
-          addAlias(sData.schoolName);
+        const docSchoolName = sData.schoolName || sData.school || sData.institutionName || "";
+        if (docSchoolName) {
+          resolvedSchName = docSchoolName;
+          addAlias(docSchoolName);
         }
         if (sData.fullName || sData.studentName || sData.name) {
           resolvedName = sData.fullName || sData.studentName || sData.name;
         }
       };
 
-      // Always resolve student docs across students + individualStudents so studentDocId,
-      // school aliases, and enrolled programmes are completely hydrated even if sessionStorage
-      // already held a partial schoolId/class.
+      // Always resolve student docs across students + individualStudents across all client databases
       const studentLookups: Promise<any>[] = [];
-      if (resolvedDocId) {
-        studentLookups.push(
-          getDoc(doc(db, "individualStudents", resolvedDocId))
-            .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
-            .catch(() => null),
-          getDoc(doc(db, "students", resolvedDocId))
-            .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
-            .catch(() => null)
-        );
-      }
-      if (resolvedUid) {
-        studentLookups.push(
-          getDocs(query(collection(db, "individualStudents"), where("userId", "==", resolvedUid)))
-            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
-            .catch(() => null),
-          getDocs(query(collection(db, "students"), where("userId", "==", resolvedUid)))
-            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
-            .catch(() => null),
-          getDocs(query(collection(db, "individualStudents"), where("firebaseUid", "==", resolvedUid)))
-            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
-            .catch(() => null),
-          getDocs(query(collection(db, "students"), where("firebaseUid", "==", resolvedUid)))
-            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
-            .catch(() => null)
-        );
-      }
-      if (cachedUsername) {
-        const cleanUser = cachedUsername.toLowerCase().replace(/^@/, "").trim();
-        if (cleanUser) {
+      for (const dbInst of allDbs) {
+        if (resolvedDocId) {
           studentLookups.push(
-            getDocs(query(collection(db, "individualStudents"), where("username", "==", cleanUser)))
+            getDoc(doc(dbInst, "individualStudents", resolvedDocId))
+              .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
+              .catch(() => null),
+            getDoc(doc(dbInst, "students", resolvedDocId))
+              .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
+              .catch(() => null)
+          );
+        }
+        if (resolvedUid && (!isMasquerading || resolvedUid !== adminAuthUid)) {
+          studentLookups.push(
+            getDocs(query(collection(dbInst, "individualStudents"), where("userId", "==", resolvedUid)))
               .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
               .catch(() => null),
-            getDocs(query(collection(db, "students"), where("username", "==", cleanUser)))
+            getDocs(query(collection(dbInst, "students"), where("userId", "==", resolvedUid)))
+              .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+              .catch(() => null),
+            getDocs(query(collection(dbInst, "individualStudents"), where("firebaseUid", "==", resolvedUid)))
+              .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+              .catch(() => null),
+            getDocs(query(collection(dbInst, "students"), where("firebaseUid", "==", resolvedUid)))
               .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
               .catch(() => null)
           );
         }
+        if (cachedUsername && !isMasquerading) {
+          const cleanUser = cachedUsername.toLowerCase().replace(/^@/, "").trim();
+          if (cleanUser) {
+            studentLookups.push(
+              getDocs(query(collection(dbInst, "individualStudents"), where("username", "==", cleanUser)))
+                .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+                .catch(() => null),
+              getDocs(query(collection(dbInst, "students"), where("username", "==", cleanUser)))
+                .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+                .catch(() => null)
+            );
+          }
+        }
       }
       await Promise.all(studentLookups);
+
+      // Fallback lookup by student name or email when student doc ID / class / school was not hydrated directly
+      const targetEmailLower = String(
+        (isMasquerading ? impTarget?.email : user?.email) || ""
+      )
+        .trim()
+        .toLowerCase();
+      const targetNameNorm = String(resolvedName || impTarget?.name || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      if ((!resolvedClass || !resolvedSchId || studentIdSet.size <= 1) && (targetNameNorm || targetEmailLower)) {
+        const fallbackSnaps = await Promise.all(
+          allDbs.flatMap((dbInst) => [
+            getDocs(collection(dbInst, "students")).catch(() => ({ docs: [] } as any)),
+            getDocs(collection(dbInst, "individualStudents")).catch(() => ({ docs: [] } as any)),
+          ])
+        );
+        for (const snap of fallbackSnaps) {
+          for (const d of snap.docs || []) {
+            const sd = d.data() || {};
+            const docEmail = String(sd.email || "").trim().toLowerCase();
+            const docNames = [sd.fullName, sd.studentName, sd.name]
+              .map((v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase())
+              .filter(Boolean);
+            const emailMatches = Boolean(targetEmailLower && docEmail && docEmail === targetEmailLower);
+            const nameMatches = Boolean(targetNameNorm && docNames.includes(targetNameNorm));
+            if (emailMatches || nameMatches) {
+              populateFromStudentDoc(sd, d.id);
+            }
+          }
+        }
+      }
+
+      const normalizeCompact = (val: unknown) =>
+        String(val || "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "");
 
       let matchedSchoolDoc: { id: string; data: Record<string, any> } | null = null;
       if (resolvedSchId) {
         addAlias(resolvedSchId);
-        const schSnap = await getDoc(doc(db, "schools", resolvedSchId)).catch(() => null);
-        if (schSnap?.exists()) {
-          matchedSchoolDoc = { id: schSnap.id, data: schSnap.data() || {} };
-        } else {
+        for (const dbInst of allDbs) {
+          const schSnap = await getDoc(doc(dbInst, "schools", resolvedSchId)).catch(() => null);
+          if (schSnap?.exists()) {
+            matchedSchoolDoc = { id: schSnap.id, data: schSnap.data() || {} };
+            break;
+          }
           const [bySchoolIdSnap, bySchoolCodeSnap, byCodeSnap] = await Promise.all([
-            getDocs(query(collection(db, "schools"), where("schoolId", "==", resolvedSchId))).catch(
+            getDocs(query(collection(dbInst, "schools"), where("schoolId", "==", resolvedSchId))).catch(
               () => ({ docs: [] } as any)
             ),
-            getDocs(query(collection(db, "schools"), where("schoolCode", "==", resolvedSchId))).catch(
+            getDocs(query(collection(dbInst, "schools"), where("schoolCode", "==", resolvedSchId))).catch(
               () => ({ docs: [] } as any)
             ),
-            getDocs(query(collection(db, "schools"), where("code", "==", resolvedSchId))).catch(
+            getDocs(query(collection(dbInst, "schools"), where("code", "==", resolvedSchId))).catch(
               () => ({ docs: [] } as any)
             ),
           ]);
@@ -390,23 +535,46 @@ export default function StudentExaminations() {
             bySchoolIdSnap.docs?.[0] || bySchoolCodeSnap.docs?.[0] || byCodeSnap.docs?.[0];
           if (found) {
             matchedSchoolDoc = { id: found.id, data: found.data() || {} };
+            break;
           }
         }
       }
 
-      if (!matchedSchoolDoc && resolvedSchName) {
-        const normalizedTargetName = resolvedSchName.replace(/\s+/g, " ").trim().toLowerCase();
-        const allSchoolsSnap = await getDocs(collection(db, "schools")).catch(
-          () => ({ docs: [] } as any)
+      if (!matchedSchoolDoc && (resolvedSchName || resolvedSchId)) {
+        const normalizedTargetName = String(resolvedSchName || resolvedSchId)
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
+        const compactTarget = normalizeCompact(resolvedSchName || resolvedSchId);
+        const allSchoolsSnaps = await Promise.all(
+          allDbs.map((dbInst) =>
+            getDocs(collection(dbInst, "schools")).catch(() => ({ docs: [] } as any))
+          )
         );
-        const byNameDoc = (allSchoolsSnap.docs || []).find((d: any) => {
-          const sd = d.data() || {};
-          return [sd.name, sd.schoolName, sd.institutionName]
-            .map((v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase())
-            .some((candidate) => candidate && candidate === normalizedTargetName);
-        });
-        if (byNameDoc) {
-          matchedSchoolDoc = { id: byNameDoc.id, data: byNameDoc.data() || {} };
+        for (const allSchoolsSnap of allSchoolsSnaps) {
+          const byNameDoc = (allSchoolsSnap.docs || []).find((d: any) => {
+            const sd = d.data() || {};
+            return [sd.name, sd.schoolName, sd.institutionName, d.id, sd.schoolId, sd.schoolCode].some(
+              (v) => {
+                const candidate = String(v || "").replace(/\s+/g, " ").trim().toLowerCase();
+                if (!candidate) return false;
+                if (candidate === normalizedTargetName) return true;
+                const compactCand = normalizeCompact(candidate);
+                return Boolean(
+                  compactTarget &&
+                    compactCand &&
+                    (compactTarget === compactCand ||
+                      (compactTarget.length >= 10 &&
+                        compactCand.length >= 10 &&
+                        (compactTarget.includes(compactCand) || compactCand.includes(compactTarget))))
+                );
+              }
+            );
+          });
+          if (byNameDoc) {
+            matchedSchoolDoc = { id: byNameDoc.id, data: byNameDoc.data() || {} };
+            break;
+          }
         }
       }
 
@@ -429,15 +597,30 @@ export default function StudentExaminations() {
         // Hydrate school-level registered programmes so school students match school-wide programme targets
         collectPrograms(s);
         try {
-          const spSnap = await getDocs(
-            query(collection(db, "schoolPrograms"), where("schoolId", "==", matchedSchoolDoc.id))
-          ).catch(() => ({ docs: [] } as any));
-          (spSnap.docs || []).forEach((spDoc: any) => {
-            const sp = spDoc.data() || {};
-            if (spDoc.id) programIdSet.add(String(spDoc.id).trim());
-            collectPrograms(sp);
-            if (sp.title) programTitleSet.add(String(sp.title).trim());
-            if (sp.name) programTitleSet.add(String(sp.name).trim());
+          const schoolProgramLookupIds = Array.from(
+            new Set(
+              [matchedSchoolDoc.id, s.schoolId, s.code, s.schoolCode]
+                .map((v) => String(v || "").trim())
+                .filter(Boolean)
+            )
+          ).slice(0, 6);
+          const spSnaps = await Promise.all(
+            allDbs.flatMap((dbInst) =>
+              schoolProgramLookupIds.map((sid) =>
+                getDocs(
+                  query(collection(dbInst, "schoolPrograms"), where("schoolId", "==", sid))
+                ).catch(() => ({ docs: [] } as any))
+              )
+            )
+          );
+          spSnaps.forEach((spSnap) => {
+            (spSnap.docs || []).forEach((spDoc: any) => {
+              const sp = spDoc.data() || {};
+              if (spDoc.id) programIdSet.add(String(spDoc.id).trim());
+              collectPrograms(sp);
+              if (sp.title) programTitleSet.add(String(sp.title).trim());
+              if (sp.name) programTitleSet.add(String(sp.name).trim());
+            });
           });
         } catch {
           // non-fatal
@@ -447,20 +630,25 @@ export default function StudentExaminations() {
       console.warn("Could not load user profile doc:", e);
     }
 
-    const canonicalClass = normalizeClassName(resolvedClass) || resolvedClass;
+    const canonicalClass =
+      resolvedClass && !PLACEHOLDER_CLASSES.has(resolvedClass.toLowerCase())
+        ? normalizeClassName(resolvedClass, "") || resolvedClass
+        : "";
     const cleanSchoolName = resolvePartnerSchoolName(resolvedSchName);
     if (cleanSchoolName) addAlias(cleanSchoolName);
 
-    if (resolvedSchId) {
-      sessionStorage.setItem("schoolId", resolvedSchId);
-      sessionStorage.setItem("studentSchoolId", resolvedSchId);
+    if (!isMasquerading) {
+      if (resolvedSchId) {
+        sessionStorage.setItem("schoolId", resolvedSchId);
+        sessionStorage.setItem("studentSchoolId", resolvedSchId);
+      }
+      if (cleanSchoolName) {
+        sessionStorage.setItem("schoolName", cleanSchoolName);
+        sessionStorage.setItem("studentSchoolName", cleanSchoolName);
+      }
+      if (canonicalClass) sessionStorage.setItem("studentClass", canonicalClass);
+      if (resolvedDocId) sessionStorage.setItem("studentDocId", resolvedDocId);
     }
-    if (cleanSchoolName) {
-      sessionStorage.setItem("schoolName", cleanSchoolName);
-      sessionStorage.setItem("studentSchoolName", cleanSchoolName);
-    }
-    if (canonicalClass) sessionStorage.setItem("studentClass", canonicalClass);
-    if (resolvedDocId) sessionStorage.setItem("studentDocId", resolvedDocId);
 
     const ctx = {
       id: resolvedDocId || resolvedUid,
@@ -475,14 +663,17 @@ export default function StudentExaminations() {
       programTitles: Array.from(programTitleSet),
     };
     setStudentInfo(ctx);
-    setPortalCache("student_exam_context_v2", ctx, { roleHint: "student", sessionOnly: true });
+    setPortalCache("student_exam_context_v5", ctx, { roleHint: "student", sessionOnly: true });
     return ctx;
   };
 
-  // 2. Load Examinations with Canonical Class Matching & Upcoming Notifications
+  // 2. Load Examinations with Canonical Class Matching
   const load = async (forceRefresh = false) => {
+    const effective = getEffectiveAuth();
+    const isMasquerading = Boolean(effective.isMasquerading && getActiveImpersonation()?.targetUser);
+
     const cachedExams = !forceRefresh
-      ? getPortalCache<ExamCard[]>("student_exams_list", "student", 10 * 60 * 1000)
+      ? getPortalCache<ExamCard[]>("student_exams_list_v5", "student", 10 * 60 * 1000)
       : null;
     if (cachedExams?.data && Array.isArray(cachedExams.data) && cachedExams.data.length > 0) {
       setExams(cachedExams.data);
@@ -496,9 +687,9 @@ export default function StudentExaminations() {
       const examMap = new Map<string, ExamCard>();
       const now = Date.now();
 
-      // 1. Try server endpoint (ignore fallback: true responses)
+      // 1. Try server endpoint only when NOT in Admin Impersonation (otherwise the Bearer token belongs to the Admin, not the student)
       try {
-        if (auth.currentUser) {
+        if (auth.currentUser && !isMasquerading) {
           const token = await auth.currentUser.getIdToken();
           const response = await fetch("/.netlify/functions/student-examinations", {
             headers: { Authorization: `Bearer ${token}` },
@@ -542,22 +733,32 @@ export default function StudentExaminations() {
       }
 
       // 2. Direct Firestore merge across jdiExams, schoolExams, and legacy exams
-      const studentClass = ctx.class || sessionStorage.getItem("studentClass") || "";
-      const currentSchId = ctx.schoolId || sessionStorage.getItem("schoolId") || "";
-      const currentUid = auth.currentUser?.uid || ctx.uid || "";
-      const currentStudentId = ctx.id || sessionStorage.getItem("studentDocId") || "";
+      const studentClass = ctx.class || (isMasquerading ? "" : sessionStorage.getItem("studentClass") || "");
+      const currentSchId = ctx.schoolId || (isMasquerading ? "" : sessionStorage.getItem("schoolId") || "");
+      const currentUid = isMasquerading ? ctx.uid : auth.currentUser?.uid || ctx.uid || "";
+      const currentStudentId =
+        ctx.id || (isMasquerading ? "" : sessionStorage.getItem("studentDocId") || "");
 
       const allDbs = getAllClientDatabases();
       const rawDocsMap = new Map<string, any>();
+      let examReadPermissionDenied = false;
+      const handleExamReadErr = (err: any) => {
+        const code = String(err?.code || "").toLowerCase();
+        if (code.includes("permission-denied") || code.includes("unauthenticated")) {
+          examReadPermissionDenied = true;
+        }
+        logInternalDiagnostic("StudentExaminations::ReadCollection", err);
+        return { docs: [] } as any;
+      };
       const [jdiSnaps, schoolExamsSnaps, legacyExamsSnaps] = await Promise.all([
         Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "jdiExams")).catch(() => ({ docs: [] } as any))
+            getDocs(collection(dbInst, "jdiExams")).catch(handleExamReadErr)
           )
         ),
         Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "schoolExams")).catch(() => ({ docs: [] } as any))
+            getDocs(collection(dbInst, "schoolExams")).catch(handleExamReadErr)
           )
         ),
         Promise.all(
@@ -612,13 +813,54 @@ export default function StudentExaminations() {
 
       const allRawExams = Array.from(rawDocsMap.values());
 
-      // Purge any draft or archived assessments that might have been returned by a stale endpoint
-      allRawExams.forEach((exam: any) => {
-        const canonicalStatus = resolveCanonicalExamStatus(exam, now);
-        if (canonicalStatus === "draft" || canonicalStatus === "archived") {
-          examMap.delete(String(exam.id));
+      const studentIdentitySet = new Set(
+        [...ctx.studentIds, currentStudentId, currentUid]
+          .map((v) => String(v || "").trim())
+          .filter(Boolean)
+      );
+
+      // Collect examIds from in-app assessment notifications sent directly to this student
+      const notifiedExamIds = new Set<string>();
+      if (studentIdentitySet.size > 0) {
+        try {
+          const identityList = Array.from(studentIdentitySet).slice(0, 6);
+          const notifSnaps = await Promise.all(
+            allDbs.flatMap((dbInst) =>
+              identityList.flatMap((sid) => [
+                getDocs(
+                  query(collection(dbInst, "notifications"), where("recipientId", "==", sid))
+                ).catch(() => ({ docs: [] } as any)),
+                getDocs(
+                  query(collection(dbInst, "notifications"), where("studentId", "==", sid))
+                ).catch(() => ({ docs: [] } as any)),
+                getDocs(
+                  query(collection(dbInst, "jdiNotifications"), where("recipientUid", "==", sid))
+                ).catch(() => ({ docs: [] } as any)),
+              ])
+            )
+          );
+          notifSnaps.forEach((nSnap) => {
+            (nSnap.docs || []).forEach((nd: any) => {
+              const n = nd.data() || {};
+              const directExamId = String(n.examId || n.assessmentId || "").trim();
+              if (directExamId) {
+                notifiedExamIds.add(directExamId);
+              }
+              const docIdStr = String(nd.id || "");
+              if (docIdStr) {
+                allRawExams.forEach((rawEx: any) => {
+                  const exId = String(rawEx.id || "").trim();
+                  if (exId && docIdStr.includes(exId)) {
+                    notifiedExamIds.add(exId);
+                  }
+                });
+              }
+            });
+          });
+        } catch {
+          // non-fatal
         }
-      });
+      }
 
       const classEligibleExams = allRawExams.filter((exam: any) => {
         const canonicalStatus = resolveCanonicalExamStatus(exam, now);
@@ -630,6 +872,7 @@ export default function StudentExaminations() {
             id: currentStudentId,
             uid: currentUid,
             studentIds: ctx.studentIds,
+            notifiedExamIds: Array.from(notifiedExamIds),
             schoolId: currentSchId,
             schoolAliases: ctx.schoolAliases,
             schoolName: ctx.schoolName,
@@ -639,6 +882,20 @@ export default function StudentExaminations() {
           },
           { ...exam, status: canonicalStatus }
         );
+      });
+
+      // Purge any draft, archived, or non-eligible assessments that might have been returned by a stale endpoint
+      const eligibleExamIdSet = new Set(classEligibleExams.map((e: any) => String(e.id)));
+      allRawExams.forEach((exam: any) => {
+        const exId = String(exam.id);
+        const canonicalStatus = resolveCanonicalExamStatus(exam, now);
+        if (
+          canonicalStatus === "draft" ||
+          canonicalStatus === "archived" ||
+          !eligibleExamIdSet.has(exId)
+        ) {
+          examMap.delete(exId);
+        }
       });
 
       const attemptsSnaps = await Promise.all(
@@ -651,10 +908,11 @@ export default function StudentExaminations() {
       attemptsSnaps.forEach((attemptsSnap) => {
         attemptsSnap.docs?.forEach((ad: any) => {
           const a = ad.data();
+          const attemptStudentUid = String(a.studentUid || "").trim();
+          const attemptStudentId = String(a.studentId || "").trim();
           if (
-            (currentUid && a.studentUid === currentUid) ||
-            (currentStudentId && a.studentId === currentStudentId) ||
-            (currentUid && a.studentId === currentUid)
+            (attemptStudentUid && studentIdentitySet.has(attemptStudentUid)) ||
+            (attemptStudentId && studentIdentitySet.has(attemptStudentId))
           ) {
             const examKey = String(a.examId);
             const parentExam = rawDocsMap.get(examKey) || examMap.get(examKey);
@@ -687,6 +945,7 @@ export default function StudentExaminations() {
 
             // Self-heal attempts that were prematurely marked "expired" with 0 answers while their duration window had not elapsed
             if (
+              !isMasquerading &&
               effectiveStatus === "expired" &&
               hasNoAnswers &&
               expectedEndMs > now
@@ -709,6 +968,7 @@ export default function StudentExaminations() {
 
             // Auto-expire overdue in_progress attempts (timer elapsed or dueDate/availableUntil passed on a previous date)
             if (
+              !isMasquerading &&
               effectiveStatus === "in_progress" &&
               isAttemptOverdueForExpiry(a, parentExam, now)
             ) {
@@ -824,6 +1084,7 @@ export default function StudentExaminations() {
         // One-time self-heal for legacy external-link CBT assessments that resolved to "completed"
         const originalRawStatus = String(exam._rawOriginalStatus ?? "").trim().toLowerCase();
         if (
+          !isMasquerading &&
           deliveryMode === "EXTERNAL_LINK" &&
           effectiveExamStatus === "completed" &&
           originalRawStatus !== "completed"
@@ -843,21 +1104,28 @@ export default function StudentExaminations() {
         }
 
         // Automatic scheduled activation: when a scheduled assessment's availableFrom time arrives, promote it to active
-        if (String(exam._rawOriginalStatus || "").toLowerCase() === "scheduled" && effectiveExamStatus === "active" && from > 0 && now >= from && !isPastDeadline) {
-          const currentUid = auth.currentUser?.uid || ctx.uid;
+        if (
+          !isMasquerading &&
+          String(exam._rawOriginalStatus || "").toLowerCase() === "scheduled" &&
+          effectiveExamStatus === "active" &&
+          from > 0 &&
+          now >= from &&
+          !isPastDeadline
+        ) {
+          const activeStudentUid = auth.currentUser?.uid || ctx.uid;
           allDbs.forEach((dbInst) => {
             setDoc(doc(dbInst, "jdiExams", String(exam.id)), { status: "active", updatedAt: serverTimestamp() }, { merge: true }).catch(() => undefined);
             setDoc(doc(dbInst, "schoolExams", String(exam.id)), { status: "active", updatedAt: serverTimestamp() }, { merge: true }).catch(() => undefined);
-            if (currentUid) {
-              const notifDocId = `exam_active_${exam.id}_${currentUid}`;
+            if (activeStudentUid) {
+              const notifDocId = `exam_active_${exam.id}_${activeStudentUid}`;
               const workLabel = getWorkTypeLabels(exam.workType, exam).singular;
               const requiresCode = ["TEST", "EXAMINATION"].includes(normalizeWorkType(exam.workType, exam));
               const codeInfo = requiresCode && exam.passcode ? ` • Passcode: ${String(exam.passcode).toUpperCase()}` : "";
               setDoc(
                 doc(dbInst, "notifications", notifDocId),
                 {
-                  recipientId: currentUid,
-                  recipientUid: currentUid,
+                  recipientId: activeStudentUid,
+                  recipientUid: activeStudentUid,
                   title: `${workLabel} Now Active: ${exam.title || "Assessment"}`,
                   message: `Your scheduled ${workLabel.toLowerCase()} "${exam.title || "Assessment"}" (${exam.subject || "General"}) is now active${codeInfo}.`,
                   type: "broadcast",
@@ -978,39 +1246,16 @@ export default function StudentExaminations() {
 
       const loadedExams = Array.from(examMap.values());
 
-      // Load student's examination notifications
-      if (auth.currentUser) {
-        const uid = auth.currentUser.uid;
-        const [notifByUidSnap, notifByUserSnap] = await Promise.all([
-          getDocs(query(collection(db, "jdiNotifications"), where("recipientUid", "==", uid))).catch(
-            () => ({ docs: [] } as any)
-          ),
-          getDocs(query(collection(db, "jdiNotifications"), where("userId", "==", uid))).catch(
-            () => ({ docs: [] } as any)
-          ),
-        ]);
-        const notifMap = new Map<string, any>();
-        [...(notifByUidSnap.docs || []), ...(notifByUserSnap.docs || [])].forEach((d: any) => {
-          notifMap.set(d.id, { id: d.id, ...d.data() });
-        });
-        const notifs = Array.from(notifMap.values())
-          .filter((n: any) =>
-            [
-              "examination_published",
-              "exam_active",
-              "exam_scheduled",
-              "examination",
-              "test",
-              "assignment",
-              "activity",
-            ].includes(String(n.type || "").toLowerCase())
-          )
-          .slice(0, 5);
-        setNotifications(notifs);
-      }
-
       setExams(loadedExams);
-      setPortalCache("student_exams_list", loadedExams, { roleHint: "student" });
+      if (loadedExams.length === 0 && (examReadPermissionDenied || !auth.currentUser)) {
+        setMessage({
+          id: "list",
+          text: "Your student sign-in session needs to be refreshed before active assessments can load. Please sign out and log back in with your student credentials.",
+          error: true,
+        });
+      } else {
+        setPortalCache("student_exams_list_v5", loadedExams, { roleHint: "student" });
+      }
     } catch (error) {
       setMessage({
         id: "list",
@@ -1028,13 +1273,24 @@ export default function StudentExaminations() {
   useEffect(() => {
     void load();
     let lastUid = auth.currentUser?.uid || "";
+    let lastScope = buildActiveSessionScopeKey("student");
     const unsub = onAuthStateChanged(auth, (user) => {
-      if (user && user.uid !== lastUid) {
-        lastUid = user.uid;
+      const nextScope = buildActiveSessionScopeKey("student");
+      if ((user && user.uid !== lastUid) || nextScope !== lastScope) {
+        lastUid = user?.uid || "";
+        lastScope = nextScope;
         void load(true);
       }
     });
-    return () => unsub();
+    const onScopeChanged = () => {
+      lastScope = buildActiveSessionScopeKey("student");
+      void load(true);
+    };
+    window.addEventListener("jaystar:session-scope-changed", onScopeChanged);
+    return () => {
+      unsub();
+      window.removeEventListener("jaystar:session-scope-changed", onScopeChanged);
+    };
   }, []);
 
   const filtered = useMemo(
@@ -1197,12 +1453,19 @@ export default function StudentExaminations() {
 
           const examQuestions = Array.isArray(targetExam.questions) ? targetExam.questions : [];
           const ordering = generateAttemptOrdering(targetExam, examQuestions);
+          const effectiveUnlock = getEffectiveAuth();
+          const isUnlockMasquerading = Boolean(
+            effectiveUnlock.isMasquerading && getActiveImpersonation()?.targetUser
+          );
+          const attemptStudentUid = isUnlockMasquerading
+            ? studentInfo.uid || studentInfo.id
+            : auth.currentUser?.uid || studentInfo.uid;
           const attemptPayload = {
             id: newAttemptId,
             examId,
             examTitle: targetExam.title,
-            studentUid: auth.currentUser?.uid || studentInfo.uid,
-            studentId: studentInfo.id || auth.currentUser?.uid || "student",
+            studentUid: attemptStudentUid,
+            studentId: studentInfo.id || attemptStudentUid || "student",
             studentName: studentInfo.name || "Student",
             className: normalizeClassName(studentInfo.class) || studentInfo.class || "General",
             schoolId: studentInfo.schoolId || targetExam.schoolId || null,
@@ -1263,25 +1526,12 @@ export default function StudentExaminations() {
 
   return (
     <main className="mx-auto w-full max-w-6xl space-y-5 p-3 sm:p-5 md:p-8 overflow-x-hidden">
-      {/* UPCOMING / RECENT ASSESSMENT NOTIFICATIONS BANNER */}
-      {notifications.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/70 p-4 shadow-sm">
-          <div className="flex items-start gap-3">
-            <Bell className="mt-0.5 text-[#B91C1C] dark:text-red-400 shrink-0" size={18} />
-            <div className="space-y-1 text-xs sm:text-sm text-slate-900 dark:text-slate-100 min-w-0">
-              <p className="font-bold">Class Assessment Notices</p>
-              {notifications.map((n) => (
-                <p key={n.id} className="text-slate-700 dark:text-slate-300 break-words">
-                  • <strong>{n.title}:</strong> {n.message}
-                </p>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
       {/* OFFICIAL RELEASED ACADEMIC PERFORMANCE REPORTS */}
-      <ReleasedOfficialReportsSection viewerRole="STUDENT" />
+      <ReleasedOfficialReportsSection
+        viewerRole="STUDENT"
+        studentId={studentInfo.id || undefined}
+        schoolId={studentInfo.schoolId || undefined}
+      />
 
       {/* TABS & REFRESH */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-4">

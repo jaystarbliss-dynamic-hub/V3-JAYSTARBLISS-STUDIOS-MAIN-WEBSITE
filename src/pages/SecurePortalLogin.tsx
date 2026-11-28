@@ -36,6 +36,28 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 const blocked = (d: Record<string, any>) => ['DISABLED', 'SUSPENDED', 'BANNED'].includes(String(d.accountStatus || d.status || 'ACTIVE').toUpperCase());
 
 const storeSession = (role: string, uid: string, name: string, extras: Record<string, string> = {}) => {
+  try {
+    sessionStorage.removeItem('admin_masquerade');
+    [
+      'studentDocId',
+      'studentUsername',
+      'studentClass',
+      'studentName',
+      'studentEmail',
+      'studentPlan',
+      'studentAccessCode',
+      'studentSchoolId',
+      'studentSchoolName',
+      'schoolId',
+      'schoolName',
+      'schoolDocId',
+      'studentRegistrationType',
+    ].forEach((k) => sessionStorage.removeItem(k));
+    localStorage.removeItem('jaystar_cached_student_doc_id');
+    localStorage.removeItem('jaystar_cached_student_username');
+  } catch {
+    // ignore storage errors
+  }
   sessionStorage.setItem('userRole', role); 
   sessionStorage.setItem('userId', uid); 
   sessionStorage.setItem('userName', name);
@@ -45,6 +67,13 @@ const storeSession = (role: string, uid: string, name: string, extras: Record<st
   localStorage.setItem('jaystar_cached_user_name', name);
   if (extras.studentDocId) localStorage.setItem('jaystar_cached_student_doc_id', extras.studentDocId);
   if (extras.studentUsername) localStorage.setItem('jaystar_cached_student_username', extras.studentUsername);
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystar:session-scope-changed'));
+    }
+  } catch {
+    // ignore
+  }
 };
 
 async function computeSha256(message: string): Promise<string> {
@@ -628,9 +657,21 @@ const SecurePortalLogin: React.FC = () => {
     }
 
     const studentName = studentData.fullName || studentData.studentName || studentData.name || resolvedUsername;
-    const schoolId = studentData.schoolId || '';
-    const schoolName = studentData.schoolName || '';
-    const studentClass = studentData.class || studentData.grade || 'General';
+    const schoolId = String(studentData.schoolId || studentData.schoolDocId || studentData.school_id || '').trim();
+    const schoolName = String(studentData.schoolName || studentData.school || '').trim();
+    const classCandidates = [
+      studentData.class,
+      studentData.className,
+      studentData.grade,
+      studentData.classLevel,
+      studentData.level,
+    ]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    const studentClass =
+      classCandidates.find((c) => !['general', 'none', 'n/a', 'unassigned'].includes(c.toLowerCase())) ||
+      classCandidates[0] ||
+      '';
     const regType = studentData.isIndependent === true || (!schoolId && !studentData.parentId) ? 'individual' : studentData.parentId ? 'parent' : 'school';
 
     // Store session first so ProtectedRoute has full student context immediately
@@ -666,7 +707,7 @@ const SecurePortalLogin: React.FC = () => {
           username: resolvedUsername,
           schoolId: schoolId || null,
           schoolName: schoolName || '',
-          class: studentClass,
+          ...(studentClass ? { class: studentClass, className: studentClass } : {}),
           accountStatus: 'ACTIVE',
           status: 'ACTIVE',
           portalAccessEnabled: true,
@@ -677,15 +718,16 @@ const SecurePortalLogin: React.FC = () => {
       console.warn('User profile sync notice:', uErr);
     }
 
-    // Link back only to existing student document(s) and keep school/class fields intact
+    // Link back only allowed identity fields onto existing student document(s) so Firestore rules
+    // (which disallow non-admin mutations of schoolId/schoolName) never reject the firebaseUid link.
     if (studentDocId && canSyncStudentUid) {
       const syncFields: Record<string, any> = {
         firebaseUid: activeUser.uid,
         userId: activeUser.uid,
         portalAccessEnabled: true,
-        ...(schoolId ? { schoolId } : {}),
-        ...(schoolName ? { schoolName } : {}),
-        ...(studentClass ? { class: studentClass } : {}),
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...(studentClass && studentClass.toLowerCase() !== 'general' ? { class: studentClass } : {}),
         ...(studentName ? { fullName: studentName } : {}),
       };
       const [stdSnap, indSnap] = await Promise.all([

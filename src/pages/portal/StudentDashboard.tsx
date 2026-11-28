@@ -55,6 +55,7 @@ import {
   resolveCanonicalExamStatus,
 } from '../../lib/classes';
 import { getPortalCache, setPortalCache } from '../../lib/portalDataCache';
+import { getActiveImpersonation, getEffectiveAuth } from '../../utils/impersonation';
 import {
   doesScheduleMatchStudent,
   resolveFullStudentEnrollmentContext,
@@ -338,11 +339,31 @@ export const StudentDashboard: React.FC = () => {
 
     try {
       const authUser = auth.currentUser;
-      const lookupUid = authUser?.uid;
-      const studentUsername = sessionStorage.getItem('studentUsername');
-      const studentAccessCode = sessionStorage.getItem('studentAccessCode');
-      const cachedStudentId = sessionStorage.getItem('studentDocId');
-      const cachedClass = sessionStorage.getItem('studentClass');
+      const effectiveAuth = getEffectiveAuth();
+      const activeImp = getActiveImpersonation();
+      const isMasquerading = Boolean(effectiveAuth.isMasquerading && activeImp?.targetUser);
+      const impTarget = isMasquerading ? activeImp?.targetUser : null;
+      const adminAuthUid = authUser?.uid || '';
+      const rawImpUid = isMasquerading ? String(effectiveAuth.effectiveUid || impTarget?.uid || '').trim() : '';
+      const lookupUid = isMasquerading
+        ? rawImpUid && rawImpUid !== adminAuthUid
+          ? rawImpUid
+          : undefined
+        : authUser?.uid;
+      const studentUsername = isMasquerading ? '' : sessionStorage.getItem('studentUsername');
+      const studentAccessCode = isMasquerading ? '' : sessionStorage.getItem('studentAccessCode');
+      const cachedStudentId = isMasquerading
+        ? String(effectiveAuth.effectiveStudentDocId || impTarget?.studentDocId || impTarget?.id || '').trim() || null
+        : sessionStorage.getItem('studentDocId');
+      const cachedClass = isMasquerading
+        ? String(effectiveAuth.effectiveClass || impTarget?.class || impTarget?.classLevel || '').trim() || null
+        : sessionStorage.getItem('studentClass');
+      const fallbackSchoolId = isMasquerading
+        ? String(effectiveAuth.effectiveSchoolId || impTarget?.schoolId || '').trim()
+        : sessionStorage.getItem('schoolId') || sessionStorage.getItem('studentSchoolId') || '';
+      const fallbackSchoolName = isMasquerading
+        ? String(impTarget?.schoolName || '').trim()
+        : sessionStorage.getItem('schoolName') || sessionStorage.getItem('studentSchoolName') || '';
 
       let studentRecord: StudentInfo | null = null;
       let studentId = cachedStudentId || '';
@@ -361,8 +382,14 @@ export const StudentDashboard: React.FC = () => {
               id: cachedStudentId,
               ...indData,
               ...stdData,
-              schoolId: stdData.schoolId || indData.schoolId || sessionStorage.getItem('schoolId') || '',
-              schoolName: stdData.schoolName || indData.schoolName || sessionStorage.getItem('schoolName') || '',
+              schoolId: stdData.schoolId || indData.schoolId || fallbackSchoolId || '',
+              schoolName:
+                stdData.schoolName ||
+                stdData.school ||
+                indData.schoolName ||
+                indData.school ||
+                fallbackSchoolName ||
+                '',
               class: stdData.class || stdData.grade || indData.class || indData.grade || cachedClass || '',
               fullName: stdData.fullName || stdData.name || indData.fullName || indData.name || '',
             } as StudentInfo;
@@ -403,12 +430,16 @@ export const StudentDashboard: React.FC = () => {
 
       // 3. Fallback to session credentials
       if (!studentRecord) {
-        const sessionName = sessionStorage.getItem('studentName') || sessionStorage.getItem('userName');
-        const sessionEmail = sessionStorage.getItem('studentEmail') || authUser?.email || '';
-        const sessionSchool = sessionStorage.getItem('studentSchoolName') || sessionStorage.getItem('schoolName') || '';
-        const sessionSchoolId = sessionStorage.getItem('studentSchoolId') || sessionStorage.getItem('schoolId') || '';
-        const sessionClass = sessionStorage.getItem('studentClass') || '';
-        const sessionPlan = sessionStorage.getItem('studentPlan') || '';
+        const sessionName = isMasquerading
+          ? effectiveAuth.effectiveName || impTarget?.name || ''
+          : sessionStorage.getItem('studentName') || sessionStorage.getItem('userName');
+        const sessionEmail = isMasquerading
+          ? effectiveAuth.effectiveEmail || impTarget?.email || ''
+          : sessionStorage.getItem('studentEmail') || authUser?.email || '';
+        const sessionSchool = fallbackSchoolName;
+        const sessionSchoolId = fallbackSchoolId;
+        const sessionClass = cachedClass || '';
+        const sessionPlan = isMasquerading ? '' : sessionStorage.getItem('studentPlan') || '';
 
         if (sessionName || sessionEmail || lookupUid) {
           studentRecord = {
@@ -434,11 +465,11 @@ export const StudentDashboard: React.FC = () => {
       if (!studentRecord.schoolName && studentRecord.school) {
         studentRecord.schoolName = studentRecord.school;
       }
-      if (!studentRecord.schoolName && sessionStorage.getItem('studentSchoolName')) {
-        studentRecord.schoolName = sessionStorage.getItem('studentSchoolName') || '';
+      if (!studentRecord.schoolName && fallbackSchoolName) {
+        studentRecord.schoolName = fallbackSchoolName;
       }
-      if (!studentRecord.schoolId && sessionStorage.getItem('studentSchoolId')) {
-        studentRecord.schoolId = sessionStorage.getItem('studentSchoolId') || '';
+      if (!studentRecord.schoolId && fallbackSchoolId) {
+        studentRecord.schoolId = fallbackSchoolId;
       }
 
       let progName = (studentRecord as any).programName || (studentRecord as any).program || studentRecord.plan || (studentRecord as any).track || '';
@@ -674,7 +705,12 @@ export const StudentDashboard: React.FC = () => {
 
       const assignedClass = (studentRecord.class || studentRecord.grade || cachedClass || '').trim();
       const currentStudentId = studentId;
-      const currentUid = authUser?.uid;
+      const recordLinkedUid = String(
+        (studentRecord as any).firebaseUid || (studentRecord as any).userId || ''
+      ).trim();
+      const currentUid = isMasquerading
+        ? (recordLinkedUid && recordLinkedUid !== adminAuthUid ? recordLinkedUid : lookupUid) || undefined
+        : authUser?.uid;
 
       let resolvedAttendanceProgressInfo: {
         percentage: number;
@@ -857,20 +893,22 @@ export const StudentDashboard: React.FC = () => {
           }
         });
 
-        const token = await authUser?.getIdToken();
-        if (token) {
-          const assRes = await fetch('/.netlify/functions/academic-assignments', {
-            headers: { Authorization: `Bearer ${token}` }
-          }).catch(() => null);
-          if (assRes && assRes.ok) {
-            const assData = await assRes.json().catch(() => ({}));
-            if (Array.isArray(assData.assignments)) {
-              assData.assignments.forEach((a: any) => {
-                if (!seenAssignments.has(a.id)) {
-                  seenAssignments.add(a.id);
-                  assignmentList.push(a);
-                }
-              });
+        if (!isMasquerading) {
+          const token = await authUser?.getIdToken();
+          if (token) {
+            const assRes = await fetch('/.netlify/functions/academic-assignments', {
+              headers: { Authorization: `Bearer ${token}` }
+            }).catch(() => null);
+            if (assRes && assRes.ok) {
+              const assData = await assRes.json().catch(() => ({}));
+              if (Array.isArray(assData.assignments)) {
+                assData.assignments.forEach((a: any) => {
+                  if (!seenAssignments.has(a.id)) {
+                    seenAssignments.add(a.id);
+                    assignmentList.push(a);
+                  }
+                });
+              }
             }
           }
         }
@@ -1050,10 +1088,10 @@ export const StudentDashboard: React.FC = () => {
             (studentRecord as any).firebaseUid,
             (studentRecord as any).userId,
             (studentRecord as any).studentDocId,
-            sessionStorage.getItem('studentDocId'),
+            isMasquerading ? '' : sessionStorage.getItem('studentDocId'),
           ]
             .map((v) => String(v || '').trim())
-            .filter(Boolean)
+            .filter((v) => Boolean(v) && (!isMasquerading || !adminAuthUid || v !== adminAuthUid))
         )
       );
 
@@ -1127,12 +1165,15 @@ export const StudentDashboard: React.FC = () => {
           )
         );
         const gradesMap = new Map<string, StudentGradeRecord>();
+        const studentIdentitySet = new Set(studentIdentityAliases);
         attemptSnaps.forEach((snap: any) => {
           snap?.docs?.forEach?.((ad: any) => {
             const a = ad.data() || {};
+            const aUid = String(a.studentUid || '').trim();
+            const aSid = String(a.studentId || '').trim();
             const matchesStudent =
-              (currentUid && (a.studentUid === currentUid || a.studentId === currentUid)) ||
-              (currentStudentId && a.studentId === currentStudentId);
+              (aUid && studentIdentitySet.has(aUid)) ||
+              (aSid && studentIdentitySet.has(aSid));
             if (!matchesStudent) return;
             const parentExam = rawExamLookup.get(String(a.examId || '')) || {};
             if (!isAttemptResultReleased(a, parentExam)) return;

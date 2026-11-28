@@ -33,6 +33,8 @@ import {
   validateExternalExamUrl,
   isAttemptResultReleased,
   recalculateAttemptForUpdatedExam,
+  resolveCanonicalExamStatus,
+  isExamPastEffectiveDeadline,
 } from "../../api/_lib/jdi-assessment.js";
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -57,24 +59,88 @@ async function authUser(event: any) {
   if (!h.startsWith("Bearer ")) throw new Error("AUTH");
   const d = await adminAuth.verifyIdToken(h.slice(7));
   const emailLower = String(d.email || "").toLowerCase().trim();
-  const s = await adminDb.collection("users").doc(d.uid).get().catch(() => null);
-  let u: Record<string, any> = s?.exists ? s.data() || {} : {};
-  if (!s?.exists) {
-    if (KNOWN_ADMIN_EMAILS.has(emailLower) || d.admin === true) {
-      u = { uid: d.uid, email: emailLower, role: "SUPER_ADMIN", status: "ACTIVE" };
+  const hasAdminClaim = d.admin === true || d.isAdmin === true || d.super_admin === true;
+
+  let userSnap: FirebaseFirestore.DocumentSnapshot | null = null;
+  let dbLookupErrored = false;
+  try {
+    userSnap = await adminDb.collection("users").doc(d.uid).get();
+  } catch (err) {
+    console.warn("[jdi-exam-management] Primary users/{uid} lookup failed:", err);
+    dbLookupErrored = true;
+  }
+
+  let u: Record<string, any> | null = userSnap?.exists ? userSnap.data() || {} : null;
+
+  if (!u && !dbLookupErrored) {
+    const [adminSnap, tutorSnap, staffSnap, schoolSnap] = await Promise.all([
+      adminDb.collection("admins").doc(d.uid).get().catch(() => null),
+      adminDb.collection("tutors").doc(d.uid).get().catch(() => null),
+      adminDb.collection("staff").doc(d.uid).get().catch(() => null),
+      adminDb.collection("schools").doc(d.uid).get().catch(() => null),
+    ]);
+
+    if (adminSnap?.exists) {
+      u = { uid: d.uid, email: emailLower, role: "SUPER_ADMIN", status: "ACTIVE", ...(adminSnap.data() || {}) };
+    } else if (tutorSnap?.exists) {
+      u = { uid: d.uid, email: emailLower, role: "STAFF", status: "ACTIVE", ...(tutorSnap.data() || {}) };
+    } else if (staffSnap?.exists) {
+      u = { uid: d.uid, email: emailLower, role: "STAFF", status: "ACTIVE", ...(staffSnap.data() || {}) };
+    } else if (schoolSnap?.exists) {
+      u = { uid: d.uid, email: emailLower, role: "SCHOOL", schoolId: schoolSnap.id, status: "ACTIVE", ...(schoolSnap.data() || {}) };
     } else {
-      const tutorSnap = await adminDb.collection("tutors").doc(d.uid).get().catch(() => null);
-      if (tutorSnap?.exists) {
-        u = { uid: d.uid, email: emailLower, role: "STAFF", ...(tutorSnap.data() || {}) };
-      } else {
-        throw new Error("PROFILE");
+      const queries: Array<Promise<{ roleHint: string; snap: any }>> = [
+        adminDb.collection("users").where("firebaseUid", "==", d.uid).limit(1).get().then(snap => ({ roleHint: "", snap })).catch(() => ({ roleHint: "", snap: null })),
+        adminDb.collection("tutors").where("firebaseUid", "==", d.uid).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+        adminDb.collection("staff").where("firebaseUid", "==", d.uid).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+        adminDb.collection("schools").where("adminUid", "==", d.uid).limit(1).get().then(snap => ({ roleHint: "SCHOOL", snap })).catch(() => ({ roleHint: "SCHOOL", snap: null })),
+      ];
+      if (emailLower) {
+        queries.push(
+          adminDb.collection("users").where("email", "==", emailLower).limit(3).get().then(snap => ({ roleHint: "", snap })).catch(() => ({ roleHint: "", snap: null })),
+          adminDb.collection("admins").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "SUPER_ADMIN", snap })).catch(() => ({ roleHint: "SUPER_ADMIN", snap: null })),
+          adminDb.collection("tutors").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+          adminDb.collection("staff").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "STAFF", snap })).catch(() => ({ roleHint: "STAFF", snap: null })),
+          adminDb.collection("schools").where("email", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "SCHOOL", snap })).catch(() => ({ roleHint: "SCHOOL", snap: null })),
+          adminDb.collection("schools").where("contactEmail", "==", emailLower).limit(1).get().then(snap => ({ roleHint: "SCHOOL", snap })).catch(() => ({ roleHint: "SCHOOL", snap: null }))
+        );
+      }
+      const results = await Promise.all(queries);
+      for (const res of results) {
+        const docSnap = res.snap?.docs?.[0];
+        if (docSnap) {
+          const data = docSnap.data() || {};
+          u = {
+            uid: d.uid,
+            email: emailLower,
+            ...(res.roleHint ? { role: res.roleHint } : {}),
+            ...(res.roleHint === "SCHOOL" ? { schoolId: docSnap.id } : {}),
+            status: "ACTIVE",
+            ...data,
+          };
+          break;
+        }
       }
     }
   }
+
+  if (!u) {
+    if (KNOWN_ADMIN_EMAILS.has(emailLower) || hasAdminClaim) {
+      u = { uid: d.uid, email: emailLower, role: "SUPER_ADMIN", status: "ACTIVE" };
+    } else if (dbLookupErrored) {
+      throw new Error("UNCONFIGURED");
+    } else {
+      throw new Error("PROFILE");
+    }
+  }
+
   if (["DISABLED", "SUSPENDED", "BANNED"].includes(norm(u.status || u.accountStatus))) {
     throw new Error("INACTIVE");
   }
-  const resolvedRole = KNOWN_ADMIN_EMAILS.has(emailLower) ? "SUPER_ADMIN" : norm(u.role);
+  const resolvedRole =
+    KNOWN_ADMIN_EMAILS.has(emailLower) || hasAdminClaim
+      ? "SUPER_ADMIN"
+      : norm(u.role || (typeof d.role === "string" ? d.role : ""));
   return { uid: d.uid, email: String(emailLower || u.email || "").toLowerCase(), role: resolvedRole, user: u };
 }
 
@@ -82,14 +148,20 @@ const admins = [
   "SUPER_ADMIN",
   "SUPERADMIN",
   "ADMIN",
+  "ACADEMIC_ADMIN",
+  "ACADEMIC_SUPPORT_ADMIN",
+  "CMS_ADMIN",
   "CONTENT_ADMIN",
   "EDUCATION_ADMIN",
   "SERVICES_ADMIN",
   "MARKETING_ADMIN",
   "SUPPORT_ADMIN",
+  "FINANCE_ADMIN",
+  "BILLING_ADMIN",
+  "DIRECTOR",
 ];
 const tutors = ["TUTOR", "STAFF", "INSTRUCTOR", "TEACHER", "FACULTY"];
-const schoolRoles = ["SCHOOL", "SCHOOL_ADMIN", "SCHOOLADMIN"];
+const schoolRoles = ["SCHOOL", "SCHOOL_ADMIN", "SCHOOLADMIN", "PARTNER_SCHOOL", "INSTITUTION"];
 
 const statusTransitions: Record<string, string[]> = {
   draft: ["draft", "scheduled", "active", "archived"],
@@ -1429,19 +1501,29 @@ export const handler: Handler = async event => {
         const status = rawRequestedStatus === "closed" ? "completed" : rawRequestedStatus;
         const currentStatusRaw = String(exam.status || "draft").trim().toLowerCase();
         const currentStatus = currentStatusRaw === "closed" ? "completed" : currentStatusRaw;
-        if (!(statusTransitions[currentStatusRaw] || statusTransitions[currentStatus] || []).includes(rawRequestedStatus)) {
+        const canonicalCurrentStatus = resolveCanonicalExamStatus(exam);
+        const pastEffectiveDeadline = isExamPastEffectiveDeadline(exam);
+        if (
+          !(statusTransitions[currentStatusRaw] || statusTransitions[currentStatus] || []).includes(rawRequestedStatus) &&
+          !(statusTransitions[canonicalCurrentStatus] || []).includes(rawRequestedStatus)
+        ) {
           return json(409, {
             error: "This assessment status transition is not allowed.",
           });
         }
-        const unchanged = currentStatus === status;
         const nowIso = new Date().toISOString();
         const isCallerAdmin = admins.includes(c.role);
         const actorRoleLabel = isCallerAdmin ? "Administrator" : "Tutor";
         const actorName = String(c.user?.name || c.user?.fullName || c.email || actorRoleLabel);
-        const isManualClose = status === "completed" && currentStatus !== "completed";
-        const isManualReopen = status === "active" && currentStatus === "completed";
-        const isManualOpen = status === "active" && (currentStatus === "draft" || currentStatus === "scheduled");
+        const isManualClose = status === "completed" && (currentStatus !== "completed" || canonicalCurrentStatus !== "completed");
+        const isManualReopen =
+          status === "active" &&
+          (currentStatus === "completed" || canonicalCurrentStatus === "completed" || pastEffectiveDeadline);
+        const isManualOpen =
+          status === "active" &&
+          !isManualReopen &&
+          (currentStatus === "draft" || currentStatus === "scheduled" || canonicalCurrentStatus === "scheduled");
+        const unchanged = currentStatus === status && !isManualReopen && !isManualClose && !isManualOpen;
         // When manually closing an assessment, block new learner submissions by default unless explicitly overridden
         const allowInProgressFinish = isManualClose ? Boolean(body.allowInProgressFinish === true) : true;
         const actionType = isManualClose

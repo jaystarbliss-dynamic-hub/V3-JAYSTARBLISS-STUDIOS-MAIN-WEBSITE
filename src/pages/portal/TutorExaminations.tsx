@@ -36,6 +36,7 @@ import {
   isStudentEligibleForWork,
   classifyStudentEnrolment,
   isAttemptOverdueForExpiry,
+  isExamPastEffectiveDeadline,
   resolveCanonicalExamStatus,
   mergeExamRecordByPrecedence,
   gradeAnswers,
@@ -1149,7 +1150,11 @@ export default function TutorExaminations() {
           createdAt: data.createdAt || null,
           updatedAt: data.updatedAt || data.createdAt || null,
           ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}),
+          ...(data.manuallyOpenedAt ? { manuallyOpenedAt: data.manuallyOpenedAt } : {}),
+          ...(data.manuallyReopenedAt ? { manuallyReopenedAt: data.manuallyReopenedAt } : {}),
           ...(data.manuallyClosedAt ? { manuallyClosedAt: data.manuallyClosedAt } : {}),
+          ...(data.closureReason !== undefined ? { closureReason: data.closureReason } : {}),
+          ...(data.autoClosedAt ? { autoClosedAt: data.autoClosedAt } : {}),
           ...(data.gradeTargetMode ? { gradeTargetMode: data.gradeTargetMode } : {}),
           ...(data.gradeRange ? { gradeRange: data.gradeRange } : {}),
           ...(Array.isArray(data.targetProgramIds) ? { targetProgramIds: data.targetProgramIds } : {}),
@@ -2338,6 +2343,18 @@ ANSWER KEY
         payload.confirmationMessage ||
         "Your assessment has been recorded and submitted successfully.",
       status: resolvedStatus,
+      ...(resolvedStatus === "active" && payload.activationMode !== "schedule"
+        ? {
+            manuallyOpenedAt: new Date().toISOString(),
+            manuallyClosedAt: null,
+            autoClosedAt: null,
+            closureReason: null,
+            ...(existingExams.find((e) => e.id === targetExamId)?.status === "completed" ||
+            existingExams.find((e) => e.id === targetExamId)?.status === "closed"
+              ? { manuallyReopenedAt: new Date().toISOString() }
+              : {}),
+          }
+        : {}),
       hasPasscode: wantsPasscode,
       passcode: finalPasscode,
       availableFrom: payload.availableFrom || null,
@@ -2587,8 +2604,13 @@ ANSWER KEY
         durationMinutes,
         hasPasscode: wantsPasscode,
         passcode: freshCode,
+        dueDate: null,
         availableFrom: null,
         availableUntil: null,
+        manuallyOpenedAt: undefined,
+        manuallyReopenedAt: undefined,
+        manuallyClosedAt: undefined,
+        ...( { closureReason: null, autoClosedAt: null, statusHistory: [] } as any ),
         questions: resolvedMode === "NATIVE" ? clonedQuestions : [],
         questionCount: resolvedMode === "NATIVE" ? clonedQuestions.length : 0,
         learningResources: clonedResources,
@@ -2874,7 +2896,12 @@ ANSWER KEY
         actorRoleLabel;
 
       const isManualClose = nextStatus === "completed";
-      const isManualReopen = nextStatus === "active" && (prevStatus === "completed" || prevStatus === "closed");
+      const isManualReopen =
+        nextStatus === "active" &&
+        (prevStatus === "completed" ||
+          prevStatus === "closed" ||
+          resolveCanonicalExamStatus(exam) === "completed" ||
+          isExamPastEffectiveDeadline(exam));
       const actionType = isManualClose
         ? "manual_closure"
         : isManualReopen
@@ -2897,9 +2924,18 @@ ANSWER KEY
           }),
         });
         const data = await res.json().catch(() => ({}));
+        const isRecoverableProfileFallback =
+          res.status === 403 &&
+          typeof data?.error === "string" &&
+          /portal profile not found/i.test(data.error);
         if (res.ok && !data.fallback) {
           handledServerSide = true;
-        } else if (!data.fallback && res.status !== 404 && res.status !== 503) {
+        } else if (
+          !data.fallback &&
+          !isRecoverableProfileFallback &&
+          res.status !== 404 &&
+          res.status !== 503
+        ) {
           throw new Error(data.error || "Unable to update assessment status.");
         }
       } catch (serverErr) {
@@ -3448,6 +3484,12 @@ ANSWER KEY
       passcode: ex.passcode,
       availableFrom: ex.availableFrom,
       availableUntil: ex.availableUntil,
+      dueDate: ex.dueDate,
+      manuallyOpenedAt: (ex as any).manuallyOpenedAt,
+      manuallyReopenedAt: (ex as any).manuallyReopenedAt,
+      manuallyClosedAt: (ex as any).manuallyClosedAt,
+      closureReason: (ex as any).closureReason,
+      autoClosedAt: (ex as any).autoClosedAt,
       createdAt: ex.createdAt,
       updatedAt: ex.updatedAt,
     }));

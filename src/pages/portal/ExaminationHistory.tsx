@@ -616,9 +616,18 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      const isRecoverableProfileFallback =
+        res.status === 403 &&
+        typeof data?.error === "string" &&
+        /portal profile not found/i.test(data.error);
       if (res.ok && !data.fallback) {
         handledServerSide = true;
-      } else if (!data.fallback && res.status !== 404 && res.status !== 503) {
+      } else if (
+        !data.fallback &&
+        !isRecoverableProfileFallback &&
+        res.status !== 404 &&
+        res.status !== 503
+      ) {
         throw new Error(data.error || "Unable to update assessment status.");
       }
     } catch (serverErr) {

@@ -402,7 +402,14 @@ export const handler: Handler = async (event) => {
       }
 
       const tutorId = String(profile.tutorId || profile.staffId || profile.assignedTutorId || profile.assignedStaffId || profile.instructorId || "").trim();
-      const schoolId = String(profile.schoolId || "").trim();
+      const schoolId = String(profile.schoolId || profile.schoolDocId || profile.school_id || "").trim();
+      const classCandidates = [profile.class, profile.className, profile.grade, profile.classLevel, profile.level]
+        .map(v => String(v || "").trim())
+        .filter(Boolean);
+      const resolvedClass =
+        classCandidates.find(c => !["general", "none", "n/a", "unassigned"].includes(c.toLowerCase())) ||
+        classCandidates[0] ||
+        "";
 
       uid = await getOrCreateUid(
         typeof profile.email === "string" && profile.email.includes("@") ? profile.email.toLowerCase() : undefined,
@@ -446,8 +453,8 @@ export const handler: Handler = async (event) => {
         role: "STUDENT",
         studentDocId: recordId,
         schoolId: schoolId || null,
-        schoolName: profile.schoolName || "",
-        class: profile.class || profile.grade || "General",
+        schoolName: profile.schoolName || profile.school || "",
+        ...(resolvedClass ? { class: resolvedClass, className: resolvedClass } : {}),
         tutorId: tutorId || null,
         portalAccessEnabled: true,
         accountStatus: "ACTIVE",
@@ -469,10 +476,10 @@ export const handler: Handler = async (event) => {
         studentDocId: recordId,
         name: profile.fullName || profile.studentName || profile.username,
         username: profile.username || "",
-        class: profile.class || profile.grade || "",
+        class: resolvedClass,
         schoolId,
         tutorId,
-        schoolName: profile.schoolName || ""
+        schoolName: profile.schoolName || profile.school || ""
       };
     } else {
       const raw = identifier;

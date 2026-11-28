@@ -15,6 +15,12 @@ import { getActiveImpersonation } from '../utils/impersonation';
 const PORTAL_CACHE_PREFIX = 'jaystar_portal_swr_v2::';
 const inMemoryPortalCache = new Map<string, { timestamp: number; data: any }>();
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('jaystar:session-scope-changed', () => {
+    inMemoryPortalCache.clear();
+  });
+}
+
 export function buildActiveSessionScopeKey(roleHint?: string): string {
   const currentUser = auth.currentUser;
   const authUid = currentUser?.uid || sessionStorage.getItem('userId') || 'anon';

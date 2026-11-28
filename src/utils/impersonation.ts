@@ -58,6 +58,10 @@ export const clearRoleSpecificSessionKeys = () => {
     'studentUsername',
     'studentDocId',
     'studentName',
+    'studentEmail',
+    'studentPlan',
+    'studentAccessCode',
+    'studentSchoolId',
     'studentSchoolName',
     'studentRegistrationType',
     'studentRegistrationSource',
@@ -80,7 +84,13 @@ export const clearRoleSpecificSessionKeys = () => {
     }
   }
   try {
-    localStorage.removeItem('jaystar_cached_student_doc_id');
+    [
+      'jaystar_cached_student_doc_id',
+      'jaystar_cached_student_username',
+      'jaystar_cached_user_id',
+      'jaystar_cached_user_name',
+      'jaystar_cached_user_role',
+    ].forEach((k) => localStorage.removeItem(k));
     for (const storage of [sessionStorage, localStorage]) {
       const toRemove: string[] = [];
       for (let i = 0; i < storage.length; i++) {
@@ -95,6 +105,9 @@ export const clearRoleSpecificSessionKeys = () => {
         }
       }
       toRemove.forEach((k) => storage.removeItem(k));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystar:session-scope-changed'));
     }
   } catch {
     // ignore storage errors
@@ -189,14 +202,21 @@ export const startImpersonation = (
       sessionStorage.setItem('schoolName', cleanTarget.schoolName || cleanTarget.name);
     }
   } else if (normRole === 'STUDENT') {
-    if (targetSchoolId) sessionStorage.setItem('schoolId', targetSchoolId);
-    if (cleanTarget.schoolName) sessionStorage.setItem('studentSchoolName', cleanTarget.schoolName);
+    if (targetSchoolId) {
+      sessionStorage.setItem('schoolId', targetSchoolId);
+      sessionStorage.setItem('studentSchoolId', targetSchoolId);
+    }
+    if (cleanTarget.schoolName) {
+      sessionStorage.setItem('schoolName', cleanTarget.schoolName);
+      sessionStorage.setItem('studentSchoolName', cleanTarget.schoolName);
+    }
     if (cleanTarget.studentDocId) {
       sessionStorage.setItem('studentDocId', cleanTarget.studentDocId);
     }
     if (cleanTarget.class) {
       sessionStorage.setItem('studentClass', cleanTarget.class);
     }
+    sessionStorage.setItem('studentName', cleanTarget.name);
   }
 
   // Record immutable support-access audit entry asynchronously
