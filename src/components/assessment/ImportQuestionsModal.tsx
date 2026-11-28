@@ -385,42 +385,42 @@ export const ImportQuestionsModal: React.FC<ImportQuestionsModalProps> = ({
 
         {/* Method Switcher Tabs */}
         <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30">
-          <div className="grid grid-cols-3 gap-2 p-1 bg-slate-200/60 dark:bg-slate-800/80 rounded-2xl">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 sm:gap-2 p-1 bg-slate-200/60 dark:bg-slate-800/80 rounded-2xl">
             <button
               type="button"
               onClick={() => setActiveTab('text')}
-              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+              className={`no-mobile-scale py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap ${
                 activeTab === 'text'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <FileText size={14} />
-              <span className="truncate">Parse from Text</span>
+              <FileText size={14} className="shrink-0" />
+              <span>Parse from Text</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('csv')}
-              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+              className={`no-mobile-scale py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap ${
                 activeTab === 'csv'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Upload size={14} />
-              <span className="truncate">Excel / CSV File</span>
+              <Upload size={14} className="shrink-0" />
+              <span>Excel / CSV File</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('bank')}
-              className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+              className={`no-mobile-scale py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap ${
                 activeTab === 'bank'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <BookOpen size={14} />
-              <span className="truncate">Question Bank</span>
+              <BookOpen size={14} className="shrink-0" />
+              <span>Question Bank</span>
             </button>
           </div>
         </div>

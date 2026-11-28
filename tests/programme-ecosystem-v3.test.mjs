@@ -70,6 +70,17 @@ const {
   PORTAL_TOUR_VERSION,
 } = await import(new URL("../src/lib/portalTour.ts", import.meta.url).href);
 
+const {
+  CANONICAL_CLASSES,
+  INDEPENDENT_STUDENT_EDUCATION_LEVELS,
+  resolveStudentEducationStage,
+} = await import(new URL("../src/lib/classes.ts", import.meta.url).href);
+
+const {
+  REGISTRATION_PROGRAM_CATEGORIES,
+  buildGoalGuidanceForPrograms,
+} = await import(new URL("../src/lib/registrationCatalog.ts", import.meta.url).href);
+
 // =============================================================================
 // SCENARIO A: Hierarchy-aware catalogue visibility & cycle safety
 // =============================================================================
@@ -524,4 +535,61 @@ test("Scenario G: Portal onboarding tour builds role-specific steps and skips wh
     false,
     "Tour must never trigger during Superadmin impersonation"
   );
+
+  // Expanded Portal Guide coverage assertions across all roles
+  const staffSteps = buildPortalTourSteps({ role: "staff" });
+  const schoolSteps = buildPortalTourSteps({ role: "school" });
+  const individualStudentSteps = buildPortalTourSteps({
+    role: "student",
+    studentOriginType: "individual",
+    canAccessStudentBilling: true,
+    includeEdClub: true,
+    includeCodingLab: true,
+  });
+
+  for (const [roleLabel, list] of [
+    ["individual student", individualStudentSteps],
+    ["parent", parentSteps],
+    ["school", schoolSteps],
+    ["staff", staffSteps],
+  ]) {
+    assert.ok(list.length >= 8, `${roleLabel} portal guide must have comprehensive multi-step coverage`);
+    for (const step of list) {
+      assert.ok(step.category && step.category.length > 0, `${step.id} must define a category`);
+      assert.ok(Array.isArray(step.highlights) && step.highlights.length >= 2, `${step.id} must define actionable highlights`);
+      if (step.routePath) {
+        assert.ok(step.routePath.startsWith("/"), `${step.id} routePath must be an internal route`);
+      }
+    }
+  }
+});
+
+// =============================================================================
+// SCENARIO H: Independent Student Academic Stages & Registration Catalog Equity
+// =============================================================================
+test("Scenario H: Independent student stages keep tertiary options separate from K-12 classes and programmes are unbiased", () => {
+  assert.equal(CANONICAL_CLASSES.length, 15);
+  assert.deepEqual([...INDEPENDENT_STUDENT_EDUCATION_LEVELS], [
+    "University / Undergraduate",
+    "Graduate / Postgraduate",
+    "Doctoral / PhD",
+    "Other / Not Currently Enrolled",
+  ]);
+
+  assert.equal(resolveStudentEducationStage("Doctoral / PhD"), "Doctoral / PhD");
+  assert.equal(resolveStudentEducationStage("Other / Not Currently Enrolled"), "Other / Not Currently Enrolled");
+  assert.equal(resolveStudentEducationStage("grade 7"), "Grade 7");
+
+  const categoryIds = REGISTRATION_PROGRAM_CATEGORIES.map((c) => c.id);
+  assert.deepEqual(categoryIds, ["technology", "music", "digital-arts", "academic"]);
+
+  const musicGuidance = buildGoalGuidanceForPrograms(["music"]);
+  assert.match(musicGuidance.placeholder, /ABRSM|instrument|production/i);
+  assert.ok(!/tech certifications|Python/i.test(musicGuidance.placeholder));
+
+  const artsGuidance = buildGoalGuidanceForPrograms(["digital-arts"]);
+  assert.match(artsGuidance.placeholder, /design|animation|portfolio/i);
+
+  const mixedGuidance = buildGoalGuidanceForPrograms(["music", "academic"]);
+  assert.ok(mixedGuidance.suggestedGoals.length >= 2);
 });

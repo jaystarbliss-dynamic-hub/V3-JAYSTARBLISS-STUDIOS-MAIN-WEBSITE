@@ -252,7 +252,7 @@ export interface CanonicalTutorApplicationInput {
   phone: string;
   whatsapp?: string;
   location?: string;
-  photoURL: string;
+  photoURL?: string;
   subjects: string[];
   qualification?: string;
   experienceYears?: string | number;
@@ -266,8 +266,9 @@ export interface CanonicalTutorApplicationInput {
 
 /**
  * Shared canonical payload builder for `tutor_applications` used by both
- * Register.tsx and TutorApplication.tsx. Enforces a valid HTTPS photoURL and
- * initializes `status: 'pending'` and `publicProfileStatus: 'PENDING_REVIEW'`.
+ * Register.tsx and TutorApplication.tsx. Profile photographs are deferred to
+ * post-approval tutor portal onboarding (if provided optionally, they must be
+ * valid HTTPS URLs). Initializes `status: 'pending'` and `publicProfileStatus: 'PENDING_REVIEW'`.
  */
 export function buildCanonicalTutorApplicationPayload(
   input: CanonicalTutorApplicationInput
@@ -283,9 +284,9 @@ export function buildCanonicalTutorApplicationPayload(
   if (!cleanEmail) {
     throw new Error('Email address is required for tutor applications.');
   }
-  if (!isValidTutorPhotoUrl(cleanPhoto)) {
+  if (cleanPhoto && !isValidTutorPhotoUrl(cleanPhoto)) {
     throw new Error(
-      'A valid uploaded tutor profile photograph is mandatory before submitting your application.'
+      'Provided profile photograph must be a valid uploaded HTTPS image URL.'
     );
   }
 
@@ -305,7 +306,7 @@ export function buildCanonicalTutorApplicationPayload(
     phone: cleanPhone,
     whatsapp: String(input.whatsapp || cleanPhone).trim(),
     location: String(input.location || '').trim(),
-    photoURL: cleanPhoto,
+    ...(cleanPhoto ? { photoURL: cleanPhoto } : { photoURL: '' }),
     subjects: normalizedSubjects,
     specialization: normalizedSubjects[0] || '',
     qualification: String(input.qualification || '').trim(),

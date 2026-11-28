@@ -333,8 +333,6 @@ export default function LearningSchoolsGrid({
   const [selectedDetailSchool, setSelectedDetailSchool] = useState<LearningSchool>(() => {
     return findSchoolByAnyId(controlledSchoolId) || LEARNING_SCHOOLS[0];
   });
-  const [activePathwayIndex, setActivePathwayIndex] = useState<number>(0);
-  const [activeLevelIndex, setActiveLevelIndex] = useState<number>(0);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -496,8 +494,6 @@ export default function LearningSchoolsGrid({
       setActiveIndex(idx);
     }
     setSelectedDetailSchool(school);
-    setActivePathwayIndex(0);
-    setActiveLevelIndex(0);
     notifySchoolChange(school.id);
     setViewMode('detail');
   };
@@ -553,15 +549,11 @@ export default function LearningSchoolsGrid({
 
   // Detail view helpers
   const detailSchoolIndex = LEARNING_SCHOOLS.findIndex((s) => s.id === selectedDetailSchool.id);
-  const currentPathway = selectedDetailSchool.pathways[activePathwayIndex] || selectedDetailSchool.pathways[0];
-  const currentLevel = currentPathway.levels[activeLevelIndex] || currentPathway.levels[0];
 
   const handlePrevDetailSchool = () => {
     const nextIdx = (detailSchoolIndex - 1 + LEARNING_SCHOOLS.length) % LEARNING_SCHOOLS.length;
     const nextSchool = LEARNING_SCHOOLS[nextIdx];
     setSelectedDetailSchool(nextSchool);
-    setActivePathwayIndex(0);
-    setActiveLevelIndex(0);
     notifySchoolChange(nextSchool.id);
   };
 
@@ -569,8 +561,6 @@ export default function LearningSchoolsGrid({
     const nextIdx = (detailSchoolIndex + 1) % LEARNING_SCHOOLS.length;
     const nextSchool = LEARNING_SCHOOLS[nextIdx];
     setSelectedDetailSchool(nextSchool);
-    setActivePathwayIndex(0);
-    setActiveLevelIndex(0);
     notifySchoolChange(nextSchool.id);
   };
 
@@ -913,126 +903,6 @@ export default function LearningSchoolsGrid({
                 />
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent" />
-            </div>
-          </div>
-
-          {/* Pathway Tabs (if school has multiple pathways) */}
-          {selectedDetailSchool.pathways.length > 1 && (
-            <div className="border-b border-slate-200 dark:border-white/10 flex items-center gap-6 overflow-x-auto no-scrollbar">
-              {selectedDetailSchool.pathways.map((pathway, idx) => {
-                const isSelected = activePathwayIndex === idx;
-                return (
-                  <button
-                    key={pathway.id}
-                    type="button"
-                    onClick={() => {
-                      setActivePathwayIndex(idx);
-                      setActiveLevelIndex(0);
-                    }}
-                    className={`relative pb-3 text-xs sm:text-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'font-bold text-slate-900 dark:text-white'
-                        : 'font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {pathway.title}
-                    {isSelected && (
-                      <span className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-[#E11D48] rounded-full" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Pathway Progression Breakdown */}
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-              <div>
-                <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#E11D48]">
-                  CURRICULUM PATHWAY · {currentPathway.ageGroup}
-                </p>
-                <h4 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
-                  {currentPathway.title}
-                </h4>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
-                  {currentPathway.overview}
-                </p>
-              </div>
-            </div>
-
-            {/* Horizontal 4-Stage Selector */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 border-y border-slate-200 dark:border-white/10 py-5">
-              {currentPathway.levels.map((lvl, idx) => {
-                const isSelected = idx === activeLevelIndex;
-                return (
-                  <button
-                    key={lvl.level}
-                    type="button"
-                    onClick={() => setActiveLevelIndex(idx)}
-                    className="text-left group cursor-pointer focus:outline-none py-1"
-                  >
-                    <p
-                      className={`text-[10px] font-mono tabular-nums uppercase tracking-widest ${
-                        isSelected ? 'text-[#E11D48] font-bold' : 'text-slate-400 dark:text-slate-500'
-                      }`}
-                    >
-                      0{lvl.level} · {lvl.name}
-                    </p>
-                    <p
-                      className={`text-xs sm:text-sm mt-1 transition-colors ${
-                        isSelected
-                          ? 'font-bold text-slate-900 dark:text-white'
-                          : 'font-medium text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white'
-                      }`}
-                    >
-                      {lvl.focus}
-                    </p>
-                    <div
-                      className={`mt-2.5 h-[2px] transition-all ${
-                        isSelected ? 'w-12 bg-[#E11D48]' : 'w-full bg-slate-200 dark:bg-white/10'
-                      }`}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Selected Stage Detail & Outcomes */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2">
-              <div className="lg:col-span-5 space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-widest text-[#E11D48]">
-                  Stage 0{currentLevel.level} Milestone Project
-                </p>
-                <p className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
-                  {currentLevel.project}
-                </p>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Focus area: {currentLevel.focus}. Learners complete this milestone with mentor feedback and portfolio review.
-                </p>
-              </div>
-
-              <div className="lg:col-span-4 space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                  Tools & Technologies
-                </p>
-                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {currentPathway.tools.join(' · ')}
-                </p>
-              </div>
-
-              <div className="lg:col-span-3 space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500">
-                  Key Outcomes
-                </p>
-                <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300">
-                  {currentPathway.outcomes.map((outcome) => (
-                    <li key={outcome} className="leading-snug">
-                      {outcome}
-                    </li>
-                  ))}
-                </ul>
-              </div>
             </div>
           </div>
         </div>

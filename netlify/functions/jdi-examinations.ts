@@ -8,7 +8,6 @@ import {
   isAssessmentStudentRole,
   canAuthorOrMutateExam,
   canManageExamRecord,
-  classesMatch,
   normalizeClassName,
   normalizeClassList,
   computeExamMaxScore,
@@ -332,21 +331,84 @@ async function notifyStudentsOfPublishedExam(examId: string, examData: Record<st
         }
       }
     }
-  } else if (schoolId) {
-    for (const coll of ["individualStudents", "students"]) {
+  } else {
+    const targetSchoolIds = Array.from(
+      new Set(
+        [
+          schoolId,
+          ...(Array.isArray(examData.targetSchoolIds) ? examData.targetSchoolIds : []),
+        ]
+          .map((idVal: any) => String(idVal || "").trim())
+          .filter(idVal => idVal && idVal !== "private" && idVal !== "none")
+      )
+    );
+    for (const sid of targetSchoolIds) {
+      const schAliases = new Set<string>([sid]);
+      const schProgIds: string[] = [];
+      const schProgTitles: string[] = [];
       try {
-        const snap = await adminDb.collection(coll).where("schoolId", "==", schoolId).limit(500).get();
-        snap.docs.forEach(doc => {
-          const d = doc.data() || {};
-          const studentClass = d.class || d.className || d.grade || d.classLevel || d.classId || "";
-          if (classesMatch(studentClass, targetClasses, { allowEmptyTarget: true })) {
-            const uid = String(d.firebaseUid || d.userId || d.uid || doc.id).trim();
-            if (uid) recipients.add(uid);
-            recipients.add(doc.id);
+        const schDoc = await adminDb.collection("schools").doc(sid).get();
+        if (schDoc.exists) {
+          const sd = schDoc.data() || {};
+          [schDoc.id, sd.schoolId, sd.code, sd.schoolCode, sd.name, sd.schoolName]
+            .map(v => String(v || "").trim())
+            .filter(Boolean)
+            .forEach(v => schAliases.add(v));
+          if (Array.isArray(sd.programs)) {
+            sd.programs.forEach((p: any) => {
+              if (typeof p === "string" && p.trim()) schProgTitles.push(p.trim());
+              else if (p && typeof p === "object") {
+                if (p.id) schProgIds.push(String(p.id).trim());
+                if (p.programId) schProgIds.push(String(p.programId).trim());
+                if (p.name) schProgTitles.push(String(p.name).trim());
+                if (p.title) schProgTitles.push(String(p.title).trim());
+              }
+            });
           }
-        });
-      } catch (err) {
-        console.warn("Failed to query students for exam notification", coll, err);
+        }
+      } catch {
+        // non-fatal
+      }
+      for (const coll of ["individualStudents", "students"]) {
+        try {
+          const snap = await adminDb.collection(coll).where("schoolId", "==", sid).limit(500).get();
+          snap.docs.forEach(doc => {
+            const d = doc.data() || {};
+            const studentClass = d.class || d.className || d.grade || d.classLevel || d.classId || "";
+            const uid = String(d.firebaseUid || d.userId || d.uid || doc.id).trim();
+            const eligible = isStudentEligibleForWork(
+              {
+                id: doc.id,
+                uid,
+                studentIds: [doc.id, d.firebaseUid, d.userId, d.uid].filter(Boolean),
+                schoolId: sid,
+                schoolAliases: Array.from(schAliases),
+                schoolName: d.schoolName || "",
+                class: studentClass,
+                programIds: d.programIds,
+                selectedProgramIds: d.selectedProgramIds,
+                assignedProgramIds: d.assignedProgramIds,
+                assignedTrackIds: d.assignedTrackIds,
+                enrolledProgramIds: d.enrolledProgramIds,
+                enrolledPrograms: d.enrolledPrograms,
+                programs: d.programs,
+                subjects: d.subjects,
+                programId: d.programId,
+                programName: d.programName || d.programTitle,
+                track: d.track || d.plan,
+                schoolProgramIds: schProgIds,
+                schoolProgramTitles: schProgTitles,
+              },
+              examData
+            );
+            if (eligible) {
+              if (uid) recipients.add(uid);
+              recipients.add(doc.id);
+            }
+          });
+        } catch (err) {
+          console.warn("Failed to query students for exam notification", coll, err);
+        }
       }
     }
   }
@@ -468,55 +530,145 @@ export const handler: Handler = async event => {
       ).trim();
       const studentClassNormalized = normalizeClassName(studentClassRaw);
 
-      const [jdiSnap, schoolExamsSnap] = await Promise.all([
-        adminDb.collection("jdiExams").limit(250).get().catch(() => null),
-        adminDb.collection("schoolExams").limit(250).get().catch(() => null),
-      ]);
-
-      const now = Date.now();
-      const mergedExamMap = new Map<string, Record<string, any>>();
-      schoolExamsSnap?.docs.forEach(d => {
-        mergedExamMap.set(
-          d.id,
-          mergeExamRecordByPrecedence(
-            mergedExamMap.get(d.id) || null,
-            { id: d.id, ...(d.data() || {}) },
-            "schoolExams",
-            now
-          )
-        );
-      });
-      jdiSnap?.docs.forEach(d => {
-        mergedExamMap.set(
-          d.id,
-          mergeExamRecordByPrecedence(
-            mergedExamMap.get(d.id) || null,
-            { id: d.id, ...(d.data() || {}) },
-            "jdiExams",
-            now
-          )
-        );
-      });
-
       const resolvedSchoolName = schoolId
         ? await resolveSchoolNameById(schoolId, student.data.schoolName || c.user.schoolName || "")
-        : "";
+        : resolvePartnerSchoolName(student.data.schoolName || c.user.schoolName || "");
 
-      const schoolAliases = new Set<string>([schoolId, resolvedSchoolName].filter(Boolean));
-      if (schoolId) {
+      const schoolAliases = new Set<string>(
+        [schoolId, student.data.schoolDocId, student.data.schoolCode, resolvedSchoolName]
+          .map(v => String(v || "").trim())
+          .filter(v => v && v !== "private" && v !== "none")
+      );
+      const schoolProgramIds = new Set<string>();
+      const schoolProgramTitles = new Set<string>();
+      let canonicalSchoolId = schoolId;
+
+      if (schoolId || resolvedSchoolName) {
         try {
-          const schDoc = await adminDb.collection("schools").doc(schoolId).get();
-          if (schDoc.exists) {
+          let schDoc: any = schoolId ? await adminDb.collection("schools").doc(schoolId).get() : null;
+          if (!schDoc?.exists && schoolId) {
+            const [bySid, byScode, byCode] = await Promise.all([
+              adminDb.collection("schools").where("schoolId", "==", schoolId).limit(1).get().catch(() => null),
+              adminDb.collection("schools").where("schoolCode", "==", schoolId).limit(1).get().catch(() => null),
+              adminDb.collection("schools").where("code", "==", schoolId).limit(1).get().catch(() => null),
+            ]);
+            schDoc = bySid?.docs?.[0] || byScode?.docs?.[0] || byCode?.docs?.[0] || null;
+          }
+          if (!schDoc?.exists && resolvedSchoolName) {
+            const byName = await adminDb
+              .collection("schools")
+              .where("name", "==", resolvedSchoolName)
+              .limit(1)
+              .get()
+              .catch(() => null);
+            schDoc = byName?.docs?.[0] || null;
+          }
+          if (schDoc?.exists) {
+            canonicalSchoolId = schDoc.id;
             const sd = schDoc.data() || {};
-            [schDoc.id, sd.schoolId, sd.code, sd.schoolCode, sd.name, sd.schoolName]
+            [schDoc.id, sd.schoolId, sd.code, sd.schoolCode, sd.name, sd.schoolName, sd.institutionName]
               .map(v => String(v || "").trim())
               .filter(Boolean)
               .forEach(v => schoolAliases.add(v));
+            if (Array.isArray(sd.programs)) {
+              sd.programs.forEach((p: any) => {
+                if (typeof p === "string" && p.trim()) schoolProgramTitles.add(p.trim());
+                else if (p && typeof p === "object") {
+                  if (p.id) schoolProgramIds.add(String(p.id).trim());
+                  if (p.programId) schoolProgramIds.add(String(p.programId).trim());
+                  if (p.name) schoolProgramTitles.add(String(p.name).trim());
+                  if (p.title) schoolProgramTitles.add(String(p.title).trim());
+                }
+              });
+            }
           }
         } catch {
           // ignore
         }
+        if (canonicalSchoolId) {
+          try {
+            const spSnap = await adminDb
+              .collection("schoolPrograms")
+              .where("schoolId", "==", canonicalSchoolId)
+              .limit(100)
+              .get()
+              .catch(() => null);
+            spSnap?.docs?.forEach(spDoc => {
+              const sp = spDoc.data() || {};
+              schoolProgramIds.add(spDoc.id);
+              if (sp.programId) schoolProgramIds.add(String(sp.programId).trim());
+              if (sp.title) schoolProgramTitles.add(String(sp.title).trim());
+              if (sp.name) schoolProgramTitles.add(String(sp.name).trim());
+            });
+          } catch {
+            // ignore
+          }
+        }
       }
+
+      // Collect all matching student doc IDs across students + individualStudents
+      const studentIdentitySet = new Set<string>(
+        [student.id, c.uid, student.data.studentDocId, student.data.firebaseUid, student.data.userId, c.user.studentDocId]
+          .map(v => String(v || "").trim())
+          .filter(Boolean)
+      );
+      try {
+        const [stdByFb, stdByUser, indByFb, indByUser] = await Promise.all([
+          adminDb.collection("students").where("firebaseUid", "==", c.uid).limit(5).get().catch(() => null),
+          adminDb.collection("students").where("userId", "==", c.uid).limit(5).get().catch(() => null),
+          adminDb.collection("individualStudents").where("firebaseUid", "==", c.uid).limit(5).get().catch(() => null),
+          adminDb.collection("individualStudents").where("userId", "==", c.uid).limit(5).get().catch(() => null),
+        ]);
+        [
+          ...(stdByFb?.docs || []),
+          ...(stdByUser?.docs || []),
+          ...(indByFb?.docs || []),
+          ...(indByUser?.docs || []),
+        ].forEach(d => studentIdentitySet.add(d.id));
+      } catch {
+        // ignore
+      }
+
+      const schoolIdQueryKeys = Array.from(
+        new Set([canonicalSchoolId, schoolId].map(v => String(v || "").trim()).filter(Boolean))
+      );
+      const targetedExamQueries: Promise<any>[] = [];
+      schoolIdQueryKeys.forEach(sKey => {
+        targetedExamQueries.push(
+          adminDb.collection("jdiExams").where("schoolId", "==", sKey).limit(200).get().catch(() => null),
+          adminDb.collection("schoolExams").where("schoolId", "==", sKey).limit(200).get().catch(() => null),
+          adminDb.collection("jdiExams").where("targetSchoolIds", "array-contains", sKey).limit(200).get().catch(() => null),
+          adminDb.collection("schoolExams").where("targetSchoolIds", "array-contains", sKey).limit(200).get().catch(() => null)
+        );
+      });
+
+      const [jdiSnap, schoolExamsSnap, ...targetedSnaps] = await Promise.all([
+        adminDb.collection("jdiExams").limit(250).get().catch(() => null),
+        adminDb.collection("schoolExams").limit(250).get().catch(() => null),
+        ...targetedExamQueries,
+      ]);
+
+      const now = Date.now();
+      const mergedExamMap = new Map<string, Record<string, any>>();
+      const registerSnap = (snap: any, source: "jdiExams" | "schoolExams") => {
+        snap?.docs?.forEach((d: any) => {
+          mergedExamMap.set(
+            d.id,
+            mergeExamRecordByPrecedence(
+              mergedExamMap.get(d.id) || null,
+              { id: d.id, ...(d.data() || {}) },
+              source,
+              now
+            )
+          );
+        });
+      };
+      registerSnap(schoolExamsSnap, "schoolExams");
+      registerSnap(jdiSnap, "jdiExams");
+      targetedSnaps.forEach((snap, idx) => {
+        const source = idx % 2 === 1 ? "schoolExams" : "jdiExams";
+        registerSnap(snap, source);
+      });
 
       const rows = Array.from(mergedExamMap.values())
         .map(raw => {
@@ -539,14 +691,21 @@ export const handler: Handler = async event => {
             {
               id: student.id,
               uid: c.uid,
-              schoolId,
+              studentIds: Array.from(studentIdentitySet),
+              schoolId: canonicalSchoolId || schoolId,
               schoolAliases: Array.from(schoolAliases),
               schoolName: resolvedSchoolName,
               class: studentClassNormalized || studentClassRaw,
+              programIds: student.data.programIds,
+              schoolProgramIds: Array.from(schoolProgramIds),
+              schoolProgramTitles: Array.from(schoolProgramTitles),
               selectedProgramIds: student.data.selectedProgramIds,
               assignedProgramIds: student.data.assignedProgramIds,
               assignedTrackIds: student.data.assignedTrackIds,
               enrolledProgramIds: student.data.enrolledProgramIds,
+              enrolledPrograms: student.data.enrolledPrograms,
+              programs: student.data.programs,
+              subjects: student.data.subjects,
               programId: student.data.programId || c.user.programId,
               programName: student.data.programName || c.user.programName,
               track: student.data.track || student.data.plan || c.user.track,
@@ -1267,7 +1426,20 @@ export const handler: Handler = async event => {
         studentUids: audienceType === "individual" ? [...new Set(studentUids)] : [],
         ...(Array.isArray(body.targetSchoolIds) ? { targetSchoolIds: body.targetSchoolIds } : {}),
         ...(Array.isArray(body.targetStudentIds) ? { targetStudentIds: body.targetStudentIds } : {}),
+        ...(Array.isArray(body.targetStudentUids) ? { targetStudentUids: body.targetStudentUids } : {}),
+        ...(Array.isArray(body.excludedStudentIds) ? { excludedStudentIds: body.excludedStudentIds } : {}),
+        ...(Array.isArray(body.targetProgramIds) ? { targetProgramIds: body.targetProgramIds } : {}),
+        ...(Array.isArray(body.targetProgramTitles) ? { targetProgramTitles: body.targetProgramTitles } : {}),
+        ...(body.gradeTargetMode ? { gradeTargetMode: body.gradeTargetMode } : {}),
+        ...(body.gradeRange !== undefined ? { gradeRange: body.gradeRange } : {}),
         ...(body.recipientMode ? { recipientMode: body.recipientMode } : {}),
+        ...(body.programId !== undefined ? { programId: String(body.programId || "") } : {}),
+        ...(body.programTitle !== undefined ? { programTitle: String(body.programTitle || "") } : {}),
+        ...(body.programName !== undefined ? { programName: String(body.programName || "") } : {}),
+        ...(body.subProgramName !== undefined ? { subProgramName: String(body.subProgramName || "") } : {}),
+        ...(body.programPath !== undefined ? { programPath: String(body.programPath || "") } : {}),
+        ...(body.programBreadcrumbs !== undefined ? { programBreadcrumbs: String(body.programBreadcrumbs || "") } : {}),
+        ...(body.primaryCategory !== undefined ? { primaryCategory: String(body.primaryCategory || "") } : {}),
         classIds: normalizedClassIds,
         targetClass: normalizedClassIds[0] || (audienceType === "school" ? "All Classes" : "Individual"),
         workType: validatedWorkType || body.workType || existingDoc?.workType || "EXAMINATION",

@@ -458,17 +458,58 @@ export const StudentDashboard: React.FC = () => {
         ...normalizeSubjectsList((studentRecord as any).programs)
       ])).filter(Boolean).map(s => String(s).trim().toLowerCase());
 
+      const schoolAliasSet = new Set<string>();
+      const schoolProgramIdSet = new Set<string>();
+      const schoolProgramTitleSet = new Set<string>();
+      const addSchoolAlias = (v: unknown) => {
+        const s = String(v ?? '').trim();
+        if (s && s !== 'private' && s !== 'none') schoolAliasSet.add(s);
+      };
+      const collectSchoolPrograms = (schData: Record<string, any>) => {
+        const schPrograms: any[] = Array.isArray(schData.programs) ? schData.programs : [];
+        schPrograms.forEach((p: any) => {
+          if (typeof p === 'string' && p.trim()) {
+            schoolProgramTitleSet.add(p.trim());
+          } else if (p && typeof p === 'object') {
+            if (p.id) schoolProgramIdSet.add(String(p.id).trim());
+            if (p.programId) schoolProgramIdSet.add(String(p.programId).trim());
+            if (p.name) schoolProgramTitleSet.add(String(p.name).trim());
+            if (p.title) schoolProgramTitleSet.add(String(p.title).trim());
+          }
+        });
+      };
+
       // If student belongs to a school, inspect the school's configured programs & details
       if (studentRecord.schoolId) {
+        addSchoolAlias(studentRecord.schoolId);
         try {
-          const schDoc = await getDoc(doc(db, 'schools', studentRecord.schoolId));
-          if (schDoc.exists()) {
-            const schData = schDoc.data();
+          let schDoc: any = await getDoc(doc(db, 'schools', studentRecord.schoolId));
+          if (!schDoc.exists()) {
+            const [bySid, byScode, byCode] = await Promise.all([
+              getDocs(query(collection(db, 'schools'), where('schoolId', '==', studentRecord.schoolId), limit(1))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'schools'), where('schoolCode', '==', studentRecord.schoolId), limit(1))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'schools'), where('code', '==', studentRecord.schoolId), limit(1))).catch(() => ({ docs: [] } as any)),
+            ]);
+            const found = bySid.docs?.[0] || byScode.docs?.[0] || byCode.docs?.[0];
+            if (found) schDoc = found;
+          }
+          if (schDoc?.exists?.()) {
+            const schData = schDoc.data() || {};
+            studentRecord.schoolId = schDoc.id;
+            addSchoolAlias(schDoc.id);
+            addSchoolAlias(schData.schoolId);
+            addSchoolAlias(schData.code);
+            addSchoolAlias(schData.schoolCode);
+            addSchoolAlias(schData.name);
+            addSchoolAlias(schData.schoolName);
+            collectSchoolPrograms(schData);
             if (schData.name && !studentRecord.schoolName) {
               studentRecord.schoolName = schData.name;
             }
             sessionStorage.setItem('studentSchoolName', schData.name || studentRecord.schoolName || '');
-            sessionStorage.setItem('studentSchoolId', studentRecord.schoolId);
+            sessionStorage.setItem('studentSchoolId', schDoc.id);
+            sessionStorage.setItem('schoolId', schDoc.id);
+            if (schData.name) sessionStorage.setItem('schoolName', schData.name);
 
             const schPrograms: any[] = Array.isArray(schData.programs) ? schData.programs : [];
             if (schPrograms.length > 0) {
@@ -505,6 +546,7 @@ export const StudentDashboard: React.FC = () => {
           console.warn('School lookup notice in student dashboard:', e);
         }
       } else if (studentRecord.schoolName) {
+        addSchoolAlias(studentRecord.schoolName);
         // Query school by name
         try {
           const schQuery = query(collection(db, 'schools'), where('name', '==', studentRecord.schoolName), limit(1));
@@ -513,8 +555,17 @@ export const StudentDashboard: React.FC = () => {
             const schDoc = schSnap.docs[0];
             const schData = schDoc.data();
             studentRecord.schoolId = schDoc.id;
+            addSchoolAlias(schDoc.id);
+            addSchoolAlias(schData.schoolId);
+            addSchoolAlias(schData.code);
+            addSchoolAlias(schData.schoolCode);
+            addSchoolAlias(schData.name);
+            addSchoolAlias(schData.schoolName);
+            collectSchoolPrograms(schData);
             sessionStorage.setItem('studentSchoolId', schDoc.id);
+            sessionStorage.setItem('schoolId', schDoc.id);
             sessionStorage.setItem('studentSchoolName', schData.name || studentRecord.schoolName);
+            if (schData.name) sessionStorage.setItem('schoolName', schData.name);
             if (Array.isArray(schData.programs) && schData.programs.length > 0 && !progName) {
               const explicitGen = schData.programs.find((p: any) => p.isGeneralProgram === true);
               if (explicitGen) {
@@ -524,6 +575,23 @@ export const StudentDashboard: React.FC = () => {
           }
         } catch (e) {
           console.warn('School by name query notice:', e);
+        }
+      }
+
+      if (studentRecord.schoolId) {
+        try {
+          const spSnap = await getDocs(
+            query(collection(db, 'schoolPrograms'), where('schoolId', '==', studentRecord.schoolId))
+          ).catch(() => ({ docs: [] } as any));
+          (spSnap.docs || []).forEach((spDoc: any) => {
+            const sp = spDoc.data() || {};
+            if (spDoc.id) schoolProgramIdSet.add(String(spDoc.id).trim());
+            if (sp.programId) schoolProgramIdSet.add(String(sp.programId).trim());
+            if (sp.title) schoolProgramTitleSet.add(String(sp.title).trim());
+            if (sp.name) schoolProgramTitleSet.add(String(sp.name).trim());
+          });
+        } catch {
+          // non-fatal
         }
       }
 
@@ -954,17 +1022,40 @@ export const StudentDashboard: React.FC = () => {
 
       const examMap = new Map<string, ExamItem>();
       const rawExamLookup = new Map<string, any>();
-      const studentSchoolAliases = [
-        activeSchoolId,
-        studentRecord.schoolId,
-        studentRecord.schoolCode,
-        studentRecord.schoolName,
-        studentRecord.school,
-        sessionStorage.getItem('schoolId'),
-        sessionStorage.getItem('schoolName'),
-      ]
-        .map((v) => String(v || '').trim())
-        .filter(Boolean);
+      const studentSchoolAliases = Array.from(
+        new Set(
+          [
+            ...Array.from(schoolAliasSet),
+            activeSchoolId,
+            studentRecord.schoolId,
+            (studentRecord as any).schoolDocId,
+            studentRecord.schoolCode,
+            studentRecord.schoolName,
+            studentRecord.school,
+            sessionStorage.getItem('schoolId'),
+            sessionStorage.getItem('studentSchoolId'),
+            sessionStorage.getItem('schoolName'),
+            sessionStorage.getItem('studentSchoolName'),
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const studentIdentityAliases = Array.from(
+        new Set(
+          [
+            currentStudentId,
+            currentUid,
+            studentRecord.id,
+            (studentRecord as any).firebaseUid,
+            (studentRecord as any).userId,
+            (studentRecord as any).studentDocId,
+            sessionStorage.getItem('studentDocId'),
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
 
       const nowMs = Date.now();
       const registerRawExam = (examDoc: any, source: 'exams' | 'schoolExams' | 'jdiExams') => {
@@ -994,14 +1085,21 @@ export const StudentDashboard: React.FC = () => {
             {
               id: currentStudentId,
               uid: currentUid,
+              studentIds: studentIdentityAliases,
               schoolId: activeSchoolId || '',
               schoolAliases: studentSchoolAliases,
               schoolName: studentRecord?.schoolName || '',
               class: assignedClass,
+              programIds: (studentRecord as any).programIds,
+              schoolProgramIds: Array.from(schoolProgramIdSet),
+              schoolProgramTitles: Array.from(schoolProgramTitleSet),
               selectedProgramIds: (studentRecord as any).selectedProgramIds,
               assignedProgramIds: (studentRecord as any).assignedProgramIds,
               assignedTrackIds: (studentRecord as any).assignedTrackIds,
               enrolledProgramIds: (studentRecord as any).enrolledProgramIds,
+              enrolledPrograms: (studentRecord as any).enrolledPrograms,
+              programs: (studentRecord as any).programs,
+              subjects: studentRecord.subjects,
               programId: (studentRecord as any).programId,
               programName: resolvedProgramTitle,
               track: (studentRecord as any).track || studentRecord.plan || '',

@@ -632,17 +632,28 @@ test('Tutor Integrity: photo URL validator rejects empty, non-HTTPS, data URI, a
   assert.equal(isValidTutorPhotoUrl('https://via.placeholder.com/300'), false);
 });
 
-test('Tutor Integrity: canonical application builder requires photoURL and enforces pending review status', () => {
+test('Tutor Integrity: canonical application builder defers portrait requirement to post-approval while rejecting malformed URLs and enforcing pending review status', () => {
+  const withoutPhoto = buildCanonicalTutorApplicationPayload({
+    name: 'Adaeze Nwosu',
+    email: 'adaeze@example.com',
+    phone: '+2348000000000',
+    photoURL: '',
+    subjects: ['Python'],
+  });
+  assert.equal(withoutPhoto.photoURL, '');
+  assert.equal(withoutPhoto.status, 'pending');
+  assert.equal(withoutPhoto.publicProfileStatus, 'PENDING_REVIEW');
+
   assert.throws(
     () =>
       buildCanonicalTutorApplicationPayload({
         name: 'Adaeze Nwosu',
         email: 'adaeze@example.com',
         phone: '+2348000000000',
-        photoURL: '',
+        photoURL: 'https://ui-avatars.com/api/?name=Ada',
         subjects: ['Python'],
       }),
-    /photograph is mandatory/i
+    /valid uploaded https image url/i
   );
 
   const payload = buildCanonicalTutorApplicationPayload({

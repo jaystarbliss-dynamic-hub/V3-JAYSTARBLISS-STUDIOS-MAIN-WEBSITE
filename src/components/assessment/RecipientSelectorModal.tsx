@@ -544,7 +544,7 @@ export const RecipientSelectorModal: React.FC<RecipientSelectorModalProps> = ({
             <label className="block text-[11px] font-black uppercase tracking-wider text-slate-400 mb-2">
               1. Recipient Audience Type
             </label>
-            <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
               {[
                 {
                   id: 'ALL' as const,
@@ -839,7 +839,7 @@ export const RecipientSelectorModal: React.FC<RecipientSelectorModalProps> = ({
                 <span>3. Grade / Class Scope</span>
               </label>
 
-              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#18181B] p-0.5">
+              <div className="inline-flex flex-wrap rounded-lg bg-slate-100 dark:bg-[#18181B] p-0.5 gap-0.5">
                 {(
                   [
                     { id: 'ALL', label: 'All Grades' },

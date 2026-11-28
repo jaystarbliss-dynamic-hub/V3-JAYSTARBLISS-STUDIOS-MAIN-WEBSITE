@@ -648,7 +648,10 @@ export const PortalSettings: React.FC = () => {
     }
     setUploadingPhoto(true);
     try {
-      const uploaded = await uploadImageToCloudinary(file);
+      const uploaded = await uploadImageToCloudinary(
+        file,
+        role === 'staff' ? 'jaystarbliss/tutors' : undefined
+      );
       const secureUrl = uploaded.secureUrl || uploaded.url;
       setPhotoURL(secureUrl);
 
@@ -667,11 +670,29 @@ export const PortalSettings: React.FC = () => {
         ).catch(() => undefined);
       }
       if (role === 'staff' && targetUid) {
-        await setDoc(
-          doc(db, 'tutors', targetUid),
-          { photoURL: secureUrl, updatedAt: new Date().toISOString() },
-          { merge: true }
-        ).catch(() => undefined);
+        const tutorSnap = await getDoc(doc(db, 'tutors', targetUid)).catch(() => null);
+        const tData = tutorSnap?.exists() ? (tutorSnap.data() as any) : null;
+        const canAutoPublish =
+          Boolean(tData) &&
+          tData?.approvalStatus === 'approved' &&
+          tData?.verified === true &&
+          String(tData?.publicProfileStatus || 'PENDING_REVIEW') === 'PENDING_REVIEW' &&
+          isValidTutorPhotoUrl(secureUrl);
+
+        if (tutorSnap?.exists()) {
+          await updateDoc(doc(db, 'tutors', targetUid), {
+            photoURL: secureUrl,
+            ...(canAutoPublish ? { publicProfileStatus: 'PUBLISHED' } : {}),
+            profilePhotoUploadedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }).catch(() => undefined);
+        } else {
+          await setDoc(
+            doc(db, 'tutors', targetUid),
+            { uid: targetUid, photoURL: secureUrl, updatedAt: new Date().toISOString() },
+            { merge: true }
+          ).catch(() => undefined);
+        }
       }
       if (role === 'school' && effectiveAuth.effectiveSchoolId) {
         await setDoc(
@@ -680,6 +701,9 @@ export const PortalSettings: React.FC = () => {
           { merge: true }
         ).catch(() => undefined);
       }
+      window.dispatchEvent(
+        new CustomEvent('jaystar-profile-photo-updated', { detail: { photoURL: secureUrl } })
+      );
       toast.success('Profile photograph updated successfully.');
     } catch (err: any) {
       console.error('Tutor photo upload failed:', err);

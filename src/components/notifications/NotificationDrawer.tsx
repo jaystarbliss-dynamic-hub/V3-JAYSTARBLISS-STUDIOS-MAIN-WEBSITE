@@ -199,11 +199,11 @@ export const NotificationDrawer: React.FC = () => {
   return (
     <div
       ref={drawerRef}
-      className="fixed inset-0 z-50 bg-[#F8FAFC] dark:bg-[#09090B] flex flex-col overflow-hidden animate-in fade-in duration-150"
+      className="notification-drawer fixed inset-0 z-50 bg-[#F8FAFC] dark:bg-[#09090B] flex flex-col overflow-hidden animate-in fade-in duration-150"
     >
       {/* Top Page Bar */}
-      <header className="h-14 sm:h-16 px-4 sm:px-8 border-b border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#111114] flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      <header className="min-h-14 sm:min-h-16 px-3 sm:px-8 py-2 border-b border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#111114] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => {
@@ -213,41 +213,52 @@ export const NotificationDrawer: React.FC = () => {
                 closeDrawer();
               }
             }}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="no-mobile-scale shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
           >
-            <ArrowLeft size={16} />
-            <span>{selectedNotification && window.innerWidth < 1024 ? 'Back to List' : 'Back'}</span>
+            <ArrowLeft size={15} className="shrink-0" />
+            {selectedNotification && window.innerWidth < 1024 ? (
+              <>
+                <span className="hidden sm:inline">Back to List</span>
+                <span className="sm:hidden">Back</span>
+              </>
+            ) : (
+              <span>Back</span>
+            )}
           </button>
 
-          <div className="h-4 w-px bg-slate-200 dark:bg-zinc-800" />
+          <div className="h-4 w-px bg-slate-200 dark:bg-zinc-800 shrink-0" />
 
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight">
+          <div className="flex items-center gap-2 min-w-0">
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
               Notifications
             </h1>
             {unreadCount > 0 && (
-              <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-400 text-[11px] font-bold tabular-nums">
-                {unreadCount} unread
+              <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-400 text-[11px] font-bold tabular-nums">
+                {unreadCount}
+                <span className="hidden sm:inline"> unread</span>
+                <span className="sm:hidden"> new</span>
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {unreadCount > 0 && (
             <button
               type="button"
               onClick={markAllAsRead}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="no-mobile-scale shrink-0 whitespace-nowrap px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              title="Mark all notifications as read"
             >
-              <CheckCheck size={14} />
-              <span>Mark all read</span>
+              <CheckCheck size={14} className="shrink-0" />
+              <span className="hidden sm:inline">Mark all read</span>
+              <span className="sm:hidden">Read all</span>
             </button>
           )}
           <button
             type="button"
             onClick={closeDrawer}
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+            className="no-mobile-scale shrink-0 p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
             aria-label="Close notifications page"
           >
             <X size={18} />
@@ -264,28 +275,32 @@ export const NotificationDrawer: React.FC = () => {
           }`}
         >
           {/* Search & Minimalist Filter Bar */}
-          <div className="p-4 border-b border-slate-100 dark:border-zinc-800/80 space-y-3 shrink-0">
+          <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-zinc-800/80 space-y-2.5 sm:space-y-3 shrink-0">
             <div className="relative">
-              <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-500" />
+              <Search
+                size={15}
+                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-zinc-500"
+              />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search notifications..."
-                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200/80 dark:border-zinc-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-slate-400 dark:focus:border-zinc-600 transition-all"
+                className="no-mobile-scale w-full pl-10 pr-9 py-2.5 sm:py-2 text-xs sm:text-xs rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200/80 dark:border-zinc-800 text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-slate-400 dark:focus:border-zinc-600 transition-all"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                  className="no-mobile-scale absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                  aria-label="Clear search"
                 >
                   <X size={13} />
                 </button>
               )}
             </div>
 
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
               {[
                 { id: 'all', label: 'All', count: notifications.length },
                 { id: 'unread', label: 'Unread', count: unreadCount },
@@ -298,7 +313,7 @@ export const NotificationDrawer: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveFilter(tab.id as NotificationFilter)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
+                  className={`no-mobile-scale shrink-0 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap tabular-nums cursor-pointer ${
                     activeFilter === tab.id
                       ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
                       : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800/70'
@@ -392,27 +407,27 @@ export const NotificationDrawer: React.FC = () => {
           }`}
         >
           {selectedNotification ? (
-            <div className="max-w-2xl w-full mx-auto p-5 sm:p-8 space-y-6">
-              {/* Mobile back link */}
-              <div className="flex items-center justify-between gap-2">
+            <div className="max-w-2xl w-full mx-auto p-4 sm:p-8 space-y-4 sm:space-y-6">
+              {/* Mobile back link & reading actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => selectNotification(null)}
-                  className="lg:hidden inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  className="no-mobile-scale shrink-0 whitespace-nowrap lg:hidden inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                 >
                   <ArrowLeft size={14} />
                   <span>All Notifications</span>
                 </button>
 
-                <span className={`text-[11px] font-semibold uppercase tracking-wider ${getRecipientBadge(selectedNotification).bg}`}>
+                <span className={`text-[11px] font-semibold uppercase tracking-wider truncate max-w-full ${getRecipientBadge(selectedNotification).bg}`}>
                   {getRecipientBadge(selectedNotification).label}
                 </span>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                   <button
                     type="button"
                     onClick={() => handleCopyText(`${selectedNotification.title}\n\n${selectedNotification.message}`)}
-                    className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                    className="no-mobile-scale p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                     title="Copy message"
                   >
                     {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
@@ -427,7 +442,7 @@ export const NotificationDrawer: React.FC = () => {
                         markAsRead(selectedNotification.id, e);
                       }
                     }}
-                    className="text-xs font-medium px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+                    className="no-mobile-scale whitespace-nowrap text-xs font-medium px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <RotateCcw size={12} />
                     <span>{isNotificationRead(selectedNotification) ? 'Mark unread' : 'Mark read'}</span>
@@ -436,31 +451,31 @@ export const NotificationDrawer: React.FC = () => {
               </div>
 
               {/* Message Card */}
-              <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-xs">
-                <div className="space-y-3 border-b border-slate-100 dark:border-zinc-800 pb-5">
-                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-snug">
+              <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-4 sm:p-8 space-y-4 sm:space-y-6 shadow-xs">
+                <div className="space-y-2.5 sm:space-y-3 border-b border-slate-100 dark:border-zinc-800 pb-4 sm:pb-5">
+                  <h2 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white leading-snug break-words">
                     {selectedNotification.title}
                   </h2>
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400">
-                    <div className="flex items-center gap-1.5">
-                      <User size={13} className="text-slate-400" />
-                      <span className="font-medium text-slate-700 dark:text-zinc-300">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <User size={13} className="text-slate-400 shrink-0" />
+                      <span className="font-medium text-slate-700 dark:text-zinc-300 truncate">
                         {selectedNotification.senderName || 'Jaystar Central'}
                       </span>
                       {selectedNotification.senderRole && (
-                        <span className="text-slate-400">· {selectedNotification.senderRole}</span>
+                        <span className="text-slate-400 truncate">· {selectedNotification.senderRole}</span>
                       )}
                     </div>
-                    <span>·</span>
-                    <div className="flex items-center gap-1">
-                      <Clock size={12} />
+                    <span className="hidden sm:inline">·</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Clock size={12} className="shrink-0" />
                       <span>{formatTimestamp(selectedNotification.timestamp, true)}</span>
                     </div>
                   </div>
                 </div>
 
-                <div className="text-sm text-slate-700 dark:text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                <div className="text-sm text-slate-700 dark:text-zinc-200 whitespace-pre-wrap break-words leading-relaxed">
                   {selectedNotification.message}
                 </div>
 
@@ -469,7 +484,7 @@ export const NotificationDrawer: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleNavigateLink(selectedNotification.link)}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#B91C1C] hover:bg-red-800 text-white font-semibold text-xs rounded-xl transition-colors cursor-pointer"
+                      className="no-mobile-scale inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#B91C1C] hover:bg-red-800 text-white font-semibold text-xs rounded-xl transition-colors cursor-pointer"
                     >
                       <span>{selectedNotification.linkText || 'Open Linked Activity'}</span>
                       <ExternalLink size={13} />

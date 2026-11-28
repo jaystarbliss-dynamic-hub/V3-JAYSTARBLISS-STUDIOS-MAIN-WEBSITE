@@ -14,7 +14,14 @@ import {
   Filter, ChevronDown, Plus, Settings, ChevronRight
 } from 'lucide-react';
 import { resolveRealName, formatTutorDropdownLabel } from '../../utils/userNames';
-import { CANONICAL_CLASSES, formatNormalizedClassDisplay, normalizeClassName } from '../../lib/classes';
+import {
+  CANONICAL_CLASSES,
+  INDEPENDENT_STUDENT_EDUCATION_LEVELS,
+  formatNormalizedClassDisplay,
+  isIndependentEducationLevel,
+  normalizeClassName,
+  resolveStudentEducationStage,
+} from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
@@ -656,7 +663,10 @@ const AdminStudents: React.FC = () => {
             fullName: form.fullName.trim(),
             username: cleanUsername,
             email: form.email.trim() || undefined,
-            class: normalizeClassName(form.className, 'Grade 1'),
+            class: resolveStudentEducationStage(form.className, {
+              isIndependent: form.studentType === 'personal',
+              fallback: form.studentType === 'personal' ? 'University / Undergraduate' : 'Grade 1',
+            }),
             track: form.track.trim() || '',
             subjects: subjectsArray,
             schoolId: form.studentType === 'school' ? form.schoolId : undefined,
@@ -708,7 +718,10 @@ const AdminStudents: React.FC = () => {
         accessCodeHash = generatedCode.toLowerCase();
       }
 
-      const canonicalStudentClass = normalizeClassName(form.className, 'Grade 1');
+      const canonicalStudentClass = resolveStudentEducationStage(form.className, {
+        isIndependent: form.studentType === 'personal',
+        fallback: form.studentType === 'personal' ? 'University / Undergraduate' : 'Grade 1',
+      });
       const scope = resolveEnrolmentScope(form.selectedProgramIds, programsMap, {
         optionalProgramIds: form.optionalProgramIds,
       });
@@ -1867,16 +1880,27 @@ const AdminStudents: React.FC = () => {
               <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/50">
                 <span className="font-bold text-slate-500">Class / Grade</span>
                 <select
-                  value={normalizeClassName(inspectedStudent.class, 'Grade 1')}
+                  value={resolveStudentEducationStage(inspectedStudent.class, {
+                    isIndependent:
+                      inspectedStudent.studentType === 'personal' ||
+                      isIndependentEducationLevel(inspectedStudent.class),
+                    fallback: 'Grade 1',
+                  })}
                   onChange={async (e) => {
-                    const nextClass = normalizeClassName(e.target.value, 'Grade 1');
+                    const isIndep =
+                      inspectedStudent.studentType === 'personal' ||
+                      isIndependentEducationLevel(e.target.value);
+                    const nextClass = resolveStudentEducationStage(e.target.value, {
+                      isIndependent: isIndep,
+                      fallback: 'Grade 1',
+                    });
                     setInspectedStudent(prev => prev ? { ...prev, class: nextClass, grade: nextClass } : null);
                     setStudents(prev => prev.map(s => s.id === inspectedStudent.id ? { ...s, class: nextClass, grade: nextClass } : s));
                     try {
                       await Promise.all([
-                        updateDoc(doc(db, 'students', inspectedStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
-                        updateDoc(doc(db, 'individualStudents', inspectedStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
-                        updateDoc(doc(db, 'users', inspectedStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
+                        updateDoc(doc(db, 'students', inspectedStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                        updateDoc(doc(db, 'individualStudents', inspectedStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                        updateDoc(doc(db, 'users', inspectedStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
                       ]);
                       toast.success(`Updated class to ${nextClass}`);
                     } catch {
@@ -1885,9 +1909,18 @@ const AdminStudents: React.FC = () => {
                   }}
                   className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-black text-slate-900 dark:text-white"
                 >
-                  {CANONICAL_CLASSES.map(cls => (
-                    <option key={cls} value={cls}>{cls}</option>
-                  ))}
+                  {(inspectedStudent.studentType === 'personal' || isIndependentEducationLevel(inspectedStudent.class)) && (
+                    <optgroup label="Adult / Independent Stages">
+                      {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(cls => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard Classes">
+                    {CANONICAL_CLASSES.map(cls => (
+                      <option key={cls} value={cls}>{cls}</option>
+                    ))}
+                  </optgroup>
                 </select>
               </div>
 
@@ -2296,16 +2329,23 @@ const AdminStudents: React.FC = () => {
 
                 <div>
                   <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Class / Grade Level
+                    {form.studentType === 'personal' ? 'Educational Stage / Level' : 'Class / Grade Level'}
                   </label>
                   <select
-                    value={normalizeClassName(form.className, 'Grade 1')}
+                    value={resolveStudentEducationStage(form.className, {
+                      isIndependent: form.studentType === 'personal',
+                      fallback: form.studentType === 'personal' ? 'University / Undergraduate' : 'Grade 1',
+                    })}
                     onChange={e => setForm(prev => ({ ...prev, className: e.target.value }))}
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-brand-red focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   >
-                    {CANONICAL_CLASSES.map(cls => (
-                      <option key={cls} value={cls}>{cls}</option>
-                    ))}
+                    {form.studentType === 'personal'
+                      ? INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(cls => (
+                          <option key={cls} value={cls}>{cls}</option>
+                        ))
+                      : CANONICAL_CLASSES.map(cls => (
+                          <option key={cls} value={cls}>{cls}</option>
+                        ))}
                   </select>
                 </div>
               </div>
@@ -2514,16 +2554,27 @@ const AdminStudents: React.FC = () => {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Class &amp; Learning Track</span>
                 <div className="mt-1.5 flex items-center gap-2">
                   <select
-                    value={normalizeClassName(managingStudent.class, 'Grade 1')}
+                    value={resolveStudentEducationStage(managingStudent.class, {
+                      isIndependent:
+                        managingStudent.studentType === 'personal' ||
+                        isIndependentEducationLevel(managingStudent.class),
+                      fallback: 'Grade 1',
+                    })}
                     onChange={async (e) => {
-                      const nextClass = normalizeClassName(e.target.value, 'Grade 1');
+                      const isIndep =
+                        managingStudent.studentType === 'personal' ||
+                        isIndependentEducationLevel(e.target.value);
+                      const nextClass = resolveStudentEducationStage(e.target.value, {
+                        isIndependent: isIndep,
+                        fallback: 'Grade 1',
+                      });
                       setManagingStudent(prev => prev ? { ...prev, class: nextClass, grade: nextClass } : null);
                       setStudents(prev => prev.map(s => s.id === managingStudent.id ? { ...s, class: nextClass, grade: nextClass } : s));
                       try {
                         await Promise.all([
-                          updateDoc(doc(db, 'students', managingStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
-                          updateDoc(doc(db, 'individualStudents', managingStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
-                          updateDoc(doc(db, 'users', managingStudent.id), { class: nextClass, grade: nextClass }).catch(() => undefined),
+                          updateDoc(doc(db, 'students', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                          updateDoc(doc(db, 'individualStudents', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                          updateDoc(doc(db, 'users', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
                         ]);
                         toast.success(`Updated class to ${nextClass}`);
                       } catch {
@@ -2532,9 +2583,18 @@ const AdminStudents: React.FC = () => {
                     }}
                     className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-brand-red"
                   >
-                    {CANONICAL_CLASSES.map(cls => (
-                      <option key={cls} value={cls}>{cls}</option>
-                    ))}
+                    {(managingStudent.studentType === 'personal' || isIndependentEducationLevel(managingStudent.class)) && (
+                      <optgroup label="Adult / Independent Stages">
+                        {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(cls => (
+                          <option key={cls} value={cls}>{cls}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Standard Classes">
+                      {CANONICAL_CLASSES.map(cls => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))}
+                    </optgroup>
                   </select>
                   <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
                     · <strong>{managingStudent.track || 'Pending Programme Confirmation'}</strong>

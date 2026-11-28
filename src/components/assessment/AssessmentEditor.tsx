@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   Eye,
@@ -13,13 +13,12 @@ import {
   FileText,
   BarChart3,
   Activity,
-  Plus,
   Copy,
   Trash2,
   Download,
-  Upload,
   ExternalLink,
   ChevronDown,
+  ChevronLeft,
   Link2,
   Lock,
   Layers,
@@ -37,6 +36,9 @@ import {
   Code2,
   List,
   ChevronRight,
+  Plus,
+  Upload,
+  Video,
 } from 'lucide-react';
 import {
   type AcademicWorkType,
@@ -47,6 +49,8 @@ import {
   CANONICAL_CLASSES,
   resolveAssessmentLayout,
   buildQuestionContextMap,
+  getWorkTypeLabels,
+  canPauseAssessmentWorkType,
 } from '../../lib/classes';
 import {
   RecipientSelectorModal,
@@ -166,6 +170,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(Boolean(initialPreviewOpen));
   const [previewAnswers, setPreviewAnswers] = useState<Record<string, any>>({});
   const [previewSubmitted, setPreviewSubmitted] = useState<boolean>(false);
+  const [previewConfirmingSubmit, setPreviewConfirmingSubmit] = useState<boolean>(false);
   const [previewShowKey, setPreviewShowKey] = useState<boolean>(false);
 
   useEffect(() => {
@@ -329,7 +334,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   );
   const [activeQuestionId, setActiveQuestionId] = useState<string>(questions[0]?.id || '');
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
-  const [previewViewMode, setPreviewViewMode] = useState<'all' | 'focused'>('all');
+  const resourcesSectionRef = useRef<HTMLDivElement | null>(null);
+  const importTargetRef = useRef<{ sectionId: string; insertIndex?: number } | null>(null);
+  const [previewViewMode, setPreviewViewMode] = useState<'all' | 'focused'>('focused');
   const [previewFocusedIdx, setPreviewFocusedIdx] = useState<number>(0);
   const [openSettingsGroups, setOpenSettingsGroups] = useState<{
     access: boolean;
@@ -538,6 +545,26 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   const [bulkReleasingResults, setBulkReleasingResults] = useState<boolean>(false);
   const [savingGradeId, setSavingGradeId] = useState<string | null>(null);
 
+  const titleFieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const syncTitleFieldHeight = useCallback(() => {
+    const el = titleFieldRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTitleFieldHeight();
+  }, [title, activeTab, syncTitleFieldHeight]);
+
+  useLayoutEffect(() => {
+    const el = titleFieldRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(() => syncTitleFieldHeight());
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [syncTitleFieldHeight]);
+
   // Mark form as dirty when edits occur
   const markDirty = () => {
     if (!isDirty) setIsDirty(true);
@@ -718,35 +745,39 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
     setQuestions(nextQuestions);
   };
 
-  const handleAddQuestion = () => {
-    const newQ = createBlankQuestion();
-    const nextQuestions = [...questions, newQ];
-    const currentSections =
-      assessmentLayout.sections && assessmentLayout.sections.length > 0
-        ? assessmentLayout.sections
-        : [{ id: 'sec_1', title: '', items: [] }];
-    const lastIdx = currentSections.length - 1;
-    const nextLayout: AssessmentLayout = {
-      version: 1,
-      sections: currentSections.map((sec, idx) =>
-        idx === lastIdx
-          ? {
-              ...sec,
-              items: [
-                ...sec.items,
-                { id: `item_${newQ.id}`, kind: 'question' as const, questionId: newQ.id },
-              ],
-            }
-          : sec
-      ),
-    };
-    handleLayoutAndQuestionsChange(nextLayout, nextQuestions);
-    setActiveQuestionId(newQ.id);
+  const handleAddResource = () => {
+    setLearningResources((prev) => [
+      ...prev,
+      {
+        id: makeId(),
+        title: '',
+        instructions: '',
+        url: '',
+        youtubeUrl: '',
+      },
+    ]);
+    markDirty();
+    window.requestAnimationFrame(() => {
+      resourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
+  const handleOpenImportModal = (target?: { sectionId: string; insertIndex?: number }) => {
+    importTargetRef.current = target || null;
+    setShowImportModal(true);
   };
 
   const handleUpdateQuestionById = (questionId: string, updatedQ: NativeQuestionData) => {
     markDirty();
-    setQuestions((prev) => prev.map((q) => (q.id === questionId ? updatedQ : q)));
+    setQuestions((prev) =>
+      prev.map((q) => {
+        if (q.id !== questionId) return q;
+        if (uniformMcqPointsEnabled && isMcqQuestion(updatedQ) && !isMcqQuestion(q)) {
+          return { ...updatedQ, points: defaultPointValue };
+        }
+        return updatedQ;
+      })
+    );
   };
 
   const handleDuplicateQuestionInLayout = (
@@ -892,6 +923,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
 
   const handleImportBatchQuestions = (importedList: any[]) => {
     markDirty();
+    const target = importTargetRef.current;
+    importTargetRef.current = null;
+
     const formatted: NativeQuestionData[] = importedList.map((item) => {
       const resolvedType = item.type || 'multiple_choice';
       const itemIsMcq = isMcqQuestion({ type: resolvedType });
@@ -914,22 +948,65 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       };
     });
 
-    setQuestions((prev) => [...prev, ...formatted]);
-    setAssessmentLayout((prev) => {
-      const sections =
-        prev.sections.length > 0
-          ? prev.sections.map((s) => ({ ...s, items: [...s.items] }))
-          : [{ id: 'sec-1', title: 'Section 1', description: '', items: [] }];
-      const last = sections[sections.length - 1];
-      formatted.forEach((q) => {
-        last.items.push({
-          id: `qref-${makeId().slice(0, 8)}`,
-          kind: 'question',
-          questionId: q.id,
-        });
+    const sections =
+      assessmentLayout.sections.length > 0
+        ? assessmentLayout.sections.map((s) => ({ ...s, items: [...s.items] }))
+        : [{ id: 'sec-1', title: 'Section 1', description: '', items: [] }];
+
+    const targetIdx = target
+      ? sections.findIndex((s) => s.id === target.sectionId)
+      : sections.length - 1;
+    const resolvedSection = sections[targetIdx >= 0 ? targetIdx : sections.length - 1];
+    const newRefs = formatted.map((q) => ({
+      id: `qref-${makeId().slice(0, 8)}`,
+      kind: 'question' as const,
+      questionId: q.id,
+    }));
+
+    if (
+      target?.insertIndex !== undefined &&
+      target.insertIndex >= 0 &&
+      target.insertIndex <= resolvedSection.items.length
+    ) {
+      resolvedSection.items.splice(target.insertIndex, 0, ...newRefs);
+    } else {
+      resolvedSection.items.push(...newRefs);
+    }
+
+    const nextLayout: AssessmentLayout = { version: 1, sections };
+    const combinedQuestions = [...questions, ...formatted];
+    const qMap = new Map<string, NativeQuestionData>();
+    combinedQuestions.forEach((q) => qMap.set(q.id, q));
+    const ordered: NativeQuestionData[] = [];
+    const seen = new Set<string>();
+    nextLayout.sections.forEach((sec) => {
+      sec.items.forEach((it) => {
+        if (it.kind === 'question') {
+          const found = qMap.get(it.questionId);
+          if (found && !seen.has(found.id)) {
+            seen.add(found.id);
+            ordered.push(found);
+          }
+        } else if (it.kind === 'comprehension') {
+          it.questionIds.forEach((qid) => {
+            const found = qMap.get(qid);
+            if (found && !seen.has(found.id)) {
+              seen.add(found.id);
+              ordered.push(found);
+            }
+          });
+        }
       });
-      return { version: 1, sections };
     });
+    combinedQuestions.forEach((q) => {
+      if (!seen.has(q.id)) ordered.push(q);
+    });
+
+    setQuestions(ordered);
+    setAssessmentLayout(nextLayout);
+    if (formatted[0]?.id) {
+      setActiveQuestionId(formatted[0].id);
+    }
     setShowImportModal(false);
     setSaveBannerMessage(`Imported ${formatted.length} question(s) successfully.`);
     setTimeout(() => setSaveBannerMessage(''), 4000);
@@ -985,6 +1062,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         setSaveErrorMessage(
           'Please select a future activation date & time ("Available From") to schedule this assessment.'
         );
+        setOpenSettingsGroups((prev) => ({ ...prev, access: true }));
         setActiveTab('settings');
         return;
       }
@@ -993,6 +1071,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         setSaveErrorMessage(
           'Scheduled activation date & time must be in the future, or switch Activation Mode to "Activate Now".'
         );
+        setOpenSettingsGroups((prev) => ({ ...prev, access: true }));
         setActiveTab('settings');
         return;
       }
@@ -1174,7 +1253,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col">
+    <div className="assessment-workspace min-h-screen min-w-0 w-full bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* ============================================================== */}
       {/* STAGE 1-3 INITIAL SETUP MODAL (Only when creating brand new)   */}
       {/* ============================================================== */}
@@ -1182,7 +1261,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white dark:bg-[#121620] border border-slate-200 dark:border-slate-800 rounded-3xl max-w-2xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
             {/* Modal Header */}
-            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/50 dark:bg-slate-900/50">
+            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/50 dark:bg-slate-900/50">
               <div>
                 <span className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400 tabular-nums">
                   Step {setupStep} of 3
@@ -1473,22 +1552,22 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       {/* Row 1: Back, Assessment Identity & Primary Actions             */}
       {/* Row 2: Workspace Navigation Tabs (Questions / Responses / Settings) */}
       {/* ============================================================== */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#121620]/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800">
+      <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#121620]/95 backdrop-blur-md border-b border-slate-200/90 dark:border-slate-800">
         <div className="max-w-5xl mx-auto px-3 sm:px-6">
           {/* Row 1: Back, Static Title Summary & Actions */}
-          <div className="h-14 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="py-2 sm:py-2.5 min-h-[3.25rem] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 w-full sm:w-auto sm:flex-1">
               <button
                 type="button"
                 onClick={handleBackSafe}
-                className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                className="no-mobile-scale compact-icon-btn w-9 h-9 p-0 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
                 title="Return to Assessment Overview"
               >
                 <ArrowLeft size={16} />
               </button>
 
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-semibold text-[#B91C1C] dark:text-red-400 whitespace-nowrap">
                     {workType.charAt(0) + workType.slice(1).toLowerCase()}
                   </span>
@@ -1503,17 +1582,17 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     </>
                   )}
                 </div>
-                <p className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-[200px] sm:max-w-md">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                   {title.trim() || 'Untitled Assessment'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center justify-end gap-1.5 sm:gap-2 w-full sm:w-auto overflow-x-auto no-scrollbar shrink-0">
               <button
                 type="button"
                 onClick={() => setShowRecipientModal(true)}
-                className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 tabular-nums"
+                className="no-mobile-scale hidden md:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 tabular-nums cursor-pointer"
                 title="Target Cohort Configuration"
               >
                 <Users size={13} className="text-slate-500 dark:text-slate-400 shrink-0" />
@@ -1525,17 +1604,19 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 onClick={() => {
                   setPreviewAnswers({});
                   setPreviewSubmitted(false);
+                  setPreviewConfirmingSubmit(false);
                   setPreviewFocusedIdx(0);
+                  setPreviewViewMode('focused');
                   setShowPreviewModal(true);
                   if (onPreviewStudent) {
                     onPreviewStudent({ title, questions, passcode, workType });
                   }
                 }}
-                className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="no-mobile-scale h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 title="Interactive Student Preview"
               >
                 <Eye size={13} className="shrink-0 text-[#B91C1C] dark:text-red-400" />
-                <span className="hidden sm:inline">Preview</span>
+                <span>Preview</span>
               </button>
 
               {(isCreatingNew || status === 'draft' || status === 'scheduled') && (
@@ -1543,10 +1624,11 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                   type="button"
                   disabled={isSaving}
                   onClick={() => void handleSaveWorkspace('draft')}
-                  className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  className="no-mobile-scale h-8 px-2.5 sm:px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Save as Draft"
                 >
                   <Save size={13} className="shrink-0" />
+                  <span className="sm:hidden">Draft</span>
                   <span className="hidden sm:inline">Save Draft</span>
                 </button>
               )}
@@ -1563,7 +1645,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                       : 'active'
                   )
                 }
-                className="px-3 sm:px-4 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors"
+                className="no-mobile-scale h-8 px-3 sm:px-4 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 title={
                   status === 'completed' || status === 'archived'
                     ? 'Save Changes & Recalculate Existing Student Scores (Keeps Assessment Inactive)'
@@ -1600,7 +1682,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     const next: 'active' | 'completed' = status === 'active' ? 'completed' : 'active';
                     setPendingHeaderStatusChange(next);
                   }}
-                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 ${
+                  className={`no-mobile-scale h-8 px-2.5 sm:px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 cursor-pointer ${
                     status === 'active'
                       ? 'border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-950/30 text-[#991B1B] dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/50'
                       : 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50'
@@ -1637,12 +1719,12 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
           {/* Row 2: Clean Workspace Navigation Tabs */}
           <nav
             aria-label="Assessment workspace sections"
-            className="flex items-center gap-6 border-t border-slate-100 dark:border-slate-800/80"
+            className="flex items-center gap-5 sm:gap-6 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto no-scrollbar"
           >
             <button
               type="button"
               onClick={() => setActiveTab('questions')}
-              className={`relative py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              className={`no-mobile-scale relative py-2.5 px-0.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'questions'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1657,7 +1739,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('responses')}
-              className={`relative py-2.5 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              className={`no-mobile-scale relative py-2.5 px-0.5 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'responses'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1677,7 +1759,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className={`relative py-2.5 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              className={`no-mobile-scale relative py-2.5 px-0.5 text-xs sm:text-sm font-semibold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'settings'
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -1696,36 +1778,78 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       {/* Banner Notifications */}
       {saveBannerMessage && (
         <div className="bg-[#1E293B] text-white px-4 py-2 text-xs font-bold text-center flex items-center justify-center gap-2">
-          <CheckCircle2 size={15} className="text-red-400" /> {saveBannerMessage}
+          <CheckCircle2 size={15} className="text-red-400 shrink-0" /> <span>{saveBannerMessage}</span>
         </div>
       )}
       {saveErrorMessage && (
         <div className="bg-[#B91C1C] text-white px-4 py-2 text-xs font-bold text-center flex items-center justify-center gap-2">
-          <AlertCircle size={15} /> {saveErrorMessage}
+          <AlertCircle size={15} className="shrink-0" /> <span>{saveErrorMessage}</span>
         </div>
       )}
 
       {/* ============================================================== */}
       {/* WORKSPACE CONTENT BODY (DYNAMICALLY SWITCHES TABS)             */}
       {/* ============================================================== */}
-      <main className="flex-1 max-w-4xl w-full mx-auto p-3 sm:p-6 pb-20 space-y-5">
+      <main className="flex-1 max-w-5xl w-full min-w-0 mx-auto px-3 py-4 sm:p-6 pb-20 space-y-4 sm:space-y-5">
         {/* ============================================================== */}
         {/* TAB 1: QUESTIONS                                               */}
         {/* ============================================================== */}
         {activeTab === 'questions' && (
           <div className="space-y-4">
             {/* Assessment Details Top Header Card */}
-            <div className="rounded-2xl border-t-8 border-t-[#1E293B] border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 sm:p-7 shadow-xs space-y-4">
-              <div className="space-y-2">
-                <input
-                  type="text"
+            <div className="rounded-2xl border-t-8 border-t-[#1E293B] border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-4 sm:p-7 shadow-xs space-y-4">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Assessment Details
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {deliveryMode === 'NATIVE' ? (
+                      <>
+                        <span className="font-semibold text-slate-600 dark:text-slate-300">
+                          {questions.length} {questions.length === 1 ? 'Question' : 'Questions'}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {totalMarks} Total {totalMarks === 1 ? 'Mark' : 'Marks'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {deliveryMode === 'CODING_LAB'
+                          ? `Coding Lab Workspace · ${totalMarks} Total ${totalMarks === 1 ? 'Mark' : 'Marks'}`
+                          : 'External Assessment'}
+                      </span>
+                    )}
+                    {learningResources.length > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">
+                          {learningResources.length}{' '}
+                          {learningResources.length === 1 ? 'Resource' : 'Resources'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <textarea
+                  ref={titleFieldRef}
+                  rows={1}
                   value={title}
                   onChange={(e) => {
-                    setTitle(e.target.value);
+                    setTitle(e.target.value.replace(/\r?\n/g, ' '));
                     markDirty();
                   }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.preventDefault();
+                  }}
                   placeholder="Assessment Title (e.g. Term 1 Web Development Exam)"
-                  className="w-full text-xl sm:text-2xl font-black text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-300 focus:outline-none py-1"
+                  className="assessment-underline-field w-full text-xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-white bg-transparent border-0 border-b border-slate-200 dark:border-slate-700 focus:border-[#B91C1C] dark:focus:border-red-400 rounded-none py-1.5 px-0 focus:outline-none resize-none overflow-hidden leading-snug"
                 />
                 <textarea
                   rows={2}
@@ -1735,170 +1859,172 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     markDirty();
                   }}
                   placeholder="Detailed instructions / assessment brief for students..."
-                  className="w-full text-xs text-slate-600 dark:text-slate-400 bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-300 focus:outline-none resize-none py-1"
+                  className="assessment-underline-field w-full text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-transparent border-0 border-b border-slate-200 dark:border-slate-700 focus:border-[#B91C1C] dark:focus:border-red-400 rounded-none resize-none py-1.5 px-0 focus:outline-none leading-relaxed"
                 />
               </div>
 
-              {/* Assessment Type, Enrolled Programme, Dynamic Subject/Module & Target Class Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <label className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Assessment Type
-                  </span>
-                  <select
-                    value={workType}
-                    onChange={(e) => {
-                      const nextType = e.target.value as AcademicWorkType;
-                      setWorkType(nextType);
-                      if (nextType === 'TEST' || nextType === 'EXAMINATION') {
-                        setHasPasscode(true);
-                        if (!passcode.trim()) setPasscode(generateAccessCode());
-                      }
-                      markDirty();
-                    }}
-                    className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-bold"
-                  >
-                    <option value="ASSIGNMENT">Assignment</option>
-                    <option value="ACTIVITY">Activity</option>
-                    <option value="TEST">Test (Passcode Required)</option>
-                    <option value="EXAMINATION">Examination (Passcode Required)</option>
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Registered Programme ({recipientEnrolledPrograms.length})
-                  </span>
-                  <select
-                    value={programId || programTitle}
-                    onChange={(e) => {
-                      const chosenVal = e.target.value;
-                      const found = recipientEnrolledPrograms.find(
-                        (p) => p.id === chosenVal || p.title === chosenVal
-                      );
-                      if (found) {
-                        setProgramId(found.id);
-                        setProgramTitle(found.title);
-                        setProgramBreadcrumbs(found.title);
-                        setPrimaryCategory(found.title);
-                      } else {
-                        setProgramId(chosenVal);
-                        setProgramTitle(chosenVal);
-                      }
-                      markDirty();
-                    }}
-                    className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-semibold"
-                  >
-                    {recipientEnrolledPrograms.map((prog) => (
-                      <option key={prog.id} value={prog.id}>
-                        {prog.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Subject / Sub-Programme / Module
-                  </span>
-                  {availableProgramSubjects.length > 0 ? (
+              {/* Assessment Type, Registered Program, Subprogram & Target Class Row */}
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <label className="block min-w-0">
+                    <span className="block truncate text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Assessment Type
+                    </span>
                     <select
-                      value={
-                        availableProgramSubjects.some(
-                          (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
-                        )
-                          ? availableProgramSubjects.find(
-                              (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
-                            )!.title
-                          : subject
-                      }
+                      value={workType}
                       onChange={(e) => {
-                        setSubject(e.target.value);
-                        markDirty();
-                      }}
-                      className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-semibold"
-                    >
-                      {!availableProgramSubjects.some(
-                        (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
-                      ) &&
-                        subject.trim() && <option value={subject}>{subject}</option>}
-                      {availableProgramSubjects.map((sub) => (
-                        <option key={sub.id} value={sub.title}>
-                          {sub.title}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="text"
-                      value={subject}
-                      onChange={(e) => {
-                        setSubject(e.target.value);
-                        markDirty();
-                      }}
-                      placeholder="Select or enter subject..."
-                      className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-semibold"
-                    />
-                  )}
-                </label>
-
-                <label className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Target Class / Grade Range
-                  </span>
-                  {gradeTargetMode === 'RANGE' && gradeRange ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowRecipientModal(true)}
-                      className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-3 text-left text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between cursor-pointer hover:border-[#B91C1C]"
-                    >
-                      <span className="truncate">
-                        {gradeRange.from} – {gradeRange.to} ({classIds.length})
-                      </span>
-                      <span className="text-[10px] font-semibold text-[#B91C1C] dark:text-red-400 shrink-0 ml-1">
-                        Edit
-                      </span>
-                    </button>
-                  ) : classIds.length > 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowRecipientModal(true)}
-                      className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-3 text-left text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between cursor-pointer hover:border-[#B91C1C]"
-                    >
-                      <span className="truncate">{classIds.length} Grades Selected</span>
-                      <span className="text-[10px] font-semibold text-[#B91C1C] dark:text-red-400 shrink-0 ml-1">
-                        Edit
-                      </span>
-                    </button>
-                  ) : (
-                    <select
-                      value={gradeTargetMode === 'ALL' ? 'all' : targetClass}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val === 'all') {
-                          setGradeTargetMode('ALL');
-                          setClassIds([]);
-                          setGradeRange(null);
-                          setTargetClass('all');
-                        } else {
-                          setGradeTargetMode('SPECIFIC');
-                          setClassIds([val]);
-                          setGradeRange(null);
-                          setTargetClass(val);
+                        const nextType = e.target.value as AcademicWorkType;
+                        setWorkType(nextType);
+                        if (nextType === 'TEST' || nextType === 'EXAMINATION') {
+                          setHasPasscode(true);
+                          if (!passcode.trim()) setPasscode(generateAccessCode());
                         }
                         markDirty();
                       }}
-                      className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-3 text-xs font-semibold"
+                      className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-2.5 text-xs font-bold truncate"
                     >
-                      <option value="all">All Grades</option>
-                      {CANONICAL_CLASSES.map((cls) => (
-                        <option key={cls} value={cls}>
-                          {cls}
+                      <option value="ASSIGNMENT">Assignment</option>
+                      <option value="ACTIVITY">Activity</option>
+                      <option value="TEST">Test (Passcode Required)</option>
+                      <option value="EXAMINATION">Examination (Passcode Required)</option>
+                    </select>
+                  </label>
+
+                  <label className="block min-w-0">
+                    <span className="block truncate text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Registered Program ({recipientEnrolledPrograms.length})
+                    </span>
+                    <select
+                      value={programId || programTitle}
+                      onChange={(e) => {
+                        const chosenVal = e.target.value;
+                        const found = recipientEnrolledPrograms.find(
+                          (p) => p.id === chosenVal || p.title === chosenVal
+                        );
+                        if (found) {
+                          setProgramId(found.id);
+                          setProgramTitle(found.title);
+                          setProgramBreadcrumbs(found.title);
+                          setPrimaryCategory(found.title);
+                        } else {
+                          setProgramId(chosenVal);
+                          setProgramTitle(chosenVal);
+                        }
+                        markDirty();
+                      }}
+                      className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-2.5 text-xs font-semibold truncate"
+                    >
+                      {recipientEnrolledPrograms.map((prog) => (
+                        <option key={prog.id} value={prog.id}>
+                          {prog.title}
                         </option>
                       ))}
                     </select>
-                  )}
-                </label>
+                  </label>
+
+                  <label className="block min-w-0">
+                    <span className="block truncate text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Subprogram
+                    </span>
+                    {availableProgramSubjects.length > 0 ? (
+                      <select
+                        value={
+                          availableProgramSubjects.some(
+                            (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
+                          )
+                            ? availableProgramSubjects.find(
+                                (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
+                              )!.title
+                            : subject
+                        }
+                        onChange={(e) => {
+                          setSubject(e.target.value);
+                          markDirty();
+                        }}
+                        className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-2.5 text-xs font-semibold truncate"
+                      >
+                        {!availableProgramSubjects.some(
+                          (s) => s.title.toLowerCase() === subject.trim().toLowerCase()
+                        ) &&
+                          subject.trim() && <option value={subject}>{subject}</option>}
+                        {availableProgramSubjects.map((sub) => (
+                          <option key={sub.id} value={sub.title}>
+                            {sub.title}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={subject}
+                        onChange={(e) => {
+                          setSubject(e.target.value);
+                          markDirty();
+                        }}
+                        placeholder="Select or enter subprogram..."
+                        className="w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-2.5 text-xs font-semibold"
+                      />
+                    )}
+                  </label>
+
+                  <label className="block min-w-0">
+                    <span className="block truncate text-[10px] font-black uppercase tracking-wider text-slate-400">
+                      Target Class
+                    </span>
+                    {gradeTargetMode === 'RANGE' && gradeRange ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowRecipientModal(true)}
+                        className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-2.5 text-left text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between gap-1 cursor-pointer hover:border-[#B91C1C]"
+                      >
+                        <span className="truncate">
+                          {gradeRange.from} – {gradeRange.to} ({classIds.length})
+                        </span>
+                        <span className="text-[10px] font-semibold text-[#B91C1C] dark:text-red-400 shrink-0">
+                          Edit
+                        </span>
+                      </button>
+                    ) : classIds.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowRecipientModal(true)}
+                        className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-2.5 text-left text-xs font-bold text-slate-900 dark:text-white flex items-center justify-between gap-1 cursor-pointer hover:border-[#B91C1C]"
+                      >
+                        <span className="truncate">{classIds.length} Grades</span>
+                        <span className="text-[10px] font-semibold text-[#B91C1C] dark:text-red-400 shrink-0">
+                          Edit
+                        </span>
+                      </button>
+                    ) : (
+                      <select
+                        value={gradeTargetMode === 'ALL' ? 'all' : targetClass}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === 'all') {
+                            setGradeTargetMode('ALL');
+                            setClassIds([]);
+                            setGradeRange(null);
+                            setTargetClass('all');
+                          } else {
+                            setGradeTargetMode('SPECIFIC');
+                            setClassIds([val]);
+                            setGradeRange(null);
+                            setTargetClass(val);
+                          }
+                          markDirty();
+                        }}
+                        className="no-mobile-scale w-full min-w-0 mt-1 h-9 sm:h-8 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/60 dark:bg-[#09090B] px-2.5 text-xs font-semibold truncate"
+                      >
+                        <option value="all">All Grades</option>
+                        {CANONICAL_CLASSES.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {cls}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </label>
+                </div>
               </div>
 
               {(targetProgramTitles.length > 0 || excludedStudentIds.length > 0) && (
@@ -1929,131 +2055,47 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 </div>
               )}
 
-              {/* Deliverables, Due Date & Quick Activation / Schedule Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <label className="block sm:col-span-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Deliverables / Submission Expectations
+              {/* External Link Setup Banner (If External Link delivery mode) */}
+              {deliveryMode === 'EXTERNAL_LINK' && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-[#1E293B] dark:text-slate-200 flex items-center gap-1.5">
+                    <ExternalLink size={13} className="text-[#B91C1C] dark:text-red-400" /> External Third-Party Assessment URL
                   </span>
                   <input
-                    type="text"
-                    value={deliverables}
+                    type="url"
+                    value={externalUrl}
                     onChange={(e) => {
-                      setDeliverables(e.target.value);
+                      setExternalUrl(e.target.value);
                       markDirty();
                     }}
-                    placeholder="e.g. Complete all questions or attach project link"
-                    className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-semibold"
+                    placeholder="https://docs.google.com/forms/d/e/... or https://forms.office.com/..."
+                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold focus:border-[#1E293B] focus:outline-none"
                   />
-                </label>
-
-                <label className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Due Date (Optional)
-                  </span>
-                  <input
-                    type="date"
-                    value={dueDate ? dueDate.slice(0, 10) : ''}
-                    onChange={(e) => {
-                      setDueDate(e.target.value);
-                      markDirty();
-                    }}
-                    className="w-full mt-1 h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 text-xs font-semibold"
-                  />
-                </label>
-
-                <div className="block">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                    Activation Mode
-                  </span>
-                  <div className="mt-1 grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActivationMode('now');
-                        markDirty();
-                      }}
-                      className={`h-9 rounded-xl text-[11px] font-bold border transition-all ${
-                        activationMode === 'now'
-                          ? 'border-[#1E293B] bg-[#1E293B] text-white dark:bg-white dark:text-[#1E293B] dark:border-white'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      Activate Now
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActivationMode('scheduled');
-                        markDirty();
-                      }}
-                      className={`h-9 rounded-xl text-[11px] font-bold border transition-all ${
-                        activationMode === 'scheduled'
-                          ? 'border-[#1E293B] bg-[#1E293B] text-white dark:bg-white dark:text-[#1E293B] dark:border-white'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      Schedule Later
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {activationMode === 'scheduled' && (
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Calendar size={14} className="text-[#B91C1C] dark:text-red-400" /> Scheduled Activation Date &amp; Time
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      Students will not be able to unlock or view the passcode until this scheduled time arrives.
-                    </p>
-                  </div>
-                  <input
-                    type="datetime-local"
-                    value={availableFrom}
-                    onChange={(e) => {
-                      setAvailableFrom(e.target.value);
-                      markDirty();
-                    }}
-                    className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold shrink-0 tabular-nums focus:border-[#1E293B] focus:outline-none"
-                  />
+                  <p className="text-[11px] text-slate-500">
+                    Students will click to launch this external test. Their participation will be marked when they submit.
+                  </p>
                 </div>
               )}
+            </div>
 
-              {/* Dedicated Learning Resources / Reference Materials Studio Section */}
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+            {/* Assessment Content / Question Builder Area */}
+            <div className="space-y-4">
+              {/* Attached Learning Resources (Managed inside Content Area via + menu or Attach Resource) */}
+              {learningResources.length > 0 && (
+                <div
+                  ref={resourcesSectionRef}
+                  className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-4 sm:p-5 space-y-3 shadow-2xs"
+                >
                   <div>
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5 tabular-nums">
-                      <BookOpen size={13} className="text-[#B91C1C] dark:text-red-400" /> Learning Resources &amp; Reference Materials ({learningResources.length})
+                    <span className="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5 tabular-nums">
+                      <BookOpen size={14} className="text-[#B91C1C] dark:text-red-400" />
+                      <span>Learning Resources &amp; Reference Materials ({learningResources.length})</span>
                     </span>
-                    <p className="text-[11px] text-slate-500">
-                      Attach lesson documents, Google Drive PDFs, slides, or YouTube tutorial videos for students to review inside the assessment.
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Lesson documents, Google Drive PDFs, slides, or YouTube tutorials shown to students alongside this assessment.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLearningResources((prev) => [
-                        ...prev,
-                        {
-                          id: makeId(),
-                          title: '',
-                          instructions: '',
-                          url: '',
-                          youtubeUrl: '',
-                        },
-                      ]);
-                      markDirty();
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center gap-1 shrink-0 transition-colors"
-                  >
-                    <Plus size={13} className="text-[#B91C1C] dark:text-red-400" /> Add Resource
-                  </button>
-                </div>
 
-                {learningResources.length > 0 && (
                   <div className="space-y-3">
                     {learningResources.map((resItem, rIdx) => (
                       <div
@@ -2061,7 +2103,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                         className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 space-y-2.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 tabular-nums">
                             Resource #{rIdx + 1}
                           </span>
                           <button
@@ -2072,7 +2114,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                               );
                               markDirty();
                             }}
-                            className="text-red-600 hover:text-red-700 text-[11px] font-bold inline-flex items-center gap-1"
+                            className="text-red-600 hover:text-red-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 size={12} /> Remove
                           </button>
@@ -2142,127 +2184,11 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                       </div>
                     ))}
                   </div>
-                )}
-              </div>
-
-              {/* External Link Setup Banner (If External Link delivery mode) */}
-              {deliveryMode === 'EXTERNAL_LINK' && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-[#1E293B] dark:text-slate-200 flex items-center gap-1.5">
-                    <ExternalLink size={13} className="text-[#B91C1C] dark:text-red-400" /> External Third-Party Assessment URL
-                  </span>
-                  <input
-                    type="url"
-                    value={externalUrl}
-                    onChange={(e) => {
-                      setExternalUrl(e.target.value);
-                      markDirty();
-                    }}
-                    placeholder="https://docs.google.com/forms/d/e/... or https://forms.office.com/..."
-                    className="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold focus:border-[#1E293B] focus:outline-none"
-                  />
-                  <p className="text-[11px] text-slate-500">
-                    Students will click to launch this external test. Their participation will be marked when they submit.
-                  </p>
                 </div>
               )}
-            </div>
 
-            {/* Native Question Builder List (Only if Native delivery mode) */}
-            {deliveryMode === 'NATIVE' ? (
-              <div className="space-y-4">
-                {/* Floating/Top Controls: Add Question & Import Questions */}
-                <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 shadow-2xs">
-                  <div className="flex items-center gap-2 text-xs tabular-nums">
-                    <span className="font-bold text-slate-500">
-                      {questions.length} Question(s)
-                    </span>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                    <span className="font-black text-[#1E293B] dark:text-white">
-                      {totalMarks} Total Marks
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowImportModal(true)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-[#1E293B] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 inline-flex items-center gap-1.5"
-                    >
-                      <Upload size={13} className="text-[#B91C1C] dark:text-red-400" />
-                      <span>Import Questions</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddQuestion()}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition-colors"
-                    >
-                      <Plus size={14} />
-                      <span>Add Question</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Uniform MCQ Point Value Quick Bar */}
-                <div className="rounded-2xl bg-white dark:bg-[#121620] border border-slate-200/90 dark:border-slate-800 p-3 shadow-2xs space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="text-xs font-bold text-[#1E293B] dark:text-white">
-                        Uniform MCQ Points
-                      </span>
-                      <span className="text-[11px] text-slate-500 tabular-nums">
-                        ({mcqCount} MCQ{mcqCount === 1 ? '' : 's'})
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={uniformMcqPointsEnabled}
-                          onChange={(e) => handleToggleUniformMcq(e.target.checked)}
-                          className="w-3.5 h-3.5 accent-[#B91C1C] rounded cursor-pointer"
-                        />
-                        <span>Keep uniform</span>
-                      </label>
-
-                      <div className="flex items-center gap-1.5 tabular-nums">
-                        <input
-                          type="number"
-                          min={0.5}
-                          max={100}
-                          step="0.5"
-                          value={uniformMcqInput}
-                          onChange={(e) => handleUniformMcqInputChange(e.target.value)}
-                          onBlur={() => {
-                            if (parseValidPointValue(uniformMcqInput) === null) {
-                              setUniformMcqInput(String(defaultPointValue));
-                            }
-                          }}
-                          aria-label="Uniform MCQ point value"
-                          className="w-16 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-center text-xs font-bold bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums focus:border-[#1E293B] focus:outline-none"
-                        />
-                        <span className="text-[11px] font-semibold text-slate-500">pts</span>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => applyUniformMcqPoints()}
-                        className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
-                      >
-                        Apply to All MCQs
-                      </button>
-                    </div>
-                  </div>
-                  {uniformMcqFeedback && (
-                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
-                      <CheckCircle2 size={13} className="shrink-0" />
-                      <span>{uniformMcqFeedback}</span>
-                    </p>
-                  )}
-                </div>
-
-                {/* Structured Sections, Comprehension Passages, Content Blocks & Question Cards */}
+              {/* Native Question Builder List (Only if Native delivery mode) */}
+              {deliveryMode === 'NATIVE' ? (
                 <AssessmentLayoutBuilder
                   layout={assessmentLayout}
                   questions={questions}
@@ -2273,27 +2199,49 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                   onUpdateQuestion={handleUpdateQuestionById}
                   onDuplicateQuestion={handleDuplicateQuestionInLayout}
                   onDeleteQuestion={handleDeleteQuestionById}
+                  onRequestImportQuestions={handleOpenImportModal}
+                  onRequestAddResource={handleAddResource}
                   createBlankQuestion={createBlankQuestion}
                 />
-              </div>
-            ) : deliveryMode === 'CODING_LAB' ? (
-              <CodingLabAssessmentConfigPanel
-                assessmentId={initialExam?.id}
-                config={codingLabConfig}
-                maxScore={totalMarks}
-                onChange={(nextConfig, suggestedMax) => {
-                  setCodingLabConfig(nextConfig);
-                  if (typeof suggestedMax === 'number' && Number.isFinite(suggestedMax) && suggestedMax > 0) {
-                    setCodingLabMaxScore(suggestedMax);
-                  }
-                  markDirty();
-                }}
-              />
-            ) : (
-              <div className="p-8 text-center border border-dashed rounded-2xl border-slate-300 dark:border-slate-700 text-xs text-slate-500">
-                Native question builder is disabled because this assessment uses an <strong>External Link</strong>.
-              </div>
-            )}
+              ) : deliveryMode === 'CODING_LAB' ? (
+                <div className="space-y-4">
+                  <CodingLabAssessmentConfigPanel
+                    assessmentId={initialExam?.id}
+                    config={codingLabConfig}
+                    maxScore={totalMarks}
+                    onChange={(nextConfig, suggestedMax) => {
+                      setCodingLabConfig(nextConfig);
+                      if (typeof suggestedMax === 'number' && Number.isFinite(suggestedMax) && suggestedMax > 0) {
+                        setCodingLabMaxScore(suggestedMax);
+                      }
+                      markDirty();
+                    }}
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleAddResource}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] transition-colors cursor-pointer"
+                    >
+                      <Plus size={14} /> Attach Learning Resource
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 text-center border border-dashed rounded-2xl border-slate-300 dark:border-slate-700 text-xs text-slate-500 space-y-3">
+                  <p>
+                    Native question builder is disabled because this assessment uses an <strong>External Link</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleAddResource}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] transition-colors cursor-pointer"
+                  >
+                    <Plus size={14} /> Attach Learning Resource
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -2376,17 +2324,17 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             </div>
 
             {/* 4 Summary Stat Strip */}
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden shadow-2xs">
-              <div className="p-3.5 sm:p-4">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] grid grid-cols-2 sm:grid-cols-4 overflow-hidden shadow-2xs">
+              <div className="p-3.5 sm:p-4 border-b border-r sm:border-b-0 border-slate-200 dark:border-slate-800">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Taking Exam
                   </span>
                   {proctorMetrics.onlineActiveCount > 0 && (
                     <span className="w-2 h-2 rounded-full bg-[#B91C1C] animate-ping" />
                   )}
                 </div>
-                <p className="text-2xl font-black text-[#1E293B] dark:text-white mt-1 tabular-nums">
+                <p className="text-xl sm:text-2xl font-black text-[#1E293B] dark:text-white mt-1 tabular-nums">
                   {proctorMetrics.onlineActiveCount}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2394,11 +2342,11 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 </p>
               </div>
 
-              <div className="p-3.5 sm:p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <div className="p-3.5 sm:p-4 border-b sm:border-b-0 sm:border-r border-slate-200 dark:border-slate-800">
+                <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Offline / Stalled
                 </span>
-                <p className="text-2xl font-black text-[#B91C1C] dark:text-red-400 mt-1 tabular-nums">
+                <p className="text-xl sm:text-2xl font-black text-[#B91C1C] dark:text-red-400 mt-1 tabular-nums">
                   {proctorMetrics.offlineInProgressCount}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2406,11 +2354,11 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 </p>
               </div>
 
-              <div className="p-3.5 sm:p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <div className="p-3.5 sm:p-4 border-r border-slate-200 dark:border-slate-800">
+                <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Completed
                 </span>
-                <p className="text-2xl font-black text-[#1E293B] dark:text-white mt-1 tabular-nums">
+                <p className="text-xl sm:text-2xl font-black text-[#1E293B] dark:text-white mt-1 tabular-nums">
                   {proctorMetrics.submittedCompletedCount}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
@@ -2419,10 +2367,10 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
               </div>
 
               <div className="p-3.5 sm:p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Not Started
                 </span>
-                <p className="text-2xl font-black text-slate-700 dark:text-slate-200 mt-1 tabular-nums">
+                <p className="text-xl sm:text-2xl font-black text-slate-700 dark:text-slate-200 mt-1 tabular-nums">
                   {proctorMetrics.notStartedCount}
                 </p>
                 <p className="text-[10px] text-slate-500 mt-0.5">Eligible candidates</p>
@@ -2430,7 +2378,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             </div>
 
             {/* Responses Sub-Tabs Bar */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar border-b border-slate-200 dark:border-slate-800 pb-3">
               {(
                 [
                   { id: 'live', label: `Live Roster (${proctorMetrics.onlineActiveCount})`, icon: Activity },
@@ -2446,13 +2394,13 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     key={sub.id}
                     type="button"
                     onClick={() => setResponsesSubTab(sub.id)}
-                    className={`px-3 sm:px-4 py-2 text-xs font-bold rounded-xl transition-all inline-flex items-center gap-1.5 tabular-nums ${
+                    className={`no-mobile-scale px-3 sm:px-4 py-2 text-xs font-bold rounded-xl transition-all inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap shrink-0 cursor-pointer ${
                       isCur
                         ? 'bg-[#1E293B] dark:bg-white text-white dark:text-[#1E293B] shadow-xs'
                         : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
-                    <Icon size={13} className={isCur ? 'text-red-400 dark:text-[#B91C1C]' : ''} />
+                    <Icon size={13} className={`shrink-0 ${isCur ? 'text-red-400 dark:text-[#B91C1C]' : ''}`} />
                     <span>{sub.label}</span>
                   </button>
                 );
@@ -2463,13 +2411,13 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             {responsesSubTab === 'live' && (
               <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden shadow-xs">
                 {examAttempts.length === 0 ? (
-                  <div className="p-10 text-center text-xs text-slate-500">
+                  <div className="p-8 sm:p-10 text-center text-xs text-slate-500">
                     No student has started this assessment yet. Share the access code{' '}
                     <strong className="font-mono">{passcode}</strong> with eligible learners.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
+                    <table className="w-full min-w-[640px] text-left text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-900/60 text-slate-500 font-bold uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
                         <tr>
                           <th className="px-4 py-3">Student Name</th>
@@ -2704,14 +2652,14 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
 
             {/* Sub-Tab 4: Individual Review & Grading Workbench */}
             {responsesSubTab === 'individual' && (
-              <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-5 shadow-xs space-y-5">
+              <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] p-4 sm:p-5 shadow-xs space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-500">Student:</span>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full sm:w-auto">
+                    <span className="text-xs font-bold text-slate-500 shrink-0">Student:</span>
                     <select
                       value={selectedAttemptId || examAttempts[0]?.id || ''}
                       onChange={(e) => setSelectedAttemptId(e.target.value)}
-                      className="h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold focus:border-[#1E293B] focus:outline-none tabular-nums"
+                      className="w-full sm:w-auto max-w-full h-9 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold focus:border-[#1E293B] focus:outline-none tabular-nums"
                     >
                       {examAttempts.map((at, i) => (
                         <option key={at.id} value={at.id}>
@@ -2745,27 +2693,27 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                   return (
                     <div className="space-y-4">
                       {/* Overall Score Override Bar */}
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <p className="font-black text-sm text-slate-900 dark:text-white">
+                      <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+                        <div className="min-w-0">
+                          <p className="font-black text-sm text-slate-900 dark:text-white truncate">
                             {targetAttempt.studentName}
                           </p>
                           <p className="text-xs text-slate-500">
                             {targetAttempt.className || 'Enrolled Student'} · Status: {targetAttempt.status}
                           </p>
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2 sm:gap-3">
                           <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
                             Total Score:
                           </span>
-                          <span className="font-black text-base text-[#1E293B] dark:text-white tabular-nums">
+                          <span className="font-black text-sm sm:text-base text-[#1E293B] dark:text-white tabular-nums">
                             {targetAttempt.score ?? 0} / {attemptMax} pts ({targetAttempt.percentage ?? 0}%)
                           </span>
                         </div>
                       </div>
 
                       {/* Tutor Feedback Panel */}
-                      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-3">
+                      <div className="p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-3">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                             <MessageSquare size={14} className="text-[#B91C1C] dark:text-red-400" /> Tutor Feedback &amp; Remarks
@@ -2782,7 +2730,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                   [targetAttempt.id]: pre.text,
                                 }));
                               }}
-                              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold hover:border-[#1E293B] dark:hover:border-slate-400 transition-colors"
+                              className="no-mobile-scale px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold hover:border-[#1E293B] dark:hover:border-slate-400 transition-colors whitespace-nowrap"
                             >
                               {pre.label}
                             </button>
@@ -2805,7 +2753,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                             <button
                               type="button"
                               onClick={() => void onSaveTutorRemark(targetAttempt, currentRemark)}
-                              className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#0F172A] dark:bg-white dark:text-[#1E293B] text-white text-xs font-bold transition-colors"
+                              className="no-mobile-scale px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#0F172A] dark:bg-white dark:text-[#1E293B] text-white text-xs font-bold transition-colors"
                             >
                               Save Feedback Only
                             </button>
@@ -2830,13 +2778,13 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                           return (
                             <div
                               key={q.id || idx}
-                              className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-xs space-y-2.5"
+                              className="p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-xs space-y-2.5"
                             >
-                              <div className="flex items-center justify-between">
-                                <span className="font-bold text-slate-900 dark:text-white">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <span className="font-bold text-slate-900 dark:text-white break-words">
                                   {idx + 1}. {q.prompt}
                                 </span>
-                                <div className="flex items-center gap-2 tabular-nums">
+                                <div className="flex items-center gap-2 tabular-nums shrink-0">
                                   <span className="font-semibold text-slate-500">Marks:</span>
                                   <input
                                     type="number"
@@ -2854,9 +2802,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                         },
                                       }));
                                     }}
-                                    className="w-16 h-8 rounded-lg border border-slate-300 dark:border-slate-700 px-2 text-center font-bold tabular-nums focus:border-[#1E293B] focus:outline-none"
+                                    className="compact-inline-input w-16 h-8 rounded-lg border border-slate-300 dark:border-slate-700 px-2 text-center font-bold tabular-nums focus:border-[#1E293B] focus:outline-none"
                                   />
-                                  <span>/ {q.points} pts</span>
+                                  <span className="whitespace-nowrap">/ {q.points} pts</span>
                                 </div>
                               </div>
 
@@ -3044,7 +2992,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     Assessment Access &amp; Availability
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Passcode gate, target cohorts, activation mode, and closing schedule.
+                    Passcode gate, activation mode, submission due date, deliverables, and closing schedule.
                   </p>
                 </div>
                 {openSettingsGroups.access ? (
@@ -3227,6 +3175,50 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                       </label>
                     </div>
                   </div>
+
+                  {/* Submission Deadlines & Deliverables */}
+                  <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+                    <div>
+                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Submission Deadlines &amp; Deliverables
+                      </span>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Define the expected submission due date and deliverables guidance shown to students.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <label className="block">
+                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          Submission Due Date (Optional)
+                        </span>
+                        <input
+                          type="date"
+                          value={dueDate ? dueDate.slice(0, 10) : ''}
+                          onChange={(e) => {
+                            setDueDate(e.target.value);
+                            markDirty();
+                          }}
+                          className="w-full mt-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold tabular-nums focus:border-[#1E293B] focus:outline-none"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          Deliverables / Submission Expectations
+                        </span>
+                        <input
+                          type="text"
+                          value={deliverables}
+                          onChange={(e) => {
+                            setDeliverables(e.target.value);
+                            markDirty();
+                          }}
+                          placeholder="e.g. Complete all questions or attach project link"
+                          className="w-full mt-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold focus:border-[#1E293B] focus:outline-none"
+                        />
+                      </label>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -3292,7 +3284,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                             setDurationMinutes(Math.max(1, Number(e.target.value) || 30));
                             markDirty();
                           }}
-                          className="w-28 h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-center bg-white dark:bg-slate-900 tabular-nums focus:border-[#1E293B] focus:outline-none"
+                          className="compact-inline-input w-24 sm:w-28 h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-center bg-white dark:bg-slate-900 tabular-nums focus:border-[#1E293B] focus:outline-none"
                         />
                         <span className="text-xs font-semibold text-slate-500">minutes</span>
                       </div>
@@ -3667,13 +3659,13 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                               setUniformMcqInput(String(defaultPointValue));
                             }
                           }}
-                          className="w-16 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-center font-bold bg-white dark:bg-slate-900 tabular-nums focus:border-[#1E293B] focus:outline-none"
+                          className="compact-inline-input w-16 h-9 rounded-xl border border-slate-200 dark:border-slate-700 text-center font-bold bg-white dark:bg-slate-900 tabular-nums focus:border-[#1E293B] focus:outline-none"
                         />
                         <span>points</span>
                         <button
                           type="button"
                           onClick={() => applyUniformMcqPoints()}
-                          className="px-3 py-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold transition-colors whitespace-nowrap"
+                          className="no-mobile-scale px-3 py-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold transition-colors whitespace-nowrap"
                         >
                           Apply to All MCQs ({mcqCount})
                         </button>
@@ -3711,497 +3703,1004 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         )}
       </main>
 
-      {/* Interactive Student Assessment Preview Modal */}
-      {showPreviewModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-white dark:bg-[#11151F] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
-            {/* Top Preview Bar */}
-            <div className="bg-[#1E293B] text-white px-4 py-3.5 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-700/80">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-[10px] font-black uppercase tracking-wider">
-                  <span className="inline-flex items-center gap-1 text-red-400">
-                    <Eye size={11} /> Student View Preview · {workType}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-500">·</span>
-                  <span className="text-slate-300">
-                    {limitOneAttempt ? '1 Attempt Max' : 'Retakes Allowed'}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-500">·</span>
-                  <span className="text-slate-300">
-                    {gradingMode === 'automatic' && releaseGradesPolicy === 'immediate'
-                      ? 'Auto-Graded (Immediate Score)'
-                      : 'Manual Tutor Review'}
-                  </span>
-                </div>
-                <h3 className="text-base sm:text-lg font-black text-white mt-1 break-words">
-                  {title.trim() || 'Untitled Assessment'}
-                </h3>
-                <p className="text-xs text-slate-300 tabular-nums">
-                  {programTitle} · {subject} · Target: {targetClass} · Total Marks: {totalMarks}
-                </p>
-              </div>
+      {/* Exact Student-End Assessment Preview Modal */}
+      {showPreviewModal && (() => {
+        const typeLabels = getWorkTypeLabels(workType, { title });
+        const allowPause = canPauseAssessmentWorkType(workType);
+        const formattedLimitTime = `${String(Math.max(1, Number(durationMinutes) || 0)).padStart(2, '0')}:00`;
+        const resolvedTitle = title.trim() || 'Untitled Assessment';
+        const resolvedSubject = subject.trim() || programTitle || 'Subject';
+        const activeResources = learningResources.filter((r) => r.url.trim() || r.youtubeUrl.trim());
+        const isAnswerFilled = (q: NativeQuestionData) => {
+          const val = previewAnswers[q.id];
+          if (Array.isArray(val)) return val.length > 0;
+          return val !== undefined && val !== null && String(val).trim() !== '';
+        };
+        const answeredCount = questions.filter(isAnswerFilled).length;
+        const previewLayout = resolveAssessmentLayout({ assessmentLayout }, questions);
+        const contextMap = buildQuestionContextMap(previewLayout);
+        const isImmediateRelease = gradingMode === 'automatic' && releaseGradesPolicy === 'immediate';
+        const earnedScore = questions.reduce((acc, q) => {
+          const ans = previewAnswers[q.id];
+          const expected = Array.isArray(q.correctOptionIds) ? q.correctOptionIds : [];
+          if (['multiple_choice', 'single_choice', 'true_false', 'dropdown'].includes(q.type)) {
+            if (Array.isArray(ans)) {
+              const allMatched =
+                expected.length > 0 &&
+                expected.length === ans.length &&
+                expected.every((id) => ans.includes(id));
+              return allMatched ? acc + (Number(q.points) || 0) : acc;
+            }
+            return expected.includes(String(ans || '')) ? acc + (Number(q.points) || 0) : acc;
+          }
+          return acc;
+        }, 0);
+        const earnedPercent = totalMarks > 0 ? Math.round((earnedScore / totalMarks) * 100) : 0;
 
-              <div className="flex items-center gap-2 shrink-0">
-                {hasTimeLimit ? (
-                  <div className="rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 flex items-center gap-2">
-                    <Clock size={15} className="text-red-400 shrink-0" />
-                    <div>
-                      <span className="block text-[9px] uppercase tracking-wider font-bold text-slate-300 leading-none">
-                        Time Limit
-                      </span>
-                      <span className="font-mono text-sm font-black text-white leading-none tabular-nums">
-                        {String(durationMinutes).padStart(2, '0')}:00
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <span className="rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold text-slate-300">
-                    No Time Limit
-                  </span>
-                )}
+        const renderStudentQuestionInputs = (q: NativeQuestionData, variant: 'focused' | 'all') => {
+          const selectedVal = previewAnswers[q.id];
+          const correctIds = Array.isArray(q.correctOptionIds) ? q.correctOptionIds : [];
+          const hasMultiCorrect = correctIds.length > 1 || q.type === 'checkboxes';
 
-                <button
-                  type="button"
-                  onClick={() => setPreviewShowKey((prev) => !prev)}
-                  className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
-                    previewShowKey
-                      ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
-                      : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  {previewShowKey ? 'Hide Answer Key' : 'Show Answer Key'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewModal(false)}
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                  aria-label="Close preview"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            {/* Preview Body */}
-            <div className="p-4 sm:p-6 overflow-y-auto space-y-5 flex-1 bg-slate-50 dark:bg-[#0D111A]">
-              {/* Security & Schedule Summary Strip */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden text-xs">
-                <div className="p-3">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                    Passcode Gate
-                  </span>
-                  <p className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {isPasscodeMandatory || hasPasscode
-                      ? `Required (${passcode || 'Auto-Generated'})`
-                      : 'No Passcode Required'}
-                  </p>
-                </div>
-                <div className="p-3">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                    Due Date / Closing
-                  </span>
-                  <p className="font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                    {dueDate || availableUntil
-                      ? new Date(dueDate || availableUntil).toLocaleDateString()
-                      : 'Open (No Closing Date Set)'}
-                  </p>
-                </div>
-                <div className="p-3">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                    Target Recipients
-                  </span>
-                  <p className="font-bold text-slate-900 dark:text-white mt-0.5">
-                    {recipientSummary.label}
-                  </p>
-                </div>
-              </div>
-
-              {/* Instructions, Deliverables & Embedded Learning Media */}
-              {(description.trim() || deliverables.trim() || learningResources.some((r) => r.url || r.youtubeUrl)) && (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">
-                  {description.trim() && (
-                    <div>
-                      <span className="text-[10px] font-black uppercase tracking-wider text-[#1E293B] dark:text-white block">
-                        Instructions
-                      </span>
-                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap mt-1">
-                        {description}
-                      </p>
-                    </div>
-                  )}
-                  {deliverables.trim() && (
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400 block">
-                        Expected Deliverables
-                      </span>
-                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap mt-1">
-                        {deliverables}
-                      </p>
-                    </div>
-                  )}
-                  {learningResources
-                    .filter((r) => r.url.trim() || r.youtubeUrl.trim())
-                    .map((res, rIdx) => (
-                      <div key={res.id || rIdx} className="pt-2 border-t border-slate-100 dark:border-slate-800">
-                        <EmbeddedLearningMedia
-                          url={res.youtubeUrl.trim() || res.url.trim()}
-                          title={res.title || `Reference Resource ${rIdx + 1}`}
-                          hideExternalLink={false}
-                        />
-                      </div>
-                    ))}
-                </div>
-              )}
-
-              {/* External Link Delivery Mode Preview */}
-              {deliveryMode === 'EXTERNAL_LINK' ? (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-3">
-                  <ExternalLink size={32} className="mx-auto text-[#B91C1C] dark:text-red-400" />
-                  <h4 className="font-bold text-base text-slate-900 dark:text-white">
-                    External Link {workType}
-                  </h4>
-                  <p className="text-xs text-slate-500 max-w-md mx-auto">
-                    Students will unlock and launch the external assessment URL below:
-                  </p>
-                  {externalUrl ? (
-                    <a
-                      href={externalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#1E293B] hover:bg-[#0F172A] dark:bg-white dark:text-[#1E293B] text-white px-5 py-2.5 text-xs font-bold transition-colors"
-                    >
-                      Test External Link <ExternalLink size={14} />
-                    </a>
-                  ) : (
-                    <p className="text-xs font-semibold text-[#B91C1C] dark:text-red-400">
-                      No external URL entered yet.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                /* Native Questions Interactive Try-Out */
-                <div className="space-y-4">
-                  {previewSubmitted && (
-                    <div className="rounded-2xl border border-[#1E293B] dark:border-slate-300 bg-slate-100/80 dark:bg-slate-800/60 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-                          <CheckCircle2 size={15} /> Simulated Student Submission Result
-                        </span>
-                        <p className="text-sm font-bold text-slate-900 dark:text-white">
-                          {confirmationMessage || 'Your response has been recorded. Good job!'}
-                        </p>
-                        {gradingMode === 'automatic' && releaseGradesPolicy === 'immediate' ? (
-                          <p className="text-xs font-bold text-[#1E293B] dark:text-white tabular-nums">
-                            Immediate Score Displayed to Student:{' '}
-                            {questions.reduce((acc, q) => {
-                              const ans = previewAnswers[q.id];
-                              const expected = Array.isArray(q.correctOptionIds) ? q.correctOptionIds : [];
-                              if (
-                                ['multiple_choice', 'single_choice', 'true_false', 'dropdown'].includes(q.type)
-                              ) {
-                                return expected.includes(String(ans || '')) ? acc + (Number(q.points) || 0) : acc;
-                              }
-                              return acc;
-                            }, 0)}{' '}
-                            / {totalMarks} pts
-                          </p>
-                        ) : (
-                          <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold">
-                            Score is held for Tutor Review before release (as configured in Settings).
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {!limitOneAttempt && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPreviewAnswers({});
-                              setPreviewSubmitted(false);
-                            }}
-                            className="px-4 py-2 rounded-xl bg-[#1E293B] hover:bg-[#0F172A] dark:bg-white dark:text-[#1E293B] text-white text-xs font-bold cursor-pointer transition-colors"
-                          >
-                            Retake {workType.charAt(0) + workType.slice(1).toLowerCase()} (Student Retake Button)
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setPreviewSubmitted(false)}
-                          className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
-                          Edit Preview Answers
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Preview Viewing Mode Switcher (All questions vs One at a time) */}
-                  {questions.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5">
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                        {questions.length} answerable {questions.length === 1 ? 'question' : 'questions'}
-                      </span>
-                      <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewViewMode('all')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                            previewViewMode === 'all'
-                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                          }`}
-                        >
-                          <List size={13} /> All questions
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPreviewViewMode('focused');
-                            setPreviewFocusedIdx((idx) => Math.min(idx, Math.max(0, questions.length - 1)));
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                            previewViewMode === 'focused'
-                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
-                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                          }`}
-                        >
-                          <Layers size={13} /> One at a time
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {(() => {
-                    const previewLayout = resolveAssessmentLayout({ assessmentLayout }, questions);
-                    const qMap = new Map<string, { q: NativeQuestionData; idx: number }>();
-                    questions.forEach((q, idx) => qMap.set(q.id, { q, idx }));
-                    const contextMap = buildQuestionContextMap(previewLayout);
-
-                    const renderPreviewQuestion = (q: NativeQuestionData, qIdx: number) => {
-                      const selectedVal = previewAnswers[q.id];
-                      const correctIds = Array.isArray(q.correctOptionIds) ? q.correctOptionIds : [];
-                      return (
-                        <div
-                          key={q.id || qIdx}
-                          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 shadow-2xs"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white whitespace-pre-line leading-relaxed">
-                              <span className="text-[#B91C1C] dark:text-red-400 mr-1.5 tabular-nums">
-                                Q{qIdx + 1}.
-                              </span>
-                              {q.prompt || <span className="italic text-slate-400">Untitled question prompt</span>}
-                            </h4>
-                            {showPointValues && (
-                              <span className="shrink-0 text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
-                                {q.points} {q.points === 1 ? 'mark' : 'marks'}
-                              </span>
-                            )}
-                          </div>
-
-                          {Array.isArray(q.options) &&
-                          q.options.length > 0 &&
-                          ['multiple_choice', 'single_choice', 'true_false', 'checkboxes', 'dropdown'].includes(
-                            q.type
-                          ) ? (
-                            <div className="space-y-2 pt-1">
-                              {q.options.map((opt) => {
-                                const isSelected =
-                                  Array.isArray(selectedVal)
-                                    ? selectedVal.includes(opt.id)
-                                    : String(selectedVal || '') === String(opt.id);
-                                const isCorrectOpt = correctIds.includes(opt.id);
-                                return (
-                                  <label
-                                    key={opt.id}
-                                    onClick={() => {
-                                      if (previewSubmitted) return;
-                                      if (q.type === 'checkboxes') {
-                                        const prevArr = Array.isArray(selectedVal) ? selectedVal : [];
-                                        const nextArr = prevArr.includes(opt.id)
-                                          ? prevArr.filter((i: string) => i !== opt.id)
-                                          : [...prevArr, opt.id];
-                                        setPreviewAnswers((p) => ({ ...p, [q.id]: nextArr }));
-                                      } else {
-                                        setPreviewAnswers((p) => ({ ...p, [q.id]: opt.id }));
-                                      }
-                                    }}
-                                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${
-                                      isSelected
-                                        ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100/80 dark:bg-slate-800/70 text-[#1E293B] dark:text-white'
-                                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                                    }`}
-                                  >
-                                    <div className="flex items-center gap-2.5">
-                                      <span className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-[11px] font-black text-slate-700 dark:text-slate-300">
-                                        {opt.id}
-                                      </span>
-                                      <span>{opt.text}</span>
-                                    </div>
-                                    {(previewShowKey || (previewSubmitted && showCorrectAnswers)) &&
-                                      isCorrectOpt && (
-                                        <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-                                          <Check size={11} /> Correct Key
-                                        </span>
-                                      )}
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="pt-1 space-y-2">
-                              <textarea
-                                rows={2}
-                                disabled={previewSubmitted}
-                                value={String(selectedVal || '')}
-                                onChange={(e) =>
-                                  setPreviewAnswers((p) => ({ ...p, [q.id]: e.target.value }))
-                                }
-                                placeholder="Student types response or pastes deliverable link here..."
-                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 text-xs focus:border-[#1E293B] focus:outline-none"
-                              />
-                              {(previewShowKey || (previewSubmitted && showCorrectAnswers)) &&
-                                Array.isArray(q.acceptedAnswers) &&
-                                q.acceptedAnswers.length > 0 && (
-                                  <p className="text-[11px] font-bold text-[#1E293B] dark:text-white">
-                                    Accepted Answer Key: {q.acceptedAnswers.join(', ')}
-                                  </p>
-                                )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    };
-
-                    if (previewViewMode === 'focused' && questions.length > 0) {
-                      const safeIdx = Math.min(previewFocusedIdx, questions.length - 1);
-                      const currentQ = questions[safeIdx];
-                      const ctx = contextMap[currentQ.id];
-                      const secObj = ctx?.section || previewLayout.sections[ctx?.sectionIndex ?? 0];
-                      return (
-                        <div className="space-y-4">
-                          {secObj && (
-                            <SectionBanner
-                              section={secObj}
-                              sectionIndex={ctx?.sectionIndex ?? 0}
-                              totalSections={previewLayout.sections.length}
-                              compact
-                            />
-                          )}
-                          {ctx?.comprehension && (
-                            <ComprehensionPassagePanel
-                              comprehension={ctx.comprehension}
-                              questionRangeLabel={`Question ${safeIdx + 1} of ${questions.length}`}
-                            />
-                          )}
-                          {renderPreviewQuestion(currentQ, safeIdx)}
-                          <div className="flex items-center justify-between gap-2 pt-1">
-                            <button
-                              type="button"
-                              disabled={safeIdx === 0}
-                              onClick={() => setPreviewFocusedIdx((i) => Math.max(0, i - 1))}
-                              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40"
-                            >
-                              Previous
-                            </button>
-                            <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                              Question {safeIdx + 1} of {questions.length}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={safeIdx >= questions.length - 1}
-                              onClick={() =>
-                                setPreviewFocusedIdx((i) => Math.min(questions.length - 1, i + 1))
-                              }
-                              className="px-3.5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-semibold disabled:opacity-40"
-                            >
-                              Next
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    // All questions mode with full sections, content blocks, and comprehension passages
+          if (['multiple_choice', 'single_choice', 'true_false', 'checkboxes'].includes(q.type)) {
+            if (hasMultiCorrect) {
+              return (
+                <div className={variant === 'focused' ? 'space-y-2.5' : 'space-y-2'}>
+                  {(q.options || []).map((opt) => {
+                    const isSelected = Array.isArray(selectedVal) && selectedVal.includes(opt.id);
+                    const isCorrectOpt = correctIds.includes(opt.id);
                     return (
-                      <div className="space-y-6">
-                        {previewLayout.sections.map((section, secIdx) => (
-                          <div key={section.id} className="space-y-4">
-                            <SectionBanner
-                              section={section}
-                              sectionIndex={secIdx}
-                              totalSections={previewLayout.sections.length}
-                            />
-                            {section.items.map((item) => {
-                              if (item.kind === 'content') {
-                                return <ContentBlockCard key={item.id} block={item} />;
-                              }
-                              if (item.kind === 'comprehension') {
-                                const childEntries = item.questionIds
-                                  .map((qid) => qMap.get(qid))
-                                  .filter(Boolean) as Array<{ q: NativeQuestionData; idx: number }>;
-                                const rangeLabel =
-                                  childEntries.length === 1
-                                    ? `Question ${childEntries[0].idx + 1}`
-                                    : childEntries.length > 1
-                                    ? `Questions ${childEntries[0].idx + 1}–${childEntries[childEntries.length - 1].idx + 1}`
-                                    : undefined;
-                                return (
-                                  <div key={item.id} className="space-y-3">
-                                    <ComprehensionPassagePanel
-                                      comprehension={item}
-                                      questionRangeLabel={rangeLabel}
-                                    />
-                                    <div className="space-y-3">
-                                      {childEntries.map(({ q, idx }) => renderPreviewQuestion(q, idx))}
-                                    </div>
-                                  </div>
-                                );
-                              }
-                              if (item.kind === 'question') {
-                                const entry = qMap.get(item.questionId);
-                                if (!entry) return null;
-                                return renderPreviewQuestion(entry.q, entry.idx);
-                              }
-                              return null;
-                            })}
-                          </div>
-                        ))}
-                      </div>
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={previewSubmitted}
+                        onClick={() => {
+                          const current = Array.isArray(selectedVal) ? selectedVal : [];
+                          const next = isSelected
+                            ? current.filter((v) => v !== opt.id)
+                            : [...current, opt.id];
+                          setPreviewAnswers((p) => ({ ...p, [q.id]: next }));
+                        }}
+                        className={`w-full text-left rounded-xl ${
+                          variant === 'focused' ? 'p-4 text-sm sm:text-[15px]' : 'p-3.5 text-xs sm:text-sm'
+                        } font-medium cursor-pointer select-none flex items-center justify-between gap-3 transition-colors ${
+                          isSelected
+                            ? 'bg-slate-100 dark:bg-slate-800 border-2 border-[#1E293B] dark:border-slate-200 text-slate-900 dark:text-white font-semibold'
+                            : 'bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <span className="leading-relaxed min-w-0 break-words">{opt.text}</span>
+                        <span className="flex items-center gap-2 shrink-0">
+                          {previewShowKey && isCorrectOpt && (
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                              Key
+                            </span>
+                          )}
+                          <span
+                            className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors ${
+                              isSelected
+                                ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+                                : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                            }`}
+                          >
+                            {isSelected && <Check size={13} className="stroke-[3]" />}
+                          </span>
+                        </span>
+                      </button>
                     );
-                  })()}
+                  })}
                 </div>
+              );
+            }
+
+            return (
+              <div className={variant === 'focused' ? 'space-y-2.5' : 'space-y-2'}>
+                {(q.options || []).map((opt) => {
+                  const isSelected = String(selectedVal || '') === String(opt.id);
+                  const isCorrectOpt = correctIds.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={previewSubmitted}
+                      onClick={() => setPreviewAnswers((p) => ({ ...p, [q.id]: opt.id }))}
+                      className={`w-full text-left rounded-xl ${
+                        variant === 'focused' ? 'p-4 text-sm sm:text-[15px]' : 'p-3.5 text-xs sm:text-sm'
+                      } font-medium cursor-pointer select-none flex items-start justify-between gap-3 transition-colors ${
+                        isSelected
+                          ? 'bg-slate-100 dark:bg-slate-800 border-2 border-[#1E293B] dark:border-slate-200 text-slate-900 dark:text-white font-semibold'
+                          : 'bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex items-start gap-3 min-w-0">
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                            isSelected
+                              ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
+                        </span>
+                        <span className="leading-relaxed break-words">{opt.text}</span>
+                      </span>
+                      {previewShowKey && isCorrectOpt && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400 shrink-0 mt-0.5">
+                          <Check size={11} /> Key
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          }
+
+          if (q.type === 'dropdown') {
+            return (
+              <select
+                disabled={previewSubmitted}
+                value={String(selectedVal || '')}
+                onChange={(e) => setPreviewAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 text-sm sm:text-base font-medium text-slate-900 dark:text-white outline-none focus:border-[#1E293B] dark:focus:border-slate-300 transition-colors"
+              >
+                <option value="">Select an option…</option>
+                {(q.options || []).map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.text}
+                  </option>
+                ))}
+              </select>
+            );
+          }
+
+          if (q.type === 'link_submission') {
+            return (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2.5">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <Link2 size={15} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                  Submit Project or Shared Link (Google Drive, Scratch, GitHub, Canva, etc.)
+                </label>
+                <input
+                  type="url"
+                  disabled={previewSubmitted}
+                  value={String(selectedVal || '')}
+                  onChange={(e) => setPreviewAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                  placeholder="https://drive.google.com/... or https://scratch.mit.edu/projects/..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1E293B]"
+                />
+              </div>
+            );
+          }
+
+          if (q.type === 'image_submission' || q.type === 'file_submission' || q.type === 'practical_task') {
+            return (
+              <div className="space-y-3">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    <Upload size={15} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                    Attach File Deliverable (PDF, Code, ZIP, Scratch .sb3, Screenshots)
+                  </label>
+                  <div className="flex flex-col items-center justify-center p-5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-center">
+                    <Upload size={22} className="text-slate-400 mb-2" />
+                    <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200">
+                      Click to select a file from your device
+                    </p>
+                  </div>
+                </div>
+                <textarea
+                  rows={2}
+                  disabled={previewSubmitted}
+                  value={String(selectedVal || '')}
+                  onChange={(e) => setPreviewAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                  placeholder="Add any notes or written response here…"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 text-sm text-slate-900 dark:text-white outline-none focus:border-[#1E293B]"
+                />
+              </div>
+            );
+          }
+
+          if (q.type === 'learning_resource') {
+            return (
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 flex items-center gap-3 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Video size={18} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                <span>
+                  Review the learning resource above carefully. No written answer is required for this step.
+                </span>
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-2">
+              <textarea
+                rows={q.type === 'short_answer' ? 3 : 6}
+                disabled={previewSubmitted}
+                value={String(selectedVal || '')}
+                onChange={(e) => setPreviewAnswers((p) => ({ ...p, [q.id]: e.target.value }))}
+                placeholder={
+                  q.type === 'short_answer'
+                    ? 'Type your short answer here…'
+                    : 'Type your detailed response here…'
+                }
+                className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 text-sm sm:text-base text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:border-[#1E293B] dark:focus:border-slate-300 transition-colors leading-relaxed"
+              />
+              {previewShowKey && Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.length > 0 && (
+                <p className="text-[11px] font-bold text-[#1E293B] dark:text-white">
+                  Accepted Answer Key: {q.acceptedAnswers.join(', ')}
+                </p>
               )}
             </div>
+          );
+        };
 
-            {/* Preview Footer */}
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-slate-500 tabular-nums">
-                Previewing exact student layout · {questions.length} question(s) · {totalMarks} total marks
-              </span>
-              <div className="flex items-center gap-2">
-                {deliveryMode === 'NATIVE' && !previewSubmitted && (
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+            <div className="bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-5xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[94dvh]">
+              {/* Minimal Frame Exit Bar (Outside the Student Viewport) */}
+              <div className="px-4 py-2 bg-white dark:bg-[#161B22] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  <Eye size={14} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                  <span>Student View</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {deliveryMode === 'NATIVE' && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewShowKey((prev) => !prev)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                        previewShowKey
+                          ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {previewShowKey ? 'Hide Key' : 'Answer Key'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setPreviewSubmitted(true)}
-                    className="px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold cursor-pointer transition-colors"
+                    onClick={() => setShowPreviewModal(false)}
+                    className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    aria-label="Close preview"
                   >
-                    Simulate Student Submit
+                    <X size={16} />
                   </button>
+                </div>
+              </div>
+
+              {/* Exact Student Viewport Body */}
+              <div className="relative flex-1 overflow-y-auto bg-slate-50 dark:bg-[#0D1117] text-slate-900 dark:text-slate-100">
+                {deliveryMode === 'EXTERNAL_LINK' ? (
+                  <main className="mx-auto max-w-3xl space-y-6 p-4 sm:p-8">
+                    <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm text-center space-y-4">
+                      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200">
+                        <ExternalLink size={28} />
+                      </div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                        {typeLabels.singular}
+                      </p>
+                      <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                        {resolvedTitle}
+                      </h1>
+                      <p className="text-sm text-slate-600 dark:text-slate-300 max-w-lg mx-auto whitespace-pre-line">
+                        {description.trim() ||
+                          `This ${typeLabels.lowerSingular} is hosted externally. Click the button below to launch your ${typeLabels.lowerSingular}.`}
+                      </p>
+                      {activeResources.map((res, rIdx) => (
+                        <div key={res.id || rIdx} className="text-left pt-2">
+                          <EmbeddedLearningMedia
+                            url={res.youtubeUrl.trim() || res.url.trim()}
+                            title={res.title || 'Reference Learning Resource'}
+                            hideExternalLink={true}
+                          />
+                        </div>
+                      ))}
+                      <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+                        {externalUrl ? (
+                          <a
+                            href={externalUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#B91C1C] px-6 py-3 text-sm font-bold text-white hover:bg-red-800 shadow-sm"
+                          >
+                            Open {typeLabels.singular}
+                            <ExternalLink size={16} />
+                          </a>
+                        ) : (
+                          <span className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-slate-200 dark:bg-slate-800 px-6 py-3 text-sm font-bold text-slate-500">
+                            Open {typeLabels.singular}
+                            <ExternalLink size={16} />
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowPreviewModal(false)}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-5 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <ArrowLeft size={16} />
+                          Return to Assessments
+                        </button>
+                      </div>
+                    </section>
+                  </main>
+                ) : deliveryMode === 'CODING_LAB' ? (
+                  <main className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+                    <header className="space-y-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setShowPreviewModal(false)}
+                          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                        >
+                          <ArrowLeft size={15} />
+                          <span>Assessments</span>
+                        </button>
+                        {hasTimeLimit && (
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161B22] px-3 py-1.5 flex items-center gap-2">
+                            <Clock size={14} className="text-slate-500 dark:text-slate-400" />
+                            <span className="font-mono text-sm font-bold tabular-nums">
+                              {formattedLimitTime}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          <span className="text-[#B91C1C] dark:text-red-400">{typeLabels.singular}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{resolvedSubject}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums text-slate-700 dark:text-slate-300">
+                            {totalMarks} {totalMarks === 1 ? 'mark' : 'marks'}
+                          </span>
+                        </div>
+                        <h1 className="text-xl sm:text-2xl md:text-[28px] font-bold text-slate-900 dark:text-white tracking-tight leading-snug break-words">
+                          {resolvedTitle}
+                        </h1>
+                      </div>
+                    </header>
+
+                    <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 sm:p-7 space-y-5 shadow-2xs">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-[#B91C1C] dark:text-red-400 shrink-0">
+                          <Code2 size={20} />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                            Coding Lab Assessment Workspace
+                          </h2>
+                          <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                            {description.trim() ||
+                              'Build your interactive Scratch project inside the protected Coding Lab editor and submit directly for grading.'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {activeResources.map((res, rIdx) => (
+                        <EmbeddedLearningMedia
+                          key={res.id || rIdx}
+                          url={res.youtubeUrl.trim() || res.url.trim()}
+                          title={res.title || `Reference Material ${rIdx + 1}`}
+                          hideExternalLink={true}
+                        />
+                      ))}
+
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Students launch straight into the full-screen Coding Lab workspace with these instructions and timer active.
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#B91C1C] px-4 py-2 text-xs font-semibold text-white">
+                          <Play size={13} /> Open Coding Lab Workspace
+                        </span>
+                      </div>
+                    </section>
+                  </main>
+                ) : (
+                  <>
+                    {/* Floating Countdown Timer matching StudentExamAttempt */}
+                    {hasTimeLimit && !previewSubmitted && (
+                      <div
+                        role="timer"
+                        aria-label={`Time left ${formattedLimitTime}`}
+                        className="sticky top-3 float-right mr-3 sm:mr-5 z-20 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-[#161B22]/95 px-3.5 py-2 shadow-md backdrop-blur-md"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Clock size={15} className="text-slate-500 dark:text-slate-400 shrink-0" />
+                          <div className="leading-none">
+                            <span className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">
+                              Time left
+                            </span>
+                            <span className="font-mono text-sm sm:text-base font-bold tabular-nums">
+                              {formattedLimitTime}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <main className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+                      {/* Clean Academic Overview Header matching StudentExamAttempt */}
+                      <header
+                        className={`space-y-4 border-b border-slate-200 dark:border-slate-800 pb-5 ${
+                          hasTimeLimit && !previewSubmitted ? 'pr-28 sm:pr-36' : ''
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setShowPreviewModal(false)}
+                            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+                          >
+                            <ArrowLeft size={15} />
+                            <span>Assessments</span>
+                          </button>
+
+                          {!previewSubmitted && questions.length > 1 && (
+                            <div
+                              role="group"
+                              aria-label="Assessment viewing mode"
+                              className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPreviewViewMode('focused');
+                                  setPreviewFocusedIdx((idx) =>
+                                    Math.min(idx, Math.max(0, questions.length - 1))
+                                  );
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                  previewViewMode === 'focused'
+                                    ? 'bg-white dark:bg-[#161B22] text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                <Layers size={13} />
+                                <span>One at a time</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewViewMode('all')}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                                  previewViewMode === 'all'
+                                    ? 'bg-white dark:bg-[#161B22] text-slate-900 dark:text-white shadow-2xs'
+                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                <List size={13} />
+                                <span>All questions</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="text-[#B91C1C] dark:text-red-400">{typeLabels.singular}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{resolvedSubject}</span>
+                            {!previewSubmitted && questions.length > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums text-slate-700 dark:text-slate-300">
+                                  {answeredCount} of {questions.length} answered
+                                </span>
+                              </>
+                            )}
+                            {previewSubmitted && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="capitalize text-slate-700 dark:text-slate-300">
+                                  {isImmediateRelease ? 'Result Released' : 'Submitted'}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                          <h1 className="text-xl sm:text-2xl md:text-[28px] font-bold text-slate-900 dark:text-white tracking-tight leading-snug break-words">
+                            {resolvedTitle}
+                          </h1>
+                        </div>
+                      </header>
+
+                      {/* Submitted State Matching StudentExamAttempt */}
+                      {previewSubmitted ? (
+                        <section className="space-y-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 md:p-8 shadow-sm">
+                          {isImmediateRelease ? (
+                            <div className="space-y-6">
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+                                <div className="min-w-0">
+                                  <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                                    <CheckCircle2 size={14} /> Official Released Performance Report
+                                  </p>
+                                  <h2 className="mt-1.5 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white break-words">
+                                    {resolvedTitle}
+                                  </h2>
+                                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                                    {resolvedSubject} · Released immediately upon submission
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {!limitOneAttempt && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPreviewAnswers({});
+                                        setPreviewSubmitted(false);
+                                        setPreviewConfirmingSubmit(false);
+                                        setPreviewFocusedIdx(0);
+                                      }}
+                                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 px-5 py-2.5 text-xs sm:text-sm font-bold text-white cursor-pointer"
+                                    >
+                                      <RotateCcw size={16} /> Retake {typeLabels.singular}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewSubmitted(false)}
+                                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                                  >
+                                    Back to Attempt
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 grid grid-cols-2 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
+                                <div className="p-4 text-center">
+                                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Score Obtained
+                                  </span>
+                                  <span className="mt-1 block text-xl sm:text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                                    {earnedScore} / {totalMarks}
+                                  </span>
+                                </div>
+                                <div className="p-4 text-center">
+                                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Percentage
+                                  </span>
+                                  <span className="mt-1 block text-xl sm:text-2xl font-black text-[#B91C1C] dark:text-red-400 tabular-nums">
+                                    {earnedPercent}%
+                                  </span>
+                                </div>
+                                <div className="p-4 text-center col-span-2 sm:col-span-1">
+                                  <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                    Confirmation
+                                  </span>
+                                  <span className="mt-1 block text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200">
+                                    {confirmationMessage || 'Recorded'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-center py-6 space-y-4">
+                              <CheckCircle2 size={48} className="mx-auto text-[#1E293B] dark:text-slate-200" />
+                              <div>
+                                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                                  {typeLabels.singular} Submitted Successfully
+                                </h2>
+                                <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                                  {confirmationMessage ||
+                                    `Your ${typeLabels.lowerSingular} submission has been securely recorded in the central academic ledger.`}
+                                </p>
+                              </div>
+                              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 max-w-md mx-auto text-xs text-slate-800 dark:text-slate-200 space-y-1">
+                                <p className="font-bold flex items-center justify-center gap-1.5 text-slate-900 dark:text-white">
+                                  <Lock size={14} className="shrink-0 text-[#B91C1C] dark:text-red-400" />
+                                  Awaiting Tutor Review &amp; Result Release
+                                </p>
+                                <p className="text-slate-600 dark:text-slate-300">
+                                  Official scores, tutor remarks, and your printable performance report remain locked
+                                  until your tutor reviews and releases the results.
+                                </p>
+                              </div>
+                              <div className="pt-2 flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3">
+                                {!limitOneAttempt && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPreviewAnswers({});
+                                      setPreviewSubmitted(false);
+                                      setPreviewConfirmingSubmit(false);
+                                      setPreviewFocusedIdx(0);
+                                    }}
+                                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 px-5 py-3 text-xs sm:text-sm font-bold text-white cursor-pointer"
+                                  >
+                                    <RotateCcw size={16} /> Retake {typeLabels.singular}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setShowPreviewModal(false)}
+                                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-5 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                                >
+                                  <ArrowLeft size={16} /> Return to Assessments
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </section>
+                      ) : (
+                        <>
+                          {/* Focused One-at-a-Time Student View (Default) */}
+                          {previewViewMode === 'focused' && questions.length > 0 ? (
+                            (() => {
+                              const safeIdx = Math.max(0, Math.min(questions.length - 1, previewFocusedIdx));
+                              const currentQ = questions[safeIdx];
+                              const ctx = contextMap[currentQ.id];
+                              const secObj = ctx?.section || previewLayout.sections[ctx?.sectionIndex ?? 0];
+                              const passageRangeLabel = (() => {
+                                if (!ctx?.comprehension) return undefined;
+                                const indices = ctx.comprehension.questionIds
+                                  .map((id) => questions.findIndex((q) => q.id === id))
+                                  .filter((i) => i >= 0)
+                                  .sort((a, b) => a - b);
+                                if (indices.length === 1) return `Question ${indices[0] + 1}`;
+                                if (indices.length > 1) return `Questions ${indices[0] + 1}–${indices[indices.length - 1] + 1}`;
+                                return undefined;
+                              })();
+
+                              return (
+                                <section className="space-y-5 pb-6 max-w-3xl mx-auto">
+                                  {(description.trim() || deliverables.trim() || activeResources.length > 0) && (
+                                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 space-y-3.5">
+                                      {description.trim() && (
+                                        <div className="space-y-1">
+                                          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                            {typeLabels.singular} Instructions
+                                          </p>
+                                          <p className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                                            {description}
+                                          </p>
+                                        </div>
+                                      )}
+                                      {deliverables.trim() && (
+                                        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                                          <p className="text-xs font-semibold text-[#B91C1C] dark:text-red-400">
+                                            Expected Deliverables
+                                          </p>
+                                          <p className="text-sm text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                                            {deliverables}
+                                          </p>
+                                        </div>
+                                      )}
+                                      {activeResources.map((res, rIdx) => (
+                                        <div key={res.id || rIdx} className="space-y-1.5">
+                                          {res.instructions && (
+                                            <p className="text-xs text-slate-600 dark:text-slate-300">
+                                              {res.instructions}
+                                            </p>
+                                          )}
+                                          <EmbeddedLearningMedia
+                                            url={res.youtubeUrl.trim() || res.url.trim()}
+                                            title={res.title || `Learning Resource ${rIdx + 1}`}
+                                            hideExternalLink={true}
+                                          />
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {/* Progress Bar */}
+                                  <div className="space-y-2">
+                                    <div className="flex items-center justify-between text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-400 tabular-nums">
+                                      <span>
+                                        Question {safeIdx + 1} of {questions.length}
+                                      </span>
+                                      <span>
+                                        {answeredCount} of {questions.length} answered
+                                      </span>
+                                    </div>
+                                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                      <div
+                                        className="h-full bg-[#B91C1C] rounded-full transition-all duration-300"
+                                        style={{
+                                          width: `${Math.max(4, Math.min(100, ((safeIdx + 1) / questions.length) * 100))}%`,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  {secObj && (
+                                    <SectionBanner
+                                      section={secObj}
+                                      sectionIndex={ctx?.sectionIndex ?? 0}
+                                      totalSections={previewLayout.sections.length}
+                                      compact
+                                    />
+                                  )}
+                                  {ctx?.comprehension && (
+                                    <ComprehensionPassagePanel
+                                      comprehension={ctx.comprehension}
+                                      questionRangeLabel={passageRangeLabel}
+                                    />
+                                  )}
+
+                                  {/* Focused Question Card */}
+                                  <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 sm:p-7 shadow-2xs space-y-6">
+                                    <div className="flex items-start justify-between gap-4">
+                                      <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-relaxed whitespace-pre-line">
+                                        <span className="text-[#B91C1C] dark:text-red-400 font-bold mr-2 tabular-nums">
+                                          {safeIdx + 1}.
+                                        </span>
+                                        {currentQ.prompt || (
+                                          <span className="italic text-slate-400">Untitled question prompt</span>
+                                        )}
+                                      </h2>
+                                      {showPointValues && currentQ.points > 0 && (
+                                        <span className="shrink-0 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                                          {currentQ.points} {currentQ.points === 1 ? 'mark' : 'marks'}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {currentQ.deliverableInstructions && (
+                                      <div className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-4 text-xs sm:text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                                        {currentQ.deliverableInstructions}
+                                      </div>
+                                    )}
+
+                                    {renderStudentQuestionInputs(currentQ, 'focused')}
+                                  </article>
+
+                                  {/* Navigation Controls */}
+                                  <div className="flex items-center justify-between pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={safeIdx === 0}
+                                      onClick={() => setPreviewFocusedIdx((i) => Math.max(0, i - 1))}
+                                      className="inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#161B22] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                                    >
+                                      <ChevronLeft size={16} /> Previous
+                                    </button>
+                                    {safeIdx < questions.length - 1 ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewFocusedIdx((i) => Math.min(questions.length - 1, i + 1))
+                                        }
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 text-white font-semibold px-6 py-2.5 text-sm transition-colors cursor-pointer"
+                                      >
+                                        Next <ChevronRight size={16} />
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewConfirmingSubmit(true)}
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white font-semibold px-6 py-2.5 text-sm transition-colors cursor-pointer"
+                                      >
+                                        Review &amp; Finish <ChevronRight size={16} />
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {/* Question Number Navigator */}
+                                  {questions.length > 1 && (
+                                    <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+                                      {questions.map((q, idx) => {
+                                        const isCurrent = idx === safeIdx;
+                                        const isAns = isAnswerFilled(q);
+                                        return (
+                                          <button
+                                            key={q.id}
+                                            type="button"
+                                            onClick={() => setPreviewFocusedIdx(idx)}
+                                            className={`no-mobile-scale w-9 h-9 rounded-lg text-xs font-bold tabular-nums flex items-center justify-center transition-colors border cursor-pointer ${
+                                              isCurrent
+                                                ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+                                                : isAns
+                                                ? 'bg-slate-900/10 dark:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-900 dark:text-white'
+                                                : 'bg-white dark:bg-[#161B22] border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-400'
+                                            }`}
+                                          >
+                                            {idx + 1}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </section>
+                              );
+                            })()
+                          ) : (
+                            /* All Questions Document View */
+                            <div className="space-y-6">
+                              {(description.trim() || deliverables.trim()) && (
+                                <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 text-sm text-slate-700 dark:text-slate-200 space-y-3">
+                                  {description.trim() && (
+                                    <div className="space-y-1">
+                                      <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                        {typeLabels.singular} Instructions
+                                      </p>
+                                      <p className="leading-relaxed whitespace-pre-line break-words">
+                                        {description}
+                                      </p>
+                                    </div>
+                                  )}
+                                  {deliverables.trim() && (
+                                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                                      <p className="text-xs font-semibold text-[#B91C1C] dark:text-red-400">
+                                        Expected Deliverables
+                                      </p>
+                                      <p className="leading-relaxed whitespace-pre-line break-words">
+                                        {deliverables}
+                                      </p>
+                                    </div>
+                                  )}
+                                </section>
+                              )}
+
+                              {activeResources.map((res, rIdx) => (
+                                <section
+                                  key={res.id || rIdx}
+                                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-4 sm:p-5 space-y-2"
+                                >
+                                  {res.instructions && (
+                                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300">
+                                      {res.instructions}
+                                    </p>
+                                  )}
+                                  <EmbeddedLearningMedia
+                                    url={res.youtubeUrl.trim() || res.url.trim()}
+                                    title={res.title || `Learning Resource ${rIdx + 1}`}
+                                    hideExternalLink={true}
+                                  />
+                                </section>
+                              ))}
+
+                              {(() => {
+                                const qMap = new Map<string, { q: NativeQuestionData; idx: number }>();
+                                questions.forEach((q, idx) => qMap.set(q.id, { q, idx }));
+                                const renderAllQuestionCard = (q: NativeQuestionData, i: number) => (
+                                  <article
+                                    key={q.id || i}
+                                    className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-sm"
+                                  >
+                                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-2 sm:gap-4">
+                                      <div className="space-y-1 min-w-0">
+                                        <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                          Item {i + 1} · {q.type.replace(/_/g, ' ')}
+                                        </p>
+                                        <h2 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base whitespace-pre-wrap break-words">
+                                          {i + 1}.{' '}
+                                          {q.prompt || (
+                                            <span className="italic text-slate-400">Untitled question prompt</span>
+                                          )}
+                                        </h2>
+                                      </div>
+                                      {showPointValues && (
+                                        <span className="self-start text-xs font-bold tabular-nums text-[#1E293B] dark:text-slate-200 shrink-0">
+                                          {q.points} {q.points === 1 ? 'mark' : 'marks'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {q.deliverableInstructions && (
+                                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 p-3.5 text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
+                                        {q.deliverableInstructions}
+                                      </div>
+                                    )}
+                                    {renderStudentQuestionInputs(q, 'all')}
+                                  </article>
+                                );
+
+                                return (
+                                  <div className="space-y-6">
+                                    {previewLayout.sections.map((section, secIdx) => (
+                                      <div key={section.id} className="space-y-4">
+                                        <SectionBanner
+                                          section={section}
+                                          sectionIndex={secIdx}
+                                          totalSections={previewLayout.sections.length}
+                                        />
+                                        {section.items.map((item) => {
+                                          if (item.kind === 'content') {
+                                            return <ContentBlockCard key={item.id} block={item} />;
+                                          }
+                                          if (item.kind === 'comprehension') {
+                                            const childEntries = item.questionIds
+                                              .map((qid) => qMap.get(qid))
+                                              .filter(Boolean) as Array<{ q: NativeQuestionData; idx: number }>;
+                                            const rangeLabel =
+                                              childEntries.length === 1
+                                                ? `Question ${childEntries[0].idx + 1}`
+                                                : childEntries.length > 1
+                                                ? `Questions ${childEntries[0].idx + 1}–${childEntries[childEntries.length - 1].idx + 1}`
+                                                : undefined;
+                                            return (
+                                              <div key={item.id} className="space-y-4">
+                                                <ComprehensionPassagePanel
+                                                  comprehension={item}
+                                                  questionRangeLabel={rangeLabel}
+                                                />
+                                                <div className="space-y-4">
+                                                  {childEntries.map(({ q, idx }) => renderAllQuestionCard(q, idx))}
+                                                </div>
+                                              </div>
+                                            );
+                                          }
+                                          if (item.kind === 'question') {
+                                            const entry = qMap.get(item.questionId);
+                                            if (!entry) return null;
+                                            return renderAllQuestionCard(entry.q, entry.idx);
+                                          }
+                                          return null;
+                                        })}
+                                      </div>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                          )}
+
+                          {/* Sticky Student Autosave & Submit Footer matching StudentExamAttempt */}
+                          <footer className="sticky bottom-3 z-20 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#161B22]/95 backdrop-blur-md p-3.5 sm:p-4 shadow-md space-y-3">
+                            {previewConfirmingSubmit ? (
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-800/70 p-3">
+                                <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                  Submit your {typeLabels.lowerSingular} now? Submissions are sent directly to your
+                                  tutor for grading.
+                                </p>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewConfirmingSubmit(false)}
+                                    className="flex-1 sm:flex-initial rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPreviewConfirmingSubmit(false);
+                                      setPreviewSubmitted(true);
+                                    }}
+                                    className="flex-1 sm:flex-initial rounded-xl bg-[#B91C1C] px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-red-800 cursor-pointer"
+                                  >
+                                    Confirm {typeLabels.submitLabel}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                  All progress saved
+                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    className="flex-1 sm:flex-initial rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200"
+                                  >
+                                    Save Progress
+                                  </button>
+                                  {allowPause && (
+                                    <button
+                                      type="button"
+                                      className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200"
+                                    >
+                                      <span>Pause &amp; Exit</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewConfirmingSubmit(true)}
+                                    className="flex-1 sm:flex-initial rounded-xl bg-[#B91C1C] px-5 sm:px-6 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-red-800 shadow-xs cursor-pointer"
+                                  >
+                                    {typeLabels.submitLabel}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </footer>
+                        </>
+                      )}
+                    </main>
+                  </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setShowPreviewModal(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  Close Preview
-                </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Recipient Selector Modal */}
       <RecipientSelectorModal

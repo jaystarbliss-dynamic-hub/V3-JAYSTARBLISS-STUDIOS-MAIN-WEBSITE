@@ -33,13 +33,13 @@ import {
   normalizeWorkType,
   validateWorkTypeTransition,
   normalizeRecipientTargets,
+  isStudentEligibleForWork,
   classifyStudentEnrolment,
   isAttemptOverdueForExpiry,
   resolveCanonicalExamStatus,
   mergeExamRecordByPrecedence,
   gradeAnswers,
   recalculateAttemptForUpdatedExam,
-  classesMatch,
 } from "../../lib/classes";
 import { sortAssessments } from "../../lib/assessmentOrdering";
 import {
@@ -859,32 +859,68 @@ export default function TutorExaminations() {
         ? "/portal/student/assignments"
         : "/portal/student/assessments";
 
-      const targetStuSet = new Set(
-        (Array.isArray(examRecord.targetStudentIds) ? examRecord.targetStudentIds : [])
-          .map((id: any) => String(id || "").trim())
+      const schoolLookup = new Map<string, any>();
+      assignedSchools.forEach((sch: any) => {
+        [sch.id, sch.schoolId, sch.code, sch.schoolCode, sch.name]
+          .map((v) => String(v || "").trim().toLowerCase())
           .filter(Boolean)
-      );
-      const targetSchoolSet = new Set(
-        [
-          examRecord.schoolId,
-          ...(Array.isArray(examRecord.targetSchoolIds) ? examRecord.targetSchoolIds : []),
-        ]
-          .map((id: any) => String(id || "").trim())
-          .filter((id) => id && id !== "private")
-      );
-      const targetClasses = Array.isArray(examRecord.classIds) && examRecord.classIds.length > 0
-        ? examRecord.classIds
-        : [examRecord.targetClass || examRecord.className || "all"];
+          .forEach((key) => schoolLookup.set(key, sch));
+      });
 
       const allCandidateStudents = [...privateLearners, ...schoolStudentsList];
       const matchedStudents = allCandidateStudents.filter((st) => {
-        if (targetStuSet.has(st.id) || (st.uid && targetStuSet.has(st.uid))) return true;
-        if (examRecord.recipientMode === "PRIVATE_LEARNERS" && targetStuSet.size > 0) return false;
-        if (targetStuSet.size > 0 && targetSchoolSet.size === 0) return false;
-        if (st.schoolId && targetSchoolSet.has(st.schoolId)) {
-          return classesMatch(st.className || st.class || "", targetClasses);
+        const schObj =
+          schoolLookup.get(String(st.schoolId || "").trim().toLowerCase()) ||
+          schoolLookup.get(String(st.schoolName || "").trim().toLowerCase()) ||
+          null;
+        const schoolAliases = [
+          st.schoolId,
+          st.schoolName,
+          schObj?.id,
+          schObj?.schoolId,
+          schObj?.code,
+          schObj?.schoolCode,
+          schObj?.name,
+        ]
+          .map((v) => String(v || "").trim())
+          .filter(Boolean);
+        const schoolProgramIds: string[] = [];
+        const schoolProgramTitles: string[] = [];
+        if (Array.isArray(schObj?.programs)) {
+          schObj.programs.forEach((p: any) => {
+            if (typeof p === "string" && p.trim()) schoolProgramTitles.push(p.trim());
+            else if (p && typeof p === "object") {
+              if (p.id) schoolProgramIds.push(String(p.id).trim());
+              if (p.programId) schoolProgramIds.push(String(p.programId).trim());
+              if (p.name) schoolProgramTitles.push(String(p.name).trim());
+              if (p.title) schoolProgramTitles.push(String(p.title).trim());
+            }
+          });
         }
-        return false;
+        return isStudentEligibleForWork(
+          {
+            id: st.id,
+            uid: st.firebaseUid || st.uid || "",
+            studentIds: [st.id, st.firebaseUid, st.uid].filter(Boolean),
+            schoolId: st.schoolId || "",
+            schoolAliases,
+            schoolName: st.schoolName || schObj?.name || "",
+            class: st.className || st.class || "",
+            programIds: st.programIds,
+            selectedProgramIds: st.selectedProgramIds,
+            assignedProgramIds: st.assignedProgramIds,
+            enrolledPrograms: st.enrolledPrograms,
+            programs: st.programs,
+            subjects: st.subjects,
+            programId: st.programId,
+            programName: st.programName,
+            track: st.track,
+            plan: st.plan,
+            schoolProgramIds,
+            schoolProgramTitles,
+          },
+          examRecord
+        );
       });
 
       const allDbs = getAllClientDatabases();
@@ -2258,6 +2294,19 @@ ANSWER KEY
       recipientMode: normalizedTargets.recipientMode,
       targetSchoolIds: normalizedTargets.targetSchoolIds,
       targetStudentIds: normalizedTargets.targetStudentIds,
+      targetStudentUids: Array.from(
+        new Set(
+          normalizedTargets.targetStudentIds
+            .flatMap((sid) => {
+              const found = [...privateLearners, ...schoolStudentsList].find(
+                (st) => st.id === sid || st.uid === sid || st.firebaseUid === sid
+              );
+              return [sid, found?.firebaseUid, found?.uid].filter(Boolean) as string[];
+            })
+            .map((v) => String(v).trim())
+            .filter(Boolean)
+        )
+      ),
       excludedStudentIds: normalizedTargets.excludedStudentIds,
       gradeTargetMode: normalizedTargets.gradeTargetMode,
       gradeRange: normalizedTargets.gradeRange,
@@ -2372,6 +2421,12 @@ ANSWER KEY
         body: JSON.stringify({
           ...examPayload,
           examId: targetExamId,
+          audienceType:
+            normalizedTargets.recipientMode === "PRIVATE_LEARNERS" ? "individual" : "school",
+          studentIds:
+            normalizedTargets.recipientMode === "PRIVATE_LEARNERS"
+              ? normalizedTargets.targetStudentIds
+              : [],
         }),
       });
       if (serverRes.ok) {

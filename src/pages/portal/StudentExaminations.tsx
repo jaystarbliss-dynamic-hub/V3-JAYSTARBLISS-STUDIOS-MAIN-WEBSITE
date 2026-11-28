@@ -18,6 +18,7 @@ import {
   Code2,
 } from "lucide-react";
 import { ReleasedOfficialReportsSection } from "../../components/academic-reporting/ReleasedOfficialReportsSection";
+import { onAuthStateChanged } from "firebase/auth";
 import { auth, db, getAllClientDatabases } from "../../lib/firebase";
 import {
   collection,
@@ -119,6 +120,7 @@ export default function StudentExaminations() {
   const [studentInfo, setStudentInfo] = useState<{
     id: string;
     uid: string;
+    studentIds: string[];
     schoolId: string;
     schoolAliases: string[];
     schoolName: string;
@@ -129,6 +131,7 @@ export default function StudentExaminations() {
   }>({
     id: "",
     uid: "",
+    studentIds: [],
     schoolId: "",
     schoolAliases: [],
     schoolName: "",
@@ -138,26 +141,42 @@ export default function StudentExaminations() {
     programTitles: [],
   });
 
-  // 1. Resolve Current Student Identity & School Aliases (across users, individualStudents, students, and schools)
-  const resolveStudentContext = async () => {
-    const cachedCtx = getPortalCache<{
-      id: string;
-      uid: string;
-      schoolId: string;
-      schoolAliases: string[];
-      schoolName: string;
-      class: string;
-      name: string;
-      programIds?: string[];
-      programTitles?: string[];
-    }>("student_exam_context", "student", 15 * 60 * 1000);
-    if (cachedCtx?.data && cachedCtx.isFresh && (cachedCtx.data.class || cachedCtx.data.schoolId || cachedCtx.data.id)) {
+  // 1. Resolve Current Student Identity & School Aliases (across users, individualStudents, students, schools, and schoolPrograms)
+  const resolveStudentContext = async (forceRefresh = false) => {
+    const cachedCtx = !forceRefresh
+      ? getPortalCache<{
+          id: string;
+          uid: string;
+          studentIds: string[];
+          schoolId: string;
+          schoolAliases: string[];
+          schoolName: string;
+          class: string;
+          name: string;
+          programIds?: string[];
+          programTitles?: string[];
+        }>("student_exam_context_v2", "student", 15 * 60 * 1000)
+      : null;
+    if (
+      cachedCtx?.data &&
+      cachedCtx.isFresh &&
+      (cachedCtx.data.schoolId || cachedCtx.data.class) &&
+      Array.isArray(cachedCtx.data.studentIds) &&
+      cachedCtx.data.studentIds.length > 0
+    ) {
       setStudentInfo(cachedCtx.data);
       return cachedCtx.data;
     }
     const user = auth.currentUser;
-    const cachedSchId = sessionStorage.getItem("schoolId") || "";
-    const cachedSchName = sessionStorage.getItem("schoolName") || "";
+    const cachedSchId =
+      sessionStorage.getItem("schoolId") ||
+      sessionStorage.getItem("studentSchoolId") ||
+      sessionStorage.getItem("schoolDocId") ||
+      "";
+    const cachedSchName =
+      sessionStorage.getItem("schoolName") ||
+      sessionStorage.getItem("studentSchoolName") ||
+      "";
     const cachedClass = sessionStorage.getItem("studentClass") || "";
     const cachedDocId =
       sessionStorage.getItem("studentDocId") ||
@@ -182,6 +201,14 @@ export default function StudentExaminations() {
     let resolvedSchName = cachedSchName;
     let resolvedClass = cachedClass;
     let resolvedName = cachedName;
+    const studentIdSet = new Set<string>();
+    const addStudentId = (val: unknown) => {
+      const s = String(val ?? "").trim();
+      if (s) studentIdSet.add(s);
+    };
+    addStudentId(resolvedUid);
+    addStudentId(cachedDocId);
+
     const aliasSet = new Set<string>();
     const programIdSet = new Set<string>();
     const programTitleSet = new Set<string>();
@@ -206,21 +233,35 @@ export default function StudentExaminations() {
         }
       });
       if (rec.programId) programIdSet.add(String(rec.programId).trim());
-      [rec.programName, rec.programTitle, rec.track, rec.plan, rec.chosenProgram].forEach((val) => {
+      [
+        rec.programName,
+        rec.programTitle,
+        rec.program,
+        rec.track,
+        rec.learningTrack,
+        rec.plan,
+        rec.chosenProgram,
+      ].forEach((val) => {
         const s = String(val || "").trim();
         if (s) programTitleSet.add(s);
       });
-      if (Array.isArray(rec.enrolledPrograms)) {
-        rec.enrolledPrograms.forEach((ep: any) => {
-          if (typeof ep === "string" && ep.trim()) programTitleSet.add(ep.trim());
-          else if (ep && typeof ep === "object") {
+      [rec.enrolledPrograms, rec.programs, rec.subjects].forEach((arr) => {
+        if (!Array.isArray(arr)) return;
+        arr.forEach((ep: any) => {
+          if (typeof ep === "string" && ep.trim()) {
+            programTitleSet.add(ep.trim());
+          } else if (ep && typeof ep === "object") {
+            if (ep.id) programIdSet.add(String(ep.id).trim());
             if (ep.programId) programIdSet.add(String(ep.programId).trim());
             if (ep.title) programTitleSet.add(String(ep.title).trim());
+            if (ep.name) programTitleSet.add(String(ep.name).trim());
+            if (ep.subject) programTitleSet.add(String(ep.subject).trim());
           }
         });
-      }
+      });
     };
     addAlias(cachedSchId);
+    addAlias(cachedSchName);
 
     try {
       if (resolvedUid) {
@@ -228,13 +269,22 @@ export default function StudentExaminations() {
         if (userDocSnap?.exists()) {
           const udata = userDocSnap.data();
           collectPrograms(udata);
-          if (udata.studentDocId) resolvedDocId = udata.studentDocId;
-          if (udata.schoolId) {
-            resolvedSchId = udata.schoolId;
+          if (udata.studentDocId) {
+            resolvedDocId = udata.studentDocId;
+            addStudentId(udata.studentDocId);
+          }
+          if (udata.studentId) addStudentId(udata.studentId);
+          if (udata.schoolId || udata.schoolDocId || udata.school_id) {
+            resolvedSchId = udata.schoolId || udata.schoolDocId || udata.school_id;
             addAlias(udata.schoolId);
+            addAlias(udata.schoolDocId);
+            addAlias(udata.school_id);
           }
           if (udata.schoolCode) addAlias(udata.schoolCode);
-          if (udata.schoolName) resolvedSchName = udata.schoolName;
+          if (udata.schoolName) {
+            resolvedSchName = udata.schoolName;
+            addAlias(udata.schoolName);
+          }
           if (udata.class || udata.grade || udata.className) {
             resolvedClass = udata.class || udata.grade || udata.className;
           }
@@ -243,7 +293,13 @@ export default function StudentExaminations() {
       }
 
       const populateFromStudentDoc = (sData: any, docId: string) => {
-        if (!resolvedDocId) resolvedDocId = docId;
+        if (!sData) return;
+        addStudentId(docId);
+        if (sData.firebaseUid) addStudentId(sData.firebaseUid);
+        if (sData.userId) addStudentId(sData.userId);
+        if (sData.uid) addStudentId(sData.uid);
+        if (sData.studentDocId) addStudentId(sData.studentDocId);
+        if (!resolvedDocId || resolvedDocId === resolvedUid) resolvedDocId = docId;
         collectPrograms(sData);
         if (sData.class || sData.grade || sData.className || sData.classLevel) {
           resolvedClass = sData.class || sData.grade || sData.className || sData.classLevel;
@@ -258,84 +314,133 @@ export default function StudentExaminations() {
           addAlias(sData.schoolCode);
           addAlias(sData.school);
         }
-        if (sData.schoolName) resolvedSchName = sData.schoolName;
+        if (sData.schoolName) {
+          resolvedSchName = sData.schoolName;
+          addAlias(sData.schoolName);
+        }
         if (sData.fullName || sData.studentName || sData.name) {
           resolvedName = sData.fullName || sData.studentName || sData.name;
         }
       };
 
+      // Always resolve student docs across students + individualStudents so studentDocId,
+      // school aliases, and enrolled programmes are completely hydrated even if sessionStorage
+      // already held a partial schoolId/class.
+      const studentLookups: Promise<any>[] = [];
       if (resolvedDocId) {
-        const [indSnap, stdSnap] = await Promise.all([
-          getDoc(doc(db, "individualStudents", resolvedDocId)).catch(() => null),
-          getDoc(doc(db, "students", resolvedDocId)).catch(() => null),
-        ]);
-        if (indSnap?.exists()) populateFromStudentDoc(indSnap.data(), indSnap.id);
-        if (stdSnap?.exists()) populateFromStudentDoc(stdSnap.data(), stdSnap.id);
+        studentLookups.push(
+          getDoc(doc(db, "individualStudents", resolvedDocId))
+            .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
+            .catch(() => null),
+          getDoc(doc(db, "students", resolvedDocId))
+            .then((snap) => (snap?.exists() ? populateFromStudentDoc(snap.data(), snap.id) : null))
+            .catch(() => null)
+        );
       }
-
-      if ((!resolvedClass || !resolvedSchId) && resolvedUid) {
-        const [indByUser, stdByUser, indByFb, stdByFb] = await Promise.all([
-          getDocs(
-            query(collection(db, "individualStudents"), where("userId", "==", resolvedUid))
-          ).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, "students"), where("userId", "==", resolvedUid))).catch(
-            () => ({ docs: [] } as any)
-          ),
-          getDocs(
-            query(collection(db, "individualStudents"), where("firebaseUid", "==", resolvedUid))
-          ).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, "students"), where("firebaseUid", "==", resolvedUid))).catch(
-            () => ({ docs: [] } as any)
-          ),
-        ]);
-        [
-          ...(indByUser.docs || []),
-          ...(stdByUser.docs || []),
-          ...(indByFb.docs || []),
-          ...(stdByFb.docs || []),
-        ].forEach((d: any) => populateFromStudentDoc(d.data(), d.id));
+      if (resolvedUid) {
+        studentLookups.push(
+          getDocs(query(collection(db, "individualStudents"), where("userId", "==", resolvedUid)))
+            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+            .catch(() => null),
+          getDocs(query(collection(db, "students"), where("userId", "==", resolvedUid)))
+            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+            .catch(() => null),
+          getDocs(query(collection(db, "individualStudents"), where("firebaseUid", "==", resolvedUid)))
+            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+            .catch(() => null),
+          getDocs(query(collection(db, "students"), where("firebaseUid", "==", resolvedUid)))
+            .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+            .catch(() => null)
+        );
       }
-
-      if ((!resolvedClass || !resolvedSchId) && cachedUsername) {
+      if (cachedUsername) {
         const cleanUser = cachedUsername.toLowerCase().replace(/^@/, "").trim();
-        const [indByUname, stdByUname] = await Promise.all([
-          getDocs(
-            query(collection(db, "individualStudents"), where("username", "==", cleanUser))
-          ).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, "students"), where("username", "==", cleanUser))).catch(
-            () => ({ docs: [] } as any)
-          ),
-        ]);
-        const matchedDoc = indByUname.docs?.[0] || stdByUname.docs?.[0];
-        if (matchedDoc) {
-          populateFromStudentDoc(matchedDoc.data(), matchedDoc.id);
+        if (cleanUser) {
+          studentLookups.push(
+            getDocs(query(collection(db, "individualStudents"), where("username", "==", cleanUser)))
+              .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+              .catch(() => null),
+            getDocs(query(collection(db, "students"), where("username", "==", cleanUser)))
+              .then((s) => s.docs?.forEach((d) => populateFromStudentDoc(d.data(), d.id)))
+              .catch(() => null)
+          );
         }
       }
+      await Promise.all(studentLookups);
 
+      let matchedSchoolDoc: { id: string; data: Record<string, any> } | null = null;
       if (resolvedSchId) {
         addAlias(resolvedSchId);
         const schSnap = await getDoc(doc(db, "schools", resolvedSchId)).catch(() => null);
         if (schSnap?.exists()) {
-          const s = schSnap.data();
-          addAlias(schSnap.id);
-          addAlias(s.schoolId);
-          addAlias(s.code);
-          addAlias(s.schoolCode);
-          resolvedSchName = resolvePartnerSchoolName(s.name, s.schoolName, resolvedSchName);
+          matchedSchoolDoc = { id: schSnap.id, data: schSnap.data() || {} };
         } else {
-          const byCodeSnap = await getDocs(
-            query(collection(db, "schools"), where("schoolId", "==", resolvedSchId))
-          ).catch(() => ({ docs: [] } as any));
-          if (byCodeSnap.docs?.length > 0) {
-            const d = byCodeSnap.docs[0];
-            const s = d.data();
-            resolvedSchId = d.id;
-            addAlias(d.id);
-            addAlias(s.schoolId);
-            addAlias(s.code);
-            addAlias(s.schoolCode);
-            resolvedSchName = resolvePartnerSchoolName(s.name, s.schoolName, resolvedSchName);
+          const [bySchoolIdSnap, bySchoolCodeSnap, byCodeSnap] = await Promise.all([
+            getDocs(query(collection(db, "schools"), where("schoolId", "==", resolvedSchId))).catch(
+              () => ({ docs: [] } as any)
+            ),
+            getDocs(query(collection(db, "schools"), where("schoolCode", "==", resolvedSchId))).catch(
+              () => ({ docs: [] } as any)
+            ),
+            getDocs(query(collection(db, "schools"), where("code", "==", resolvedSchId))).catch(
+              () => ({ docs: [] } as any)
+            ),
+          ]);
+          const found =
+            bySchoolIdSnap.docs?.[0] || bySchoolCodeSnap.docs?.[0] || byCodeSnap.docs?.[0];
+          if (found) {
+            matchedSchoolDoc = { id: found.id, data: found.data() || {} };
           }
+        }
+      }
+
+      if (!matchedSchoolDoc && resolvedSchName) {
+        const normalizedTargetName = resolvedSchName.replace(/\s+/g, " ").trim().toLowerCase();
+        const allSchoolsSnap = await getDocs(collection(db, "schools")).catch(
+          () => ({ docs: [] } as any)
+        );
+        const byNameDoc = (allSchoolsSnap.docs || []).find((d: any) => {
+          const sd = d.data() || {};
+          return [sd.name, sd.schoolName, sd.institutionName]
+            .map((v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase())
+            .some((candidate) => candidate && candidate === normalizedTargetName);
+        });
+        if (byNameDoc) {
+          matchedSchoolDoc = { id: byNameDoc.id, data: byNameDoc.data() || {} };
+        }
+      }
+
+      if (matchedSchoolDoc) {
+        const s = matchedSchoolDoc.data;
+        resolvedSchId = matchedSchoolDoc.id;
+        addAlias(matchedSchoolDoc.id);
+        addAlias(s.schoolId);
+        addAlias(s.code);
+        addAlias(s.schoolCode);
+        addAlias(s.name);
+        addAlias(s.schoolName);
+        addAlias(s.institutionName);
+        resolvedSchName = resolvePartnerSchoolName(
+          s.name,
+          s.schoolName,
+          s.institutionName,
+          resolvedSchName
+        );
+        // Hydrate school-level registered programmes so school students match school-wide programme targets
+        collectPrograms(s);
+        try {
+          const spSnap = await getDocs(
+            query(collection(db, "schoolPrograms"), where("schoolId", "==", matchedSchoolDoc.id))
+          ).catch(() => ({ docs: [] } as any));
+          (spSnap.docs || []).forEach((spDoc: any) => {
+            const sp = spDoc.data() || {};
+            if (spDoc.id) programIdSet.add(String(spDoc.id).trim());
+            collectPrograms(sp);
+            if (sp.title) programTitleSet.add(String(sp.title).trim());
+            if (sp.name) programTitleSet.add(String(sp.name).trim());
+          });
+        } catch {
+          // non-fatal
         }
       }
     } catch (e) {
@@ -346,14 +451,21 @@ export default function StudentExaminations() {
     const cleanSchoolName = resolvePartnerSchoolName(resolvedSchName);
     if (cleanSchoolName) addAlias(cleanSchoolName);
 
-    if (resolvedSchId) sessionStorage.setItem("schoolId", resolvedSchId);
-    if (cleanSchoolName) sessionStorage.setItem("schoolName", cleanSchoolName);
+    if (resolvedSchId) {
+      sessionStorage.setItem("schoolId", resolvedSchId);
+      sessionStorage.setItem("studentSchoolId", resolvedSchId);
+    }
+    if (cleanSchoolName) {
+      sessionStorage.setItem("schoolName", cleanSchoolName);
+      sessionStorage.setItem("studentSchoolName", cleanSchoolName);
+    }
     if (canonicalClass) sessionStorage.setItem("studentClass", canonicalClass);
     if (resolvedDocId) sessionStorage.setItem("studentDocId", resolvedDocId);
 
     const ctx = {
       id: resolvedDocId || resolvedUid,
       uid: resolvedUid,
+      studentIds: Array.from(studentIdSet),
       schoolId: resolvedSchId,
       schoolAliases: Array.from(aliasSet),
       schoolName: cleanSchoolName,
@@ -363,13 +475,15 @@ export default function StudentExaminations() {
       programTitles: Array.from(programTitleSet),
     };
     setStudentInfo(ctx);
-    setPortalCache("student_exam_context", ctx, { roleHint: "student", sessionOnly: true });
+    setPortalCache("student_exam_context_v2", ctx, { roleHint: "student", sessionOnly: true });
     return ctx;
   };
 
   // 2. Load Examinations with Canonical Class Matching & Upcoming Notifications
-  const load = async () => {
-    const cachedExams = getPortalCache<ExamCard[]>("student_exams_list", "student", 10 * 60 * 1000);
+  const load = async (forceRefresh = false) => {
+    const cachedExams = !forceRefresh
+      ? getPortalCache<ExamCard[]>("student_exams_list", "student", 10 * 60 * 1000)
+      : null;
     if (cachedExams?.data && Array.isArray(cachedExams.data) && cachedExams.data.length > 0) {
       setExams(cachedExams.data);
       setLoading(false);
@@ -378,7 +492,7 @@ export default function StudentExaminations() {
     }
     setMessage(null);
     try {
-      const ctx = await resolveStudentContext();
+      const ctx = await resolveStudentContext(forceRefresh);
       const examMap = new Map<string, ExamCard>();
       const now = Date.now();
 
@@ -515,6 +629,7 @@ export default function StudentExaminations() {
           {
             id: currentStudentId,
             uid: currentUid,
+            studentIds: ctx.studentIds,
             schoolId: currentSchId,
             schoolAliases: ctx.schoolAliases,
             schoolName: ctx.schoolName,
@@ -760,11 +875,12 @@ export default function StudentExaminations() {
         }
 
         const isExamClosedStatus = effectiveExamStatus === "completed";
+        const manuallyOpenedOrReopened = Boolean(exam.manuallyOpenedAt || exam.manuallyReopenedAt);
 
         const computedStatus: "active" | "upcoming" | "completed" =
           isAttemptSubmittedOrDone || isExamClosedStatus || isPastDeadline
             ? "completed"
-            : (from > 0 && now < from) || effectiveExamStatus === "scheduled"
+            : (!manuallyOpenedOrReopened && from > 0 && now < from) || effectiveExamStatus === "scheduled"
             ? "upcoming"
             : "active";
         const maxScore = computeExamMaxScore(exam, att);
@@ -879,7 +995,15 @@ export default function StudentExaminations() {
         });
         const notifs = Array.from(notifMap.values())
           .filter((n: any) =>
-            ["examination_published", "exam_active", "exam_scheduled"].includes(String(n.type || ""))
+            [
+              "examination_published",
+              "exam_active",
+              "exam_scheduled",
+              "examination",
+              "test",
+              "assignment",
+              "activity",
+            ].includes(String(n.type || "").toLowerCase())
           )
           .slice(0, 5);
         setNotifications(notifs);
@@ -903,6 +1027,14 @@ export default function StudentExaminations() {
 
   useEffect(() => {
     void load();
+    let lastUid = auth.currentUser?.uid || "";
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (user && user.uid !== lastUid) {
+        lastUid = user.uid;
+        void load(true);
+      }
+    });
+    return () => unsub();
   }, []);
 
   const filtered = useMemo(
@@ -1236,7 +1368,7 @@ export default function StudentExaminations() {
           </div>
           <button
             type="button"
-            onClick={load}
+            onClick={() => void load(true)}
             disabled={loading}
             className="w-full sm:w-auto rounded-xl bg-[#1E293B] dark:bg-slate-800 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-[#0F172A] dark:hover:bg-slate-700 disabled:opacity-50 shadow-xs transition-colors cursor-pointer shrink-0"
           >
@@ -1266,7 +1398,7 @@ export default function StudentExaminations() {
               your class, it will appear here.
             </p>
             <button
-              onClick={load}
+              onClick={() => void load(true)}
               className="mt-5 rounded-xl bg-[#B91C1C] px-6 py-2.5 text-sm font-bold text-white hover:bg-red-800 transition-colors cursor-pointer"
             >
               Check Again

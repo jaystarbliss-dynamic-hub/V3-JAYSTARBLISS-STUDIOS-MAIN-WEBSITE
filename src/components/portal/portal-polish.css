@@ -158,13 +158,13 @@
 
 /* Mobile viewport scaling & squeeze prevention rules (< 640px) */
 @media (max-width: 639px) {
-  /* Scale buttons down to compact, operable sizes on mobile */
-  .btn-portal-primary,
-  .portal-btn-primary,
-  .btn-portal-secondary,
-  .portal-btn-secondary,
-  button:not(.no-mobile-scale),
-  .btn {
+  /* Scale action buttons within portal/admin content without breaking short labels or icon-only squares */
+  :is(.portal-main-content, .admin-main-content) .btn-portal-primary,
+  :is(.portal-main-content, .admin-main-content) .portal-btn-primary,
+  :is(.portal-main-content, .admin-main-content) .btn-portal-secondary,
+  :is(.portal-main-content, .admin-main-content) .portal-btn-secondary,
+  :is(.portal-main-content, .admin-main-content) button:not(.no-mobile-scale):not(.compact-icon-btn):not(.mcq-circle-selector):not(.whitespace-nowrap):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) .btn {
     font-size: 0.75rem !important;
     line-height: 1rem !important;
     padding-top: 0.375rem !important;
@@ -173,26 +173,21 @@
     padding-right: 0.625rem !important;
     min-height: 34px !important;
     max-width: 100% !important;
-    white-space: normal !important;
-    word-break: break-word !important;
+    overflow-wrap: break-word;
   }
 
-  /* Scale inputs, selects and textareas for mobile */
-  input:not([type="checkbox"]):not([type="radio"]),
-  select,
-  textarea {
-    font-size: 0.75rem !important;
-    padding-top: 0.375rem !important;
-    padding-bottom: 0.375rem !important;
-    padding-left: 0.5rem !important;
-    padding-right: 0.5rem !important;
+  /* Scale inputs, selects and textareas cleanly without clobbering icon padding or underline title fields */
+  :is(.portal-main-content, .admin-main-content) input:not([type="checkbox"]):not([type="radio"]):not(.assessment-underline-field):not(.compact-inline-input):not(.no-mobile-scale):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) select:not(.no-mobile-scale):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) textarea:not(.assessment-underline-field):not(.no-mobile-scale):not(.assessment-workspace *) {
+    font-size: 0.875rem;
     max-width: 100% !important;
   }
 
   /* Prevent large text headers from squeezing layout on small screens */
-  h1 { font-size: 1.25rem !important; line-height: 1.5rem !important; }
-  h2 { font-size: 1.1rem !important; line-height: 1.35rem !important; }
-  h3 { font-size: 0.95rem !important; line-height: 1.25rem !important; }
+  :is(.portal-main-content, .admin-main-content) h1:not(.assessment-workspace *) { font-size: 1.25rem !important; line-height: 1.5rem !important; }
+  :is(.portal-main-content, .admin-main-content) h2:not(.assessment-workspace *) { font-size: 1.1rem !important; line-height: 1.35rem !important; }
+  :is(.portal-main-content, .admin-main-content) h3:not(.assessment-workspace *) { font-size: 0.95rem !important; line-height: 1.25rem !important; }
 
   /* Allow flex/grid wrappers to wrap gracefully on mobile */
   .portal-main-content,

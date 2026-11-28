@@ -10,18 +10,77 @@ import {
   getFirestoreById
 } from '../../lib/firebase';
 import { useTheme } from '../../contexts/ThemeContext';
-import { 
-  Loader2, Save, AlertCircle, CheckCircle2, 
-  Radio, Mail, Send, Check, ShieldCheck, Sun, Moon, Eye, X, Database, RefreshCw 
+import {
+  Loader2,
+  Save,
+  AlertCircle,
+  CheckCircle2,
+  Settings as SettingsIcon,
+  MessageSquare,
+  Home,
+  Puzzle,
+  Palette,
+  Building2,
+  MessageCircle,
+  Mail,
+  Send,
+  Check,
+  Eye,
+  X,
+  Database,
+  RefreshCw,
+  Cloud,
+  Monitor,
+  Share2,
+  Plus,
+  Pencil,
+  Trash2,
+  Sun,
+  Moon,
+  Download,
+  Phone,
+  Globe
 } from 'lucide-react';
 import { PasswordResetEmailTemplate } from '../../components/email/PasswordResetEmailTemplate';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { MARQUEE_BANNER_CACHE_KEY } from '../../components/ui/MarqueeBanner';
 
+type SettingsTab = 'general' | 'communications' | 'homepage' | 'integrations';
+
+interface CustomChannel {
+  id: string;
+  label: string;
+  type: 'whatsapp' | 'email' | 'phone' | 'link';
+  value: string;
+  description?: string;
+  active: boolean;
+}
+
+type ChannelEditTarget =
+  | {
+      kind: 'builtin';
+      field: 'whatsappNumber' | 'infoWhatsapp' | 'supportWhatsapp' | 'infoEmail' | 'supportEmail';
+      label: string;
+      type: 'whatsapp' | 'email';
+      value: string;
+      placeholder: string;
+    }
+  | {
+      kind: 'custom';
+      id: string | null;
+      label: string;
+      type: 'whatsapp' | 'email' | 'phone' | 'link';
+      value: string;
+      description: string;
+      active: boolean;
+    };
+
 const AdminSettings: React.FC = () => {
   const { theme, toggleTheme, isHighContrast, toggleHighContrast } = useTheme();
+  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
 
   // Resend Email Test State
@@ -29,10 +88,37 @@ const AdminSettings: React.FC = () => {
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{ success: boolean; message: string } | null>(null);
   const [showEmailPreview, setShowEmailPreview] = useState(false);
+
+  // Database Sync State
   const [syncingLegacyDb, setSyncingLegacyDb] = useState(false);
   const [legacySyncResult, setLegacySyncResult] = useState<{ success: boolean; message: string } | null>(null);
-  
-  const [settings, setSettings] = useState({
+
+  // Channel Edit / Add Modal State
+  const [channelModal, setChannelModal] = useState<ChannelEditTarget | null>(null);
+
+  const [settings, setSettings] = useState<{
+    companyName: string;
+    contactEmail: string;
+    contactPhone: string;
+    secondaryPhone: string;
+    infoEmail: string;
+    infoWhatsapp: string;
+    supportEmail: string;
+    supportWhatsapp: string;
+    whatsappNumber: string;
+    googleBusinessUrl: string;
+    address: string;
+    heroHeading: string;
+    heroSubheading: string;
+    twitter: string;
+    linkedin: string;
+    instagram: string;
+    cloudinaryCloudName: string;
+    cloudinaryUploadPreset: string;
+    cloudinaryApiKey: string;
+    cloudinaryApiSecret: string;
+    customChannels: CustomChannel[];
+  }>({
     companyName: 'Jaystarbliss Studios',
     contactEmail: 'jaystarblissstudios@gmail.com',
     contactPhone: '+234 913 651 8194',
@@ -52,13 +138,15 @@ const AdminSettings: React.FC = () => {
     cloudinaryCloudName: 'jaystarbliss',
     cloudinaryUploadPreset: 'jaystarbliss_cms',
     cloudinaryApiKey: '',
-    cloudinaryApiSecret: ''
+    cloudinaryApiSecret: '',
+    customChannels: []
   });
 
   // Banner State
   const [banner, setBanner] = useState({
     enabled: true,
-    message: '⚡ Live System Notice: The website is currently undergoing active maintenance and progressive feature rollouts. Some modules, links, and resources may be dynamically updated in real-time. Thank you for learning and building with Jaystarbliss Studios!',
+    message:
+      'Live System Notice: The website is currently undergoing active maintenance and progressive feature rollouts. Some modules, links, and resources may be dynamically updated in real-time. Thank you for learning and building with Jaystarbliss Studios!',
     badgeText: 'MAINTENANCE NOTICE',
     variant: 'maintenance',
     speed: 'normal',
@@ -72,10 +160,14 @@ const AdminSettings: React.FC = () => {
       try {
         const docRef = doc(db, 'settings', 'global');
         const docSnap = await getDoc(docRef);
-        
+
         if (docSnap.exists()) {
           const data = docSnap.data();
-          setSettings(prev => ({ ...prev, ...data }));
+          setSettings(prev => ({
+            ...prev,
+            ...data,
+            customChannels: Array.isArray(data.customChannels) ? data.customChannels : prev.customChannels
+          }));
         }
 
         // Fetch banner settings
@@ -104,17 +196,18 @@ const AdminSettings: React.FC = () => {
           }));
         }
       } catch (error) {
-        console.error("Error fetching settings:", error);
+        console.error('Error fetching settings:', error);
       } finally {
         setLoading(false);
       }
     };
-    
+
     fetchSettings();
   }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
+    setHasUnsavedChanges(true);
     if (type === 'checkbox') {
       const checked = (e.target as HTMLInputElement).checked;
       setSettings(prev => ({ ...prev, [name]: checked }));
@@ -125,6 +218,7 @@ const AdminSettings: React.FC = () => {
 
   const handleBannerChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
+    setHasUnsavedChanges(true);
     if (type === 'checkbox') {
       const checked = (e.target as HTMLInputElement).checked;
       setBanner(prev => ({ ...prev, [name]: checked }));
@@ -133,28 +227,36 @@ const AdminSettings: React.FC = () => {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveAll = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setSaving(true);
     setMessage({ type: '', text: '' });
-    
+
     try {
       const user = auth.currentUser;
       const settingsRef = doc(db, 'settings', 'global');
-      
-      await setDoc(settingsRef, {
-        ...settings,
-        updatedAt: serverTimestamp(),
-        updatedBy: user?.uid || 'unknown'
-      }, { merge: true });
+
+      await setDoc(
+        settingsRef,
+        {
+          ...settings,
+          updatedAt: serverTimestamp(),
+          updatedBy: user?.uid || 'unknown'
+        },
+        { merge: true }
+      );
 
       // Save Banner configuration to settings/banner
       const bannerRef = doc(db, 'settings', 'banner');
-      await setDoc(bannerRef, {
-        ...banner,
-        updatedAt: serverTimestamp(),
-        updatedBy: user?.uid || 'unknown'
-      }, { merge: true });
+      await setDoc(
+        bannerRef,
+        {
+          ...banner,
+          updatedAt: serverTimestamp(),
+          updatedBy: user?.uid || 'unknown'
+        },
+        { merge: true }
+      );
 
       try {
         sessionStorage.removeItem(MARQUEE_BANNER_CACHE_KEY);
@@ -168,34 +270,39 @@ const AdminSettings: React.FC = () => {
         speed: banner.speed,
         linkUrl: banner.linkUrl,
         messagePreview: String(banner.message || '').slice(0, 80),
-        cacheCleared: true,
+        cacheCleared: true
       });
 
       // Save Cloudinary configuration specifically
       const cloudinaryRef = doc(db, 'settings', 'cloudinary');
-      await setDoc(cloudinaryRef, {
-        cloudName: settings.cloudinaryCloudName || 'jaystarbliss',
-        uploadPreset: settings.cloudinaryUploadPreset || 'jaystarbliss_cms',
-        apiKey: settings.cloudinaryApiKey || '',
-        apiSecret: settings.cloudinaryApiSecret || '',
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      await setDoc(
+        cloudinaryRef,
+        {
+          cloudName: settings.cloudinaryCloudName || 'jaystarbliss',
+          uploadPreset: settings.cloudinaryUploadPreset || 'jaystarbliss_cms',
+          apiKey: settings.cloudinaryApiKey || '',
+          apiSecret: settings.cloudinaryApiSecret || '',
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
 
       localStorage.setItem('cloudinary_cloud_name', settings.cloudinaryCloudName);
       localStorage.setItem('cloudinary_upload_preset', settings.cloudinaryUploadPreset);
       if (settings.cloudinaryApiKey) localStorage.setItem('cloudinary_api_key', settings.cloudinaryApiKey);
-      
-      setMessage({ type: 'success', text: 'Global settings and Sticky Marquee Banner saved successfully!' });
+
+      setHasUnsavedChanges(false);
+      setMessage({ type: 'success', text: 'All platform settings saved successfully.' });
     } catch (error) {
-      console.error("Error saving settings:", error);
+      console.error('Error saving settings:', error);
       setMessage({ type: 'error', text: 'Failed to save settings. Please try again.' });
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSendTestEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendTestEmail = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!testEmailRecipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmailRecipient)) {
       setTestEmailResult({ success: false, message: 'Please enter a valid recipient email address for testing.' });
       return;
@@ -225,13 +332,17 @@ const AdminSettings: React.FC = () => {
       }
 
       if (!res.ok) {
-        const errorMsg = data?.error || (res.status === 404 ? 'Email backend endpoint not active in local preview. RESEND_API_KEY is configured for production.' : `Test email delivery failed (Status: ${res.status}).`);
+        const errorMsg =
+          data?.error ||
+          (res.status === 404
+            ? 'Email backend endpoint not active in local preview. RESEND_API_KEY is configured for production.'
+            : `Test email delivery failed (Status: ${res.status}).`);
         throw new Error(errorMsg);
       }
 
       setTestEmailResult({
         success: true,
-        message: data?.message || `Test email successfully dispatched to ${testEmailRecipient} via Resend!`
+        message: data?.message || `Test email successfully dispatched to ${testEmailRecipient} via Resend.`
       });
     } catch (err: any) {
       setTestEmailResult({
@@ -440,8 +551,8 @@ const AdminSettings: React.FC = () => {
         success: true,
         message:
           copiedToDefault > 0 || copiedToLegacy > 0 || recoveredFromAuth > 0
-            ? `Two-Way Mirror Complete! Copied ${copiedToDefault} doc(s) → (default), ${copiedToLegacy} doc(s) → AI Shared Quota [${summaryParts.join(', ')}], skipped ${skippedIdentical} already-identical doc(s), and verified ${recoveredFromAuth} Auth student account(s).`
-            : `Both databases are 100% identical across all ${skippedIdentical} checked documents!`
+            ? `Two-Way Mirror Complete! Copied ${copiedToDefault} doc(s) -> (default), ${copiedToLegacy} doc(s) -> AI Shared Quota [${summaryParts.join(', ')}], skipped ${skippedIdentical} identical doc(s), and verified ${recoveredFromAuth} Auth account(s).`
+            : `Both databases are 100% identical across all ${skippedIdentical} checked documents.`
       });
     } catch (err: any) {
       const msg = String(err?.message || err || '');
@@ -449,7 +560,7 @@ const AdminSettings: React.FC = () => {
       setLegacySyncResult({
         success: false,
         message: isQuota
-          ? 'The AI Shared Quota database (ai-studio-jaystarblissdyna-...) is currently in daily 50,000-read cooldown until midnight Pacific Time (00:00 PT / 8:00 AM WAT). As soon as the timer resets at midnight PT, click "Two-Way Mirror Sync" once and both databases will be 100% identical.'
+          ? 'The AI Shared Quota database is currently in daily 50,000-read cooldown until midnight Pacific Time (00:00 PT / 8:00 AM WAT). Retry once the timer resets.'
           : `Database sync warning: ${msg}`
       });
     } finally {
@@ -457,818 +568,1322 @@ const AdminSettings: React.FC = () => {
     }
   };
 
+  // Canonical built-in communication channels mapped to settings/global fields
+  const builtinChannels: Array<{
+    field: 'whatsappNumber' | 'infoWhatsapp' | 'supportWhatsapp' | 'infoEmail' | 'supportEmail';
+    label: string;
+    role: string;
+    type: 'whatsapp' | 'email';
+    value: string;
+    placeholder: string;
+  }> = [
+    {
+      field: 'whatsappNumber',
+      label: 'WhatsApp (Primary)',
+      role: 'Floating site button',
+      type: 'whatsapp',
+      value: settings.whatsappNumber,
+      placeholder: '+234 913 651 8194'
+    },
+    {
+      field: 'infoWhatsapp',
+      label: 'WhatsApp (Admissions & Info)',
+      role: 'Programs & services desk',
+      type: 'whatsapp',
+      value: settings.infoWhatsapp,
+      placeholder: '+234 913 052 9010'
+    },
+    {
+      field: 'supportWhatsapp',
+      label: 'WhatsApp (Technical Support)',
+      role: 'Portal & student helpdesk',
+      type: 'whatsapp',
+      value: settings.supportWhatsapp,
+      placeholder: '+234 707 763 8925'
+    },
+    {
+      field: 'infoEmail',
+      label: 'Info Desk Email',
+      role: 'Public & corporate inquiries',
+      type: 'email',
+      value: settings.infoEmail,
+      placeholder: 'info@jaystarbliss-studios.name.ng'
+    },
+    {
+      field: 'supportEmail',
+      label: 'Support Desk Email',
+      role: 'Credentials, CBT & billing',
+      type: 'email',
+      value: settings.supportEmail,
+      placeholder: 'support@jaystarblissstudios.com'
+    }
+  ];
+
+  const handleSaveChannelModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!channelModal) return;
+    setHasUnsavedChanges(true);
+
+    if (channelModal.kind === 'builtin') {
+      const targetField = channelModal.field;
+      setSettings(prev => ({
+        ...prev,
+        [targetField]: channelModal.value.trim()
+      }));
+    } else {
+      const trimmedVal = channelModal.value.trim();
+      const trimmedLabel = channelModal.label.trim();
+      if (!trimmedLabel || !trimmedVal) return;
+
+      if (channelModal.id) {
+        setSettings(prev => ({
+          ...prev,
+          customChannels: prev.customChannels.map(ch =>
+            ch.id === channelModal.id
+              ? {
+                  ...ch,
+                  label: trimmedLabel,
+                  type: channelModal.type,
+                  value: trimmedVal,
+                  description: channelModal.description.trim(),
+                  active: channelModal.active
+                }
+              : ch
+          )
+        }));
+      } else {
+        const newChannel: CustomChannel = {
+          id: `ch_${Date.now()}`,
+          label: trimmedLabel,
+          type: channelModal.type,
+          value: trimmedVal,
+          description: channelModal.description.trim(),
+          active: channelModal.active
+        };
+        setSettings(prev => ({
+          ...prev,
+          customChannels: [...prev.customChannels, newChannel]
+        }));
+      }
+    }
+
+    setChannelModal(null);
+  };
+
+  const handleClearBuiltinChannel = (
+    field: 'whatsappNumber' | 'infoWhatsapp' | 'supportWhatsapp' | 'infoEmail' | 'supportEmail'
+  ) => {
+    setHasUnsavedChanges(true);
+    setSettings(prev => ({ ...prev, [field]: '' }));
+  };
+
+  const handleDeleteCustomChannel = (id: string) => {
+    setHasUnsavedChanges(true);
+    setSettings(prev => ({
+      ...prev,
+      customChannels: prev.customChannels.filter(ch => ch.id !== id)
+    }));
+  };
+
+  const inputClass =
+    'w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-brand-red/25 focus:border-brand-red transition-colors';
+
+  const labelClass = 'block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5';
+
+  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
+    { id: 'general', label: 'General', icon: SettingsIcon },
+    { id: 'communications', label: 'Communications', icon: MessageSquare },
+    { id: 'homepage', label: 'Homepage', icon: Home },
+    { id: 'integrations', label: 'Integrations', icon: Puzzle }
+  ];
+
   if (loading) {
-    return <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-brand-red" /></div>;
+    return (
+      <div className="flex justify-center items-center py-20">
+        <Loader2 className="w-7 h-7 animate-spin text-brand-red" />
+      </div>
+    );
   }
 
   return (
-    <div className="max-w-4xl space-y-6">
-      
+    <div className="max-w-6xl mx-auto pb-12 space-y-6">
+      {/* Top Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">Settings</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+            Manage your platform settings and configuration.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          {hasUnsavedChanges && (
+            <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
+              Unsaved changes
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => handleSaveAll()}
+            disabled={saving}
+            className="inline-flex items-center gap-2 bg-brand-red hover:bg-red-700 disabled:opacity-60 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+          >
+            {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+            <span>{saving ? 'Saving...' : 'Save changes'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Feedback Notice */}
       {message.text && (
-        <div className={`p-4 rounded-xl flex items-center gap-3 ${
-          message.type === 'success' ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300' : 'bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
-        }`}>
-          {message.type === 'success' ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />}
-          <p className="font-semibold text-sm">{message.text}</p>
+        <div
+          className={`px-4 py-3 rounded-xl flex items-center justify-between gap-3 border text-sm ${
+            message.type === 'success'
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800/80 text-red-800 dark:text-red-300'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {message.type === 'success' ? (
+              <CheckCircle2 size={17} className="shrink-0" />
+            ) : (
+              <AlertCircle size={17} className="shrink-0" />
+            )}
+            <span className="font-medium">{message.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMessage({ type: '', text: '' })}
+            className="text-current opacity-60 hover:opacity-100 cursor-pointer"
+            aria-label="Dismiss message"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
-      {/* Theme Appearance Mode Toggle */}
-      <section className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 p-6 md:p-7 space-y-5">
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <span>Theme Appearance</span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Switch your administrative interface between light and dark modes.</p>
-          </div>
-          <span className="px-2.5 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-sky-500/10 text-sky-600 dark:text-sky-400">
-            {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
-          </span>
-        </div>
+      {/* Horizontal Navigation Tabs */}
+      <div className="border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
+        <nav className="flex items-center gap-6 -mb-px" aria-label="Settings sections">
+          {tabs.map(tab => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 py-3 px-0.5 border-b-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'border-brand-red text-brand-red dark:text-red-400'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <Icon size={16} className={isActive ? 'text-brand-red dark:text-red-400' : 'text-slate-400 dark:text-slate-500'} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
 
-        <div>
-          <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
-            Color Theme Mode
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
-            <button
-              type="button"
-              onClick={() => { if (theme === 'dark') toggleTheme(); }}
-              className={`p-3.5 rounded-xl border flex items-center gap-3 transition-all cursor-pointer ${
-                theme === 'light'
-                  ? 'border-brand-red bg-brand-red/5 ring-1 ring-brand-red/20 shadow-xs'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-amber-500 shadow-xs">
-                <Sun size={18} />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-900 dark:text-white">Light Mode</div>
-                <div className="text-[10px] text-slate-500">Crisp daylight contrast</div>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => { if (theme === 'light') toggleTheme(); }}
-              className={`p-3.5 rounded-xl border flex items-center gap-3 transition-all cursor-pointer ${
-                theme === 'dark'
-                  ? 'border-brand-red bg-brand-red/5 ring-1 ring-brand-red/20 shadow-xs'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <div className="w-9 h-9 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center text-sky-400 shadow-xs">
-                <Moon size={18} />
-              </div>
-              <div className="text-left">
-                <div className="text-xs font-bold text-slate-900 dark:text-white">Dark Mode</div>
-                <div className="text-[10px] text-slate-500">Eye-safe slate atmosphere</div>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* Accessibility High Contrast */}
-        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">High Contrast Mode</h4>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-brand-red/10 text-brand-red">WCAG AAA</span>
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">Increases text density and sharpens borders across all admin views.</p>
-          </div>
-
-          <button
-            type="button"
-            onClick={toggleHighContrast}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              isHighContrast
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-            }`}
-          >
-            {isHighContrast ? 'Contrast: Enhanced' : 'Contrast: Standard'}
-          </button>
-        </div>
-      </section>
-      
-      <form onSubmit={handleSubmit} className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 p-6 md:p-8 space-y-8">
-        
-        {/* Sticky Maintenance & Announcement Marquee Banner Section */}
-        <section className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-6 border border-slate-700 shadow-md">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-700 pb-4 mb-6">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                <Radio size={20} className="animate-pulse" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                  <span>Global Sticky Marquee Maintenance Banner</span>
-                </h2>
-                <p className="text-xs text-slate-400">Sticky viewport banner displayed across the website & portal</p>
-              </div>
-            </div>
-            
-            {/* Toggle ON/OFF */}
-            <label className="relative inline-flex items-center cursor-pointer select-none">
-              <input
-                type="checkbox"
-                name="enabled"
-                checked={banner.enabled}
-                onChange={handleBannerChange}
-                className="sr-only peer"
-              />
-              <div className="w-12 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
-              <span className="ml-3 text-sm font-bold text-white">
-                {banner.enabled ? 'ACTIVE ON SITE' : 'DISABLED'}
-              </span>
-            </label>
-          </div>
-
+      {/* Tab Content */}
+      <form onSubmit={handleSaveAll} className="space-y-4">
+        {/* ================= GENERAL TAB ================= */}
+        {activeTab === 'general' && (
           <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                Banner Announcement Text
-              </label>
-              <textarea
-                name="message"
-                value={banner.message}
-                onChange={handleBannerChange}
-                rows={3}
-                placeholder="Enter formal or friendly maintenance announcement text..."
-                className="w-full px-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-amber-500 text-sm leading-relaxed"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  Badge Label
-                </label>
-                <input
-                  type="text"
-                  name="badgeText"
-                  value={banner.badgeText || ''}
-                  onChange={handleBannerChange}
-                  placeholder="e.g. MAINTENANCE NOTICE"
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-xs focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  Visual Theme
-                </label>
-                <select
-                  name="variant"
-                  value={banner.variant || 'maintenance'}
-                  onChange={handleBannerChange}
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-xs focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="maintenance">Dark Slate & Amber (Maintenance)</option>
-                  <option value="warning">Bright Warning Amber</option>
-                  <option value="crimson">Crimson Alert (Urgent)</option>
-                  <option value="info">Ocean Blue (Update)</option>
-                  <option value="emerald">Emerald Green (Feature Rollout)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  Scroll Speed
-                </label>
-                <select
-                  name="speed"
-                  value={banner.speed || 'normal'}
-                  onChange={handleBannerChange}
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-xs focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="slow">Slow (45s loop)</option>
-                  <option value="normal">Normal (30s loop)</option>
-                  <option value="fast">Fast (20s loop)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">
-                  Action Button Link (Optional)
-                </label>
-                <input
-                  type="text"
-                  name="linkUrl"
-                  value={banner.linkUrl || ''}
-                  onChange={handleBannerChange}
-                  placeholder="/portal or https://..."
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-xs focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-            </div>
-
-            {/* Live Preview Box */}
-            <div className="mt-4 pt-3 border-t border-slate-700">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1 block">
-                Live Banner Preview:
-              </span>
-              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex items-center gap-3 overflow-hidden text-xs text-amber-300">
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold text-[10px] uppercase border border-amber-500/30 shrink-0">
-                  {banner.badgeText || 'NOTICE'}
-                </span>
-                <span className="truncate">{banner.message}</span>
-              </div>
-            </div>
-          </div>
-        </section>
-        
-        {/* Company Info */}
-        <section>
-          <h2 className="text-xl font-bold text-brand-slate border-b pb-2 mb-6">Company Information</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Company Name</label>
-              <input
-                type="text"
-                name="companyName"
-                value={settings.companyName}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Contact Email</label>
-              <input
-                type="email"
-                name="contactEmail"
-                value={settings.contactEmail}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Primary Contact Phone</label>
-              <input
-                type="text"
-                name="contactPhone"
-                value={settings.contactPhone}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Secondary Contact Phone</label>
-              <input
-                type="text"
-                name="secondaryPhone"
-                value={settings.secondaryPhone}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Google Business Profile URL</label>
-              <input
-                type="text"
-                name="googleBusinessUrl"
-                value={settings.googleBusinessUrl}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Office Address</label>
-              <input
-                type="text"
-                name="address"
-                value={settings.address}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Official Channels, WhatsApp & Desk Contacts CMS */}
-        <section className="bg-slate-50 dark:bg-slate-900/60 p-6 rounded-2xl border border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-3 mb-6">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center font-bold text-sm">
-              WA
-            </div>
-            <div>
-              <h2 className="text-lg font-bold text-brand-slate dark:text-white">Official Communication & WhatsApp Desks</h2>
-              <p className="text-xs text-slate-500">Configure public enquiry, service info, support helpdesk, and floating WhatsApp contacts.</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Main Floating WhatsApp Number
-              </label>
-              <p className="text-xs text-slate-500 mb-2">Used by the website floating pulse button (default: +234 913 651 8194)</p>
-              <input
-                type="text"
-                name="whatsappNumber"
-                value={settings.whatsappNumber}
-                onChange={handleChange}
-                placeholder="+234 913 651 8194"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Admissions / Services Info WhatsApp
-              </label>
-              <p className="text-xs text-slate-500 mb-2">Service catalog & admission inquiries desk (default: +234 913 052 9010)</p>
-              <input
-                type="text"
-                name="infoWhatsapp"
-                value={settings.infoWhatsapp}
-                onChange={handleChange}
-                placeholder="+234 913 052 9010"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Info Desk Email Address
-              </label>
-              <p className="text-xs text-slate-500 mb-2">Public inquiries & services info desk email</p>
-              <input
-                type="email"
-                name="infoEmail"
-                value={settings.infoEmail}
-                onChange={handleChange}
-                placeholder="info@jaystarbliss-studios.name.ng"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Technical & Portal Support WhatsApp
-              </label>
-              <p className="text-xs text-slate-500 mb-2">Direct assistance for portal, student credentials, or system errors (default: +234 707 763 8925)</p>
-              <input
-                type="text"
-                name="supportWhatsapp"
-                value={settings.supportWhatsapp}
-                onChange={handleChange}
-                placeholder="+234 707 763 8925"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                Technical & Support Desk Email
-              </label>
-              <p className="text-xs text-slate-500 mb-2">Portal troubleshooting, credentials & billing desk email</p>
-              <input
-                type="email"
-                name="supportEmail"
-                value={settings.supportEmail}
-                onChange={handleChange}
-                placeholder="support@jaystarblissstudios.com"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Hero Content */}
-        <section>
-          <h2 className="text-xl font-bold text-brand-slate border-b pb-2 mb-6">Homepage Hero Content</h2>
-          <div className="space-y-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Main Heading</label>
-              <input
-                type="text"
-                name="heroHeading"
-                value={settings.heroHeading}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red font-bold text-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Subheading</label>
-              <textarea
-                name="heroSubheading"
-                value={settings.heroSubheading}
-                onChange={handleChange}
-                rows={2}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Cloudinary Integration */}
-        <section>
-          <div className="flex items-center justify-between border-b pb-2 mb-6">
-            <div>
-              <h2 className="text-xl font-bold text-brand-slate dark:text-white">Cloudinary Image Storage & CDN</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Configure your Cloudinary credentials to upload and manage high-resolution images across all CMS pages.</p>
-            </div>
-            <span className="text-xs font-bold uppercase tracking-wider bg-brand-red/10 text-brand-red px-2.5 py-1 rounded-full">
-              Active Storage
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">Cloudinary Cloud Name</label>
-              <input
-                type="text"
-                name="cloudinaryCloudName"
-                value={settings.cloudinaryCloudName}
-                onChange={handleChange}
-                placeholder="e.g. jaystarbliss"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-red font-mono text-sm"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Your Cloudinary account cloud name identifier.</p>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-2">Unsigned Upload Preset</label>
-              <input
-                type="text"
-                name="cloudinaryUploadPreset"
-                value={settings.cloudinaryUploadPreset}
-                onChange={handleChange}
-                placeholder="e.g. jaystarbliss_cms or ml_default"
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-red font-mono text-sm"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Created in Cloudinary Settings &gt; Upload &gt; Upload Presets (set to Unsigned).</p>
-            </div>
-          </div>
-        </section>
-
-        {/* Resend Email Configuration & Client Communication Gateway */}
-        <section className="bg-slate-900 text-white p-6 sm:p-7 rounded-2xl border border-slate-800 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center">
-                <Mail size={20} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-white">Resend Email Gateway & Client Communications</h2>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-black border border-emerald-500/30 flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    LIVE & CONFIGURED
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400">
-                  Transactional client communications, inquiry auto-responders, admissions confirmations & billing receipts.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 text-xs text-slate-400 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
-              <ShieldCheck size={14} className="text-emerald-400" />
-              <span>Resend API Integration</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Default Sender Identity</span>
-              <div className="font-mono text-sm font-bold text-white bg-slate-900 px-3 py-2 rounded-lg border border-slate-800 truncate">
-                Jaystarbliss Studios &lt;onboarding@resend.dev&gt;
-              </div>
-              <p className="text-[11px] text-slate-400">
-                All client emails, parent receipts, and partnership notices are dispatched through this verified sender.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Active Capabilities</span>
-              <div className="space-y-1.5 text-slate-300">
-                <div className="flex items-center gap-2">
-                  <Check size={13} className="text-emerald-400 shrink-0" />
-                  <span>Website Contact & Inquiry Auto-Responders</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Check size={13} className="text-emerald-400 shrink-0" />
-                  <span>Student Tuition & Paystack Payment Receipts</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Check size={13} className="text-emerald-400 shrink-0" />
-                  <span>School Partnership Portal Credentials & Approvals</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Check size={13} className="text-emerald-400 shrink-0" />
-                  <span>Direct Admin-to-Client Communications</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Test Email Dispatcher & Template Preview */}
-          <div className="p-4 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-white">
-                <Mail size={16} className="text-amber-400" />
-                <span>Send Live Test Email via Resend</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowEmailPreview(true)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors border border-slate-700"
-              >
-                <Eye size={13} className="text-rose-400" />
-                <span>Preview Password Reset Template</span>
-              </button>
-            </div>
-            <p className="text-xs text-slate-400">
-              Verify your Resend email deliverability by sending a test message to any email address.
-            </p>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="email"
-                value={testEmailRecipient}
-                onChange={(e) => setTestEmailRecipient(e.target.value)}
-                placeholder="Enter recipient email (e.g. your email)..."
-                className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white placeholder-slate-500 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500 font-mono"
-              />
-              <button
-                type="button"
-                onClick={handleSendTestEmail}
-                disabled={sendingTestEmail || !testEmailRecipient}
-                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-2 transition-all shrink-0 shadow-md shadow-rose-600/20"
-              >
-                {sendingTestEmail ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                <span>{sendingTestEmail ? 'Sending...' : 'Dispatch Test Email'}</span>
-              </button>
-            </div>
-
-            {testEmailResult && (
-              <div className={`p-3 rounded-xl text-xs flex items-start gap-2 ${
-                testEmailResult.success 
-                  ? 'bg-emerald-950/60 border border-emerald-500/30 text-emerald-300' 
-                  : 'bg-rose-950/60 border border-rose-500/30 text-rose-300'
-              }`}>
-                {testEmailResult.success ? <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" /> : <AlertCircle size={16} className="shrink-0 text-rose-400 mt-0.5" />}
-                <div>
-                  <p className="font-bold">{testEmailResult.success ? 'Delivery Success' : 'Delivery Notice'}</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">{testEmailResult.message}</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Modal: Interactive Password Reset Template Preview */}
-        {showEmailPreview && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="relative w-full max-w-3xl bg-slate-950 rounded-3xl border border-slate-800 overflow-hidden shadow-2xl my-8">
-              <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/80">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-400 flex items-center justify-center">
-                    <Mail size={16} />
+            {/* Section 1: Theme Appearance & Announcement */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Palette size={18} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold text-white">Password Reset Email Template Preview</h3>
-                    <p className="text-[11px] text-slate-400">Branded with official logo, security parameters & high-contrast CTA button</p>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Theme Appearance &amp; Announcement
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Customize the admin workspace contrast and configure the global announcement banner shown across the site.
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowEmailPreview(false)}
-                  className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                  aria-label="Close preview"
-                >
-                  <X size={18} />
-                </button>
-              </div>
 
-              <div className="p-4 sm:p-6 max-h-[75vh] overflow-y-auto bg-slate-900/40">
-                <PasswordResetEmailTemplate
-                  recipientName="Administrator"
-                  recipientEmail={testEmailRecipient || 'admin@jaystarblissstudios.com'}
-                  resetUrl="https://jaystarblissstudios.com/portal?mode=resetPassword&token=demo_auth_action_code_preview"
-                  expiresIn="1 Hour (Single Use)"
-                  supportWhatsapp={settings.supportWhatsapp || '+234 707 763 8925'}
-                  supportEmail={settings.supportEmail || 'support@jaystarblissstudios.com'}
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 space-y-5">
+                  {/* Interface Theme + Contrast Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (theme === 'dark') toggleTheme();
+                        }}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          theme === 'light'
+                            ? 'border-brand-red bg-brand-red/5 text-brand-red dark:text-red-400'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Sun size={14} />
+                        <span>Light Mode</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (theme === 'light') toggleTheme();
+                        }}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          theme === 'dark'
+                            ? 'border-brand-red bg-brand-red/10 text-red-400'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Moon size={14} />
+                        <span>Dark Mode</span>
+                      </button>
+                    </div>
+
+                    <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={isHighContrast}
+                        onChange={toggleHighContrast}
+                        className="sr-only peer"
+                      />
+                      <div className="relative w-9 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-brand-red after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4" />
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        High Contrast Mode (WCAG AAA)
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Announcement Banner Enable Toggle */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        name="enabled"
+                        checked={banner.enabled}
+                        onChange={handleBannerChange}
+                        className="sr-only peer"
+                      />
+                      <div className="relative w-10 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:bg-brand-red after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                        Enable Announcement Banner
+                      </span>
+                    </label>
+
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        name="showDismiss"
+                        checked={banner.showDismiss}
+                        onChange={handleBannerChange}
+                        className="rounded border-slate-300 dark:border-slate-600 text-brand-red focus:ring-brand-red"
+                      />
+                      <span>Allow visitors to dismiss</span>
+                    </label>
+                  </div>
+
+                  {/* Banner Form Fields */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                    <div className="md:col-span-6">
+                      <label className={labelClass}>Banner Message</label>
+                      <input
+                        type="text"
+                        name="message"
+                        value={banner.message}
+                        onChange={handleBannerChange}
+                        placeholder="Enter announcement text..."
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className={labelClass}>Call-to-Action Label</label>
+                      <input
+                        type="text"
+                        name="linkLabel"
+                        value={banner.linkLabel || ''}
+                        onChange={handleBannerChange}
+                        placeholder="Access Portal"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className={labelClass}>Link URL</label>
+                      <input
+                        type="text"
+                        name="linkUrl"
+                        value={banner.linkUrl || ''}
+                        onChange={handleBannerChange}
+                        placeholder="/portal"
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="md:col-span-4">
+                      <label className={labelClass}>Badge Label</label>
+                      <input
+                        type="text"
+                        name="badgeText"
+                        value={banner.badgeText || ''}
+                        onChange={handleBannerChange}
+                        placeholder="MAINTENANCE NOTICE"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="md:col-span-4">
+                      <label className={labelClass}>Visual Theme</label>
+                      <select
+                        name="variant"
+                        value={banner.variant || 'maintenance'}
+                        onChange={handleBannerChange}
+                        className={inputClass}
+                      >
+                        <option value="maintenance">Dark Slate &amp; Amber</option>
+                        <option value="warning">Warning Amber</option>
+                        <option value="crimson">Crimson Alert</option>
+                        <option value="info">Ocean Blue</option>
+                        <option value="emerald">Emerald Green</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-4">
+                      <label className={labelClass}>Scroll Speed</label>
+                      <select
+                        name="speed"
+                        value={banner.speed || 'normal'}
+                        onChange={handleBannerChange}
+                        className={inputClass}
+                      >
+                        <option value="slow">Slow (45s loop)</option>
+                        <option value="normal">Normal (30s loop)</option>
+                        <option value="fast">Fast (20s loop)</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Section 2: Company Information */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Building2 size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">Company Information</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Your organization&apos;s public identity, primary phone numbers, location, and profile links.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className={labelClass}>Company Name</label>
+                    <input
+                      type="text"
+                      name="companyName"
+                      value={settings.companyName}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Contact Email</label>
+                    <input
+                      type="email"
+                      name="contactEmail"
+                      value={settings.contactEmail}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Google Business Profile URL</label>
+                    <input
+                      type="text"
+                      name="googleBusinessUrl"
+                      value={settings.googleBusinessUrl}
+                      onChange={handleChange}
+                      placeholder="https://share.google/..."
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Main Phone</label>
+                    <input
+                      type="text"
+                      name="contactPhone"
+                      value={settings.contactPhone}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Secondary Phone</label>
+                    <input
+                      type="text"
+                      name="secondaryPhone"
+                      value={settings.secondaryPhone}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Office Address</label>
+                    <input
+                      type="text"
+                      name="address"
+                      value={settings.address}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================= COMMUNICATIONS TAB ================= */}
+        {activeTab === 'communications' && (
+          <div className="space-y-4">
+            {/* Official Communication Channels */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                    <MessageCircle size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Official Communication Channels
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Manage WhatsApp desks and department email addresses surfaced across the website and portal.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column: Action + Clean Table */}
+                <div className="flex-1 min-w-0 space-y-3">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setChannelModal({
+                          kind: 'custom',
+                          id: null,
+                          label: '',
+                          type: 'whatsapp',
+                          value: '',
+                          description: '',
+                          active: true
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 bg-brand-red hover:bg-red-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>Add Channel</span>
+                    </button>
+                  </div>
+
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          <th className="py-2.5 px-4">Channel</th>
+                          <th className="py-2.5 px-4">Details</th>
+                          <th className="py-2.5 px-4">Status</th>
+                          <th className="py-2.5 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+                        {builtinChannels.map(ch => {
+                          const isActive = Boolean(ch.value && ch.value.trim().length > 0);
+                          return (
+                            <tr
+                              key={ch.field}
+                              className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
+                            >
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5">
+                                  <span
+                                    className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                      ch.type === 'whatsapp'
+                                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {ch.type === 'whatsapp' ? <MessageCircle size={15} /> : <Mail size={15} />}
+                                  </span>
+                                  <div>
+                                    <div className="font-semibold text-slate-900 dark:text-white text-xs sm:text-sm">
+                                      {ch.label}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">{ch.role}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300">
+                                {ch.value || <span className="italic text-slate-400">Not configured</span>}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                                    isActive
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      isActive ? 'bg-emerald-500' : 'bg-slate-400'
+                                    }`}
+                                  />
+                                  {isActive ? 'Active' : 'Unset'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setChannelModal({
+                                        kind: 'builtin',
+                                        field: ch.field,
+                                        label: ch.label,
+                                        type: ch.type,
+                                        value: ch.value,
+                                        placeholder: ch.placeholder
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                                  >
+                                    <Pencil size={12} />
+                                    <span>Edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleClearBuiltinChannel(ch.field)}
+                                    disabled={!isActive}
+                                    title="Clear channel value"
+                                    className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/30 hover:border-red-200 dark:hover:border-red-900 text-slate-500 hover:text-red-600 disabled:opacity-35 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                        {settings.customChannels.map(ch => (
+                          <tr
+                            key={ch.id}
+                            className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5">
+                                <span
+                                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                    ch.type === 'whatsapp'
+                                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {ch.type === 'whatsapp' ? (
+                                    <MessageCircle size={15} />
+                                  ) : ch.type === 'email' ? (
+                                    <Mail size={15} />
+                                  ) : ch.type === 'phone' ? (
+                                    <Phone size={15} />
+                                  ) : (
+                                    <Globe size={15} />
+                                  )}
+                                </span>
+                                <div>
+                                  <div className="font-semibold text-slate-900 dark:text-white text-xs sm:text-sm">
+                                    {ch.label}
+                                  </div>
+                                  {ch.description && (
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                      {ch.description}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-700 dark:text-slate-300">
+                              {ch.value}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span
+                                className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                                  ch.active
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    ch.active ? 'bg-emerald-500' : 'bg-slate-400'
+                                  }`}
+                                />
+                                {ch.active ? 'Active' : 'Paused'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setChannelModal({
+                                      kind: 'custom',
+                                      id: ch.id,
+                                      label: ch.label,
+                                      type: ch.type,
+                                      value: ch.value,
+                                      description: ch.description || '',
+                                      active: ch.active
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                                >
+                                  <Pencil size={12} />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCustomChannel(ch.id)}
+                                  title="Delete custom channel"
+                                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/30 hover:border-red-200 dark:hover:border-red-900 text-slate-500 hover:text-red-600 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Email Gateway & Client Communication */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Mail size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Email Gateway &amp; Client Communication
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Verify Resend email delivery, preview transactional templates, and test live dispatch.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className={labelClass}>Email Provider &amp; Status</label>
+                      <div className="px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-200 flex items-center justify-between">
+                        <span className="font-semibold">Resend API Gateway</span>
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          Connected
+                        </span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className={labelClass}>Default Sender Identity</label>
+                      <div className="px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-sm font-mono text-slate-700 dark:text-slate-300 truncate">
+                        Jaystarbliss Studios &lt;onboarding@resend.dev&gt;
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Test Email Dispatch Row */}
+                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                          Send Live Test Email
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Dispatches a test message through the Resend serverless endpoint.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowEmailPreview(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Eye size={14} />
+                        <span>Preview Reset Template</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <input
+                        type="email"
+                        value={testEmailRecipient}
+                        onChange={e => setTestEmailRecipient(e.target.value)}
+                        placeholder="Recipient email address..."
+                        className={`${inputClass} flex-1 font-mono`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSendTestEmail()}
+                        disabled={sendingTestEmail || !testEmailRecipient}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 dark:bg-brand-red hover:bg-slate-800 dark:hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {sendingTestEmail ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                        <span>{sendingTestEmail ? 'Sending...' : 'Send Test Email'}</span>
+                      </button>
+                    </div>
+
+                    {testEmailResult && (
+                      <div
+                        className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                          testEmailResult.success
+                            ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800 text-red-800 dark:text-red-300'
+                        }`}
+                      >
+                        {testEmailResult.success ? (
+                          <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                        )}
+                        <span>{testEmailResult.message}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================= HOMEPAGE TAB ================= */}
+        {activeTab === 'homepage' && (
+          <div className="space-y-4">
+            {/* Homepage Hero Content */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Monitor size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">Homepage Hero Content</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Update the main headline and supporting statement displayed on the public landing page.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className={labelClass}>Main Headline</label>
+                    <input
+                      type="text"
+                      name="heroHeading"
+                      value={settings.heroHeading}
+                      onChange={handleChange}
+                      className={`${inputClass} font-bold`}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Supporting Text</label>
+                    <input
+                      type="text"
+                      name="heroSubheading"
+                      value={settings.heroSubheading}
+                      onChange={handleChange}
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Social Media Links */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Share2 size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">Social Media Links</h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Connect official studio social profiles linked from the homepage and footer.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className={labelClass}>Twitter / X URL</label>
+                    <input
+                      type="url"
+                      name="twitter"
+                      value={settings.twitter}
+                      onChange={handleChange}
+                      placeholder="https://x.com/..."
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>LinkedIn URL</label>
+                    <input
+                      type="url"
+                      name="linkedin"
+                      value={settings.linkedin}
+                      onChange={handleChange}
+                      placeholder="https://linkedin.com/company/..."
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Instagram URL</label>
+                    <input
+                      type="url"
+                      name="instagram"
+                      value={settings.instagram}
+                      onChange={handleChange}
+                      placeholder="https://instagram.com/..."
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ================= INTEGRATIONS TAB ================= */}
+        {activeTab === 'integrations' && (
+          <div className="space-y-4">
+            {/* Cloudinary Image Storage & CDN */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+                    <Cloud size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Cloudinary Image Storage &amp; CDN
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Configure Cloudinary credentials used to upload and serve CMS images across the site.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className={labelClass}>Cloud Name</label>
+                    <input
+                      type="text"
+                      name="cloudinaryCloudName"
+                      value={settings.cloudinaryCloudName}
+                      onChange={handleChange}
+                      placeholder="e.g. jaystarbliss"
+                      className={`${inputClass} font-mono`}
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">Your Cloudinary account cloud name identifier.</p>
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Unsigned Upload Preset</label>
+                    <input
+                      type="text"
+                      name="cloudinaryUploadPreset"
+                      value={settings.cloudinaryUploadPreset}
+                      onChange={handleChange}
+                      placeholder="e.g. jaystarbliss_cms"
+                      className={`${inputClass} font-mono`}
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Cloudinary Settings &gt; Upload &gt; Upload Presets (Unsigned).
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Dual-Database Failover & Mirror Sync */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
+              <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
+                {/* Left Column */}
+                <div className="lg:w-72 shrink-0 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                    <Database size={18} />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Database Failover &amp; Sync
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                      Switch primary Firestore target, mirror records between databases, or export student credentials.
+                    </p>
+                    <div className="mt-2.5 text-xs text-slate-600 dark:text-slate-300">
+                      Active:{' '}
+                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column */}
+                <div className="flex-1 min-w-0 space-y-4">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleMirrorSyncDatabases('both')}
+                      disabled={syncingLegacyDb}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {syncingLegacyDb ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                      <span>{syncingLegacyDb ? 'Mirroring Databases...' : 'Two-Way Mirror Sync'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadStudentCredentialsCsv}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Download size={14} />
+                      <span>Export Student Credentials CSV</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div
+                      className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                        ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
+                          ? 'border-emerald-500/70 bg-emerald-50/30 dark:bg-emerald-950/15'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold font-mono text-slate-900 dark:text-white">
+                            (default) — Standard Edition
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Active' : 'Standby'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          Region nam5 • Independent 50k daily reads / 20k writes.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID}
+                          onClick={() => setActiveDatabaseId(DEFAULT_DATABASE_ID, true)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Currently Active' : 'Switch to (default)'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncingLegacyDb}
+                          onClick={() => handleMirrorSyncDatabases('legacy-to-default')}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Pull from AI Shared
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                        ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
+                          ? 'border-emerald-500/70 bg-emerald-50/30 dark:bg-emerald-950/15'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold font-mono text-slate-900 dark:text-white truncate">
+                            AI Shared Quota (us-west1)
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'Active' : 'Standby'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          Enterprise Edition • Resets daily at Midnight PT (8:00 AM WAT).
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID}
+                          onClick={() => setActiveDatabaseId(LEGACY_NAMED_DATABASE_ID, true)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
+                            ? 'Currently Active'
+                            : 'Switch to AI Shared'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncingLegacyDb}
+                          onClick={() => handleMirrorSyncDatabases('default-to-legacy')}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Push to AI Shared
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {legacySyncResult && (
+                    <div
+                      className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                        legacySyncResult.success
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                          : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {legacySyncResult.success ? (
+                        <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                      )}
+                      <span className="leading-relaxed">{legacySyncResult.message}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
+      </form>
+
+      {/* Modal: Edit / Add Communication Channel */}
+      {channelModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {channelModal.kind === 'builtin'
+                  ? `Edit ${channelModal.label}`
+                  : channelModal.id
+                  ? 'Edit Communication Channel'
+                  : 'Add Communication Channel'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setChannelModal(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveChannelModal} className="p-5 space-y-4">
+              {channelModal.kind === 'custom' && (
+                <>
+                  <div>
+                    <label className={labelClass}>Channel Label</label>
+                    <input
+                      type="text"
+                      required
+                      value={channelModal.label}
+                      onChange={e => setChannelModal({ ...channelModal, label: e.target.value })}
+                      placeholder="e.g. Admissions Hotline"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={labelClass}>Channel Type</label>
+                      <select
+                        value={channelModal.type}
+                        onChange={e =>
+                          setChannelModal({
+                            ...channelModal,
+                            type: e.target.value as CustomChannel['type']
+                          })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="whatsapp">WhatsApp</option>
+                        <option value="email">Email</option>
+                        <option value="phone">Phone</option>
+                        <option value="link">Link / URL</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelClass}>Status</label>
+                      <select
+                        value={channelModal.active ? 'active' : 'paused'}
+                        onChange={e =>
+                          setChannelModal({
+                            ...channelModal,
+                            active: e.target.value === 'active'
+                          })
+                        }
+                        className={inputClass}
+                      >
+                        <option value="active">Active</option>
+                        <option value="paused">Paused</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className={labelClass}>Role / Description (Optional)</label>
+                    <input
+                      type="text"
+                      value={channelModal.description}
+                      onChange={e => setChannelModal({ ...channelModal, description: e.target.value })}
+                      placeholder="e.g. Parent billing support"
+                      className={inputClass}
+                    />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className={labelClass}>
+                  {channelModal.type === 'email'
+                    ? 'Email Address'
+                    : channelModal.type === 'link'
+                    ? 'Channel URL'
+                    : 'Phone / WhatsApp Number'}
+                </label>
+                <input
+                  type={channelModal.type === 'email' ? 'email' : 'text'}
+                  required={channelModal.kind === 'custom'}
+                  value={channelModal.value}
+                  onChange={e => setChannelModal({ ...channelModal, value: e.target.value })}
+                  placeholder={channelModal.kind === 'builtin' ? channelModal.placeholder : 'Enter contact details...'}
+                  className={`${inputClass} font-mono`}
                 />
               </div>
 
-              <div className="px-6 py-3 border-t border-slate-800 bg-slate-900/60 flex justify-end">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setShowEmailPreview(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-colors"
+                  onClick={() => setChannelModal(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  Close Preview
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-brand-red hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Check size={14} />
+                  <span>Apply Channel</span>
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* Social Links */}
-        <section>
-          <h2 className="text-xl font-bold text-brand-slate border-b pb-2 mb-6">Social Media Links</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Twitter / X URL</label>
-              <input
-                type="url"
-                name="twitter"
-                value={settings.twitter}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">LinkedIn URL</label>
-              <input
-                type="url"
-                name="linkedin"
-                value={settings.linkedin}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Instagram URL</label>
-              <input
-                type="url"
-                name="instagram"
-                value={settings.instagram}
-                onChange={handleChange}
-                className="w-full px-4 py-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-red"
-              />
-            </div>
-          </div>
-        </section>
-
-        <div className="flex justify-end pt-6 border-t border-slate-100">
-          <button
-            type="submit"
-            disabled={saving}
-            className="flex items-center gap-2 bg-brand-red text-white px-8 py-3 rounded-lg font-bold hover:bg-red-700 disabled:opacity-50 transition-colors"
-          >
-            {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : <Save className="w-5 h-5" />}
-            {saving ? 'Saving...' : 'Save Settings'}
-          </button>
-        </div>
-      </form>
-
-      {/* Dual-Database Failover Switcher & Two-Way Smart Mirror Sync */}
-      <section className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200/80 dark:border-slate-800 p-6 md:p-7 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-              <Database size={20} />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Dual-Database Failover &amp; Two-Way Mirror Sync
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Active Primary Database:{' '}
-                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                  {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? '(default) — Standard Edition (nam5)' : 'AI Shared Quota (us-west1)'}
-                </span>
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadStudentCredentialsCsv}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Check size={14} />
-              <span>Download Student Credentials CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleMirrorSyncDatabases('both')}
-              disabled={syncingLegacyDb}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              {syncingLegacyDb ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-              <span>{syncingLegacyDb ? 'Mirroring Databases...' : 'Two-Way Mirror Sync ((default) ⇄ AI Shared)'}</span>
-            </button>
+            </form>
           </div>
         </div>
+      )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-          <div
-            className={`p-4 rounded-xl border transition-all flex flex-col justify-between gap-3 ${
-              ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
-                ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 ring-1 ring-emerald-500/20'
-                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
-            }`}
-          >
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white font-mono">
-                  (default)
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Active Now' : 'Standby'}
-                </span>
+      {/* Modal: Interactive Password Reset Template Preview */}
+      {showEmailPreview && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="relative w-full max-w-3xl bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-2xl my-8">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/80">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-rose-500/20 text-rose-400 flex items-center justify-center">
+                  <Mail size={16} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Password Reset Email Template Preview</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Branded with official logo, security parameters &amp; high-contrast CTA button
+                  </p>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                Standard Edition (`nam5`) • Independent 50,000 daily reads / 20,000 writes.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID}
-                onClick={() => setActiveDatabaseId(DEFAULT_DATABASE_ID, true)}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                onClick={() => setShowEmailPreview(false)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Close preview"
               >
-                {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Currently Active' : 'Switch to (default)'}
-              </button>
-              <button
-                type="button"
-                disabled={syncingLegacyDb}
-                onClick={() => handleMirrorSyncDatabases('legacy-to-default')}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition-colors cursor-pointer"
-              >
-                Pull from AI Shared → (default)
+                <X size={18} />
               </button>
             </div>
-          </div>
 
-          <div
-            className={`p-4 rounded-xl border transition-all flex flex-col justify-between gap-3 ${
-              ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
-                ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 ring-1 ring-emerald-500/20'
-                : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50'
-            }`}
-          >
-            <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white font-mono truncate">
-                  AI Shared Quota (us-west1)
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                    ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
-                      ? 'bg-emerald-500 text-white'
-                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'Active Now' : 'Standby'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                Enterprise Edition (`ai-studio-jaystarblissdyna-...`) • Resets daily at Midnight PT (8:00 AM WAT).
-              </p>
+            <div className="p-4 sm:p-6 max-h-[75vh] overflow-y-auto bg-slate-900/40">
+              <PasswordResetEmailTemplate
+                recipientName="Administrator"
+                recipientEmail={testEmailRecipient || 'admin@jaystarblissstudios.com'}
+                resetUrl="https://jaystarblissstudios.com/portal?mode=resetPassword&token=demo_auth_action_code_preview"
+                expiresIn="1 Hour (Single Use)"
+                supportWhatsapp={settings.supportWhatsapp || '+234 707 763 8925'}
+                supportEmail={settings.supportEmail || 'support@jaystarblissstudios.com'}
+              />
             </div>
-            <div className="flex items-center gap-2 pt-1">
+
+            <div className="px-6 py-3 border-t border-slate-800 bg-slate-900/60 flex justify-end">
               <button
                 type="button"
-                disabled={ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID}
-                onClick={() => setActiveDatabaseId(LEGACY_NAMED_DATABASE_ID, true)}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                onClick={() => setShowEmailPreview(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold transition-colors cursor-pointer"
               >
-                {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'Currently Active' : 'Switch to AI Shared Quota'}
-              </button>
-              <button
-                type="button"
-                disabled={syncingLegacyDb}
-                onClick={() => handleMirrorSyncDatabases('default-to-legacy')}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition-colors cursor-pointer"
-              >
-                Push (default) → AI Shared
+                Close Preview
               </button>
             </div>
           </div>
         </div>
-
-        {legacySyncResult && (
-          <div
-            className={`p-3.5 rounded-xl text-xs flex items-start gap-2.5 ${
-              legacySyncResult.success
-                ? 'bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                : 'bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
-            }`}
-          >
-            {legacySyncResult.success ? (
-              <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-            )}
-            <p className="leading-relaxed font-medium">{legacySyncResult.message}</p>
-          </div>
-        )}
-      </section>
+      )}
     </div>
   );
 };

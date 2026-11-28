@@ -596,16 +596,28 @@ service cloud.firestore {
     match /tutor_applications/{appId} {
       allow create: if
         request.resource.data.get('status', 'pending') == 'pending' &&
-        request.resource.data.get('photoURL', '') is string &&
-        request.resource.data.get('photoURL', '').matches('^https://.*');
+        (
+          !request.resource.data.keys().hasAny(['photoURL']) ||
+          request.resource.data.get('photoURL', '') == '' ||
+          (
+            request.resource.data.get('photoURL', '') is string &&
+            request.resource.data.get('photoURL', '').matches('^https://.*')
+          )
+        );
       allow read: if isAnyAdmin() || isAuth();
       allow update, delete: if isAnyAdmin();
     }
     match /tutorApplications/{appId} {
       allow create: if
         request.resource.data.get('status', 'pending') == 'pending' &&
-        request.resource.data.get('photoURL', '') is string &&
-        request.resource.data.get('photoURL', '').matches('^https://.*');
+        (
+          !request.resource.data.keys().hasAny(['photoURL']) ||
+          request.resource.data.get('photoURL', '') == '' ||
+          (
+            request.resource.data.get('photoURL', '') is string &&
+            request.resource.data.get('photoURL', '').matches('^https://.*')
+          )
+        );
       allow read: if isAnyAdmin() || isAuth();
       allow update, delete: if isAnyAdmin();
     }
@@ -620,8 +632,19 @@ service cloud.firestore {
         isAuth() &&
         request.auth.uid == tutorId &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role', 'approvalStatus', 'publicProfileStatus', 'accountStatus', 'status', 'verified'
-        ])
+          'role', 'approvalStatus', 'accountStatus', 'status', 'verified'
+        ]) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['publicProfileStatus']) ||
+          (
+            resource.data.get('approvalStatus', '') == 'approved' &&
+            resource.data.get('verified', false) == true &&
+            resource.data.get('publicProfileStatus', 'PENDING_REVIEW') == 'PENDING_REVIEW' &&
+            request.resource.data.get('publicProfileStatus', '') == 'PUBLISHED' &&
+            request.resource.data.get('photoURL', '') is string &&
+            request.resource.data.get('photoURL', '').matches('^https://.*')
+          )
+        )
       );
       allow delete: if isAnyAdmin();
     }

@@ -3,10 +3,15 @@ import { Link, useLocation } from 'react-router-dom';
 import { db, auth } from '../../lib/firebase';
 import {
   collection,
+  doc,
+  getDoc,
   getDocs,
   addDoc,
+  setDoc,
+  updateDoc,
   serverTimestamp,
 } from 'firebase/firestore';
+import { updateProfile } from 'firebase/auth';
 import {
   Users,
   FileText,
@@ -31,6 +36,10 @@ import {
   BarChart3,
   TrendingUp,
   Filter,
+  Camera,
+  Upload,
+  Loader2,
+  ImagePlus,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -60,6 +69,8 @@ import PortalHeroBanner, {
   PORTAL_BANNER_BTN_PRIMARY,
 } from '../../components/portal/PortalHeroBanner';
 import { Bar3DShape } from '../../components/charts/Bar3DShape';
+import { uploadImageToCloudinary } from '../../lib/cloudinary';
+import { isValidTutorPhotoUrl } from '../../lib/tutorDirectory';
 
 type ScopeMode = 'OVERALL' | 'SCHOOL' | 'PRIVATE';
 
@@ -95,8 +106,17 @@ const StaffDashboard: React.FC = () => {
   const [linkPlatform, setLinkPlatform] = useState('Google Meet');
   const [meetingTime, setMeetingTime] = useState('');
   const [submittingLink, setSubmittingLink] = useState(false);
-  const [successMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+
+  // Post-approval tutor portrait photo onboarding state
+  const [tutorPhotoChecked, setTutorPhotoChecked] = useState(false);
+  const [tutorPhotoUrl, setTutorPhotoUrl] = useState('');
+  const [tutorApprovedForOnboarding, setTutorApprovedForOnboarding] = useState(false);
+  const [tutorDocExists, setTutorDocExists] = useState(false);
+  const [tutorPublicProfileStatus, setTutorPublicProfileStatus] = useState('PENDING_REVIEW');
+  const [tutorApprovalFlags, setTutorApprovalFlags] = useState<{ approvalStatus?: string; verified?: boolean }>({});
+  const [uploadingTutorPhoto, setUploadingTutorPhoto] = useState(false);
 
   const fetchStaffData = async () => {
     setLoading(true);
@@ -106,12 +126,55 @@ const StaffDashboard: React.FC = () => {
       const currentUser = auth.currentUser;
       if (!currentUser && !effective.isMasquerading) return;
 
-      // 1. Fetch Assigned Students, Assigned Schools & Tutor Alias Context concurrently
-      const [loadedStudents, loadedSchools, tutorCtx] = await Promise.all([
+      // 1. Fetch Assigned Students, Assigned Schools, Tutor Profile & Tutor Alias Context concurrently
+      const targetUid = effective.effectiveUid || currentUser?.uid || '';
+      const [loadedStudents, loadedSchools, tutorCtx, tutorDocSnap, userDocSnap] = await Promise.all([
         fetchAcademicStudentsFallback().catch(() => []),
         fetchAcademicSchoolsFallback().catch(() => []),
         resolveTutorAssignedContext().catch(() => null),
+        targetUid ? getDoc(doc(db, 'tutors', targetUid)).catch(() => null) : Promise.resolve(null),
+        targetUid && (!effective.isMasquerading || targetUid !== currentUser?.uid)
+          ? getDoc(doc(db, 'users', targetUid)).catch(() => null)
+          : Promise.resolve(null),
       ]);
+
+      const tData = tutorDocSnap?.exists() ? (tutorDocSnap.data() as any) : null;
+      const uData = userDocSnap?.exists() ? (userDocSnap.data() as any) : null;
+      const candidatePhotos = [
+        tData?.photoURL,
+        tData?.avatarUrl,
+        uData?.photoURL,
+        uData?.avatarUrl,
+        !effective.isMasquerading ? currentUser?.photoURL : '',
+      ];
+      const validPhoto = candidatePhotos.find((candidate) => isValidTutorPhotoUrl(candidate)) || '';
+      const tAppStatus = String(tData?.approvalStatus || '').trim().toLowerCase();
+      const uAppStatus = String(uData?.approvalStatus || '').trim().toLowerCase();
+      const tStatus = String(tData?.status || '').trim().toUpperCase();
+      const isPendingOrRejected =
+        tAppStatus === 'pending' ||
+        tAppStatus === 'rejected' ||
+        uAppStatus === 'pending' ||
+        uAppStatus === 'rejected' ||
+        tStatus === 'PENDING' ||
+        tStatus === 'REJECTED';
+      const isApprovedTutor =
+        !isPendingOrRejected &&
+        (tAppStatus === 'approved' ||
+          tData?.verified === true ||
+          uAppStatus === 'approved' ||
+          tStatus === 'ACTIVE' ||
+          String(uData?.role || '').toLowerCase() === 'staff');
+
+      setTutorDocExists(Boolean(tutorDocSnap?.exists()));
+      setTutorPhotoUrl(validPhoto ? String(validPhoto) : '');
+      setTutorApprovedForOnboarding(Boolean(isApprovedTutor && !effective.isMasquerading));
+      setTutorPublicProfileStatus(String(tData?.publicProfileStatus || 'PENDING_REVIEW'));
+      setTutorApprovalFlags({
+        approvalStatus: tData?.approvalStatus,
+        verified: tData?.verified === true,
+      });
+      setTutorPhotoChecked(true);
 
       setStudents(loadedStudents);
       setAssignedSchools(loadedSchools);
@@ -211,6 +274,102 @@ const StaffDashboard: React.FC = () => {
   useEffect(() => {
     void fetchStaffData();
   }, []);
+
+  useEffect(() => {
+    const onPhotoSynced = (event: Event) => {
+      const detail = (event as CustomEvent<{ photoURL?: string }>).detail;
+      if (detail?.photoURL && isValidTutorPhotoUrl(detail.photoURL)) {
+        setTutorPhotoUrl(detail.photoURL);
+      }
+    };
+    window.addEventListener('jaystar-profile-photo-updated', onPhotoSynced);
+    return () => window.removeEventListener('jaystar-profile-photo-updated', onPhotoSynced);
+  }, []);
+
+  const handlePostApprovalPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please upload a valid image file (JPG, PNG, or WEBP).');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('Profile photograph must be smaller than 5 MB.');
+      e.target.value = '';
+      return;
+    }
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.error('Your session could not be verified. Please refresh and try again.');
+      e.target.value = '';
+      return;
+    }
+
+    setUploadingTutorPhoto(true);
+    try {
+      const uploaded = await uploadImageToCloudinary(file, 'jaystarbliss/tutors');
+      const secureUrl = uploaded.secureUrl || uploaded.url;
+      if (!isValidTutorPhotoUrl(secureUrl)) {
+        throw new Error('Uploaded photograph URL is invalid. Please try another image.');
+      }
+
+      await updateProfile(currentUser, { photoURL: secureUrl }).catch(() => undefined);
+
+      await setDoc(
+        doc(db, 'users', currentUser.uid),
+        { photoURL: secureUrl, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+
+      const canPublishPublicDirectory =
+        tutorDocExists &&
+        tutorApprovalFlags.approvalStatus === 'approved' &&
+        tutorApprovalFlags.verified === true &&
+        tutorPublicProfileStatus === 'PENDING_REVIEW';
+
+      if (tutorDocExists) {
+        await updateDoc(doc(db, 'tutors', currentUser.uid), {
+          photoURL: secureUrl,
+          ...(canPublishPublicDirectory ? { publicProfileStatus: 'PUBLISHED' } : {}),
+          profilePhotoUploadedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(
+          doc(db, 'tutors', currentUser.uid),
+          {
+            uid: currentUser.uid,
+            photoURL: secureUrl,
+            publicProfileStatus: 'PENDING_REVIEW',
+            profilePhotoUploadedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+
+      setTutorPhotoUrl(secureUrl);
+      if (canPublishPublicDirectory) {
+        setTutorPublicProfileStatus('PUBLISHED');
+      }
+      setSuccessMsg(
+        canPublishPublicDirectory
+          ? 'Your tutor portrait is saved and your public faculty card is now eligible for Find a Tutor.'
+          : 'Your tutor portrait has been saved to your faculty profile.'
+      );
+      toast.success('Profile photograph saved! Your tutor portal avatar is now updated.');
+      window.dispatchEvent(
+        new CustomEvent('jaystar-profile-photo-updated', { detail: { photoURL: secureUrl } })
+      );
+    } catch (err: any) {
+      console.error('Post-approval tutor photo upload failed:', err);
+      toast.error(err?.message || 'Unable to upload portrait photograph. Please try again.');
+    } finally {
+      setUploadingTutorPhoto(false);
+      e.target.value = '';
+    }
+  };
 
   const schoolAssignedStudents = useMemo(
     () => students.filter((s) => s.assignmentCategory === 'school'),
@@ -600,6 +759,64 @@ const StaffDashboard: React.FC = () => {
           </>
         }
       />
+
+      {tutorPhotoChecked && tutorApprovedForOnboarding && !isValidTutorPhotoUrl(tutorPhotoUrl) && (
+        <section
+          aria-label="Complete tutor portrait onboarding"
+          className="rounded-2xl border-2 border-[#B91C1C]/35 bg-gradient-to-br from-rose-50 via-white to-amber-50/40 dark:from-[#1b1114] dark:via-slate-900 dark:to-slate-900 p-5 sm:p-6 shadow-sm"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#B91C1C] text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Camera size={22} />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#B91C1C]/10 text-[#B91C1C] dark:text-red-400 text-[10px] font-black uppercase tracking-wider">
+                    Action Required • Post-Approval Onboarding
+                  </span>
+                </div>
+                <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">
+                  Upload Your Faculty Portrait Photograph
+                </h2>
+                <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                  Your tutor account is approved! Upload a clear head-and-shoulders portrait (JPG, PNG, or WebP, max 5 MB) to complete your portal identity and make your faculty card ready for <strong className="font-bold text-slate-900 dark:text-white">Find a Tutor</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer">
+                {uploadingTutorPhoto ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" />
+                    <span>Uploading Portrait...</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload size={15} />
+                    <span>Upload Portrait Photo</span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePostApprovalPhotoUpload}
+                  disabled={uploadingTutorPhoto}
+                  className="sr-only"
+                />
+              </label>
+              <Link
+                to="/portal/staff/settings"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors"
+              >
+                <ImagePlus size={14} />
+                <span>Manage in Settings</span>
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
       {successMsg && (
         <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs flex items-center gap-3">

@@ -246,6 +246,47 @@ export type CanonicalClassName =
 
 export const CANONICAL_CLASSES: CanonicalClassName[] = SHARED_CANONICAL_CLASSES as CanonicalClassName[];
 
+export const INDEPENDENT_STUDENT_EDUCATION_LEVELS = [
+  'University / Undergraduate',
+  'Graduate / Postgraduate',
+  'Doctoral / PhD',
+  'Other / Not Currently Enrolled',
+] as const;
+
+export type IndependentEducationLevel = (typeof INDEPENDENT_STUDENT_EDUCATION_LEVELS)[number];
+
+const INDEPENDENT_EDUCATION_SET = new Set<string>(INDEPENDENT_STUDENT_EDUCATION_LEVELS);
+
+export function isIndependentEducationLevel(input: unknown): boolean {
+  return INDEPENDENT_EDUCATION_SET.has(String(input ?? '').trim());
+}
+
+export function resolveStudentEducationStage(
+  input: unknown,
+  options: { isIndependent?: boolean; fallback?: string } = {}
+): string {
+  const raw = String(input ?? '').trim();
+  const fallback =
+    options.fallback ??
+    (options.isIndependent ? INDEPENDENT_STUDENT_EDUCATION_LEVELS[0] : 'Grade 7');
+  if (!raw) return fallback;
+  if (INDEPENDENT_EDUCATION_SET.has(raw)) return raw;
+  if (options.isIndependent) {
+    const lower = raw.toLowerCase();
+    if (/\b(phd|doctoral|doctorate)\b/i.test(lower)) return 'Doctoral / PhD';
+    if (/\b(other|not\s*currently\s*enrolled|self[- ]?taught|adult|professional)\b/i.test(lower)) {
+      return 'Other / Not Currently Enrolled';
+    }
+    if (/\b(graduate|post\s*graduate|m\.?sc|m\.?eng|mba|b\.?sc|hnd|nd|pgd)\b/i.test(lower) && !/\bunder\s*graduate\b/i.test(lower)) {
+      return 'Graduate / Postgraduate';
+    }
+    if (/\b(university|under\s*graduate|undergrad|college|tertiary)\b/i.test(lower)) {
+      return 'University / Undergraduate';
+    }
+  }
+  return sharedNormalizeClassName(raw, fallback);
+}
+
 export function normalizeClassName(input: unknown, fallback = ''): string {
   return sharedNormalizeClassName(input, fallback);
 }

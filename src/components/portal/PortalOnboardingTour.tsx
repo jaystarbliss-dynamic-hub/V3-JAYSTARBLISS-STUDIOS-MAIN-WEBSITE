@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Compass, X } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Compass,
+  ExternalLink,
+  ListChecks,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
@@ -14,6 +25,9 @@ interface PortalOnboardingTourProps {
   role: PortalTourRole;
   studentOriginType?: 'individual' | 'school' | 'parent';
   canAccessStudentBilling?: boolean;
+  includeEdClub?: boolean;
+  includeCodingLab?: boolean;
+  deliveryMode?: string;
   isImpersonating?: boolean;
   forceOpenToken?: number;
 }
@@ -25,21 +39,40 @@ interface SpotlightRect {
   height: number;
 }
 
+function getRoleGuideLabel(role: PortalTourRole): string {
+  if (role === 'staff') return 'Tutor Workspace Guide';
+  if (role === 'school') return 'Partner School Guide';
+  if (role === 'parent') return 'Family Portal Guide';
+  return 'Student Portal Guide';
+}
+
 const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
   role,
   studentOriginType = 'individual',
   canAccessStudentBilling = false,
+  includeEdClub = false,
+  includeCodingLab = true,
+  deliveryMode = '',
   isImpersonating = false,
   forceOpenToken = 0,
 }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const [open, setOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [showSectionIndex, setShowSectionIndex] = useState(false);
+  const [showCompletionSummary, setShowCompletionSummary] = useState(false);
+  const [visitedStepIds, setVisitedStepIds] = useState<string[]>([]);
+  const [quickCheckSelections, setQuickCheckSelections] = useState<Record<string, number>>({});
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
   const [targetRect, setTargetRect] = useState<SpotlightRect | null>(null);
+  const [cardHeight, setCardHeight] = useState(380);
   const [reducedMotion, setReducedMotion] = useState(false);
   const primaryBtnRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   const steps = useMemo(
     () =>
@@ -47,11 +80,19 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
         role,
         studentOriginType,
         canAccessStudentBilling,
+        includeEdClub,
+        includeCodingLab,
+        deliveryMode,
       }),
-    [role, studentOriginType, canAccessStudentBilling]
+    [role, studentOriginType, canAccessStudentBilling, includeEdClub, includeCodingLab, deliveryMode]
   );
 
   const activeStep = steps[Math.min(stepIndex, Math.max(0, steps.length - 1))];
+
+  useEffect(() => {
+    if (!open || !activeStep || showCompletionSummary) return;
+    setVisitedStepIds((prev) => (prev.includes(activeStep.id) ? prev : [...prev, activeStep.id]));
+  }, [open, activeStep, showCompletionSummary]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -104,6 +145,8 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
           })
         ) {
           setStepIndex(0);
+          setShowCompletionSummary(false);
+          setShowSectionIndex(false);
           setOpen(true);
         } else if (userDoc?.portalTourVersion === PORTAL_TOUR_VERSION) {
           try {
@@ -127,10 +170,12 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
     };
   }, [role, isImpersonating]);
 
-  // Allow explicit replay from profile menu
+  // Allow explicit replay from profile menu or header trigger
   useEffect(() => {
     if (forceOpenToken > 0 && !isImpersonating) {
       setStepIndex(0);
+      setShowCompletionSummary(false);
+      setShowSectionIndex(false);
       setOpen(true);
     }
   }, [forceOpenToken, isImpersonating]);
@@ -160,24 +205,58 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
 
   const handleClose = useCallback(() => {
     setOpen(false);
+    setShowCompletionSummary(false);
+    setShowSectionIndex(false);
     void persistCompletion();
   }, [persistCompletion]);
 
   const handleNext = useCallback(() => {
-    if (stepIndex + 1 >= steps.length) {
+    if (showCompletionSummary) {
       handleClose();
+      return;
+    }
+    if (stepIndex + 1 >= steps.length) {
+      setShowSectionIndex(false);
+      setShowCompletionSummary(true);
+      void persistCompletion();
     } else {
       setStepIndex((prev) => prev + 1);
     }
-  }, [stepIndex, steps.length, handleClose]);
+  }, [showCompletionSummary, stepIndex, steps.length, handleClose, persistCompletion]);
 
   const handleBack = useCallback(() => {
+    if (showCompletionSummary) {
+      setShowCompletionSummary(false);
+      return;
+    }
     setStepIndex((prev) => Math.max(0, prev - 1));
-  }, []);
+  }, [showCompletionSummary]);
+
+  const handleJumpToStep = useCallback((idx: number) => {
+    setShowCompletionSummary(false);
+    setStepIndex(Math.max(0, Math.min(steps.length - 1, idx)));
+    setShowSectionIndex(false);
+  }, [steps.length]);
+
+  const handlePreviewRoute = useCallback(() => {
+    if (!activeStep?.routePath) return;
+    navigate(activeStep.routePath);
+  }, [activeStep, navigate]);
+
+  // Measure rendered tour card height so desktop positioning never clips off-screen
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (cardRef.current) {
+        setCardHeight(cardRef.current.getBoundingClientRect().height || 380);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, isMobile, stepIndex, showSectionIndex, showCompletionSummary, quickCheckSelections]);
 
   // Locate target anchor element for desktop popover positioning
   const updateTargetPosition = useCallback(() => {
-    if (!open || !activeStep || isMobile) {
+    if (!open || !activeStep || isMobile || showCompletionSummary) {
       setTargetRect(null);
       return;
     }
@@ -202,7 +281,7 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
       width: rect.width,
       height: rect.height,
     });
-  }, [open, activeStep, isMobile, reducedMotion]);
+  }, [open, activeStep, isMobile, showCompletionSummary, reducedMotion]);
 
   useEffect(() => {
     updateTargetPosition();
@@ -215,7 +294,7 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
       window.removeEventListener('scroll', updateTargetPosition, true);
       window.clearTimeout(raf);
     };
-  }, [open, stepIndex, updateTargetPosition]);
+  }, [open, stepIndex, showCompletionSummary, updateTargetPosition]);
 
   // Keyboard navigation + initial focus
   useEffect(() => {
@@ -240,28 +319,35 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
   if (!open || !activeStep) return null;
 
   const isLastStep = stepIndex === steps.length - 1;
+  const isCurrentRoute =
+    Boolean(activeStep.routePath) &&
+    location.pathname.replace(/\/+$/, '') === activeStep.routePath?.replace(/\/+$/, '');
+  const selectedQuickCheckIndex = quickCheckSelections[activeStep.id];
 
   // Compute safe desktop card coordinates clamped within viewport
   const desktopCardStyle = (() => {
     if (isMobile || typeof window === 'undefined') return undefined;
-    const cardW = 352;
-    const cardH = 230;
+    const cardW = 420;
+    const measuredH = Math.min(window.innerHeight - 32, Math.max(280, cardHeight));
     const pad = 16;
-    if (!targetRect) {
+    if (!targetRect || showCompletionSummary) {
       return {
-        top: Math.max(pad, Math.round((window.innerHeight - cardH) / 2)),
+        top: Math.max(pad, Math.round((window.innerHeight - measuredH) / 2)),
         left: Math.max(pad, Math.round((window.innerWidth - cardW) / 2)),
       };
     }
 
-    const preferRight = targetRect.left + targetRect.width + 18 + cardW <= window.innerWidth - pad;
-    const left = preferRight
+    const canFitRight = targetRect.left + targetRect.width + 18 + cardW <= window.innerWidth - pad;
+    const canFitLeft = targetRect.left - cardW - 18 >= pad;
+    const left = canFitRight
       ? targetRect.left + targetRect.width + 18
-      : Math.max(pad, Math.min(window.innerWidth - cardW - pad, targetRect.left - cardW - 18));
+      : canFitLeft
+      ? targetRect.left - cardW - 18
+      : Math.max(pad, Math.round((window.innerWidth - cardW) / 2));
 
     const top = Math.max(
       pad,
-      Math.min(window.innerHeight - cardH - pad, targetRect.top - 8)
+      Math.min(window.innerHeight - measuredH - pad, targetRect.top - 12)
     );
 
     return { top, left };
@@ -282,7 +368,7 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
       />
 
       {/* Desktop spotlight highlight ring around target element */}
-      {!isMobile && targetRect && (
+      {!isMobile && !showCompletionSummary && targetRect && (
         <div
           aria-hidden="true"
           className={`fixed pointer-events-none rounded-xl ring-2 ring-[#B91C1C] ring-offset-2 ring-offset-white dark:ring-offset-slate-900 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)] ${
@@ -299,54 +385,225 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
 
       {/* Desktop anchored popover OR mobile pinned bottom sheet */}
       <div
+        ref={cardRef}
         style={isMobile ? undefined : desktopCardStyle}
         className={
           isMobile
-            ? 'fixed inset-x-3 bottom-3 z-[71] max-h-[82vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#14284B] border border-slate-200 dark:border-slate-700 shadow-2xl p-5'
-            : `fixed z-[71] w-[352px] max-w-[calc(100vw-32px)] rounded-2xl bg-white dark:bg-[#14284B] border border-slate-200 dark:border-slate-700 shadow-2xl p-5 ${
+            ? 'fixed inset-x-3 bottom-3 z-[71] max-h-[84vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#14284B] border border-slate-200 dark:border-slate-700 shadow-2xl p-5'
+            : `fixed z-[71] w-[420px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-32px)] overflow-y-auto rounded-2xl bg-white dark:bg-[#14284B] border border-slate-200 dark:border-slate-700 shadow-2xl p-5 sm:p-6 ${
                 reducedMotion ? '' : 'transition-all duration-200'
               }`
         }
       >
-        <div className="flex items-start justify-between gap-3">
-          <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-            <Compass size={14} />
-            <span>
-              Portal Guide • {stepIndex + 1} of {steps.length}
-            </span>
+        {/* Top bar */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+              <Compass size={14} />
+              <span>
+                {showCompletionSummary
+                  ? `${getRoleGuideLabel(role)} • Complete`
+                  : `${getRoleGuideLabel(role)} • ${stepIndex + 1} of ${steps.length}`}
+              </span>
+            </div>
+            {!showCompletionSummary && (
+              <p className="text-[11px] font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider">
+                Section: {activeStep.category}
+              </p>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={handleClose}
-            aria-label="Skip portal tutorial"
-            className="p-1.5 -mt-1 -mr-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <X size={16} />
-          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSectionIndex((v) => !v)}
+              aria-expanded={showSectionIndex}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                showSectionIndex
+                  ? 'bg-[#14284B] text-white border-[#14284B] dark:bg-white dark:text-[#14284B]'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10'
+              }`}
+            >
+              <ListChecks size={13} />
+              <span>Sections</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="Close portal guide"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
-        <h2
-          id="portal-tour-title"
-          className="mt-2.5 text-base font-black text-[#14284B] dark:text-white tracking-tight"
-        >
-          {activeStep.title}
-        </h2>
-        <p
-          id="portal-tour-body"
-          className="mt-1.5 text-xs sm:text-[13px] leading-relaxed text-slate-600 dark:text-slate-300"
-        >
-          {activeStep.body}
-        </p>
+        {/* Collapsible Section Index Jumper */}
+        {showSectionIndex && (
+          <div className="mt-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/80 max-h-52 overflow-y-auto space-y-1">
+            {steps.map((s, idx) => {
+              const isActive = !showCompletionSummary && idx === stepIndex;
+              const visited = visitedStepIds.includes(s.id);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => handleJumpToStep(idx)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#B91C1C] text-white font-bold'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-white/10 font-semibold'
+                  }`}
+                >
+                  <span className="truncate">
+                    {idx + 1}. {s.title}
+                  </span>
+                  <span className="shrink-0 flex items-center gap-1 text-[10px] opacity-85">
+                    {visited && !isActive && <Check size={12} className="text-emerald-600 dark:text-emerald-400" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {showCompletionSummary ? (
+          <div className="mt-4 space-y-4">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+              <Sparkles size={20} />
+            </div>
+            <div>
+              <h2
+                id="portal-tour-title"
+                className="text-base sm:text-lg font-black text-[#14284B] dark:text-white tracking-tight"
+              >
+                You&apos;re Ready to Explore Your Portal!
+              </h2>
+              <p
+                id="portal-tour-body"
+                className="mt-1.5 text-xs sm:text-[13px] leading-relaxed text-slate-600 dark:text-slate-300"
+              >
+                You explored {visitedStepIds.length} of {steps.length} guided sections tailored for your{' '}
+                {role === 'staff' ? 'tutor' : role} account. Whenever you want a quick refresher, open your top-right avatar menu and choose{' '}
+                <strong className="font-bold text-[#14284B] dark:text-white">Portal Guide</strong>.
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-700/70 p-3 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+              <p className="font-bold text-[#14284B] dark:text-white">Quick Tips:</p>
+              <p>• Use the left sidebar to switch workspaces seamlessly.</p>
+              <p>• Watch the top notification bell for grades, schedules, and approvals.</p>
+              <p>• Switch between Light, Dark, or High-Contrast modes anytime in Settings.</p>
+            </div>
+          </div>
+        ) : (
+          <>
+            <h2
+              id="portal-tour-title"
+              className="mt-3 text-base sm:text-lg font-black text-[#14284B] dark:text-white tracking-tight"
+            >
+              {activeStep.title}
+            </h2>
+            <p
+              id="portal-tour-body"
+              className="mt-1.5 text-xs sm:text-[13px] leading-relaxed text-slate-600 dark:text-slate-300"
+            >
+              {activeStep.body}
+            </p>
+
+            {/* Key Actions / Highlights */}
+            {activeStep.highlights?.length > 0 && (
+              <div className="mt-3 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1.5">
+                <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  What You Can Do Here
+                </p>
+                <ul className="space-y-1.5">
+                  {activeStep.highlights.map((item) => (
+                    <li
+                      key={item}
+                      className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-200 leading-snug"
+                    >
+                      <CheckCircle2 size={13} className="text-[#B91C1C] dark:text-red-400 shrink-0 mt-0.5" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Optional Interactive Quick Check */}
+            {activeStep.quickCheck && (
+              <div className="mt-3 rounded-xl bg-amber-50/70 dark:bg-slate-900/70 border border-amber-200/80 dark:border-slate-700 p-3 space-y-2">
+                <p className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                  Quick Check: {activeStep.quickCheck.prompt}
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeStep.quickCheck.options.map((opt, idx) => {
+                    const isPicked = selectedQuickCheckIndex === idx;
+                    const isCorrect = idx === activeStep.quickCheck?.correctIndex;
+                    return (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() =>
+                          setQuickCheckSelections((prev) => ({
+                            ...prev,
+                            [activeStep.id]: idx,
+                          }))
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          isPicked
+                            ? isCorrect
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    );
+                  })}
+                </div>
+                {typeof selectedQuickCheckIndex === 'number' && (
+                  <p className="text-[11px] leading-snug text-slate-700 dark:text-slate-200">
+                    {selectedQuickCheckIndex === activeStep.quickCheck.correctIndex ? 'Correct — ' : 'Tip — '}
+                    {activeStep.quickCheck.explanation}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Interactive Preview Page Navigation */}
+            {activeStep.routePath && (
+              <div className="mt-3">
+                <button
+                  type="button"
+                  onClick={handlePreviewRoute}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    isCurrentRoute
+                      ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      : 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white border-slate-300 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <ExternalLink size={12} />
+                  <span>{isCurrentRoute ? 'Viewing This Page' : activeStep.routeLabel || 'Preview Section'}</span>
+                </button>
+              </div>
+            )}
+          </>
+        )}
 
         {/* Progress segments */}
-        <div className="mt-4 flex items-center gap-1.5" aria-hidden="true">
+        <div className="mt-4 flex items-center gap-1" aria-hidden="true">
           {steps.map((s, idx) => (
-            <span
+            <button
               key={s.id}
-              className={`h-1.5 flex-1 rounded-full transition-colors ${
-                idx <= stepIndex
+              type="button"
+              tabIndex={-1}
+              onClick={() => handleJumpToStep(idx)}
+              className={`h-1.5 flex-1 rounded-full transition-colors cursor-pointer ${
+                showCompletionSummary || idx <= stepIndex
                   ? 'bg-[#B91C1C]'
-                  : 'bg-slate-200 dark:bg-slate-700'
+                  : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600'
               }`}
             />
           ))}
@@ -359,11 +616,11 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
             onClick={handleClose}
             className="text-xs font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white px-2 py-1.5 rounded-lg cursor-pointer"
           >
-            Skip
+            {showCompletionSummary ? 'Close' : 'Skip Guide'}
           </button>
 
           <div className="flex items-center gap-2">
-            {stepIndex > 0 && (
+            {(stepIndex > 0 || showCompletionSummary) && (
               <button
                 type="button"
                 onClick={handleBack}
@@ -379,10 +636,15 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
               onClick={handleNext}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
             >
-              {isLastStep ? (
+              {showCompletionSummary ? (
                 <>
                   <CheckCircle2 size={14} />
-                  Finish
+                  Start Exploring
+                </>
+              ) : isLastStep ? (
+                <>
+                  <CheckCircle2 size={14} />
+                  Finish Guide
                 </>
               ) : (
                 <>

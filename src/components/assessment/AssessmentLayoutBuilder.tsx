@@ -4,12 +4,12 @@ import {
   ArrowUp,
   BookOpen,
   FileText,
-  FolderPlus,
   Info,
   Plus,
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
+import { AssessmentAddMenu } from './AssessmentAddMenu';
 import type {
   AssessmentComprehensionItem,
   AssessmentContentBlockItem,
@@ -75,6 +75,8 @@ interface AssessmentLayoutBuilderProps {
   onUpdateQuestion: (questionId: string, updated: NativeQuestionData) => void;
   onDuplicateQuestion: (questionId: string, sectionId: string, comprehensionId?: string) => void;
   onDeleteQuestion: (questionId: string) => void;
+  onRequestImportQuestions: (target?: { sectionId: string; insertIndex?: number }) => void;
+  onRequestAddResource: () => void;
   createBlankQuestion: () => NativeQuestionData;
 }
 
@@ -87,6 +89,8 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
   onUpdateQuestion,
   onDuplicateQuestion,
   onDeleteQuestion,
+  onRequestImportQuestions,
+  onRequestAddResource,
   createBlankQuestion,
 }) => {
   const [pendingDeletePassage, setPendingDeletePassage] = useState<{
@@ -140,11 +144,8 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
     onChangeLayoutAndQuestions(nextLayout, ordered);
   };
 
-  const targetDefaultSectionId =
-    layout.sections[layout.sections.length - 1]?.id || 'sec-1';
-
   // Section operations
-  const handleAddSection = () => {
+  const handleAddSection = (afterSectionIdx?: number) => {
     const nextNum = layout.sections.length + 1;
     const newSec: AssessmentSection = {
       id: makeBlockId('sec'),
@@ -152,7 +153,17 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
       description: '',
       items: [],
     };
-    commit({ ...layout, sections: [...layout.sections, newSec] });
+    const nextSections = [...layout.sections];
+    if (
+      afterSectionIdx !== undefined &&
+      afterSectionIdx >= 0 &&
+      afterSectionIdx < nextSections.length
+    ) {
+      nextSections.splice(afterSectionIdx + 1, 0, newSec);
+    } else {
+      nextSections.push(newSec);
+    }
+    commit({ ...layout, sections: nextSections });
   };
 
   const handleUpdateSection = (sectionId: string, patch: Partial<AssessmentSection>) => {
@@ -213,7 +224,8 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
 
   const handleAddContentBlock = (
     sectionId: string,
-    blockType: 'instruction' | 'text' = 'instruction'
+    blockType: 'instruction' | 'text' = 'instruction',
+    insertIndex?: number
   ) => {
     const newItem: AssessmentContentBlockItem = {
       id: makeBlockId('blk'),
@@ -224,13 +236,20 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
     };
     commit({
       ...layout,
-      sections: layout.sections.map((sec) =>
-        sec.id === sectionId ? { ...sec, items: [...sec.items, newItem] } : sec
-      ),
+      sections: layout.sections.map((sec) => {
+        if (sec.id !== sectionId) return sec;
+        const nextItems = [...sec.items];
+        if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= nextItems.length) {
+          nextItems.splice(insertIndex, 0, newItem);
+        } else {
+          nextItems.push(newItem);
+        }
+        return { ...sec, items: nextItems };
+      }),
     });
   };
 
-  const handleAddComprehensionGroup = (sectionId: string) => {
+  const handleAddComprehensionGroup = (sectionId: string, insertIndex?: number) => {
     const firstChildQ = createBlankQuestion();
     const newGroup: AssessmentComprehensionItem = {
       id: makeBlockId('comp'),
@@ -241,9 +260,16 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
     };
     const nextLayout: AssessmentLayout = {
       ...layout,
-      sections: layout.sections.map((sec) =>
-        sec.id === sectionId ? { ...sec, items: [...sec.items, newGroup] } : sec
-      ),
+      sections: layout.sections.map((sec) => {
+        if (sec.id !== sectionId) return sec;
+        const nextItems = [...sec.items];
+        if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= nextItems.length) {
+          nextItems.splice(insertIndex, 0, newGroup);
+        } else {
+          nextItems.push(newGroup);
+        }
+        return { ...sec, items: nextItems };
+      }),
     };
     commit(nextLayout, [...questions, firstChildQ]);
     onSelectQuestion(firstChildQ.id);
@@ -424,155 +450,152 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
     ? questions.length - pendingDeletePassage.item.questionIds.length >= 1
     : false;
 
+  const renderInsertionMenu = (
+    sectionId: string,
+    sectionIdx: number,
+    insertIndex: number,
+    variant: 'side' | 'empty' = 'side'
+  ) => (
+    <AssessmentAddMenu
+      variant={variant}
+      label={variant === 'empty' ? 'Add to section' : 'Add'}
+      onAddQuestion={() => handleAddStandaloneQuestion(sectionId, insertIndex)}
+      onAddComprehension={() => handleAddComprehensionGroup(sectionId, insertIndex)}
+      onAddInstructions={() => handleAddContentBlock(sectionId, 'instruction', insertIndex)}
+      onAddSection={() => handleAddSection(sectionIdx)}
+      onImportQuestions={() => onRequestImportQuestions({ sectionId, insertIndex })}
+      onAddResource={onRequestAddResource}
+    />
+  );
+
   return (
     <div className="space-y-5">
-      {/* Structured Add Content Toolbar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-          Add to assessment
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleAddStandaloneQuestion(targetDefaultSectionId)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <Plus size={14} /> Add Question
-          </button>
-          <button
-            type="button"
-            onClick={() => handleAddComprehensionGroup(targetDefaultSectionId)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <BookOpen size={14} className="text-[#B91C1C] dark:text-red-400" /> Add Comprehension Passage
-          </button>
-          <button
-            type="button"
-            onClick={() => handleAddContentBlock(targetDefaultSectionId, 'instruction')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <FileText size={14} className="text-slate-500 dark:text-slate-400" /> Add Text / Instructions
-          </button>
-          <button
-            type="button"
-            onClick={handleAddSection}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <FolderPlus size={14} className="text-slate-500 dark:text-slate-400" /> Add Section
-          </button>
-        </div>
-      </div>
-
       {/* Sections List */}
       {layout.sections.map((section, sectionIdx) => {
         const showSectionChrome = layout.sections.length > 1 || Boolean(section.description?.trim()) || (section.title.trim() !== '' && section.title.trim() !== 'Section 1');
         return (
           <section key={section.id} className="space-y-4">
-            {/* Section Header Card */}
-            <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] px-4 py-3.5 sm:px-5 sm:py-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-                    Section {sectionIdx + 1} of {layout.sections.length}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>0 marks</span>
+            {/* Section Header Card + Side Add (+) Insertion Point */}
+            <div className="flex flex-col md:flex-row md:items-start gap-2 md:gap-3">
+              <div className="flex-1 min-w-0 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] px-3.5 py-3 sm:px-5 sm:py-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                      Section {sectionIdx + 1} of {layout.sections.length}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>0 marks</span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {layout.sections.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={sectionIdx === 0}
+                          onClick={() => handleMoveSection(sectionIdx, 'up')}
+                          className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+                          title="Move section up"
+                        >
+                          <ArrowUp size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sectionIdx === layout.sections.length - 1}
+                          onClick={() => handleMoveSection(sectionIdx, 'down')}
+                          className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
+                          title="Move section down"
+                        >
+                          <ArrowDown size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSection(section.id)}
+                          className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                          title="Remove section (items move to previous section)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  {layout.sections.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={sectionIdx === 0}
-                        onClick={() => handleMoveSection(sectionIdx, 'up')}
-                        className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
-                        title="Move section up"
-                      >
-                        <ArrowUp size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={sectionIdx === layout.sections.length - 1}
-                        onClick={() => handleMoveSection(sectionIdx, 'down')}
-                        className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 transition-colors"
-                        title="Move section down"
-                      >
-                        <ArrowDown size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSection(section.id)}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-                        title="Remove section (items move to previous section)"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
 
-              <input
-                type="text"
-                value={section.title}
-                onChange={(e) => handleUpdateSection(section.id, { title: e.target.value })}
-                placeholder={`Section ${sectionIdx + 1} Title (e.g. Part A — Reading Comprehension)`}
-                className="w-full text-sm sm:text-base font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
-              />
-              {(showSectionChrome || section.description !== '') && (
                 <input
                   type="text"
-                  value={section.description || ''}
-                  onChange={(e) => handleUpdateSection(section.id, { description: e.target.value })}
-                  placeholder="Optional section subtitle or brief guidance (0 marks)..."
-                  className="w-full text-xs text-slate-600 dark:text-slate-400 bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-0.5"
+                  value={section.title}
+                  onChange={(e) => handleUpdateSection(section.id, { title: e.target.value })}
+                  placeholder={`Section ${sectionIdx + 1} Title (optional)`}
+                  className="w-full min-w-0 text-sm sm:text-base font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
                 />
+                {(showSectionChrome || section.description !== '') && (
+                  <input
+                    type="text"
+                    value={section.description || ''}
+                    onChange={(e) => handleUpdateSection(section.id, { description: e.target.value })}
+                    placeholder="Optional section subtitle or brief guidance..."
+                    className="w-full min-w-0 text-xs text-slate-600 dark:text-slate-400 bg-transparent border-b border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-0.5"
+                  />
+                )}
+              </div>
+
+              {section.items.length > 0 && (
+                <div className="shrink-0 flex justify-end md:sticky md:top-32 md:pt-1.5">
+                  {renderInsertionMenu(section.id, sectionIdx, 0, 'side')}
+                </div>
               )}
             </div>
 
             {/* Items in Section */}
             <div className="space-y-4">
+              {section.items.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-[#121620]/70 p-4 sm:p-6 flex flex-col items-center justify-center text-center gap-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    This section has no content yet. Use the Add menu to insert a question, passage, instruction block, or resource.
+                  </p>
+                  {renderInsertionMenu(section.id, sectionIdx, 0, 'empty')}
+                </div>
+              )}
+
               {section.items.map((item, itemIdx) => {
+                let itemNode: React.ReactNode = null;
+
                 // 1. Standalone Question
                 if (item.kind === 'question') {
                   const q = questionMap.get(item.questionId);
-                  if (!q) return null;
-                  const globalIdx = questionNumberMap.get(q.id) ?? 0;
-                  return (
-                    <NativeQuestionCard
-                      key={item.id}
-                      question={q}
-                      index={globalIdx}
-                      totalQuestions={questions.length}
-                      isActive={activeQuestionId === q.id}
-                      onFocus={() => onSelectQuestion(q.id)}
-                      onChange={(updated) => onUpdateQuestion(q.id, updated)}
-                      onDuplicate={() => onDuplicateQuestion(q.id, section.id)}
-                      onDelete={() => onDeleteQuestion(q.id)}
-                      onAddAbove={() => handleAddStandaloneQuestion(section.id, itemIdx)}
-                      onAddBelow={() => handleAddStandaloneQuestion(section.id, itemIdx + 1)}
-                      onMoveUp={() => handleMoveSectionItem(section.id, itemIdx, 'up')}
-                      onMoveDown={() => handleMoveSectionItem(section.id, itemIdx, 'down')}
-                      canMoveUp={itemIdx > 0}
-                      canMoveDown={itemIdx < section.items.length - 1}
-                    />
-                  );
+                  if (q) {
+                    const globalIdx = questionNumberMap.get(q.id) ?? 0;
+                    itemNode = (
+                      <NativeQuestionCard
+                        question={q}
+                        index={globalIdx}
+                        totalQuestions={questions.length}
+                        isActive={activeQuestionId === q.id}
+                        onFocus={() => onSelectQuestion(q.id)}
+                        onChange={(updated) => onUpdateQuestion(q.id, updated)}
+                        onDuplicate={() => onDuplicateQuestion(q.id, section.id)}
+                        onDelete={() => onDeleteQuestion(q.id)}
+                        onMoveUp={() => handleMoveSectionItem(section.id, itemIdx, 'up')}
+                        onMoveDown={() => handleMoveSectionItem(section.id, itemIdx, 'down')}
+                        canMoveUp={itemIdx > 0}
+                        canMoveDown={itemIdx < section.items.length - 1}
+                      />
+                    );
+                  }
                 }
 
                 // 2. Non-graded Content / Instruction Block
                 if (item.kind === 'content') {
                   const isInstruction = item.blockType === 'instruction';
-                  return (
+                  itemNode = (
                     <div
-                      key={item.id}
                       className={`rounded-2xl border ${
                         isInstruction
                           ? 'border-amber-200/90 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/15'
                           : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121620]'
-                      } p-4 sm:p-5 space-y-3`}
+                      } p-3.5 sm:p-5 space-y-3`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/70 dark:border-slate-800">
-                        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
                           {isInstruction ? (
                             <Info size={14} className="text-amber-700 dark:text-amber-400 shrink-0" />
                           ) : (
@@ -582,12 +605,10 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                             {isInstruction ? 'Instruction Block' : 'Text / Note Block'}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Informational only · 0 marks
-                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">0 marks</span>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold">
                             <button
                               type="button"
@@ -598,7 +619,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                                     : prev
                                 )
                               }
-                              className={`px-2 py-1 rounded-md transition-colors ${
+                              className={`no-mobile-scale px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
                                 isInstruction
                                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
                                   : 'text-slate-500 dark:text-slate-400'
@@ -613,7 +634,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                                   prev.kind === 'content' ? { ...prev, blockType: 'text' } : prev
                                 )
                               }
-                              className={`px-2 py-1 rounded-md transition-colors ${
+                              className={`no-mobile-scale px-2 py-1 rounded-md transition-colors whitespace-nowrap ${
                                 !isInstruction
                                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
                                   : 'text-slate-500 dark:text-slate-400'
@@ -627,7 +648,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                             type="button"
                             disabled={itemIdx === 0}
                             onClick={() => handleMoveSectionItem(section.id, itemIdx, 'up')}
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
                             title="Move block up"
                           >
                             <ArrowUp size={14} />
@@ -636,7 +657,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                             type="button"
                             disabled={itemIdx === section.items.length - 1}
                             onClick={() => handleMoveSectionItem(section.id, itemIdx, 'down')}
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
                             title="Move block down"
                           >
                             <ArrowDown size={14} />
@@ -644,7 +665,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                           <button
                             type="button"
                             onClick={() => handleDeleteContentBlock(section.id, item.id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30"
                             title="Delete block"
                           >
                             <Trash2 size={14} />
@@ -660,8 +681,8 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                             prev.kind === 'content' ? { ...prev, title: e.target.value } : prev
                           )
                         }
-                        placeholder="Optional heading (e.g. Read carefully before answering)"
-                        className="w-full text-sm font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-200/80 dark:border-slate-700/80 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
+                        placeholder="Optional heading..."
+                        className="w-full min-w-0 text-sm font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-200/80 dark:border-slate-700/80 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
                       />
 
                       <AutoGrowTextarea
@@ -683,14 +704,13 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                 // 3. Comprehension Passage Group Container
                 if (item.kind === 'comprehension') {
                   const linkedCount = item.questionIds.length;
-                  return (
+                  itemNode = (
                     <div
-                      key={item.id}
-                      className="rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0F141E] p-4 sm:p-5 space-y-4"
+                      className="rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0F141E] p-3.5 sm:p-5 space-y-4"
                     >
                       {/* Comprehension Group Header */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs text-slate-600 dark:text-slate-300 min-w-0">
                           <BookOpen size={15} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
                           <span className="font-bold text-slate-900 dark:text-white">
                             Comprehension Passage
@@ -699,18 +719,14 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                           <span className="tabular-nums">
                             {linkedCount} linked {linkedCount === 1 ? 'question' : 'questions'}
                           </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            Passage carries 0 marks
-                          </span>
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             disabled={itemIdx === 0}
                             onClick={() => handleMoveSectionItem(section.id, itemIdx, 'up')}
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-30"
                             title="Move comprehension group up"
                           >
                             <ArrowUp size={14} />
@@ -719,7 +735,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                             type="button"
                             disabled={itemIdx === section.items.length - 1}
                             onClick={() => handleMoveSectionItem(section.id, itemIdx, 'down')}
-                            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-30"
                             title="Move comprehension group down"
                           >
                             <ArrowDown size={14} />
@@ -727,7 +743,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                           <button
                             type="button"
                             onClick={() => handleRequestDeletePassage(section.id, item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30"
+                            className="no-mobile-scale compact-icon-btn p-1.5 rounded-lg text-slate-500 hover:text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30"
                             title="Delete comprehension passage"
                           >
                             <Trash2 size={14} />
@@ -736,7 +752,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                       </div>
 
                       {/* Passage Title & Body */}
-                      <div className="space-y-3 bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-4">
+                      <div className="space-y-3 bg-white dark:bg-[#121620] rounded-xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4">
                         <input
                           type="text"
                           value={item.title || ''}
@@ -747,8 +763,8 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                                 : prev
                             )
                           }
-                          placeholder="Passage Title (e.g. Passage 1 — The Future of Clean Energy)"
-                          className="w-full text-sm sm:text-base font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-200/80 dark:border-slate-700/80 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
+                          placeholder="Passage Title (e.g. Reading Passage 1)"
+                          className="w-full min-w-0 text-sm sm:text-base font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-200/80 dark:border-slate-700/80 focus:border-[#1E293B] dark:focus:border-slate-400 focus:outline-none py-1"
                         />
                         <AutoGrowTextarea
                           value={item.body}
@@ -786,12 +802,6 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                               onChange={(updated) => onUpdateQuestion(q.id, updated)}
                               onDuplicate={() => onDuplicateQuestion(q.id, section.id, item.id)}
                               onDelete={() => onDeleteQuestion(q.id)}
-                              onAddAbove={() =>
-                                handleAddQuestionToComprehension(section.id, item.id, childIdx)
-                              }
-                              onAddBelow={() =>
-                                handleAddQuestionToComprehension(section.id, item.id, childIdx + 1)
-                              }
                               onMoveUp={() =>
                                 handleMoveQuestionInComprehension(section.id, item.id, childIdx, 'up')
                               }
@@ -821,7 +831,7 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                           <button
                             type="button"
                             onClick={() => handleAddQuestionToComprehension(section.id, item.id)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors"
+                            className="no-mobile-scale inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#121620] hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors cursor-pointer whitespace-nowrap"
                           >
                             <Plus size={14} /> Add Question to This Passage
                           </button>
@@ -831,71 +841,24 @@ export const AssessmentLayoutBuilder: React.FC<AssessmentLayoutBuilderProps> = (
                   );
                 }
 
-                return null;
+                if (!itemNode) return null;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="flex flex-col md:flex-row md:items-start gap-2 md:gap-3"
+                  >
+                    <div className="flex-1 min-w-0">{itemNode}</div>
+                    <div className="shrink-0 flex justify-end md:sticky md:top-32 md:pt-1.5">
+                      {renderInsertionMenu(section.id, sectionIdx, itemIdx + 1, 'side')}
+                    </div>
+                  </div>
+                );
               })}
             </div>
-
-            {/* Per-Section Quick Add Footer when multiple sections exist */}
-            {layout.sections.length > 1 && (
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleAddStandaloneQuestion(section.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#1E293B] dark:hover:border-slate-400 transition-colors"
-                >
-                  <Plus size={12} /> Question in Section {sectionIdx + 1}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddComprehensionGroup(section.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#B91C1C] transition-colors"
-                >
-                  <BookOpen size={12} /> Passage in Section {sectionIdx + 1}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAddContentBlock(section.id, 'instruction')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-slate-500 transition-colors"
-                >
-                  <FileText size={12} /> Text / Instructions
-                </button>
-              </div>
-            )}
           </section>
         );
       })}
-
-      {/* Bottom Add Action Strip */}
-      <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => handleAddStandaloneQuestion(targetDefaultSectionId)}
-          className="px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors inline-flex items-center gap-1.5"
-        >
-          <Plus size={15} /> Add Question
-        </button>
-        <button
-          type="button"
-          onClick={() => handleAddComprehensionGroup(targetDefaultSectionId)}
-          className="px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-[#B91C1C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors inline-flex items-center gap-1.5"
-        >
-          <BookOpen size={15} /> Add Comprehension Passage
-        </button>
-        <button
-          type="button"
-          onClick={() => handleAddContentBlock(targetDefaultSectionId, 'instruction')}
-          className="px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-slate-500 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors inline-flex items-center gap-1.5"
-        >
-          <FileText size={15} /> Add Text / Instructions
-        </button>
-        <button
-          type="button"
-          onClick={handleAddSection}
-          className="px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-slate-500 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors inline-flex items-center gap-1.5"
-        >
-          <FolderPlus size={15} /> Add Section
-        </button>
-      </div>
 
       {/* Safe Delete Confirmation Dialog for Comprehension Passages with Linked Questions */}
       {pendingDeletePassage && (

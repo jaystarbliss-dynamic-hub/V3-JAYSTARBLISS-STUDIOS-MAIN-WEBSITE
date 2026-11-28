@@ -9,24 +9,19 @@ import {
   User,
   Briefcase,
   FileText,
-  Camera,
-  Upload,
-  Loader2,
 } from 'lucide-react';
 import Button from '../components/ui/Button';
 import ProgressStepper from '../components/ui/ProgressStepper';
 import { WizardActionFooter } from '../components/ui/WizardActionFooter';
 import { useToast } from '../contexts/ToastContext';
 import { getFriendlyErrorMessage, logInternalDiagnostic } from '../utils/friendlyErrors';
-import { uploadImageToCloudinary } from '../lib/cloudinary';
 import {
   buildCanonicalTutorApplicationPayload,
-  isValidTutorPhotoUrl,
 } from '../lib/tutorDirectory';
 import { dispatchActionableAlert } from '../lib/adminAlertDispatcher';
 
 const steps = [
-  { id: 'personal', title: 'Personal Info', subtitle: 'Photo & contact details', icon: User },
+  { id: 'personal', title: 'Personal Info', subtitle: 'Contact details', icon: User },
   { id: 'expertise', title: 'Expertise', subtitle: 'Skills & experience', icon: Briefcase },
   { id: 'background', title: 'Bio & Portfolio', subtitle: 'Review & submit', icon: FileText },
 ];
@@ -39,7 +34,6 @@ const TutorApplication: React.FC = () => {
     email: '',
     phone: '',
     location: '',
-    photoURL: '',
     expertise: '',
     experience: '',
     ageGroup: '',
@@ -48,7 +42,6 @@ const TutorApplication: React.FC = () => {
     introduction: '',
     portfolioLink: '',
   });
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,35 +53,6 @@ const TutorApplication: React.FC = () => {
       ...formData,
       [e.target.name]: e.target.value,
     });
-  };
-
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError('Please upload a valid JPG, PNG, or WEBP photograph.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Profile photograph must be smaller than 5 MB.');
-      return;
-    }
-    setUploadingPhoto(true);
-    setError(null);
-    try {
-      const uploaded = await uploadImageToCloudinary(file);
-      const secureUrl = uploaded.secureUrl || uploaded.url;
-      setFormData((prev) => ({ ...prev, photoURL: secureUrl }));
-      toast.success('Profile photograph uploaded.');
-    } catch (err) {
-      logInternalDiagnostic('TutorApplication::PhotoUpload', err);
-      const msg = getFriendlyErrorMessage(err);
-      setError(msg);
-      toast.error(msg);
-    } finally {
-      setUploadingPhoto(false);
-      e.target.value = '';
-    }
   };
 
   const validateStep = (stepIdx: number): boolean => {
@@ -104,12 +68,6 @@ const TutorApplication: React.FC = () => {
       }
       if (!formData.phone.trim()) {
         setError('Please provide a contact phone number.');
-        return false;
-      }
-      if (!isValidTutorPhotoUrl(formData.photoURL)) {
-        setError(
-          'A clear uploaded profile photograph is mandatory before continuing your tutor application.'
-        );
         return false;
       }
       return true;
@@ -128,10 +86,6 @@ const TutorApplication: React.FC = () => {
     }
 
     if (stepIdx === 2) {
-      if (!isValidTutorPhotoUrl(formData.photoURL)) {
-        setError('A clear uploaded profile photograph is mandatory to submit your application.');
-        return false;
-      }
       if (!formData.introduction.trim()) {
         setError('Please write a brief introduction or teaching statement.');
         return false;
@@ -175,7 +129,6 @@ const TutorApplication: React.FC = () => {
         email: formData.email,
         phone: formData.phone,
         location: formData.location,
-        photoURL: formData.photoURL,
         subjects: subjectList,
         qualification: formData.expertise,
         experienceYears: formData.experience,
@@ -266,8 +219,7 @@ const TutorApplication: React.FC = () => {
                   Application Submitted!
                 </h3>
                 <p className="text-slate-600 dark:text-slate-400 mb-8 text-base max-w-md mx-auto leading-relaxed">
-                  Thank you for applying. Our academic team will review your credentials and
-                  photograph before publishing your profile to the tutor directory.
+                  Thank you for applying. Once our academic team approves your application, you will upload your profile portrait inside your tutor portal to complete onboarding.
                 </p>
                 <Button to="/" variant="secondary" size="lg" rightIcon={<ArrowRight size={18} />}>
                   RETURN TO HOME
@@ -294,68 +246,16 @@ const TutorApplication: React.FC = () => {
                 )}
 
                 <form onSubmit={handleSubmit} className="space-y-6">
-                  {/* Step 1: Personal Information & Mandatory Profile Photo */}
+                  {/* Step 1: Personal Information */}
                   {currentStep === 0 && (
                     <div className="space-y-6 animate-in fade-in duration-200">
                       <div>
                         <h4 className="text-lg font-bold text-brand-slate dark:text-white mb-1">
-                          Personal Information &amp; Profile Photograph
+                          Personal Information
                         </h4>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          A clear headshot photograph is mandatory for all tutor applications.
+                          Enter your official contact details. You will add your profile portrait after approval inside your tutor dashboard.
                         </p>
-                      </div>
-
-                      {/* Mandatory Cloudinary Profile Photo Upload */}
-                      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="flex items-center gap-4">
-                          <div className="w-16 h-16 rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center shrink-0">
-                            {isValidTutorPhotoUrl(formData.photoURL) ? (
-                              <img
-                                src={formData.photoURL}
-                                alt="Applicant portrait preview"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <Camera size={22} className="text-slate-400" />
-                            )}
-                          </div>
-                          <div>
-                            <div className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                              Profile Photograph <span className="text-brand-red">*</span>
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                              {isValidTutorPhotoUrl(formData.photoURL)
-                                ? 'Photograph uploaded and ready for review.'
-                                : 'Upload a clear portrait (JPG, PNG, or WEBP, max 5 MB).'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-brand-slate hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0 transition-colors">
-                          {uploadingPhoto ? (
-                            <>
-                              <Loader2 size={14} className="animate-spin" />
-                              <span>Uploading...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Upload size={14} />
-                              <span>
-                                {isValidTutorPhotoUrl(formData.photoURL)
-                                  ? 'Replace Photo'
-                                  : 'Upload Photo'}
-                              </span>
-                            </>
-                          )}
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            disabled={uploadingPhoto}
-                            onChange={handlePhotoUpload}
-                            className="hidden"
-                          />
-                        </label>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -566,13 +466,6 @@ const TutorApplication: React.FC = () => {
 
                         {/* Summary */}
                         <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center gap-4 text-xs">
-                          {isValidTutorPhotoUrl(formData.photoURL) && (
-                            <img
-                              src={formData.photoURL}
-                              alt={formData.name || 'Applicant'}
-                              className="w-12 h-12 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
-                            />
-                          )}
                           <div className="space-y-1">
                             <div className="font-bold text-brand-slate dark:text-white uppercase tracking-wider">
                               Application Summary
@@ -608,7 +501,7 @@ const TutorApplication: React.FC = () => {
                     stepLabel={steps[currentStep].title}
                     isFirstStep={currentStep === 0}
                     isLastStep={currentStep === steps.length - 1}
-                    canProceed={!loading && !uploadingPhoto}
+                    canProceed={!loading}
                     isSubmitting={loading}
                     primaryLabel={
                       currentStep === steps.length - 1

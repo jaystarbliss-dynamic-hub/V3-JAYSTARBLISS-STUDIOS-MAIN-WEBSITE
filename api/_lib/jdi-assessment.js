@@ -189,9 +189,12 @@ export function normalizeClassList(input) {
       : [];
   const seen = new Set();
   const result = [];
+  const WILDCARD_CLASSES = new Set(["all", "all classes", "all grades", "any", "any class"]);
   for (const item of list) {
+    const rawLower = String(item ?? "").trim().toLowerCase();
+    if (!rawLower || WILDCARD_CLASSES.has(rawLower)) continue;
     const norm = normalizeClassName(item);
-    if (norm && !seen.has(norm)) {
+    if (norm && !WILDCARD_CLASSES.has(norm.toLowerCase()) && !seen.has(norm)) {
       seen.add(norm);
       result.push(norm);
     }
@@ -245,6 +248,22 @@ export function classesMatch(studentClass, targetClasses, options = {}) {
     return options.allowEmptyTarget === true;
   }
 
+  // Wildcard targets ("all", "All Classes", "All Grades", etc.) match every student
+  // in the target school/cohort even if the student record lacks a populated class field.
+  const hasWildcardTarget = targets.some(target => {
+    const rawTargetLower = target.toLowerCase();
+    return (
+      rawTargetLower === "all" ||
+      rawTargetLower === "all classes" ||
+      rawTargetLower === "all grades" ||
+      rawTargetLower === "any" ||
+      rawTargetLower === "any class" ||
+      rawTargetLower === "general" ||
+      rawTargetLower === "universal"
+    );
+  });
+  if (hasWildcardTarget) return true;
+
   const rawStudent = String(studentClass ?? "").trim();
   if (!rawStudent) return false;
 
@@ -254,7 +273,6 @@ export function classesMatch(studentClass, targetClasses, options = {}) {
   return targets.some(target => {
     const normTarget = normalizeClassName(target).toLowerCase();
     const rawTargetLower = target.toLowerCase();
-    if (rawTargetLower === "all" || rawTargetLower === "all classes") return true;
     return normStudent === normTarget || rawStudentLower === rawTargetLower;
   });
 }
@@ -1743,18 +1761,27 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
     student = {
       id: studentOrOpts.studentId || studentOrOpts.id,
       uid: studentOrOpts.studentUid || studentOrOpts.uid,
+      studentIds: studentOrOpts.studentIds || studentOrOpts.studentAliases,
       schoolId: studentOrOpts.studentSchoolId ?? studentOrOpts.schoolId,
       schoolAliases: studentOrOpts.schoolAliases,
       schoolName: studentOrOpts.schoolName,
       className: studentOrOpts.studentClass ?? studentOrOpts.className ?? studentOrOpts.class,
       programIds: studentOrOpts.programIds ?? studentOrOpts.studentProgramIds,
       programTitles: studentOrOpts.programTitles ?? studentOrOpts.studentProgramTitles,
+      schoolProgramIds: studentOrOpts.schoolProgramIds,
+      schoolProgramTitles: studentOrOpts.schoolProgramTitles,
       selectedProgramIds: studentOrOpts.selectedProgramIds,
       assignedProgramIds: studentOrOpts.assignedProgramIds,
       assignedTrackIds: studentOrOpts.assignedTrackIds,
       enrolledProgramIds: studentOrOpts.enrolledProgramIds,
+      enrolledPrograms: studentOrOpts.enrolledPrograms,
+      programs: studentOrOpts.programs,
+      subjects: studentOrOpts.subjects,
       programId: studentOrOpts.programId,
       track: studentOrOpts.track,
+      plan: studentOrOpts.plan,
+      program: studentOrOpts.program,
+      learningTrack: studentOrOpts.learningTrack,
       programName: studentOrOpts.programName,
     };
   } else if (
@@ -1795,7 +1822,17 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
     return false;
   }
 
-  const studentIds = [student.id, student.uid, student.studentUid, student.studentId]
+  const studentIds = [
+    student.id,
+    student.uid,
+    student.studentUid,
+    student.studentId,
+    student.studentDocId,
+    student.firebaseUid,
+    student.userId,
+    ...(Array.isArray(student.studentIds) ? student.studentIds : []),
+    ...(Array.isArray(student.studentAliases) ? student.studentAliases : []),
+  ]
     .map(v => String(v ?? "").trim())
     .filter(Boolean);
 
@@ -1810,6 +1847,7 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
 
   const targetStudentIds = [
     ...(Array.isArray(workItem.targetStudentIds) ? workItem.targetStudentIds : []),
+    ...(Array.isArray(workItem.targetStudentUids) ? workItem.targetStudentUids : []),
     ...(Array.isArray(workItem.assignedStudentIds) ? workItem.assignedStudentIds : []),
     ...(Array.isArray(workItem.studentIds) ? workItem.studentIds : []),
     ...(Array.isArray(workItem.studentUids) ? workItem.studentUids : []),
@@ -1831,14 +1869,23 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
     return false;
   }
 
+  const normalizeSchoolKey = (val) =>
+    String(val ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
   const studentSchoolKeys = new Set(
     [
       student.schoolId,
+      student.schoolDocId,
+      student.school_id,
       student.schoolCode,
+      student.school,
       ...(Array.isArray(student.schoolAliases) ? student.schoolAliases : []),
       resolvePartnerSchoolName(student.schoolName),
     ]
-      .map(s => String(s ?? "").trim().toLowerCase())
+      .map(normalizeSchoolKey)
       .filter(s => s && s !== "private" && s !== "none")
   );
 
@@ -1855,14 +1902,16 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
     ...(workItem.schoolId ? [workItem.schoolId] : []),
     ...(resolvePartnerSchoolName(workItem.schoolName) ? [resolvePartnerSchoolName(workItem.schoolName)] : []),
   ]
-    .map(s => String(s ?? "").trim().toLowerCase())
+    .map(normalizeSchoolKey)
     .filter(s => s && s !== "private" && s !== "none");
 
+  let matchedPartnerSchool = false;
   if (workSchoolIds.length > 0 && !workSchoolIds.includes("all")) {
     const matchesSchool = workSchoolIds.some(ws => studentSchoolKeys.has(ws));
     if (!matchesSchool) {
       return false;
     }
+    matchedPartnerSchool = true;
   }
 
   const studentClass = student.className || student.grade || student.class || student.level || "";
@@ -1895,15 +1944,23 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
     const studentProgramKeys = new Set(
       [
         ...(Array.isArray(student.programIds) ? student.programIds : []),
+        ...(Array.isArray(student.schoolProgramIds) ? student.schoolProgramIds : []),
         ...(Array.isArray(student.selectedProgramIds) ? student.selectedProgramIds : []),
         ...(Array.isArray(student.assignedProgramIds) ? student.assignedProgramIds : []),
         ...(Array.isArray(student.assignedTrackIds) ? student.assignedTrackIds : []),
         ...(Array.isArray(student.enrolledProgramIds) ? student.enrolledProgramIds : []),
         ...(Array.isArray(student.programTitles) ? student.programTitles : []),
+        ...(Array.isArray(student.schoolProgramTitles) ? student.schoolProgramTitles : []),
+        ...(Array.isArray(student.enrolledPrograms) ? student.enrolledPrograms : []),
+        ...(Array.isArray(student.programs) ? student.programs : []),
+        ...(Array.isArray(student.subjects) ? student.subjects : []),
         student.programId,
         student.programTitle,
         student.programName,
+        student.program,
         student.track,
+        student.learningTrack,
+        student.plan,
       ]
         .flatMap(v => {
           if (!v) return [];
@@ -1911,7 +1968,7 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
             return v.split(/[,•|]/).map(s => s.trim().toLowerCase()).filter(Boolean);
           }
           if (typeof v === "object") {
-            return [v.id, v.programId, v.title, v.name]
+            return [v.id, v.programId, v.title, v.name, v.subject]
               .map(x => String(x ?? "").trim().toLowerCase())
               .filter(Boolean);
           }
@@ -1933,7 +1990,12 @@ export function isStudentEligibleForWork(studentOrOpts = {}, workItemArg = {}) {
       });
 
     if (!matchesProgramId && !matchesProgramTitle) {
-      return false;
+      // If a partner-school student already matched the exact target school and class,
+      // and neither their student profile nor school record has any programme tags recorded yet,
+      // do not silently hide the school assessment from them.
+      if (!(matchedPartnerSchool && studentProgramKeys.size === 0)) {
+        return false;
+      }
     }
   }
 
@@ -2665,11 +2727,16 @@ export function isExamPastEffectiveDeadline(exam = {}, nowMs = Date.now()) {
   };
 
   const reopenedMs = parseTimestampMs(exam.manuallyReopenedAt, false);
+  const openedMs = parseTimestampMs(exam.manuallyOpenedAt, false);
+  const effectiveManualOpenMs = Math.max(
+    Number.isFinite(reopenedMs) ? reopenedMs : -Infinity,
+    Number.isFinite(openedMs) ? openedMs : -Infinity
+  );
 
   if (exam.availableUntil) {
     const untilMs = parseTimestampMs(exam.availableUntil, false);
     if (Number.isFinite(untilMs) && untilMs > 0) {
-      const supersededByReopen = Number.isFinite(reopenedMs) && reopenedMs >= untilMs;
+      const supersededByReopen = Number.isFinite(effectiveManualOpenMs) && effectiveManualOpenMs >= untilMs;
       if (!supersededByReopen && nowMs >= untilMs) {
         return true;
       }
@@ -2679,7 +2746,7 @@ export function isExamPastEffectiveDeadline(exam = {}, nowMs = Date.now()) {
   if (exam.dueDate) {
     const dueMs = parseTimestampMs(exam.dueDate, true);
     if (Number.isFinite(dueMs) && dueMs > 0) {
-      const supersededByReopen = Number.isFinite(reopenedMs) && reopenedMs >= dueMs;
+      const supersededByReopen = Number.isFinite(effectiveManualOpenMs) && effectiveManualOpenMs >= dueMs;
       if (!supersededByReopen && nowMs > dueMs) {
         return true;
       }
@@ -2732,10 +2799,15 @@ export function resolveCanonicalExamStatus(exam = {}, nowMs = Date.now()) {
 
   const closedMs = parseTsMs(exam.manuallyClosedAt, false);
   const reopenedMs = parseTsMs(exam.manuallyReopenedAt, false);
+  const openedMs = parseTsMs(exam.manuallyOpenedAt, false);
+  const latestManualOpenMs = Math.max(
+    Number.isFinite(reopenedMs) ? reopenedMs : -Infinity,
+    Number.isFinite(openedMs) ? openedMs : -Infinity
+  );
   const isManuallyClosed =
     Number.isFinite(closedMs) &&
     closedMs > 0 &&
-    (!Number.isFinite(reopenedMs) || closedMs >= reopenedMs);
+    (!Number.isFinite(latestManualOpenMs) || closedMs >= latestManualOpenMs);
 
   if (rawStatus === "completed" || rawStatus === "closed" || (isManuallyClosed && rawStatus !== "draft")) {
     return "completed";
@@ -2773,9 +2845,9 @@ export function resolveCanonicalExamStatus(exam = {}, nowMs = Date.now()) {
       (Number.isFinite(untilMs) && untilMs > nowMs) ||
       (Number.isFinite(dueMs) && dueMs >= nowMs);
     const hasManualReopen =
-      Number.isFinite(reopenedMs) &&
-      reopenedMs > 0 &&
-      (!Number.isFinite(closedMs) || reopenedMs > closedMs);
+      Number.isFinite(latestManualOpenMs) &&
+      latestManualOpenMs > 0 &&
+      (!Number.isFinite(closedMs) || latestManualOpenMs > closedMs);
 
     if (!hasFutureDeadline && !hasManualReopen) {
       const createdMs = parseTsMs(exam.availableFrom || exam.publishedAt || exam.createdAt || exam.updatedAt, false);
@@ -2795,7 +2867,8 @@ export function resolveCanonicalExamStatus(exam = {}, nowMs = Date.now()) {
   }
 
   if (rawStatus === "active" || rawStatus === "published") {
-    if (Number.isFinite(fromMs) && fromMs > nowMs && !(Number.isFinite(reopenedMs) && reopenedMs > 0)) {
+    const hasManualOpenOrReopen = Number.isFinite(latestManualOpenMs) && latestManualOpenMs > 0;
+    if (Number.isFinite(fromMs) && fromMs > nowMs && !hasManualOpenOrReopen) {
       return "scheduled";
     }
     return "active";

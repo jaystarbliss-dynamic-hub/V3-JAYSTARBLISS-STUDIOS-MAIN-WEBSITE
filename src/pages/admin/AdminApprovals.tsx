@@ -11,7 +11,7 @@ import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
 import { StudentEnrollmentApprovalModal } from '../../components/admin/StudentEnrollmentApprovalModal';
 import { resolveRealName } from '../../utils/userNames';
-import { formatNormalizedClassDisplay, normalizeClassName } from '../../lib/classes';
+import { formatNormalizedClassDisplay, normalizeClassName, resolveStudentEducationStage } from '../../lib/classes';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
 import { isValidTutorPhotoUrl, type TutorPublicProfileStatus } from '../../lib/tutorDirectory';
 import {
@@ -140,7 +140,17 @@ const AdminApprovals: React.FC = () => {
       const subjects = Array.isArray(req.subjects) ? req.subjects : (req.subjects || '').split(',').map((s: string) => s.trim()).filter(Boolean);
       const uniqueUsername = await ensureUniqueGeneratedUsername(makeUniqueUsername(req.name, req.email, req.id));
       
-      const canonicalStudentClass = normalizeClassName(req.class || req.grade, 'Grade 7');
+      const isIndependentRequest =
+        req.isIndependent === true ||
+        req.registrationType === 'individual' ||
+        !req.parentId;
+      const canonicalStudentClass = resolveStudentEducationStage(
+        req.educationLevel || req.class || req.grade,
+        {
+          isIndependent: isIndependentRequest,
+          fallback: isIndependentRequest ? 'University / Undergraduate' : 'Grade 7',
+        }
+      );
       const reqSelectedIds = Array.isArray(req.selectedProgramIds)
         ? req.selectedProgramIds
         : Array.isArray(req.assignedTrackIds)
@@ -163,6 +173,7 @@ const AdminApprovals: React.FC = () => {
         parentPhone: req.parentPhone || '',
         class: canonicalStudentClass,
         grade: canonicalStudentClass,
+        ...(req.educationLevel ? { educationLevel: canonicalStudentClass } : {}),
         accessCode,
         parentId: req.parentId || null,
         isIndependent: !req.parentId,
@@ -183,6 +194,7 @@ const AdminApprovals: React.FC = () => {
         email: (req.email || '').toLowerCase(),
         class: canonicalStudentClass,
         grade: canonicalStudentClass,
+        ...(req.educationLevel ? { educationLevel: canonicalStudentClass } : {}),
         accessCode,
         subjects,
         selectedProgramIds: reqSelectedIds,
@@ -308,7 +320,7 @@ const AdminApprovals: React.FC = () => {
     const hasValidPhoto = isValidTutorPhotoUrl(candidatePhotoUrl);
     const confirmMsg = hasValidPhoto
       ? `Approve tutor ${tutorRealName}, grant instructor permissions, and publish to Find a Tutor?`
-      : `Approve tutor ${tutorRealName}? Note: This applicant has no verified portrait photograph, so they will remain hidden from Find a Tutor until a photo is uploaded.`;
+      : `Approve tutor ${tutorRealName} and grant instructor portal access? They will be prompted to upload a portrait photograph during portal onboarding before appearing on Find a Tutor.`;
     if (!window.confirm(confirmMsg)) return;
     setLoadingId(req.id);
     try {
@@ -399,7 +411,7 @@ const AdminApprovals: React.FC = () => {
       if (hasValidPhoto) {
         toast.success(`Tutor ${tutorRealName} approved into faculty and published to Find a Tutor!`);
       } else {
-        toast.info(`Tutor ${tutorRealName} approved for portal access, but kept hidden from Find a Tutor until a verified portrait photo is uploaded.`);
+        toast.success(`Tutor ${tutorRealName} approved for portal access! Portrait photo onboarding will appear in their dashboard.`);
       }
     } catch (e: any) {
       toast.error('Error: ' + e.message);
@@ -571,8 +583,8 @@ const AdminApprovals: React.FC = () => {
                           </div>
                         )}
                         {!hasPhoto && (
-                          <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 text-[9px] font-bold">
-                            <AlertTriangle size={9} /> Missing Photo — Cannot Publish Publicly
+                          <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[9px] font-bold">
+                            <AlertTriangle size={9} className="text-amber-600 dark:text-amber-400" /> Photo uploaded post-approval (kept private until added)
                           </div>
                         )}
                       </div>
@@ -950,10 +962,10 @@ const AdminApprovals: React.FC = () => {
             </div>
 
             {!isValidTutorPhotoUrl(selectedTutorDetail.photoURL || selectedTutorDetail.photoUrl) && (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
-                <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px] flex items-start gap-2">
+                <UserCheck size={14} className="shrink-0 mt-0.5 text-emerald-600" />
                 <span>
-                  This applicant does not have a verified portrait photograph yet. Approving will grant staff portal access, but their profile will stay <strong>hidden from the public Find a Tutor directory</strong> until a verified photograph is uploaded.
+                  Profile portrait upload happens during post-approval onboarding in the tutor&apos;s dashboard. Their listing stays off the public <strong>Find a Tutor</strong> directory until they upload a verified portrait.
                 </span>
               </div>
             )}

@@ -1745,6 +1745,167 @@ test("canPauseAssessmentWorkType allows pausing only for ASSIGNMENT and ACTIVITY
   assert.equal(canPauseAssessmentWorkType(undefined), false);
 });
 
+test("normalizeClassList strips wildcard class labels and classesMatch honors wildcard targets even when student class is blank", () => {
+  assert.deepEqual(normalizeClassList(["all"]), []);
+  assert.deepEqual(normalizeClassList(["All Classes", "All Grades"]), []);
+  assert.deepEqual(normalizeClassList(["all", "Grade 5", "Primary 5"]), ["Grade 5"]);
+
+  assert.equal(classesMatch("", ["all"]), true);
+  assert.equal(classesMatch("", "All Classes"), true);
+  assert.equal(classesMatch("", ["All Grades"]), true);
+  assert.equal(classesMatch("", ["Grade 5"]), false);
+  assert.equal(classesMatch("Grade 5", ["Grade 5"]), true);
+});
+
+test("isStudentEligibleForWork surfaces partner-school exams via school aliases, school-level programmes, and unlabelled school rosters while enforcing conflicting programme tags", () => {
+  const schoolExam = {
+    id: "exam_ccis_1",
+    workType: "EXAMINATION",
+    status: "active",
+    audienceType: "school",
+    schoolId: "sch_ccis_doc",
+    targetSchoolIds: ["sch_ccis_doc"],
+    schoolName: "Christy Caleb International School",
+    targetClasses: ["Grade 6"],
+    targetProgramIds: ["prog_music_01"],
+    targetProgramTitles: ["Music Program"],
+  };
+
+  // 1. Matches via school alias + school-level programme hydration
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_student_1",
+        schoolId: "CCIS-CODE",
+        schoolAliases: ["sch_ccis_doc", "CCIS-CODE", "Christy Caleb International School"],
+        className: "Primary 6",
+        schoolProgramIds: ["prog_music_01"],
+      },
+      schoolExam
+    ),
+    true
+  );
+
+  // 2. Matches via normalized school name (extra whitespace) when student & school lack programme tags
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_student_2",
+        schoolName: "Christy   Caleb  International School",
+        className: "Grade 6",
+      },
+      schoolExam
+    ),
+    true
+  );
+
+  // 3. Rejects student who explicitly belongs to a different programme
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_student_3",
+        schoolId: "sch_ccis_doc",
+        className: "Grade 6",
+        selectedProgramIds: ["prog_robotics_99"],
+      },
+      schoolExam
+    ),
+    false
+  );
+
+  // 4. Rejects student at a different partner school even with matching class & no programme tags
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "uid_student_4",
+        schoolId: "sch_other_school",
+        schoolName: "Other Partner School",
+        className: "Grade 6",
+      },
+      schoolExam
+    ),
+    false
+  );
+});
+
+test("isStudentEligibleForWork matches studentIds aliases and targetStudentUids when targetStudentIds holds students doc ID", () => {
+  const targetedSchoolExam = {
+    id: "exam_ccis_2",
+    status: "active",
+    audienceType: "school",
+    schoolId: "sch_ccis_doc",
+    targetSchoolIds: ["sch_ccis_doc"],
+    targetClasses: ["all"],
+    targetStudentIds: ["stu_doc_abc123"],
+    targetStudentUids: ["firebase_uid_xyz789"],
+  };
+
+  // Matches via studentIds alias array containing students/{docId}
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "firebase_uid_other",
+        studentIds: ["firebase_uid_other", "stu_doc_abc123"],
+        schoolId: "sch_ccis_doc",
+        className: "",
+      },
+      targetedSchoolExam
+    ),
+    true
+  );
+
+  // Matches via targetStudentUids when student only passes firebaseUid
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "firebase_uid_xyz789",
+        schoolId: "sch_ccis_doc",
+        className: "",
+      },
+      targetedSchoolExam
+    ),
+    true
+  );
+
+  // Rejects non-targeted student in the same school
+  assert.equal(
+    isStudentEligibleForWork(
+      {
+        id: "firebase_uid_unselected",
+        studentIds: ["firebase_uid_unselected", "stu_doc_other"],
+        schoolId: "sch_ccis_doc",
+        className: "Grade 5",
+      },
+      targetedSchoolExam
+    ),
+    false
+  );
+});
+
+test("resolveCanonicalExamStatus and isExamPastEffectiveDeadline honor manuallyOpenedAt for early-activated exams", () => {
+  const nowMs = Date.parse("2026-11-28T12:00:00.000Z");
+  const earlyActivatedExam = {
+    status: "active",
+    availableFrom: "2026-12-05T09:00:00.000Z",
+    manuallyOpenedAt: "2026-11-28T10:00:00.000Z",
+  };
+  assert.equal(resolveCanonicalExamStatus(earlyActivatedExam, nowMs), "active");
+
+  const scheduledWithoutManualOpen = {
+    status: "active",
+    availableFrom: "2026-12-05T09:00:00.000Z",
+  };
+  assert.equal(resolveCanonicalExamStatus(scheduledWithoutManualOpen, nowMs), "scheduled");
+
+  const openedAfterPastDueDate = {
+    status: "active",
+    dueDate: "2026-11-20",
+    manuallyOpenedAt: "2026-11-28T10:00:00.000Z",
+  };
+  assert.equal(isExamPastEffectiveDeadline(openedAfterPastDueDate, nowMs), false);
+  assert.equal(resolveCanonicalExamStatus(openedAfterPastDueDate, nowMs), "active");
+});
+
 
 
 

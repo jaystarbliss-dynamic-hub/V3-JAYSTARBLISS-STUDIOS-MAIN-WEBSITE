@@ -905,8 +905,8 @@ const AdminLayout: React.FC = () => {
 
       {/* Main content Area on Neutral SaaS Canvas */}
       <div className="flex-1 h-full max-h-screen flex flex-col min-w-0 overflow-hidden relative bg-[#F8FAFC] dark:bg-[#09090B]">
-        {/* Standardised Compact Route-Aware Topbar (48-56px height, only current page title visible as text) */}
-        <header className="relative z-20 flex-shrink-0 flex items-center justify-between h-13 sm:h-14 bg-white dark:bg-[#111114] border-b border-slate-200 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 transition-colors shadow-2xs">
+        {/* Standardised Compact Route-Aware Topbar (56px height, only current page title visible as text) */}
+        <header className="relative z-40 flex-shrink-0 flex items-center justify-between h-14 bg-white dark:bg-[#111114] border-b border-slate-200 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 transition-colors shadow-2xs">
           <div className="flex items-center gap-2.5 min-w-0">
             <Tooltip content="Toggle navigation menu" placement="right">
               <button 
@@ -1059,7 +1059,7 @@ const AdminLayout: React.FC = () => {
         </header>
 
         {/* Main Content Area (localized Suspense keeps sidebar & topbar mounted across tab switches) */}
-        <main className="admin-main-content flex-1 relative z-10 overflow-y-auto overscroll-contain focus:outline-none custom-scrollbar">
+        <main className="admin-main-content flex-1 min-h-0 overflow-y-auto overscroll-contain focus:outline-none custom-scrollbar">
           <div className="py-5 sm:py-6">
             <div className="max-w-7xl mx-auto px-3 sm:px-6 md:px-8">
               <Suspense

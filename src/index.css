@@ -219,12 +219,18 @@ html.dark .glass-card-subtle:hover {
 }
 
 /* Global dashboard form contrast: keep editable controls readable in both themes. */
-html.dark input,
+html.dark input:not(.assessment-underline-field),
 html.dark select,
-html.dark textarea {
+html.dark textarea:not(.assessment-underline-field) {
   background-color: #141417 !important;
   color: #FAFAFA !important;
   border-color: #27272A !important;
+  caret-color: #FAFAFA;
+}
+html.dark input.assessment-underline-field,
+html.dark textarea.assessment-underline-field {
+  background-color: transparent !important;
+  color: #FAFAFA !important;
   caret-color: #FAFAFA;
 }
 html.dark input::placeholder,
@@ -235,9 +241,9 @@ html.dark select option {
   background-color: #111114;
   color: #FAFAFA;
 }
-html.dark input:focus,
+html.dark input:not(.assessment-underline-field):focus,
 html.dark select:focus,
-html.dark textarea:focus {
+html.dark textarea:not(.assessment-underline-field):focus {
   border-color: #b91c1c !important;
   outline: none;
   box-shadow: 0 0 0 2px rgba(185, 28, 28, 0.22);
@@ -640,17 +646,36 @@ html.dark :is(.dashboard-interface, .admin-schools-command) .text-slate-500:not(
 }
 
 /* Wireframe-consistent interactive form inputs and selects */
-:is(.dashboard-interface, .admin-schools-command) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea) {
+:is(.dashboard-interface, .admin-schools-command) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(.assessment-underline-field), select, textarea:not(.assessment-underline-field)) {
   border-radius: 0.75rem;
   font-size: 0.875rem;
   line-height: 1.35rem;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
-:is(.dashboard-interface, .admin-schools-command) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea):focus {
+:is(.dashboard-interface, .admin-schools-command) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(.assessment-underline-field), select, textarea:not(.assessment-underline-field)):focus {
   outline: none;
   border-color: #B91C1C;
   box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.14);
+}
+
+/* Bottom-border-only underline inputs for Assessment Title & Detailed Instructions */
+.assessment-underline-field {
+  border-radius: 0 !important;
+  border-top: 0 !important;
+  border-left: 0 !important;
+  border-right: 0 !important;
+  border-bottom-style: solid;
+  border-bottom-width: 1px;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  transition: border-color 0.15s ease;
+}
+
+.assessment-underline-field:focus {
+  outline: none !important;
+  box-shadow: none !important;
+  border-bottom-color: #B91C1C !important;
 }
 
 
@@ -663,49 +688,57 @@ img, video, canvas, svg { max-width: 100%; }
   :is(.portal-shell, .admin-shell) { height: 100dvh !important; min-height: 100dvh !important; }
   :is(.portal-main-content, .admin-main-content) { width: 100%; max-width: 100%; min-width: 0; }
   :is(.portal-main-content, .admin-main-content) > *, :is(.portal-main-content, .admin-main-content) section, :is(.portal-main-content, .admin-main-content) article, :is(.portal-main-content, .admin-main-content) header, :is(.portal-main-content, .admin-main-content) form { min-width: 0; max-width: 100%; }
-  :is(.portal-main-content, .admin-main-content) h1 { font-size: clamp(1.25rem, 5vw, 1.75rem) !important; line-height: 1.2 !important; overflow-wrap: anywhere; }
-  :is(.portal-main-content, .admin-main-content) h2 { font-size: clamp(1rem, 4vw, 1.25rem); line-height: 1.3; }
+  :is(.portal-main-content, .admin-main-content) h1:not(.assessment-workspace *) { font-size: clamp(1.25rem, 5vw, 1.75rem) !important; line-height: 1.2 !important; overflow-wrap: anywhere; }
+  :is(.portal-main-content, .admin-main-content) h2:not(.assessment-workspace *) { font-size: clamp(1rem, 4vw, 1.25rem); line-height: 1.3; }
   :is(.portal-main-content, .admin-main-content) p, :is(.portal-main-content, .admin-main-content) label, :is(.portal-main-content, .admin-main-content) li { overflow-wrap: anywhere; }
-  :is(.portal-main-content, .admin-main-content) .grid { grid-template-columns: minmax(0, 1fr) !important; }
-  :is(.portal-main-content, .admin-main-content) .flex.items-center.justify-between { flex-wrap: wrap; align-items: flex-start; }
-  :is(.portal-main-content, .admin-main-content) .flex.flex-wrap { gap: .5rem; }
+  :is(.portal-main-content, .admin-main-content) .grid:not(.assessment-workspace *):not(.keep-mobile-grid) { grid-template-columns: minmax(0, 1fr) !important; }
+  :is(.portal-main-content, .admin-main-content) .flex.items-center.justify-between:not(.assessment-workspace *) { flex-wrap: wrap; align-items: flex-start; }
+  :is(.portal-main-content, .admin-main-content) .flex.flex-wrap:not(.assessment-workspace *) { gap: .5rem; }
   :is(.portal-main-content, .admin-main-content) .overflow-x-auto, :is(.portal-main-content, .admin-main-content) [class*="overflow-x-auto"] { max-width: 100%; -webkit-overflow-scrolling: touch; }
-  :is(.portal-main-content, .admin-main-content) table { min-width: 0; width: 100%; }
+  :is(.portal-main-content, .admin-main-content) table:not(.min-w-full):not([class*="min-w-["]) { min-width: 0; width: 100%; }
   :is(.portal-main-content, .admin-main-content) pre, :is(.portal-main-content, .admin-main-content) code { white-space: pre-wrap; overflow-wrap: anywhere; }
-  :is(.portal-main-content, .admin-main-content) input:not([type="checkbox"]):not([type="radio"]), :is(.portal-main-content, .admin-main-content) select, :is(.portal-main-content, .admin-main-content) textarea {
+  :is(.portal-main-content, .admin-main-content) input:not([type="checkbox"]):not([type="radio"]):not(.compact-inline-input):not(.assessment-underline-field),
+  :is(.portal-main-content, .admin-main-content) select,
+  :is(.portal-main-content, .admin-main-content) textarea:not(.assessment-underline-field) {
+    max-width: 100%;
+  }
+  :is(.portal-main-content, .admin-main-content) input:not([type="checkbox"]):not([type="radio"]):not(.compact-inline-input):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) select:not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) textarea:not(.assessment-workspace *) {
     width: 100%; min-width: 0; max-width: 100%; font-size: 16px;
   }
-  :is(.portal-main-content, .admin-main-content) button, :is(.portal-main-content, .admin-main-content) [role="button"] {
+  :is(.portal-main-content, .admin-main-content) button:not(.mcq-circle-selector):not(.no-mobile-scale):not(.compact-icon-btn):not(.whitespace-nowrap):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) [role="button"]:not(.mcq-circle-selector):not(.no-mobile-scale):not(.compact-icon-btn):not(.whitespace-nowrap):not(.assessment-workspace *) {
     max-width: 100%; overflow-wrap: anywhere; white-space: normal;
     font-size: .875rem; line-height: 1.25rem;
   }
-  :is(.portal-main-content, .admin-main-content) .p-8 { padding: 1rem !important; }
-  :is(.portal-main-content, .admin-main-content) .p-6 { padding: 1rem !important; }
-  :is(.portal-main-content, .admin-main-content) .p-5 { padding: .875rem !important; }
-  :is(.portal-main-content, .admin-main-content) .p-4 { padding: .75rem !important; }
-  :is(.portal-main-content, .admin-main-content) .px-8 { padding-left: 1rem !important; padding-right: 1rem !important; }
-  :is(.portal-main-content, .admin-main-content) .px-6 { padding-left: .875rem !important; padding-right: .875rem !important; }
-  :is(.portal-main-content, .admin-main-content) .px-5 { padding-left: .75rem !important; padding-right: .75rem !important; }
-  :is(.portal-main-content, .admin-main-content) .py-6 { padding-top: 1rem !important; padding-bottom: 1rem !important; }
-  :is(.portal-main-content, .admin-main-content) .gap-6 { gap: .875rem !important; }
-  :is(.portal-main-content, .admin-main-content) .gap-5 { gap: .75rem !important; }
-  :is(.portal-main-content, .admin-main-content) .space-y-5 > :not([hidden]) ~ :not([hidden]) { margin-top: .875rem !important; }
-  :is(.portal-main-content, .admin-main-content) .space-y-4 > :not([hidden]) ~ :not([hidden]) { margin-top: .75rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-8:not(.assessment-workspace *) { padding: 1rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-6:not(.assessment-workspace *) { padding: 1rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-5:not(.assessment-workspace *) { padding: .875rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-4:not(.assessment-workspace *) { padding: .75rem !important; }
+  :is(.portal-main-content, .admin-main-content) .px-8:not(.assessment-workspace *) { padding-left: 1rem !important; padding-right: 1rem !important; }
+  :is(.portal-main-content, .admin-main-content) .px-6:not(.assessment-workspace *) { padding-left: .875rem !important; padding-right: .875rem !important; }
+  :is(.portal-main-content, .admin-main-content) .px-5:not(.assessment-workspace *) { padding-left: .75rem !important; padding-right: .75rem !important; }
+  :is(.portal-main-content, .admin-main-content) .py-6:not(.assessment-workspace *) { padding-top: 1rem !important; padding-bottom: 1rem !important; }
+  :is(.portal-main-content, .admin-main-content) .gap-6:not(.assessment-workspace *) { gap: .875rem !important; }
+  :is(.portal-main-content, .admin-main-content) .gap-5:not(.assessment-workspace *) { gap: .75rem !important; }
+  :is(.portal-main-content, .admin-main-content) .space-y-5:not(.assessment-workspace *) > :not([hidden]) ~ :not([hidden]) { margin-top: .875rem !important; }
+  :is(.portal-main-content, .admin-main-content) .space-y-4:not(.assessment-workspace *) > :not([hidden]) ~ :not([hidden]) { margin-top: .75rem !important; }
   :is(.portal-main-content, .admin-main-content) .rounded-2xl { border-radius: 1rem; }
   :is(.portal-main-content, .admin-main-content) .rounded-xl { border-radius: .75rem; }
-  :is(.portal-main-content, .admin-main-content) .text-3xl { font-size: clamp(1.25rem, 5vw, 1.75rem) !important; line-height: 1.2 !important; }
-  :is(.portal-main-content, .admin-main-content) .text-2xl { font-size: clamp(1.125rem, 4.5vw, 1.5rem) !important; }
-  :is(.portal-main-content, .admin-main-content) .text-xl { font-size: clamp(1rem, 4vw, 1.25rem) !important; }
-  :is(.portal-main-content, .admin-main-content) .text-lg { font-size: 1rem !important; }
+  :is(.portal-main-content, .admin-main-content) .text-3xl:not(.assessment-workspace *) { font-size: clamp(1.25rem, 5vw, 1.75rem) !important; line-height: 1.2 !important; }
+  :is(.portal-main-content, .admin-main-content) .text-2xl:not(.assessment-workspace *) { font-size: clamp(1.125rem, 4.5vw, 1.5rem) !important; }
+  :is(.portal-main-content, .admin-main-content) .text-xl:not(.assessment-workspace *) { font-size: clamp(1rem, 4vw, 1.25rem) !important; }
+  :is(.portal-main-content, .admin-main-content) .text-lg:not(.assessment-workspace *) { font-size: 1rem !important; }
   /* Dense tab bars become swipeable rather than squeezing labels off-screen. */
   :is(.portal-main-content, .admin-main-content) [role="tablist"] { display: flex; max-width: 100%; overflow-x: auto; gap: .375rem; padding-bottom: .25rem; }
   :is(.portal-main-content, .admin-main-content) [role="tablist"] > * { flex: 0 0 auto; max-width: 85vw; }
   :is(.portal-main-content, .admin-main-content) .sticky { max-width: 100%; }
 }
 @media (max-width: 380px) {
-  :is(.portal-main-content, .admin-main-content) .p-4, :is(.portal-main-content, .admin-main-content) .px-4 { padding-left: .625rem !important; padding-right: .625rem !important; }
-  :is(.portal-main-content, .admin-main-content) .p-3 { padding: .625rem !important; }
-  :is(.portal-main-content, .admin-main-content) .gap-3 { gap: .5rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-4:not(.assessment-workspace *), :is(.portal-main-content, .admin-main-content) .px-4:not(.assessment-workspace *) { padding-left: .625rem !important; padding-right: .625rem !important; }
+  :is(.portal-main-content, .admin-main-content) .p-3:not(.assessment-workspace *) { padding: .625rem !important; }
+  :is(.portal-main-content, .admin-main-content) .gap-3:not(.assessment-workspace *) { gap: .5rem !important; }
   :is(.portal-main-content, .admin-main-content) button { letter-spacing: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -714,12 +747,13 @@ img, video, canvas, svg { max-width: 100%; }
 
 
 @media (max-width: 767px) {
-  :is(.portal-main-content, .admin-main-content) .flex:not(.flex-col):not(.overflow-x-auto):not([role="tablist"]) { flex-wrap: wrap; }
-  :is(.portal-main-content, .admin-main-content) button, :is(.portal-main-content, .admin-main-content) a[role="button"], :is(.portal-main-content, .admin-main-content) [role="button"] { min-height: 40px; }
+  :is(.portal-main-content, .admin-main-content) .flex:not(.flex-col):not(.flex-nowrap):not(.overflow-x-auto):not([role="tablist"]):not(.assessment-workspace *) { flex-wrap: wrap; }
+  :is(.portal-main-content, .admin-main-content) button:not(.mcq-circle-selector):not(.no-mobile-scale):not(.compact-icon-btn):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) a[role="button"]:not(.no-mobile-scale):not(.assessment-workspace *),
+  :is(.portal-main-content, .admin-main-content) [role="button"]:not(.mcq-circle-selector):not(.no-mobile-scale):not(.compact-icon-btn):not(.assessment-workspace *) { min-height: 36px; }
   :is(.portal-main-content, .admin-main-content) .flex > button, :is(.portal-main-content, .admin-main-content) .flex > a[role="button"] { max-width: 100%; }
-  :is(.portal-main-content, .admin-main-content) .whitespace-nowrap { white-space: normal !important; }
   :is(.portal-main-content, .admin-main-content) .w-full { max-width: 100%; }
-  :is(.portal-main-content, .admin-main-content) [class*="min-w-"] { min-width: 0; }
+  :is(.portal-main-content, .admin-main-content) [class*="min-w-"]:not(table):not([class*="min-w-["]):not(.assessment-workspace *) { min-width: 0; }
 }
 
 @media (max-width: 767px) {

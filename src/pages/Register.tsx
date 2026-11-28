@@ -5,15 +5,13 @@ import {
   User, Phone, Mail, Lock, BookOpen, 
   ArrowLeft, ArrowRight, Award, Calendar,
   Clock, MapPin, Eye, EyeOff, Check,
-  ShieldCheck, AlertCircle, HelpCircle, Camera, Upload, Loader2, Trash2
+  ShieldCheck, AlertCircle, HelpCircle
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { createUserWithEmailAndPassword, sendEmailVerification, updateProfile } from 'firebase/auth';
 import { collection, addDoc, doc, setDoc, serverTimestamp, getDoc, deleteDoc } from 'firebase/firestore';
-import { uploadImageToCloudinary } from '../lib/cloudinary';
 import {
   buildCanonicalTutorApplicationPayload,
-  isValidTutorPhotoUrl,
 } from '../lib/tutorDirectory';
 import { useTheme } from '../hooks/useTheme';
 import SEO from '../components/ui/SEO';
@@ -31,29 +29,27 @@ import {
 import { submitStudentProgrammeApplication } from '../lib/programmeEnrollments';
 import { dispatchActionableAlert } from '../lib/adminAlertDispatcher';
 import { buildPortalProgramExplorePath, resolveProgramSlug } from '../lib/sharing';
+import {
+  REGISTRATION_PROGRAM_CATEGORIES,
+  buildGoalGuidanceForPrograms,
+  resolveProgramCategoryLabel,
+  type RegistrationProgramCategoryId,
+} from '../lib/registrationCatalog';
 import './Portal.css';
 import './SecurePortalTheme.css';
 
 type RegisterMode = 'parent' | 'student' | 'tutor';
 type StepKey = 'role' | 'basic' | 'details' | 'security';
 
-const SUBJECTS = [
-  'Coding & Scratch (Kids & Beginners)', 'Python & Data Science', 'Full-Stack Web Dev (React & Node)',
-  'Robotics & Embedded IoT', 'Artificial Intelligence & Machine Learning', 'UI/UX & Product Design',
-  'Graphic Design & Digital Art', 'Mobile App Development (Flutter/React Native)', 'Cybersecurity & Ethical Hacking',
-  'Mathematics & Logic', 'English & Creative Writing', 'Physics & Electronics',
-  'WAEC / NECO / IGCSE Prep', 'JAMB / UTME Masterclass', 'Music Theory & Piano',
-  'Chess Strategy & Cognitive Logic'
-];
-
-import { CANONICAL_CLASSES, normalizeClassName } from '../lib/classes';
+import {
+  INDEPENDENT_STUDENT_EDUCATION_LEVELS,
+  resolveStudentEducationStage,
+} from '../lib/classes';
 import {
   checkUsernameAvailability,
   claimGlobalUsername,
   normalizeUsername,
 } from '../lib/usernameRegistry';
-
-const STUDENT_CLASSES: string[] = [...CANONICAL_CLASSES];
 
 const QUALIFICATIONS = [
   'B.Sc / B.Eng in Computer Science / Engineering',
@@ -116,13 +112,10 @@ const Register: React.FC = () => {
   const [childrenCount, setChildrenCount] = useState('1 Child');
   const [parentNotes, setParentNotes] = useState('');
   
-  // Student Fields
-  const [studentClass, setStudentClass] = useState<string>('Grade 7');
-  const [isAdultOrIndependent, setIsAdultOrIndependent] = useState(true);
-  const [selectedSubjects, setSelectedSubjects] = useState<string[]>([
-    'Coding & Scratch (Kids & Beginners)', 
-    'Python & Data Science'
-  ]);
+  // Student & Programme Fields
+  const [studentClass, setStudentClass] = useState<string>(INDEPENDENT_STUDENT_EDUCATION_LEVELS[0]);
+  const [selectedCategories, setSelectedCategories] = useState<RegistrationProgramCategoryId[]>([]);
+  const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
   const [studentGoals, setStudentGoals] = useState('');
 
   // Age calculation helper
@@ -148,39 +141,6 @@ const Register: React.FC = () => {
   const [timeSlot, setTimeSlot] = useState(TIME_SLOTS[2]);
   const [expectedSalary, setExpectedSalary] = useState('');
   const [tutorBio, setTutorBio] = useState('');
-  const [tutorPhotoUrl, setTutorPhotoUrl] = useState('');
-  const [uploadingTutorPhoto, setUploadingTutorPhoto] = useState(false);
-
-  const handleTutorPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      const msg = 'Please select a valid image file (JPG, PNG, or WebP).';
-      setError(msg);
-      toast.error(msg);
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      const msg = 'Profile photograph must be smaller than 5 MB.';
-      setError(msg);
-      toast.error(msg);
-      return;
-    }
-    setUploadingTutorPhoto(true);
-    setError('');
-    try {
-      const result = await uploadImageToCloudinary(file, 'jaystarbliss/tutors');
-      setTutorPhotoUrl(result.secureUrl || result.url);
-      toast.success('Profile photograph uploaded.');
-    } catch (uploadErr: any) {
-      const msg = uploadErr?.message || 'Failed to upload profile photograph. Please try again.';
-      setError(msg);
-      toast.error(msg);
-    } finally {
-      setUploadingTutorPhoto(false);
-      e.target.value = '';
-    }
-  };
 
   // Programme interest carried from external programme link
   const [preselectedProgram, setPreselectedProgram] = useState<ProgramRecord | null>(null);
@@ -214,11 +174,21 @@ const Register: React.FC = () => {
         }
         if (found && isProgramPubliclyEnrollable(found)) {
           setPreselectedProgram(found);
-          setPreselectedBreadcrumb(
-            getProgramBreadcrumbs(found.id, map)
-              .map((c) => c.title)
-              .join(' › ')
-          );
+          const crumbs = getProgramBreadcrumbs(found.id, map);
+          setPreselectedBreadcrumb(crumbs.map((c) => c.title).join(' › '));
+          const rootLower = String(crumbs[0]?.title || found.primaryRootKey || found.title).toLowerCase();
+          let matchedCategory: RegistrationProgramCategoryId | null = null;
+          if (rootLower.includes('music')) matchedCategory = 'music';
+          else if (rootLower.includes('art') || rootLower.includes('design')) matchedCategory = 'digital-arts';
+          else if (rootLower.includes('academic')) matchedCategory = 'academic';
+          else if (rootLower.includes('tech') || rootLower.includes('code') || rootLower.includes('robotics')) {
+            matchedCategory = 'technology';
+          }
+          if (matchedCategory) {
+            setSelectedCategories((prev) =>
+              prev.includes(matchedCategory!) ? prev : [...prev, matchedCategory!]
+            );
+          }
           setSelectedSubjects((prev) =>
             prev.includes(found!.title) ? prev : [found!.title, ...prev]
           );
@@ -235,21 +205,40 @@ const Register: React.FC = () => {
   const steps: { key: StepKey; title: string; subtitle: string }[] = [
     { key: 'role', title: 'Account Type', subtitle: 'Choose profile' },
     { key: 'basic', title: 'Basic Info', subtitle: 'Contact details' },
-    { key: 'details', title: mode === 'parent' ? 'Cadet Details' : mode === 'student' ? 'Learning Track' : 'Specialization', subtitle: 'Preferences' },
+    { key: 'details', title: mode === 'parent' ? 'Learner Scope' : mode === 'student' ? 'Programmes & Goals' : 'Specialization', subtitle: 'Preferences' },
     { key: 'security', title: 'Password & Finish', subtitle: 'Final setup' },
   ];
 
-  // Subject toggling
-  const handleSubjectToggle = (subj: string) => {
-    setSelectedSubjects(prev => {
-      if (prev.includes(subj)) {
-        if (prev.length === 1) return prev; // At least one
-        return prev.filter(s => s !== subj);
-      } else {
-        return [...prev, subj];
+  // Programme category & track toggling
+  const handleCategoryToggle = (catId: RegistrationProgramCategoryId) => {
+    setSelectedCategories((prev) => {
+      if (prev.includes(catId)) {
+        const cat = REGISTRATION_PROGRAM_CATEGORIES.find((c) => c.id === catId);
+        if (cat) {
+          setSelectedSubjects((subPrev) =>
+            subPrev.filter((s) => !cat.tracks.includes(s))
+          );
+        }
+        return prev.filter((id) => id !== catId);
       }
+      return [...prev, catId];
     });
   };
+
+  const handleSubjectToggle = (subj: string) => {
+    setSelectedSubjects((prev) =>
+      prev.includes(subj) ? prev.filter((s) => s !== subj) : [...prev, subj]
+    );
+  };
+
+  const resolvedSelectedProgramSubjects = Array.from(
+    new Set([
+      ...selectedCategories.map((catId) => resolveProgramCategoryLabel(catId)),
+      ...selectedSubjects,
+    ])
+  );
+
+  const goalGuidance = buildGoalGuidanceForPrograms(selectedCategories);
 
   // Password strength
   const getPasswordStrength = (pw: string) => {
@@ -310,29 +299,19 @@ const Register: React.FC = () => {
           return false;
         }
       }
-      if (mode === 'tutor') {
-        if (uploadingTutorPhoto) {
-          setError('Please wait for your profile photograph to finish uploading.');
-          return false;
-        }
-        if (!isValidTutorPhotoUrl(tutorPhotoUrl)) {
-          setError('Please upload a clear portrait photograph of yourself before continuing.');
-          return false;
-        }
-      }
       return true;
     }
 
     if (stepKey === 'details') {
       if (mode === 'student') {
-        if (!selectedSubjects.length) {
-          setError('Please select at least one learning track or subject.');
+        if (selectedCategories.length === 0 && selectedSubjects.length === 0) {
+          setError('Please select at least one programme you would like to master.');
           return false;
         }
       }
       if (mode === 'tutor') {
-        if (!selectedSubjects.length) {
-          setError('Please select at least one track you can teach.');
+        if (selectedCategories.length === 0 && selectedSubjects.length === 0) {
+          setError('Please select at least one programme or track you can teach.');
           return false;
         }
         if (!expectedSalary.trim()) {
@@ -456,7 +435,8 @@ const Register: React.FC = () => {
           accountStatus: 'ACTIVE',
           status: 'ACTIVE',
           childrenCount,
-          preferredTracks: selectedSubjects,
+          programCategories: selectedCategories,
+          preferredTracks: resolvedSelectedProgramSubjects,
           notes: parentNotes.trim(),
           children: [],
           emailVerified: false,
@@ -509,7 +489,10 @@ const Register: React.FC = () => {
         const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
         await sendEmailVerification(cred.user).catch(() => undefined);
 
-        const normalizedStudentClass = normalizeClassName(studentClass, 'Grade 7');
+        const resolvedStudentStage = resolveStudentEducationStage(studentClass, {
+          isIndependent: true,
+          fallback: INDEPENDENT_STUDENT_EDUCATION_LEVELS[0],
+        });
         const data = {
           uid: cred.user.uid,
           studentDocId: cred.user.uid,
@@ -521,12 +504,14 @@ const Register: React.FC = () => {
           dateOfBirth,
           age: calculateAge(dateOfBirth),
           role: 'student',
-          class: normalizedStudentClass,
-          grade: normalizedStudentClass,
+          class: resolvedStudentStage,
+          grade: resolvedStudentStage,
+          educationLevel: resolvedStudentStage,
           isIndependent: true,
           registrationType: 'individual',
           studentType: 'personal',
-          subjects: selectedSubjects,
+          programCategories: selectedCategories,
+          subjects: resolvedSelectedProgramSubjects,
           ...(preselectedProgram
             ? {
                 interestedProgramId: preselectedProgram.id,
@@ -634,17 +619,9 @@ const Register: React.FC = () => {
         setLoading(false);
       }
     } else if (mode === 'tutor') {
-      if (!isValidTutorPhotoUrl(tutorPhotoUrl)) {
-        const msg = 'A valid uploaded tutor profile photograph is mandatory before submitting your application.';
-        setError(msg);
-        toast.error(msg);
-        setLoading(false);
-        return;
-      }
       try {
         const cleanEmail = email.trim().toLowerCase();
         const cleanName = fullName.trim();
-        const cleanPhoto = tutorPhotoUrl.trim();
         let tutorUid = '';
 
         if (cleanEmail && password && password.length >= 6) {
@@ -653,7 +630,6 @@ const Register: React.FC = () => {
             tutorUid = cred.user.uid;
             await updateProfile(cred.user, {
               displayName: cleanName,
-              photoURL: cleanPhoto,
             }).catch(() => null);
             await setDoc(doc(db, 'users', tutorUid), {
               uid: tutorUid,
@@ -662,7 +638,6 @@ const Register: React.FC = () => {
               username: unameCheck.cleanUsername,
               email: cleanEmail,
               phone: phone.trim(),
-              photoURL: cleanPhoto,
               role: 'STAFF',
               accountStatus: 'PENDING',
               status: 'PENDING',
@@ -680,10 +655,10 @@ const Register: React.FC = () => {
               email: cleanEmail,
               phone: phone.trim(),
               location: location.trim(),
-              photoURL: cleanPhoto,
               qualification: qualification.trim(),
               cvUrl: cvUrl.trim(),
-              subjects: selectedSubjects,
+              programCategories: selectedCategories,
+              subjects: resolvedSelectedProgramSubjects,
               experienceYears,
               daysPerWeek,
               timeSlot,
@@ -709,7 +684,7 @@ const Register: React.FC = () => {
           }
         }
 
-        // Submit canonical tutor application for admin review (never publicly listed until approved & published)
+        // Submit canonical tutor application for admin review (profile portrait uploaded after approval)
         const canonicalPayload = buildCanonicalTutorApplicationPayload({
           uid: tutorUid || null,
           name: cleanName,
@@ -717,8 +692,7 @@ const Register: React.FC = () => {
           phone: phone.trim(),
           whatsapp: phone.trim(),
           location: location.trim(),
-          photoURL: cleanPhoto,
-          subjects: selectedSubjects,
+          subjects: resolvedSelectedProgramSubjects,
           qualification: qualification.trim(),
           experienceYears,
           daysPerWeek,
@@ -732,6 +706,7 @@ const Register: React.FC = () => {
         const tutorAppRef = await addDoc(collection(db, 'tutor_applications'), {
           ...canonicalPayload,
           ...(tutorUid ? { userId: tutorUid } : {}),
+          programCategories: selectedCategories,
           username: unameCheck.cleanUsername,
           createdAt: serverTimestamp(),
         });
@@ -742,14 +717,14 @@ const Register: React.FC = () => {
           notificationType: 'registration',
           priority: 'high',
           title: `New Tutor Application: ${fullName.trim()}`,
-          message: `${fullName.trim()} applied as an instructor (${selectedSubjects.slice(0, 3).join(', ') || 'General'}) and is awaiting admin review.`,
+          message: `${fullName.trim()} applied as an instructor (${resolvedSelectedProgramSubjects.slice(0, 3).join(', ') || 'General'}) and is awaiting admin review.`,
           actionPath: '/admin/approvals?tab=tutors',
           actionText: 'Review Tutor Application',
           notifyPlatformAdmins: true,
           details: [
             { label: 'Applicant', value: fullName.trim() },
             { label: 'Email', value: email.trim().toLowerCase() },
-            { label: 'Subjects', value: selectedSubjects.join(', ') || '—' },
+            { label: 'Subjects', value: resolvedSelectedProgramSubjects.join(', ') || '—' },
           ],
           senderName: fullName.trim(),
           senderRole: 'Tutor Applicant',
@@ -757,7 +732,7 @@ const Register: React.FC = () => {
           dedupeKey: `tut_app_${tutorAppRef.id}`,
         });
 
-        setSuccess('Instructor Application submitted! Our Academic Directorate will review your curriculum credentials and portrait before publishing your profile.');
+        setSuccess('Instructor Application submitted! Once approved, you will upload your profile portrait inside your tutor portal to complete onboarding.');
         toast.success('Instructor application received! Our team will review and contact you soon.');
 
         setTimeout(() => {
@@ -811,9 +786,9 @@ const Register: React.FC = () => {
             </h1>
           </div>
           <p className="text-xs text-slate-300 font-medium max-w-md mx-auto">
-            {currentStep.key === 'role' && 'Select your profile below to start your personalized technology journey.'}
+            {currentStep.key === 'role' && 'Select your profile below to begin your personalized learning journey.'}
             {currentStep.key === 'basic' && `Fill in your basic information to set up your ${mode === 'parent' ? 'parent' : mode === 'student' ? 'independent student' : 'instructor'} account.`}
-            {currentStep.key === 'details' && `Customize your learning tracks and curriculum preferences.`}
+            {currentStep.key === 'details' && `Select your programmes, curriculum focus, and learning preferences.`}
             {currentStep.key === 'security' && `Set your secure credentials and finish account creation.`}
           </p>
         </div>
@@ -1098,67 +1073,6 @@ const Register: React.FC = () => {
                       </div>
                     </div>
                   </div>
-
-                  {/* Mandatory Tutor Profile Photograph */}
-                  <div className="field pt-1">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Profile Photograph <span className="text-brand-red">*</span>
-                    </label>
-                    <div className="rounded-xl border border-white/20 bg-white/5 p-3 flex flex-col sm:flex-row items-center gap-3.5">
-                      <div className="h-16 w-16 rounded-xl overflow-hidden bg-slate-900/80 border border-white/15 shrink-0 flex items-center justify-center">
-                        {isValidTutorPhotoUrl(tutorPhotoUrl) ? (
-                          <img
-                            src={tutorPhotoUrl}
-                            alt="Uploaded tutor portrait"
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <Camera size={22} className="text-slate-400" />
-                        )}
-                      </div>
-                      <div className="flex-1 text-center sm:text-left min-w-0">
-                        <p className="text-xs font-bold text-white">
-                          {isValidTutorPhotoUrl(tutorPhotoUrl)
-                            ? 'Portrait photograph uploaded'
-                            : 'Clear head-and-shoulders photo required'}
-                        </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
-                          Required for instructor verification and public Find a Tutor publication after approval (JPG/PNG/WebP, max 5 MB).
-                        </p>
-                        <div className="mt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-brand-red hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer transition-colors">
-                            {uploadingTutorPhoto ? (
-                              <>
-                                <Loader2 size={13} className="animate-spin" />
-                                Uploading...
-                              </>
-                            ) : (
-                              <>
-                                <Upload size={13} />
-                                {isValidTutorPhotoUrl(tutorPhotoUrl) ? 'Replace Photo' : 'Upload Photo'}
-                              </>
-                            )}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              disabled={uploadingTutorPhoto}
-                              onChange={(e) => void handleTutorPhotoUpload(e)}
-                              className="hidden"
-                            />
-                          </label>
-                          {isValidTutorPhotoUrl(tutorPhotoUrl) && (
-                            <button
-                              type="button"
-                              onClick={() => setTutorPhotoUrl('')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 text-[11px] font-semibold transition-colors"
-                            >
-                              <Trash2 size={12} /> Remove
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
                 </>
               )}
 
@@ -1211,24 +1125,61 @@ const Register: React.FC = () => {
 
                   <div className="field">
                     <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Target Learning Tracks of Interest
+                      Programmes of Interest
                     </label>
-                    <div className="subject-grid max-h-48 overflow-y-auto pr-1">
-                      {SUBJECTS.map(subj => {
-                        const selected = selectedSubjects.includes(subj);
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
+                        const isCatSelected = selectedCategories.includes(cat.id);
                         return (
                           <button
-                            key={subj}
+                            key={cat.id}
                             type="button"
-                            onClick={() => handleSubjectToggle(subj)}
-                            className={`subject-chip ${selected ? 'selected' : ''}`}
+                            onClick={() => handleCategoryToggle(cat.id)}
+                            className={`text-left p-2.5 rounded-xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                              isCatSelected
+                                ? 'bg-brand-red/20 border-brand-red text-white'
+                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                            }`}
                           >
-                            <span>{subj}</span>
-                            {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                            <div className="min-w-0">
+                              <span className="block text-xs font-bold">{cat.label}</span>
+                              <span className="block text-[10px] text-slate-300/80 leading-snug mt-0.5">
+                                {cat.tagline}
+                              </span>
+                            </div>
+                            {isCatSelected && <CheckCircle2 size={14} className="shrink-0 text-emerald-400 mt-0.5" />}
                           </button>
                         );
                       })}
                     </div>
+
+                    {selectedCategories.length > 0 && (
+                      <div className="mt-3 space-y-2 max-h-40 overflow-y-auto pr-1">
+                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id)).map((cat) => (
+                          <div key={cat.id} className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              {cat.label} Tracks (Optional Focus)
+                            </span>
+                            <div className="subject-grid">
+                              {cat.tracks.map((subj) => {
+                                const selected = selectedSubjects.includes(subj);
+                                return (
+                                  <button
+                                    key={subj}
+                                    type="button"
+                                    onClick={() => handleSubjectToggle(subj)}
+                                    className={`subject-chip ${selected ? 'selected' : ''}`}
+                                  >
+                                    <span>{subj}</span>
+                                    {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="field">
@@ -1237,7 +1188,7 @@ const Register: React.FC = () => {
                       rows={2} 
                       value={parentNotes} 
                       onChange={e => setParentNotes(e.target.value)} 
-                      placeholder="e.g. My child wants to learn Python and robotics on weekends..." 
+                      placeholder="e.g. Weekend piano or coding lessons, exam preparation, or specific schedule preferences..." 
                       className="w-full bg-white/10 border border-white/20 rounded-xl p-3 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
                     />
                   </div>
@@ -1250,13 +1201,13 @@ const Register: React.FC = () => {
                   <div className="mb-2">
                     <h2 className="text-base font-bold text-white">Academic Stage &amp; Learning Goals</h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Select your class or educational level and desired coding/technology tracks.
+                      Select your current educational level, desired programmes, and primary learning goal.
                     </p>
                   </div>
 
                   <div className="field">
                     <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Class / Educational Level
+                      Educational Level
                     </label>
                     <div className="input-wrap relative flex items-center">
                       <span className="input-icon absolute left-3 text-slate-400"><BookOpen size={15} /></span>
@@ -1265,8 +1216,8 @@ const Register: React.FC = () => {
                         onChange={e => setStudentClass(e.target.value)}
                         className="w-full bg-slate-900 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-brand-red"
                       >
-                        {STUDENT_CLASSES.map(cls => (
-                          <option key={cls} value={cls}>{cls}</option>
+                        {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(level => (
+                          <option key={level} value={level}>{level}</option>
                         ))}
                       </select>
                     </div>
@@ -1275,39 +1226,100 @@ const Register: React.FC = () => {
                   <div className="field">
                     <div className="flex items-center justify-between mb-1.5">
                       <label className="text-xs font-bold text-slate-300 block">
-                        Select Tracks You Want to Master
+                        Select Programmes You Would Like to Master
                       </label>
                       <span className="text-[10px] font-mono text-slate-400">
-                        {selectedSubjects.length} selected
+                        {selectedCategories.length} {selectedCategories.length === 1 ? 'programme' : 'programmes'}
                       </span>
                     </div>
-                    <div className="subject-grid max-h-48 overflow-y-auto pr-1">
-                      {SUBJECTS.map(subj => {
-                        const selected = selectedSubjects.includes(subj);
+
+                    {/* Equal 4-category programme selector */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
+                        const isCatSelected = selectedCategories.includes(cat.id);
                         return (
                           <button
-                            key={subj}
+                            key={cat.id}
                             type="button"
-                            onClick={() => handleSubjectToggle(subj)}
-                            className={`subject-chip ${selected ? 'selected' : ''}`}
+                            onClick={() => handleCategoryToggle(cat.id)}
+                            className={`text-left p-3 rounded-xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                              isCatSelected
+                                ? 'bg-brand-red/20 border-brand-red text-white shadow-xs'
+                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                            }`}
                           >
-                            <span>{subj}</span>
-                            {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                            <div className="min-w-0">
+                              <span className="block text-xs font-bold">{cat.label}</span>
+                              <span className="block text-[10px] text-slate-300/80 leading-snug mt-0.5">
+                                {cat.tagline}
+                              </span>
+                            </div>
+                            {isCatSelected && <CheckCircle2 size={15} className="shrink-0 text-emerald-400 mt-0.5" />}
                           </button>
                         );
                       })}
                     </div>
+
+                    {/* Focused sub-tracks inside chosen programmes */}
+                    {selectedCategories.length > 0 && (
+                      <div className="mt-3 space-y-2.5 max-h-44 overflow-y-auto pr-1">
+                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id)).map((cat) => (
+                          <div key={cat.id} className="space-y-1.5">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              {cat.label} Focus Areas (Optional)
+                            </span>
+                            <div className="subject-grid">
+                              {cat.tracks.map((subj) => {
+                                const selected = selectedSubjects.includes(subj);
+                                return (
+                                  <button
+                                    key={subj}
+                                    type="button"
+                                    onClick={() => handleSubjectToggle(subj)}
+                                    className={`subject-chip ${selected ? 'selected' : ''}`}
+                                  >
+                                    <span>{subj}</span>
+                                    {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">What is your primary tech goal?</label>
+                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
+                      What is your primary goal?
+                    </label>
                     <textarea 
                       rows={2} 
                       value={studentGoals} 
                       onChange={e => setStudentGoals(e.target.value)} 
-                      placeholder="e.g. Build interactive web applications, master Python, prepare for tech certifications..." 
+                      placeholder={goalGuidance.placeholder} 
                       className="w-full bg-white/10 border border-white/20 rounded-xl p-3 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
                     />
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {goalGuidance.suggestedGoals.map((goal) => {
+                        const isChosen = studentGoals.trim() === goal;
+                        return (
+                          <button
+                            key={goal}
+                            type="button"
+                            onClick={() => setStudentGoals(goal)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer text-left ${
+                              isChosen
+                                ? 'bg-brand-red/25 border-brand-red text-white'
+                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10 hover:text-white'
+                            }`}
+                          >
+                            {goal}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </>
               )}
@@ -1318,7 +1330,7 @@ const Register: React.FC = () => {
                   <div className="mb-2">
                     <h2 className="text-base font-bold text-white">Teaching Specialization &amp; Availability</h2>
                     <p className="text-xs text-slate-300 mt-0.5">
-                      Select the tracks you can teach and your weekly availability.
+                      Select the programmes and tracks you can teach along with your weekly availability.
                     </p>
                   </div>
 
@@ -1340,24 +1352,48 @@ const Register: React.FC = () => {
 
                   <div className="field">
                     <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Teaching Tracks (Select all that apply)
+                      Programmes &amp; Tracks You Teach
                     </label>
-                    <div className="subject-grid max-h-40 overflow-y-auto pr-1">
-                      {SUBJECTS.map(subj => {
-                        const selected = selectedSubjects.includes(subj);
+                    <div className="grid grid-cols-2 gap-2 mb-2">
+                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
+                        const isCatSelected = selectedCategories.includes(cat.id);
                         return (
                           <button
-                            key={subj}
+                            key={cat.id}
                             type="button"
-                            onClick={() => handleSubjectToggle(subj)}
-                            className={`subject-chip ${selected ? 'selected' : ''}`}
+                            onClick={() => handleCategoryToggle(cat.id)}
+                            className={`text-left px-3 py-2 rounded-xl border text-xs font-bold transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                              isCatSelected
+                                ? 'bg-brand-red/20 border-brand-red text-white'
+                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
+                            }`}
                           >
-                            <span>{subj}</span>
-                            {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                            <span>{cat.label}</span>
+                            {isCatSelected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
                           </button>
                         );
                       })}
                     </div>
+                    {selectedCategories.length > 0 && (
+                      <div className="subject-grid max-h-36 overflow-y-auto pr-1">
+                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id))
+                          .flatMap((c) => c.tracks)
+                          .map((subj) => {
+                            const selected = selectedSubjects.includes(subj);
+                            return (
+                              <button
+                                key={subj}
+                                type="button"
+                                onClick={() => handleSubjectToggle(subj)}
+                                className={`subject-chip ${selected ? 'selected' : ''}`}
+                              >
+                                <span>{subj}</span>
+                                {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
