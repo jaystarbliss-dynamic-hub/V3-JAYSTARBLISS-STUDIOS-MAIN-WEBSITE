@@ -37,7 +37,10 @@ import {
   resolveAttemptQuestions,
   type WorkType,
 } from "../../lib/classes";
-import { fetchAcademicStudentsFallback } from "../../lib/academicFallback";
+import {
+  fetchAcademicStudentsFallback,
+  resolveTutorAssignedContext,
+} from "../../lib/academicFallback";
 import {
   TUTOR_REMARK_PRESETS,
   getSuggestedTutorRemark,
@@ -107,20 +110,27 @@ function attemptStatusRank(status?: string): number {
 
 function isTutorAssignedToSchoolData(
   s: Record<string, any>,
-  uid: string,
+  uidOrAliases: string | Set<string>,
   emailLower: string
 ): boolean {
+  const uidSet =
+    typeof uidOrAliases === "string"
+      ? new Set([uidOrAliases].filter(Boolean))
+      : uidOrAliases;
+
   const matchesEntry = (entry: any): boolean => {
     if (!entry) return false;
     if (typeof entry === "string") {
       const trimmed = entry.trim();
-      return trimmed === uid || (Boolean(emailLower) && trimmed.toLowerCase() === emailLower);
+      return uidSet.has(trimmed) || (Boolean(emailLower) && trimmed.toLowerCase() === emailLower);
     }
     if (typeof entry === "object") {
       const ids = [entry.id, entry.uid, entry.tutorId, entry.staffId, entry.userId]
         .map((x) => String(x || "").trim())
         .filter(Boolean);
-      if (ids.includes(uid)) return true;
+      if (ids.length > 0) {
+        return ids.some((id) => uidSet.has(id));
+      }
       if (emailLower) {
         const emails = [entry.email, entry.tutorEmail, entry.staffEmail]
           .map((x) => String(x || "").trim().toLowerCase())
@@ -134,7 +144,7 @@ function isTutorAssignedToSchoolData(
   if (
     [s.tutorId, s.staffId, s.assignedTutorId, s.assignedStaffId]
       .map((x) => String(x || "").trim())
-      .includes(uid)
+      .some((id) => Boolean(id) && uidSet.has(id))
   ) {
     return true;
   }
@@ -534,10 +544,13 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
   } | null>(null);
   const [statusSubmitting, setStatusSubmitting] = useState(false);
 
+  const [tutorAliasIds, setTutorAliasIds] = useState<string[]>([]);
+
   const isSchoolUser =
     isSchoolPortal || ["SCHOOL", "SCHOOL_ADMIN"].includes(userRole.toUpperCase());
   const isPlatformAdmin =
-    isAdminWorkspace || ["ADMIN", "SUPER_ADMIN", "SUPERADMIN"].includes(userRole.toUpperCase());
+    !getEffectiveAuth().isMasquerading &&
+    (isAdminWorkspace || ["ADMIN", "SUPER_ADMIN", "SUPERADMIN"].includes(userRole.toUpperCase()));
 
   const canManageExamForCaller = useCallback(
     (ex?: Exam | null): boolean => {
@@ -547,14 +560,18 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       const callerUid = effectiveAuth.effectiveUid || auth.currentUser?.uid || "";
       const callerRole =
         effectiveAuth.effectiveRole || userRole || sessionStorage.getItem("userRole") || "STAFF";
-      return canManageExamRecord(
-        ex,
-        callerUid,
-        callerRole,
-        availableSchools.map((s) => s.id)
+      const schoolKeys = availableSchools.flatMap((s) =>
+        [s.id, (s as any).code, s.name].filter(Boolean).map(String)
       );
+      return canManageExamRecord({
+        exam: ex,
+        uid: callerUid,
+        callerIds: tutorAliasIds,
+        role: callerRole,
+        assignedSchoolIds: schoolKeys,
+      });
     },
-    [isSchoolUser, isPlatformAdmin, userRole, availableSchools]
+    [isSchoolUser, isPlatformAdmin, userRole, availableSchools, tutorAliasIds]
   );
 
   const handleManualExamStatusChange = async (
@@ -863,20 +880,28 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
     let isMounted = true;
     const resolveScope = async () => {
       try {
+        const effectiveAuth = getEffectiveAuth();
         const currentUser = auth.currentUser;
+        const effectiveUid = String(effectiveAuth.effectiveUid || currentUser?.uid || "").trim();
         const cachedSchId =
-          sessionStorage.getItem("schoolId") || sessionStorage.getItem("schoolDocId") || "";
+          effectiveAuth.effectiveSchoolId ||
+          sessionStorage.getItem("schoolId") ||
+          sessionStorage.getItem("schoolDocId") ||
+          "";
         const cachedSchName = sessionStorage.getItem("schoolName") || "";
 
-        if (!currentUser) {
+        if (!currentUser && !effectiveAuth.isMasquerading) {
           if (isMounted) setScopeReady(true);
           return;
         }
 
-        const userSnap = await getDoc(doc(db, "users", currentUser.uid)).catch(() => null);
+        const userSnap = effectiveUid
+          ? await getDoc(doc(db, "users", effectiveUid)).catch(() => null)
+          : null;
         const userData = userSnap?.exists() ? userSnap.data() : {};
         const detectedRole = String(
-          userData.role ||
+          effectiveAuth.effectiveRole ||
+            userData.role ||
             sessionStorage.getItem("userRole") ||
             (isSchoolPortal ? "SCHOOL" : isAdminWorkspace ? "ADMIN" : "TUTOR")
         ).toUpperCase();
@@ -910,9 +935,9 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
             }
           }
 
-          if (!resolvedName || aliases.size === 0) {
+          if ((!resolvedName || aliases.size === 0) && effectiveUid) {
             const byAdminSnap = await getDocs(
-              query(collection(db, "schools"), where("adminUid", "==", currentUser.uid))
+              query(collection(db, "schools"), where("adminUid", "==", effectiveUid))
             ).catch(() => ({ docs: [] } as any));
             byAdminSnap.docs?.forEach((d: any) => {
               const s = d.data();
@@ -926,6 +951,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           }
 
           const finalName = resolvedName || "Assigned Partner School";
+          if (resolvedName) addAlias(resolvedName);
           const aliasList = Array.from(aliases);
           if (isMounted) {
             setSchoolAliases(aliasList);
@@ -947,30 +973,24 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         }
 
         // CASE B: Tutor or Platform Admin
-        const staffAccessSnap = await getDoc(doc(db, "staffSchoolAccess", currentUser.uid)).catch(
-          () => null
-        );
-        const staffAccessData = staffAccessSnap?.exists() ? staffAccessSnap.data() : {};
-        const directSchoolIds = new Set<string>();
-        const addId = (val: any) => {
-          if (!val) return;
-          if (typeof val === "string" && val.trim()) directSchoolIds.add(val.trim());
-          else if (typeof val === "object") {
-            const c = val.id || val.schoolId || val.code;
-            if (c) directSchoolIds.add(String(c).trim());
-          }
-        };
-        addId(userData.schoolId);
-        if (Array.isArray(userData.schoolIds)) userData.schoolIds.forEach(addId);
-        if (Array.isArray(userData.assignedSchools)) userData.assignedSchools.forEach(addId);
-        addId(staffAccessData.schoolId);
-        if (Array.isArray(staffAccessData.schoolIds)) staffAccessData.schoolIds.forEach(addId);
+        const tutorCtx = await resolveTutorAssignedContext();
+        const isAdmin =
+          !effectiveAuth.isMasquerading &&
+          (isAdminWorkspace || ["ADMIN", "SUPER_ADMIN", "SUPERADMIN"].includes(detectedRole));
 
-        const emailLower = String(
-          currentUser.email || userData.email || sessionStorage.getItem("userEmail") || ""
-        )
-          .trim()
-          .toLowerCase();
+        const aliasSet = new Set<string>(Array.from(tutorCtx.aliasTutorIds));
+        if (effectiveUid) aliasSet.add(effectiveUid);
+        if (isMounted) {
+          setTutorAliasIds(Array.from(aliasSet));
+        }
+
+        const authorizedSchoolIdSet = new Set<string>(
+          Array.from(tutorCtx.assignedSchoolIds).map((id) => String(id || "").trim()).filter(Boolean)
+        );
+        tutorCtx.assignedSchools.forEach((sch) => {
+          if (sch.id) authorizedSchoolIdSet.add(sch.id);
+          if (sch.code) authorizedSchoolIdSet.add(sch.code);
+        });
 
         const schoolDocMap = new Map<string, any>();
         for (const dbInstance of getAllClientDatabases()) {
@@ -984,9 +1004,9 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           });
         }
 
-        const list: { id: string; name: string }[] = [];
+        const list: { id: string; name: string; code?: string }[] = [];
         const nameMap: Record<string, string> = {};
-        const knownSchoolIdSet = new Set<string>();
+        const assignedSchoolKeySet = new Set<string>();
 
         schoolDocMap.forEach((s: any, sId: string) => {
           const sCode = String(s.schoolId || s.code || s.schoolCode || "").trim();
@@ -994,45 +1014,58 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
             resolvePartnerSchoolName(s.name, s.schoolName) || `Partner School (${sId})`;
           nameMap[sId] = sName;
           nameMap[sId.toLowerCase()] = sName;
-          knownSchoolIdSet.add(sId);
           if (sCode) {
             nameMap[sCode] = sName;
             nameMap[sCode.toLowerCase()] = sName;
-            knownSchoolIdSet.add(sCode);
           }
 
-          const isAdmin =
-            isAdminWorkspace || ["ADMIN", "SUPER_ADMIN", "SUPERADMIN"].includes(detectedRole);
-          if (isAdmin) {
-            list.push({ id: sId, name: sName });
-          } else if (
-            directSchoolIds.has(sId) ||
-            (sCode && directSchoolIds.has(sCode)) ||
-            isTutorAssignedToSchoolData(s, currentUser.uid, emailLower)
+          if (
+            isAdmin ||
+            authorizedSchoolIdSet.has(sId) ||
+            (sCode && authorizedSchoolIdSet.has(sCode)) ||
+            isTutorAssignedToSchoolData(s, aliasSet, tutorCtx.email)
           ) {
-            list.push({ id: sId, name: sName });
+            list.push({ id: sId, name: sName, code: sCode });
+            assignedSchoolKeySet.add(sId);
+            if (sCode) assignedSchoolKeySet.add(sCode);
           }
         });
 
-        // Load genuine Private Students (parent-enrolled & individual) and Partner School Students
+        // Ensure any school resolved by tutorCtx is included even if only present in primary db
+        tutorCtx.assignedSchools.forEach((sch) => {
+          if (sch.id && !list.some((item) => item.id === sch.id)) {
+            list.push({ id: sch.id, name: sch.name, code: sch.code });
+            assignedSchoolKeySet.add(sch.id);
+            if (sch.code) assignedSchoolKeySet.add(sch.code);
+          }
+        });
+
+        list.sort((a, b) => a.name.localeCompare(b.name));
+
+        // Load genuine Private Students (parent-enrolled & individual) and Partner School Students strictly within scope
         const privateMap = new Map<string, PrivateLearnerRecord>();
         const schoolStdMap = new Map<string, SchoolLearnerRecord>();
 
         try {
           const fallbackStudents = await fetchAcademicStudentsFallback({
-            scope: isPlatformAdmin ? "all" : "assigned",
+            scope: isAdmin ? "all" : "tutor",
           });
           fallbackStudents.forEach((st) => {
             if (st.isPrivate) {
               privateMap.set(st.id, {
                 id: st.id,
+                uid: st.firebaseUid || undefined,
                 name: st.fullName || "Private Student",
                 className: normalizeClassName(st.class || "") || st.class || "Private",
                 subType: st.privateSubType === "parent" ? "parent" : "individual",
               });
             } else if (!st.isPrivate && st.schoolId) {
+              if (!isAdmin && !assignedSchoolKeySet.has(String(st.schoolId).trim())) {
+                return;
+              }
               schoolStdMap.set(st.id, {
                 id: st.id,
+                uid: st.firebaseUid || undefined,
                 name: st.fullName || "School Student",
                 schoolId: st.schoolId,
                 schoolName: nameMap[st.schoolId] || st.schoolName || "Partner School",
@@ -1042,51 +1075,6 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           });
         } catch {
           // ignore fallback error
-        }
-
-        // Also scan individualStudents & students collections directly to ensure complete coverage
-        try {
-          const [indSnap, stdSnap] = await Promise.all([
-            getDocs(collection(db, "individualStudents")).catch(() => ({ docs: [] } as any)),
-            getDocs(collection(db, "students")).catch(() => ({ docs: [] } as any)),
-          ]);
-          const processDoc = (d: any, docSource: "individualStudents" | "students") => {
-            const raw = { id: d.id, ...d.data(), docSource };
-            const cls = classifyStudentEnrolment(raw);
-            const fullName = String(
-              raw.fullName || raw.studentName || raw.name || ""
-            ).trim();
-            if (!fullName) return;
-            const normCls =
-              normalizeClassName(raw.className || raw.class || raw.grade || "") ||
-              raw.className ||
-              raw.class ||
-              "General";
-
-            if (cls.isPrivate && !privateMap.has(d.id)) {
-              privateMap.set(d.id, {
-                id: d.id,
-                uid: raw.userId || raw.firebaseUid || raw.uid || undefined,
-                name: fullName,
-                className: normCls,
-                subType: cls.privateSubType === "parent" ? "parent" : "individual",
-              });
-            } else if (cls.isSchool && !schoolStdMap.has(d.id)) {
-              const sId = String(raw.schoolId || raw.schoolCode || "").trim();
-              schoolStdMap.set(d.id, {
-                id: d.id,
-                uid: raw.userId || raw.firebaseUid || raw.uid || undefined,
-                name: fullName,
-                schoolId: sId,
-                schoolName: nameMap[sId] || raw.schoolName || "Partner School",
-                className: normCls,
-              });
-            }
-          };
-          indSnap.docs?.forEach((d: any) => processDoc(d, "individualStudents"));
-          stdSnap.docs?.forEach((d: any) => processDoc(d, "students"));
-        } catch {
-          // ignore
         }
 
         if (isMounted) {
@@ -1203,31 +1191,114 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       }
 
       // 2. Direct Firestore merge across all client databases
-      const currentUid = auth.currentUser?.uid || "";
+      const effectiveAuth = getEffectiveAuth();
+      const currentUid = String(effectiveAuth.effectiveUid || auth.currentUser?.uid || "").trim();
+      const callerTutorIdSet = new Set<string>([currentUid, ...tutorAliasIds].filter(Boolean));
+      const compactSchoolKey = (v: any) =>
+        String(v || "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+
       const allowedSchoolKeys = new Set<string>();
+      const allowedSchoolCompactKeys = new Set<string>();
+      const addAllowedSchoolKey = (val: any) => {
+        const clean = String(val || "").trim().toLowerCase();
+        if (!clean || clean === "private" || clean === "all") return;
+        allowedSchoolKeys.add(clean);
+        const comp = compactSchoolKey(clean);
+        if (comp) allowedSchoolCompactKeys.add(comp);
+      };
+
       if (isSchoolUser) {
-        schoolAliases.forEach((a) => allowedSchoolKeys.add(a.toLowerCase()));
-        if (schoolId) allowedSchoolKeys.add(schoolId.toLowerCase());
+        schoolAliases.forEach(addAllowedSchoolKey);
+        if (schoolId) {
+          addAllowedSchoolKey(schoolId);
+          if (schoolNameMap[schoolId]) addAllowedSchoolKey(schoolNameMap[schoolId]);
+        }
       } else if (schoolId) {
-        allowedSchoolKeys.add(schoolId.toLowerCase());
+        addAllowedSchoolKey(schoolId);
+        if (schoolNameMap[schoolId]) addAllowedSchoolKey(schoolNameMap[schoolId]);
+        const foundSch = availableSchools.find((s) => s.id === schoolId);
+        if (foundSch) {
+          addAllowedSchoolKey(foundSch.name);
+          addAllowedSchoolKey((foundSch as any).code);
+        }
       } else {
-        availableSchools.forEach((s) => allowedSchoolKeys.add(s.id.toLowerCase()));
+        availableSchools.forEach((s) => {
+          addAllowedSchoolKey(s.id);
+          addAllowedSchoolKey(s.name);
+          addAllowedSchoolKey((s as any).code);
+          if (schoolNameMap[s.id]) addAllowedSchoolKey(schoolNameMap[s.id]);
+        });
       }
 
-      const matchesScope = (recordSchoolId: any, record?: any) => {
-        const sKey = String(recordSchoolId || "").trim().toLowerCase();
-        if (isSchoolUser) {
-          return Boolean(sKey && allowedSchoolKeys.has(sKey));
-        }
-        if (schoolId) {
-          return Boolean(sKey && allowedSchoolKeys.has(sKey));
-        }
-        if (isPlatformAdmin) return true;
-        // For Tutors when schoolId === "": include their assigned schools AND private student assessments/attempts
-        if (!sKey || sKey === "private" || record?.recipientMode === "PRIVATE_LEARNERS") {
+      const isRecordOwnedByTutor = (record?: any): boolean => {
+        if (!record) return false;
+        const ownerCandidates = [
+          record.tutorId,
+          record.createdBy,
+          record.authorUid,
+          record.assignedTutorId,
+          ...(Array.isArray(record.authorizedTutorIds) ? record.authorizedTutorIds : []),
+          ...(Array.isArray(record.permittedTutorIds) ? record.permittedTutorIds : []),
+          ...(Array.isArray(record.collaboratorUids) ? record.collaboratorUids : []),
+          ...(Array.isArray(record.assignedTutorIds) ? record.assignedTutorIds : []),
+        ]
+          .map((x) => String(x || "").trim())
+          .filter(Boolean);
+        return ownerCandidates.some((id) => callerTutorIdSet.has(id));
+      };
+
+      const isRecordForAssignedPrivateLearner = (record?: any): boolean => {
+        if (!record) return false;
+        if (record.studentId && privateLearnerById.has(String(record.studentId).trim())) return true;
+        if (record.studentUid && privateLearnerById.has(String(record.studentUid).trim())) return true;
+        if (
+          Array.isArray(record.targetStudentIds) &&
+          record.targetStudentIds.some((sid: any) => privateLearnerById.has(String(sid || "").trim()))
+        ) {
           return true;
         }
-        return Boolean(sKey && allowedSchoolKeys.has(sKey));
+        return false;
+      };
+
+      const matchesScope = (recordSchoolId: any, record?: any): boolean => {
+        if (isPlatformAdmin && !schoolId) return true;
+
+        const sKey = String(recordSchoolId || record?.schoolId || "").trim().toLowerCase();
+        const isPrivateRecord =
+          sKey === "private" ||
+          sKey === "private_parent" ||
+          sKey === "private_individual" ||
+          String(record?.recipientMode || "").trim().toUpperCase() === "PRIVATE_LEARNERS";
+
+        if (isPrivateRecord) {
+          if (isSchoolUser || schoolId) return false;
+          return isRecordOwnedByTutor(record) || isRecordForAssignedPrivateLearner(record);
+        }
+
+        const candidateSchoolKeys = [
+          recordSchoolId,
+          record?.schoolId,
+          ...(Array.isArray(record?.targetSchoolIds) ? record.targetSchoolIds : []),
+          ...(Array.isArray(record?.schoolIds) ? record.schoolIds : []),
+          resolvePartnerSchoolName(record?.schoolName),
+        ]
+          .map((x) => String(x || "").trim().toLowerCase())
+          .filter((x) => Boolean(x) && x !== "private" && x !== "all" && x !== "*");
+
+        if (candidateSchoolKeys.length === 0) {
+          if (isSchoolUser || schoolId) return false;
+          // Legacy record with no school key: only visible to tutor if they created it or it belongs to their private learner
+          return isRecordOwnedByTutor(record) || isRecordForAssignedPrivateLearner(record);
+        }
+
+        return candidateSchoolKeys.some((k) => {
+          if (allowedSchoolKeys.has(k)) return true;
+          const comp = compactSchoolKey(k);
+          return Boolean(comp && allowedSchoolCompactKeys.has(comp));
+        });
       };
 
       const nowForExams = Date.now();
@@ -1235,6 +1306,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       serverExams.forEach((ex) => {
         const canonicalStatus = resolveCanonicalExamStatus(ex, nowForExams);
         if (isSchoolUser && (canonicalStatus === "draft" || canonicalStatus === "archived")) return;
+        if (!matchesScope(ex.schoolId, ex)) return;
         const sLabel = resolveSchoolLabel(ex.schoolId, ex.schoolName);
         const maxScore = computeExamMaxScore(ex);
         examMap.set(ex.id, {
@@ -1294,17 +1366,8 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           examMap.delete(docId);
           return;
         }
-        if (!isSchoolUser && !isPlatformAdmin) {
-          const canSee =
-            matchesScope(data.schoolId, data) ||
-            canManageExamRecord({
-              uid: currentUid,
-              role: userRole || "TUTOR",
-              exam: data,
-              assignedSchoolIds: Array.from(allowedSchoolKeys),
-            });
-          if (!canSee) return;
-        } else if (!matchesScope(data.schoolId, data)) {
+        if (!matchesScope(data.schoolId, data)) {
+          examMap.delete(docId);
           return;
         }
 
@@ -1361,11 +1424,13 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       const attList: Attempt[] = [];
       rawAttemptMap.forEach((data: any) => {
         const parentExam = examMap.get(data.examId);
-        if (
-          !matchesScope(data.schoolId, data) &&
-          !matchesScope(parentExam?.schoolId, parentExam) &&
-          !parentExam
-        ) {
+        const attemptHasOwnSchool = Boolean(
+          String(data.schoolId || "").trim() || resolvePartnerSchoolName(data.schoolName)
+        );
+        const attemptMatches = attemptHasOwnSchool
+          ? matchesScope(data.schoolId, data)
+          : Boolean(parentExam && matchesScope(parentExam.schoolId, parentExam));
+        if (!attemptMatches) {
           return;
         }
 

@@ -1716,7 +1716,7 @@ export default function StudentExamAttempt() {
     safeSeconds % 60
   ).padStart(2, "0")}`;
 
-  const reportVm = isReleased
+  const fullSubmissionVm = closed
     ? buildExamReportViewModel(
         {
           ...data.attempt,
@@ -1735,6 +1735,8 @@ export default function StudentExamAttempt() {
         }
       )
     : null;
+
+  const reportVm = isReleased ? fullSubmissionVm : null;
 
   const examResourceUrl =
     data.exam.resourceUrl || data.exam.videoUrl || data.exam.learningVideoUrl || "";
@@ -2256,6 +2258,44 @@ export default function StudentExamAttempt() {
                   Return to Assessments
                 </button>
               </div>
+
+              {fullSubmissionVm && fullSubmissionVm.questionRows.length > 0 && (
+                <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 text-left space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      Your Submitted Responses ({fullSubmissionVm.questionRows.length})
+                    </h3>
+                    <span className="text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                      Submitted: {fullSubmissionVm.submittedAtText}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    {fullSubmissionVm.questionRows.map((row) => (
+                      <div
+                        key={row.questionId}
+                        className="p-3.5 sm:p-4 bg-white dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs sm:text-sm"
+                      >
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            Q{row.index}. {row.prompt}
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-300">
+                            <span className="font-semibold text-slate-500 dark:text-slate-400">
+                              Your Response:{" "}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-white break-words">
+                              {row.studentAnswerText}
+                            </span>
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs font-bold tabular-nums text-slate-500 dark:text-slate-400">
+                          {row.maxPoints} {row.maxPoints === 1 ? "mark" : "marks"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

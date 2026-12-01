@@ -21,7 +21,11 @@ import {
   normalizeClassName,
   resolvePartnerSchoolName,
 } from '../classes';
-import { fetchAcademicSchoolsFallback, fetchAcademicStudentsFallback } from '../academicFallback';
+import {
+  fetchAcademicSchoolsFallback,
+  fetchAcademicStudentsFallback,
+  resolveTutorAssignedContext,
+} from '../academicFallback';
 import { formatDocumentRefNo } from '../pdf/documentBranding';
 import {
   allocateReportReferenceNumber,
@@ -119,7 +123,9 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
   const currentUser = auth.currentUser;
   const uid = norm(effective?.effectiveUid || currentUser?.uid || sessionStorage.getItem('user_uid') || '');
   const email = normLower(
-    effective?.effectiveEmail || currentUser?.email || sessionStorage.getItem('user_email') || ''
+    effective?.effectiveEmail ||
+      (!effective?.isMasquerading ? currentUser?.email || sessionStorage.getItem('user_email') : '') ||
+      ''
   );
   const storedRole = norm(
     overrideRoleHint ||
@@ -131,8 +137,7 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
   ).toUpperCase();
   const displayName = norm(
     effective?.effectiveName ||
-      currentUser?.displayName ||
-      sessionStorage.getItem('user_name') ||
+      (!effective?.isMasquerading ? currentUser?.displayName || sessionStorage.getItem('user_name') : '') ||
       email ||
       'Authorized User'
   );
@@ -154,32 +159,36 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     }
   }
 
-  const isSuperEmail = Boolean(email && SUPER_ADMIN_EMAILS.has(email));
-  const isAdminPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+  const isSuperEmail = Boolean(!effective?.isMasquerading && email && SUPER_ADMIN_EMAILS.has(email));
+  const isAdminPath =
+    !effective?.isMasquerading &&
+    typeof window !== 'undefined' &&
+    window.location.pathname.startsWith('/admin');
   const isStaffPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal/staff');
   const isSchoolPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal/school');
   const isParentPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal/parent');
   const isStudentPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/portal/student');
 
   const isPlatformAdmin =
-    isSuperEmail ||
-    ['SUPER_ADMIN', 'ACADEMIC_ADMIN', 'ADMIN', 'OPERATIONS_ADMIN'].includes(resolvedRole) ||
-    (isAdminPath && !['SCHOOL', 'SCHOOL_ADMIN', 'PARENT', 'STUDENT'].includes(resolvedRole));
+    !effective?.isMasquerading &&
+    (isSuperEmail ||
+      ['SUPER_ADMIN', 'ACADEMIC_ADMIN', 'ADMIN', 'OPERATIONS_ADMIN'].includes(resolvedRole) ||
+      (isAdminPath && !['SCHOOL', 'SCHOOL_ADMIN', 'PARENT', 'STUDENT', 'TUTOR', 'STAFF'].includes(resolvedRole)));
 
   const isSchoolAdmin =
     !isPlatformAdmin &&
-    (['SCHOOL', 'SCHOOL_ADMIN', 'PARTNER_SCHOOL'].includes(resolvedRole) || isSchoolPath);
+    (['SCHOOL', 'SCHOOL_ADMIN', 'PARTNER_SCHOOL'].includes(resolvedRole) || (!effective?.isMasquerading && isSchoolPath));
 
   const isParent =
     !isPlatformAdmin &&
     !isSchoolAdmin &&
-    (['PARENT', 'CLIENT'].includes(resolvedRole) || isParentPath);
+    (['PARENT', 'CLIENT'].includes(resolvedRole) || (!effective?.isMasquerading && isParentPath));
 
   const isStudent =
     !isPlatformAdmin &&
     !isSchoolAdmin &&
     !isParent &&
-    (['STUDENT', 'INDIVIDUAL_STUDENT', 'LEARNER'].includes(resolvedRole) || isStudentPath);
+    (['STUDENT', 'INDIVIDUAL_STUDENT', 'LEARNER'].includes(resolvedRole) || (!effective?.isMasquerading && isStudentPath));
 
   const isAuthorizedTutor =
     !isPlatformAdmin &&
@@ -204,7 +213,7 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     if (canonical) authorizedSchoolNames.add(canonical.toLowerCase());
   };
 
-  if (userDocData) {
+  if (userDocData && !isAuthorizedTutor) {
     registerSchoolRef(userDocData.schoolId, userDocData.schoolName);
     if (Array.isArray(userDocData.schoolIds)) {
       userDocData.schoolIds.forEach((id: any) => registerSchoolRef(id, id));
@@ -216,28 +225,31 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     }
   }
 
-  // If Tutor, inspect tutors, staff, class_schedules, and assigned students
+  // If Tutor, resolve authoritative school assignments via resolveTutorAssignedContext
   if (isAuthorizedTutor && (uid || email)) {
-    const [tutorDocs, staffDocs, scheduleDocs] = await Promise.all([
+    const [tutorCtx, tutorDocs, staffDocs, scheduleDocs] = await Promise.all([
+      resolveTutorAssignedContext(),
       queryDocsAcrossDbs('tutors'),
       queryDocsAcrossDbs('staff'),
       queryDocsAcrossDbs('class_schedules'),
     ]);
 
+    tutorCtx.assignedSchools.forEach((sch) => {
+      registerSchoolRef(sch.id, sch.name);
+      if (sch.code) registerSchoolRef(sch.code, sch.name);
+    });
+    tutorCtx.assignedSchoolIds.forEach((sid) => {
+      registerSchoolRef(sid, tutorCtx.schoolNameMap.get(sid) || '');
+    });
+
     const matchesCurrentTutor = (d: Record<string, any>, docId: string) =>
+      tutorCtx.aliasTutorIds.has(docId) ||
       docId === uid ||
-      norm(d.uid || d.userId || d.tutorId || d.staffId) === uid ||
+      tutorCtx.aliasTutorIds.has(norm(d.uid || d.userId || d.tutorId || d.staffId)) ||
       (email && normLower(d.email) === email);
 
     [...tutorDocs, ...staffDocs].forEach(({ id, data }) => {
       if (matchesCurrentTutor(data, id)) {
-        registerSchoolRef(data.schoolId, data.schoolName);
-        if (Array.isArray(data.schoolIds)) data.schoolIds.forEach((s: any) => registerSchoolRef(s, s));
-        if (Array.isArray(data.assignedSchools)) {
-          data.assignedSchools.forEach((s: any) =>
-            registerSchoolRef(typeof s === 'object' ? s?.id : s, typeof s === 'object' ? s?.name : s)
-          );
-        }
         if (Array.isArray(data.assignedStudents)) {
           data.assignedStudents.forEach((st: any) => {
             const stId = norm(typeof st === 'object' ? st?.id || st?.studentId : st);
@@ -248,14 +260,15 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     });
 
     scheduleDocs.forEach(({ data }) => {
+      const scTutorId = norm(data.tutorId || data.staffId || data.instructorId);
+      const hasConflict = Boolean(scTutorId && !tutorCtx.aliasTutorIds.has(scTutorId));
       if (
-        norm(data.tutorId || data.staffId || data.instructorId) === uid ||
-        (email && normLower(data.tutorEmail) === email)
+        (scTutorId && tutorCtx.aliasTutorIds.has(scTutorId)) ||
+        (!hasConflict && email && normLower(data.tutorEmail) === email)
       ) {
-        registerSchoolRef(data.schoolId, data.schoolName);
         const sKey = norm(data.schoolId || data.schoolName);
         const cName = normalizeClassName(data.className || data.grade || data.targetClass || '');
-        if (sKey && cName) {
+        if (sKey && cName && (authorizedSchoolIds.has(sKey) || authorizedSchoolNames.has(sKey.toLowerCase()))) {
           const set = authorizedClassesBySchool.get(sKey) || new Set<string>();
           set.add(cName);
           authorizedClassesBySchool.set(sKey, set);
@@ -311,17 +324,6 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
         (data.schoolName &&
           authorizedSchoolNames.has(normLower(resolvePartnerSchoolName(data.schoolName))));
 
-      if (assignedTutorMatch) {
-        const rawSName = norm(data.schoolName || data.school || '');
-        const rawSId = norm(data.schoolId || data.partnerSchoolId || '');
-        if (
-          rawSId ||
-          (rawSName && !['individual', 'private', 'none', 'jaystarbliss'].includes(rawSName.toLowerCase()))
-        ) {
-          registerSchoolRef(rawSId, rawSName);
-        }
-      }
-
       if (assignedTutorMatch || schoolMatch) {
         allIds.forEach((sid) => authorizedStudentIds.add(sid));
       }
@@ -348,15 +350,6 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
 
   if (isStudent && uid) {
     ownStudentIds.add(uid);
-  }
-
-  // If a tutor has no explicit school/student restrictions assigned yet in dev/staging, allow access to all schools/students
-  // they interact with while keeping strict block on school admins, parents, and students.
-  if (isAuthorizedTutor && authorizedSchoolIds.size === 0 && authorizedSchoolNames.size === 0 && authorizedStudentIds.size === 0) {
-    allStudentRows.forEach(({ id, data }) => {
-      if (id) authorizedStudentIds.add(id);
-      registerSchoolRef(data.schoolId, data.schoolName);
-    });
   }
 
   return {
@@ -444,7 +437,7 @@ export function canTutorManageTarget(
     return true;
   }
   if (!sId && !sName && !stId) {
-    return true;
+    return false;
   }
   return false;
 }

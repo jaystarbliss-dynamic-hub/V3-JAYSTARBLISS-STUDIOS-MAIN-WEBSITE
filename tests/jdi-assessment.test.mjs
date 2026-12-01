@@ -2131,8 +2131,66 @@ test("resolveCanonicalExamStatus ignores stale pre-creation dueDate and unclosed
   assert.equal(resolveCanonicalExamStatus(duplicatedExamWithInheritedDueDate, nowMs), "active");
 });
 
+test("canManageExamRecord enforces strict multi-tenant school isolation for tutors across assignedSchoolIds", () => {
+  const schoolAExam = {
+    id: "exam_school_a",
+    title: "Sapphire Extra Montessori Exam",
+    schoolId: "sch_sapphire",
+    schoolName: "Sapphire Extra Montessori School",
+    recipientMode: "SCHOOL_CLASS",
+    tutorId: "tutor_01",
+    createdBy: "tutor_01",
+  };
 
+  // Tutor assigned to Sapphire can manage their own exam for Sapphire
+  assert.equal(
+    canManageExamRecord({
+      uid: "tutor_01",
+      role: "TUTOR",
+      exam: schoolAExam,
+      assignedSchoolIds: ["sch_sapphire", "Sapphire Extra Montessori School"],
+    }),
+    true
+  );
 
+  // Tutor reassigned to Christy Caleb only CANNOT view or manage a partner-school exam for Sapphire, even if they created it previously
+  assert.equal(
+    canManageExamRecord({
+      uid: "tutor_01",
+      role: "TUTOR",
+      exam: schoolAExam,
+      assignedSchoolIds: ["sch_ccis", "Christy Caleb International School"],
+    }),
+    false
+  );
 
+  // Tutor with 0 assigned partner schools CANNOT view or manage a partner-school exam
+  assert.equal(
+    canManageExamRecord({
+      uid: "tutor_01",
+      role: "TUTOR",
+      exam: schoolAExam,
+      assignedSchoolIds: [],
+    }),
+    false
+  );
 
-
+  // Private learner exam owned by the tutor remains manageable even if assignedSchoolIds has no partner schools
+  const privateExam = {
+    id: "exam_private_01",
+    title: "Private Mentorship Coding Assessment",
+    schoolId: "private",
+    recipientMode: "PRIVATE_LEARNERS",
+    tutorId: "tutor_alias_99",
+  };
+  assert.equal(
+    canManageExamRecord({
+      uid: "tutor_01",
+      callerIds: ["tutor_01", "tutor_alias_99"],
+      role: "TUTOR",
+      exam: privateExam,
+      assignedSchoolIds: [],
+    }),
+    true
+  );
+});

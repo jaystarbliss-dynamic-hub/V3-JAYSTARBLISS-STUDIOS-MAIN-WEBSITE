@@ -95,8 +95,7 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
   const email = normLower(
     effective.effectiveEmail ||
       userData.email ||
-      currentUser?.email ||
-      sessionStorage.getItem('userEmail') ||
+      (!effective.isMasquerading ? currentUser?.email || sessionStorage.getItem('userEmail') : '') ||
       ''
   );
   const name = String(
@@ -104,11 +103,22 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
       userData.fullName ||
       userData.name ||
       userData.displayName ||
-      currentUser?.displayName ||
-      sessionStorage.getItem('userName') ||
+      (!effective.isMasquerading ? currentUser?.displayName || sessionStorage.getItem('userName') : '') ||
       ''
   ).trim();
-  const nameLower = normLower(name);
+  const GENERIC_TUTOR_NAMES = new Set([
+    'tutor',
+    'staff',
+    'instructor',
+    'teacher',
+    'faculty',
+    'admin',
+    'user',
+    'jaystarbliss tutor',
+    'portal user',
+  ]);
+  const rawNameLower = normLower(name);
+  const nameLower = GENERIC_TUTOR_NAMES.has(rawNameLower) ? '' : rawNameLower;
 
   const role = String(
     effective.effectiveRole ||
@@ -134,20 +144,23 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     });
   }
 
-  const directSchoolIds = new Set<string>();
-  const addSchoolId = (val: any) => {
+  const profileSchoolIds = new Set<string>();
+  const staffAccessSchoolIds = new Set<string>();
+  let hasExplicitStaffAccessDoc = false;
+
+  const addSchoolIdTo = (target: Set<string>, val: any) => {
     if (!val) return;
-    if (typeof val === 'string' && val.trim()) directSchoolIds.add(val.trim());
+    if (typeof val === 'string' && val.trim()) target.add(val.trim());
     else if (typeof val === 'object') {
       const candidate = val.id || val.schoolId || val.code;
-      if (candidate) directSchoolIds.add(String(candidate).trim());
+      if (candidate) target.add(String(candidate).trim());
     }
   };
 
-  addSchoolId(userData.schoolId);
-  if (Array.isArray(userData.schoolIds)) userData.schoolIds.forEach(addSchoolId);
-  if (Array.isArray(userData.assignedSchools)) userData.assignedSchools.forEach(addSchoolId);
-  if (Array.isArray(userData.assignedSchoolIds)) userData.assignedSchoolIds.forEach(addSchoolId);
+  addSchoolIdTo(profileSchoolIds, userData.schoolId);
+  if (Array.isArray(userData.schoolIds)) userData.schoolIds.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
+  if (Array.isArray(userData.assignedSchools)) userData.assignedSchools.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
+  if (Array.isArray(userData.assignedSchoolIds)) userData.assignedSchoolIds.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
 
   // Discover alias tutor IDs and school bindings from `tutors`, `staff`, and `staffSchoolAccess`
   const [tutorsSnap, staffSnap, accessSnap, schoolsSnap] = await Promise.all([
@@ -164,13 +177,15 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     const docEmail = normLower(data.email);
     const docName = normLower(data.fullName || data.name || data.displayName);
 
-    const matches =
-      aliasTutorIds.has(docId) ||
-      (docUid && aliasTutorIds.has(docUid)) ||
-      (email && docEmail && docEmail === email) ||
-      (nameLower && docName && docName === nameLower);
+    const idMatches = aliasTutorIds.has(docId) || (docUid && aliasTutorIds.has(docUid));
+    const emailMatches = Boolean(email && docEmail && docEmail === email);
+    // Only match by display name when neither docUid nor docEmail conflicts with this tutor
+    const hasConflictingIdentity =
+      (docUid && !aliasTutorIds.has(docUid)) ||
+      (email && docEmail && docEmail !== email);
+    const nameMatches = Boolean(!hasConflictingIdentity && nameLower && docName && docName === nameLower);
 
-    if (matches) {
+    if (idMatches || emailMatches || nameMatches) {
       aliasTutorIds.add(docId);
       if (docUid) aliasTutorIds.add(docUid);
       if (Array.isArray(data.aliasIds)) {
@@ -178,9 +193,9 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
           if (a) aliasTutorIds.add(String(a).trim());
         });
       }
-      addSchoolId(data.schoolId);
-      if (Array.isArray(data.schoolIds)) data.schoolIds.forEach(addSchoolId);
-      if (Array.isArray(data.assignedSchools)) data.assignedSchools.forEach(addSchoolId);
+      addSchoolIdTo(profileSchoolIds, data.schoolId);
+      if (Array.isArray(data.schoolIds)) data.schoolIds.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
+      if (Array.isArray(data.assignedSchools)) data.assignedSchools.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
     }
   };
 
@@ -194,21 +209,23 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     const docEmail = normLower(data.email);
     const aliases = Array.isArray(data.aliasTutorIds) ? data.aliasTutorIds.map(String) : [];
 
-    const matches =
+    const idMatch =
       aliasTutorIds.has(docId) ||
       (staffId && aliasTutorIds.has(staffId)) ||
-      aliases.some((a: string) => aliasTutorIds.has(a)) ||
-      (email && docEmail && docEmail === email);
+      aliases.some((a: string) => aliasTutorIds.has(a));
+    const hasConflictingStaffId = Boolean(staffId && !aliasTutorIds.has(staffId) && !aliasTutorIds.has(docId));
+    const emailMatch = Boolean(!hasConflictingStaffId && email && docEmail && docEmail === email);
 
-    if (matches) {
+    if (idMatch || emailMatch) {
+      hasExplicitStaffAccessDoc = true;
       aliasTutorIds.add(docId);
       if (staffId) aliasTutorIds.add(staffId);
       aliases.forEach((a: string) => {
         if (a) aliasTutorIds.add(a);
       });
-      addSchoolId(data.schoolId);
-      if (Array.isArray(data.schoolIds)) data.schoolIds.forEach(addSchoolId);
-      if (Array.isArray(data.assignedSchools)) data.assignedSchools.forEach(addSchoolId);
+      addSchoolIdTo(staffAccessSchoolIds, data.schoolId);
+      if (Array.isArray(data.schoolIds)) data.schoolIds.forEach((v: any) => addSchoolIdTo(staffAccessSchoolIds, v));
+      if (Array.isArray(data.assignedSchools)) data.assignedSchools.forEach((v: any) => addSchoolIdTo(staffAccessSchoolIds, v));
     }
   });
 
@@ -216,34 +233,83 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
   const assignedSchoolIds = new Set<string>();
   const schoolNameMap = new Map<string, string>();
 
-  const extractIds = (arr: any): string[] =>
-    Array.isArray(arr)
-      ? arr
-          .map((x: any) =>
-            typeof x === 'string'
-              ? x.trim()
-              : String(x?.tutorId || x?.id || x?.uid || x?.staffId || x?.userId || '').trim()
-          )
-          .filter(Boolean)
-      : [];
+  // Match a single tutor assignment entry as a unit:
+  // If an object entry carries an explicit tutorId/id/uid, it ONLY matches if that ID is in aliasTutorIds
+  // (preventing stale tutorEmail/tutorName fields from matching a different tutor!).
+  const doesTutorEntryMatch = (entry: any): boolean => {
+    if (!entry) return false;
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (!trimmed) return false;
+      return (
+        aliasTutorIds.has(trimmed) ||
+        (Boolean(email) && normLower(trimmed) === email) ||
+        (Boolean(nameLower) && normLower(trimmed) === nameLower)
+      );
+    }
+    if (typeof entry === 'object') {
+      const entryIds = [entry.tutorId, entry.id, entry.uid, entry.staffId, entry.userId]
+        .map((v: any) => String(v || '').trim())
+        .filter(Boolean);
+      if (entryIds.length > 0) {
+        return entryIds.some((id) => aliasTutorIds.has(id));
+      }
+      const entryEmail = normLower(entry.tutorEmail || entry.email);
+      if (entryEmail) {
+        return Boolean(email && entryEmail === email);
+      }
+      const entryName = normLower(entry.tutorName || entry.name || entry.fullName);
+      if (entryName) {
+        return Boolean(nameLower && entryName === nameLower);
+      }
+    }
+    return false;
+  };
 
-  const extractEmails = (arr: any): string[] =>
-    Array.isArray(arr)
-      ? arr
-          .map((x: any) =>
-            typeof x === 'object' && x !== null ? normLower(x?.tutorEmail || x?.email) : ''
-          )
-          .filter(Boolean)
-      : [];
+  const doesSchoolHaveAnyAssignedTutors = (s: Record<string, any>): boolean => {
+    const topArrays = [
+      s.tutors,
+      s.assignedTutors,
+      s.assignedTutorIds,
+      s.assignedStaff,
+      s.staffIds,
+      s.tutorIds,
+    ];
+    if (topArrays.some((arr) => Array.isArray(arr) && arr.length > 0)) return true;
+    if (s.tutorId || s.staffId || s.assignedTutorId) return true;
+    if (
+      Array.isArray(s.programs) &&
+      s.programs.some(
+        (prog: any) =>
+          (Array.isArray(prog?.assignedTutors) && prog.assignedTutors.length > 0) ||
+          (Array.isArray(prog?.tutors) && prog.tutors.length > 0)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
 
-  const extractNames = (arr: any): string[] =>
-    Array.isArray(arr)
-      ? arr
-          .map((x: any) =>
-            typeof x === 'object' && x !== null ? normLower(x?.tutorName || x?.name) : ''
-          )
-          .filter(Boolean)
-      : [];
+  const isTutorAssignedOnSchoolDoc = (s: Record<string, any>): boolean => {
+    const entries: any[] = [
+      ...(Array.isArray(s.tutors) ? s.tutors : []),
+      ...(Array.isArray(s.assignedTutors) ? s.assignedTutors : []),
+      ...(Array.isArray(s.assignedTutorIds) ? s.assignedTutorIds : []),
+      ...(Array.isArray(s.assignedStaff) ? s.assignedStaff : []),
+      ...(Array.isArray(s.staffIds) ? s.staffIds : []),
+      ...(Array.isArray(s.tutorIds) ? s.tutorIds : []),
+      ...(s.tutorId ? [String(s.tutorId).trim()] : []),
+      ...(s.staffId ? [String(s.staffId).trim()] : []),
+      ...(s.assignedTutorId ? [String(s.assignedTutorId).trim()] : []),
+    ];
+    if (Array.isArray(s.programs)) {
+      s.programs.forEach((prog: any) => {
+        if (Array.isArray(prog?.assignedTutors)) entries.push(...prog.assignedTutors);
+        if (Array.isArray(prog?.tutors)) entries.push(...prog.tutors);
+      });
+    }
+    return entries.some(doesTutorEntryMatch);
+  };
 
   schoolsSnap.docs?.forEach((d: any) => {
     const s = d.data() || {};
@@ -256,54 +322,25 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
 
     if (isAdmin) {
       assignedSchoolIds.add(sId);
+      if (sCode) assignedSchoolIds.add(sCode);
       assignedSchools.push({ id: sId, name: sName, code: sCode });
       return;
     }
 
-    const schoolTutorIds = [
-      ...extractIds(s.tutors),
-      ...extractIds(s.assignedTutors),
-      ...extractIds(s.assignedTutorIds),
-      ...extractIds(s.assignedStaff),
-      ...extractIds(s.staffIds),
-      ...extractIds(s.tutorIds),
-      ...(s.tutorId ? [String(s.tutorId).trim()] : []),
-      ...(s.staffId ? [String(s.staffId).trim()] : []),
-      ...(s.assignedTutorId ? [String(s.assignedTutorId).trim()] : []),
-    ];
+    const matchedOnSchoolDoc = isTutorAssignedOnSchoolDoc(s);
+    const matchedViaStaffAccess =
+      staffAccessSchoolIds.has(sId) || Boolean(sCode && staffAccessSchoolIds.has(sCode));
+    const schoolHasExplicitTutorRoster = doesSchoolHaveAnyAssignedTutors(s);
+    // Only fall back to legacy profileSchoolIds when there is no explicit staffSchoolAccess doc
+    // AND the school document itself doesn't assign specific other tutors.
+    const matchedViaLegacyProfile =
+      !hasExplicitStaffAccessDoc &&
+      !schoolHasExplicitTutorRoster &&
+      (profileSchoolIds.has(sId) || Boolean(sCode && profileSchoolIds.has(sCode)));
 
-    const schoolTutorEmails = [
-      ...extractEmails(s.tutors),
-      ...extractEmails(s.assignedTutors),
-      ...extractEmails(s.assignedStaff),
-    ];
-
-    const schoolTutorNames = [
-      ...extractNames(s.tutors),
-      ...extractNames(s.assignedTutors),
-      ...extractNames(s.assignedStaff),
-    ];
-
-    if (Array.isArray(s.programs)) {
-      s.programs.forEach((prog: any) => {
-        schoolTutorIds.push(...extractIds(prog?.assignedTutors), ...extractIds(prog?.tutors));
-        schoolTutorEmails.push(
-          ...extractEmails(prog?.assignedTutors),
-          ...extractEmails(prog?.tutors)
-        );
-        schoolTutorNames.push(...extractNames(prog?.assignedTutors), ...extractNames(prog?.tutors));
-      });
-    }
-
-    const matched =
-      directSchoolIds.has(sId) ||
-      (sCode && directSchoolIds.has(sCode)) ||
-      schoolTutorIds.some((id) => aliasTutorIds.has(id)) ||
-      (email && schoolTutorEmails.includes(email)) ||
-      (nameLower && schoolTutorNames.includes(nameLower));
-
-    if (matched) {
+    if (matchedOnSchoolDoc || matchedViaStaffAccess || matchedViaLegacyProfile) {
       assignedSchoolIds.add(sId);
+      if (sCode) assignedSchoolIds.add(sCode);
       assignedSchools.push({ id: sId, name: sName, code: sCode });
     }
   });
@@ -373,19 +410,19 @@ export async function fetchAcademicStudentsFallback(options?: {
       getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
     ]);
 
-    // Identify any student IDs or schools linked via classSchedules for this tutor
+    // Identify any private student IDs linked via classSchedules for this tutor
     const scheduleStudentIds = new Set<string>();
     schedSnap.docs?.forEach((d: any) => {
       const sc = d.data() || {};
       const scTutorId = String(sc.tutorId || '').trim();
       const scTutorEmail = normLower(sc.tutorEmail);
       const scTutorName = normLower(sc.tutorName);
+      const hasConflictingTutorId = Boolean(scTutorId && !ctx.aliasTutorIds.has(scTutorId));
       const matchesTutor =
         (scTutorId && ctx.aliasTutorIds.has(scTutorId)) ||
-        (ctx.email && scTutorEmail === ctx.email) ||
-        (nameLower && scTutorName === nameLower);
+        (!hasConflictingTutorId && ctx.email && scTutorEmail === ctx.email) ||
+        (!hasConflictingTutorId && nameLower && scTutorName === nameLower);
       if (matchesTutor) {
-        if (sc.schoolId) ctx.assignedSchoolIds.add(String(sc.schoolId).trim());
         if (sc.studentId) {
           const rawSid = String(sc.studentId).trim();
           scheduleStudentIds.add(rawSid);

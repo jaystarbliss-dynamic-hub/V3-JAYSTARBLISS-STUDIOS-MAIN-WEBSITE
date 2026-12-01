@@ -267,10 +267,12 @@ async function resolveTutorSchoolIds(c: any): Promise<string[]> {
         const matchesTutorEntry = (t: any) => {
           if (!t) return false;
           if (typeof t === "string") return t === c.uid;
-          const entryIds = [t.tutorId, t.id, t.uid, t.staffId, t.userId].map((x: any) =>
-            String(x || "").trim()
-          );
-          if (entryIds.includes(c.uid)) return true;
+          const entryIds = [t.tutorId, t.id, t.uid, t.staffId, t.userId]
+            .map((x: any) => String(x || "").trim())
+            .filter(Boolean);
+          if (entryIds.length > 0) {
+            return entryIds.includes(c.uid);
+          }
           const entryEmail = String(t.tutorEmail || t.email || "").trim().toLowerCase();
           return Boolean(c.email && entryEmail && entryEmail === c.email);
         };
@@ -514,9 +516,19 @@ export const handler: Handler = async event => {
           ]);
           for (const snap of [ownSchCreated, ownSchTutor, ownCreated, ownTutor]) {
             snap.docs.forEach((d: any) => {
-              if (!requestedSchoolId || String(d.data()?.schoolId || "") === requestedSchoolId) {
-                addExamDoc(d);
+              const ed = d.data() || {};
+              const dSchoolId = String(ed.schoolId || "").trim();
+              if (requestedSchoolId && dSchoolId !== requestedSchoolId) return;
+              // Never return a partner-school exam for a school outside the tutor's assigned targetSchoolIds
+              if (
+                dSchoolId &&
+                dSchoolId.toLowerCase() !== "private" &&
+                String(ed.recipientMode || "").toUpperCase() !== "PRIVATE_LEARNERS" &&
+                !targetSchoolIds.includes(dSchoolId)
+              ) {
+                return;
               }
+              addExamDoc(d);
             });
           }
         }
@@ -589,7 +601,22 @@ export const handler: Handler = async event => {
               dbInst.collection("jdiExamAttempts").where("examId", "==", d.id).limit(300).get().catch(() => ({ docs: [] as any[] }))
             )
           );
-          examAttempts.forEach(s => s.docs.forEach(addAttemptDoc));
+          examAttempts.forEach(s =>
+            s.docs.forEach((attDoc: any) => {
+              if (!admins.includes(c.role)) {
+                const attData = attDoc.data() || {};
+                const attSchoolId = String(attData.schoolId || "").trim();
+                if (
+                  attSchoolId &&
+                  attSchoolId.toLowerCase() !== "private" &&
+                  !targetSchoolIds.includes(attSchoolId)
+                ) {
+                  return;
+                }
+              }
+              addAttemptDoc(attDoc);
+            })
+          );
         }
       }
       const attemptDocs = Array.from(attemptMap.values());

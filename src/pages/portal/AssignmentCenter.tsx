@@ -26,7 +26,11 @@ import {
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
-import { academicApiWithFallback as api } from '../../lib/academicFallback';
+import {
+  academicApiWithFallback as api,
+  fetchAcademicSchoolsFallback,
+  fetchAcademicStudentsFallback,
+} from '../../lib/academicFallback';
 import { CANONICAL_CLASSES, normalizeClassName, resolvePartnerSchoolName } from '../../lib/classes';
 import { isStudentClassMatch } from '../../utils/classMatching';
 import {
@@ -281,29 +285,44 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
             );
           }
         } else if (role === 'staff' || role === 'school') {
-          const currentUser = auth.currentUser;
-          const uid = currentUser?.uid || '';
-
-          const [tutorAssList, schoolsSnap, indivSnap, studSnap, userDocSnap, loadedProgramsMap] = await Promise.all([
-            fetchAssignmentsForTutor({}),
-            getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-            getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-            getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-            uid ? getDoc(doc(db, 'users', uid)).catch(() => null) : Promise.resolve(null),
-            fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>()),
-          ]);
+          const [tutorAssList, authorizedSchools, authorizedStudents, allSchoolsSnap, loadedProgramsMap] =
+            await Promise.all([
+              fetchAssignmentsForTutor({}),
+              fetchAcademicSchoolsFallback().catch(() => []),
+              fetchAcademicStudentsFallback({
+                scope: role === 'school' ? 'school' : 'tutor',
+              }).catch(() => []),
+              getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
+              fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>()),
+            ]);
 
           setAssignments(tutorAssList);
           setProgramsMap(loadedProgramsMap);
           setPortalCache(cacheKey, { assignments: tutorAssList }, { roleHint: role });
 
+          const rawSchoolDocById = new Map<string, any>();
+          allSchoolsSnap.docs?.forEach((d: any) => {
+            rawSchoolDocById.set(d.id, d.data() || {});
+          });
+
           const schoolMap = new Map<string, SchoolOption>();
-          schoolsSnap.docs?.forEach((d: any) => {
-            const s = d.data() || {};
-            const name = resolvePartnerSchoolName(s.name, s.schoolName, s.institutionName);
+          authorizedSchools.forEach((fs: any) => {
+            if (!fs?.id) return;
+            const rawDoc = rawSchoolDocById.get(fs.id) || {};
+            const name = resolvePartnerSchoolName(
+              fs.name,
+              fs.schoolName,
+              rawDoc.name,
+              rawDoc.schoolName,
+              rawDoc.institutionName
+            );
             if (!name) return;
-            const progs = Array.isArray(s.programs) ? s.programs : [];
-            schoolMap.set(d.id, { ...s, id: d.id, name, programs: progs });
+            const progs = Array.isArray(rawDoc.programs)
+              ? rawDoc.programs
+              : Array.isArray(fs.programs)
+              ? fs.programs
+              : [];
+            schoolMap.set(fs.id, { ...rawDoc, ...fs, id: fs.id, name, programs: progs });
           });
 
           const loadedSchools = Array.from(schoolMap.values()).sort((a, b) =>
@@ -312,8 +331,13 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
           setSchools(loadedSchools);
 
           const studentMap = new Map<string, TutorStudentOption>();
-          const registerStudent = (docId: string, d: any, source: 'individualStudents' | 'students') => {
+          authorizedStudents.forEach((d: any) => {
+            const docId = String(d?.id || '').trim();
+            if (!docId) return;
             const sId = String(d.schoolId || d.school_id || d.schoolDocId || '').trim();
+            if (sId && sId.toLowerCase() !== 'private' && !schoolMap.has(sId)) {
+              return;
+            }
             const sName =
               resolvePartnerSchoolName(d.schoolName, d.school, schoolMap.get(sId)?.name) || '';
             const rawClass = String(d.className || d.class || d.grade || d.studentAge || '').trim();
@@ -327,42 +351,37 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
             ).trim();
             if (!fullName) return;
 
-            const existing = studentMap.get(docId);
             studentMap.set(docId, {
-              ...existing,
               ...d,
               id: docId,
-              uid: String(d.firebaseUid || d.userId || d.uid || existing?.uid || '').trim(),
+              uid: String(d.firebaseUid || d.userId || d.uid || '').trim(),
               fullName,
-              username: String(d.username || existing?.username || '').trim(),
-              email: String(d.email || existing?.email || '').trim(),
+              username: String(d.username || '').trim(),
+              email: String(d.email || '').trim(),
               className: cName,
-              schoolId: sId || existing?.schoolId || '',
-              schoolName: sName || existing?.schoolName || '',
+              schoolId: sId,
+              schoolName: sName,
               programName: String(
-                d.programName || d.programTitle || d.plan || d.track || existing?.programName || ''
+                d.programName || d.programTitle || d.plan || d.track || ''
               ).trim(),
-              parentId: String(d.parentId || d.parentUid || existing?.parentId || '').trim(),
-              parentEmail: String(d.parentEmail || existing?.parentEmail || '').trim(),
-              isSchoolStudent: Boolean(sId || sName || source === 'students'),
+              parentId: String(d.parentId || d.parentUid || '').trim(),
+              parentEmail: String(d.parentEmail || '').trim(),
+              isSchoolStudent: Boolean(!d.isPrivate && (sId || sName)),
             });
-          };
-
-          indivSnap.docs?.forEach((d: any) => registerStudent(d.id, d.data(), 'individualStudents'));
-          studSnap.docs?.forEach((d: any) => registerStudent(d.id, d.data(), 'students'));
+          });
 
           const allTutorStudents = Array.from(studentMap.values()).sort((a, b) =>
             a.fullName.localeCompare(b.fullName)
           );
           setTutorStudents(allTutorStudents);
 
-          // Set default school selection for form if not set
-          const uData = userDocSnap?.exists() ? userDocSnap.data() : {};
-          const defaultSchoolId =
-            uData?.schoolId || (loadedSchools.length > 0 ? loadedSchools[0].id : '');
-          if (defaultSchoolId) {
-            setForm((prev) => (prev.schoolId ? prev : { ...prev, schoolId: defaultSchoolId }));
-          }
+          // Set default school selection for form only from authorized schools
+          const defaultSchoolId = loadedSchools.length > 0 ? loadedSchools[0].id : '';
+          setForm((prev) =>
+            prev.schoolId && loadedSchools.some((s) => s.id === prev.schoolId)
+              ? prev
+              : { ...prev, schoolId: defaultSchoolId }
+          );
         }
       } catch (e) {
         logInternalDiagnostic('AssignmentCenter::Load', e);

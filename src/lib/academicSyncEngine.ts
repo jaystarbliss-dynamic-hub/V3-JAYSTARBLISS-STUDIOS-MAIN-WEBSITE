@@ -1350,9 +1350,13 @@ export async function fetchAssignmentsForTutor(params: {
   const results: UnifiedAssignmentRecord[] = [];
 
   rawAssignments.forEach((a) => {
+    const aSchoolId = norm(a.schoolId);
+    const hasPartnerSchool = Boolean(aSchoolId && aSchoolId.toLowerCase() !== 'private');
+    const isAssignedSchool = hasPartnerSchool && allowedSchoolIds.has(aSchoolId);
+    if (hasPartnerSchool && !isAssignedSchool) return;
+
     const isTutorOwner = norm(a.tutorId || a.staffId) === uid;
     const isAssignedStudent = a.studentId && studentById.has(norm(a.studentId));
-    const isAssignedSchool = a.schoolId && allowedSchoolIds.has(norm(a.schoolId));
     if (!isTutorOwner && !isAssignedStudent && !isAssignedSchool) return;
 
     if (a.examId) linkedExamIds.add(norm(a.examId));
@@ -1526,8 +1530,13 @@ export async function fetchAssignmentsForTutor(params: {
       const exam = { id: d.id, ...d.data() };
       if (linkedExamIds.has(exam.id) || rawAssignments.has(exam.id)) return;
       if (normalizeWorkType(exam.workType, exam) !== 'ASSIGNMENT') return;
+      const examSchoolId = norm(exam.schoolId);
+      const isPrivateExam =
+        norm(exam.recipientMode).toUpperCase() === 'PRIVATE_LEARNERS' ||
+        examSchoolId.toLowerCase() === 'private';
       const isOwner = norm(exam.tutorId || exam.createdBy) === uid;
-      const isAllowedSchool = exam.schoolId && allowedSchoolIds.has(norm(exam.schoolId));
+      const isAllowedSchool = Boolean(examSchoolId && allowedSchoolIds.has(examSchoolId));
+      if (!isPrivateExam && examSchoolId && !isAllowedSchool) return;
       if (!isOwner && !isAllowedSchool) return;
 
       if (params.selectedSchoolId && params.selectedSchoolId !== 'all') {

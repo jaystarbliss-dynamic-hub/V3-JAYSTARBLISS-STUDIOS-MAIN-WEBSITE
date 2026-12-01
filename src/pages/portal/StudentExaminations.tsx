@@ -15,7 +15,17 @@ import {
   Play,
   RotateCcw,
   Code2,
+  Download,
+  FileText,
+  X,
 } from "lucide-react";
+import {
+  FloatingActionMenu,
+  RowActionMenuButton,
+  useRowActionMenu,
+  type RowActionItem,
+} from "../../components/ui/RowActionMenu";
+import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
 import { ReleasedOfficialReportsSection } from "../../components/academic-reporting/ReleasedOfficialReportsSection";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth, db, getAllClientDatabases } from "../../lib/firebase";
@@ -91,6 +101,13 @@ type ExamCard = {
   availableUntil?: string;
   attemptId?: string;
   attemptStatus?: string;
+  startedAtMs?: number;
+  submittedAt?: unknown;
+  submittedAtMs?: number;
+  completedSortMs?: number;
+  examSortMs?: number;
+  answers?: Record<string, any>;
+  questionResults?: any[];
   score?: number;
   percentage?: number;
   feedback?: string;
@@ -106,6 +123,34 @@ type ExamCard = {
   questions?: any[];
 };
 
+function toTimestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  if (typeof (val as any)?.toMillis === "function") return (val as any).toMillis();
+  if (typeof (val as any)?.toDate === "function") return (val as any).toDate().getTime();
+  if (typeof (val as any)?.seconds === "number") return (val as any).seconds * 1000;
+  if (typeof val === "string") {
+    const parsed = new Date(val).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function formatCompletedTimestamp(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return "";
+  try {
+    return new Date(ms).toLocaleDateString("en-GB", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
 export default function StudentExaminations() {
   const [tab, setTab] = useState<"active" | "upcoming" | "completed">("active");
   const [workTypeTab, setWorkTypeTab] = useState<"ALL" | WorkType>("ALL");
@@ -115,6 +160,9 @@ export default function StudentExaminations() {
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [unlockedExternalUrls, setUnlockedExternalUrls] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
+  const [previewCompletedExam, setPreviewCompletedExam] = useState<ExamCard | null>(null);
+  const completedRowMenu = useRowActionMenu<ExamCard>();
   const [message, setMessage] = useState<{ id: string; text: string; error?: boolean } | null>(
     null
   );
@@ -1009,17 +1057,30 @@ export default function StudentExaminations() {
               : false;
             const prevStartedMs = Number(prev?.startedAtMs || 0);
 
-            // Always prioritize an active in_progress attempt, or the most recent attempt by startedAtMs
+            const submittedAtMs = Math.max(
+              toTimestampMs(a.submittedAt),
+              toTimestampMs(a.releasedAt),
+              toTimestampMs(a.updatedAt),
+              startedAtMs
+            );
+            const prevSubmittedMs = Number(prev?.submittedAtMs || prev?.startedAtMs || 0);
+
+            // Always prioritize an active in_progress attempt, or the most recent attempt by submittedAtMs / startedAtMs
             const shouldReplacePrev =
               !prev ||
               (isCurrentInProgress && !isPrevInProgress) ||
-              (isCurrentInProgress === isPrevInProgress && startedAtMs >= prevStartedMs);
+              (isCurrentInProgress === isPrevInProgress &&
+                Math.max(submittedAtMs, startedAtMs) >= Math.max(prevSubmittedMs, prevStartedMs));
 
             if (shouldReplacePrev) {
               attemptsByExam[examKey] = {
                 attemptId: ad.id,
                 attemptStatus: effectiveStatus,
                 startedAtMs,
+                submittedAt: a.submittedAt || a.updatedAt || a.startedAt || null,
+                submittedAtMs,
+                answers: a.answers || {},
+                questionResults: Array.isArray(a.questionResults) ? a.questionResults : [],
                 hasEmptyExpiredAttempt: effectiveStatus === "expired" && hasNoAnswers,
                 score: isReleased ? a.score : prev?.score,
                 maxScore: a.maxScore ?? prev?.maxScore,
@@ -1186,6 +1247,34 @@ export default function StudentExaminations() {
           ? 1
           : Math.max(2, Number(exam.maxAttempts || 10));
 
+        const examSortMs = Math.max(
+          toTimestampMs(exam.manuallyReopenedAt),
+          toTimestampMs(exam.manuallyOpenedAt),
+          toTimestampMs(exam.activatedAt),
+          toTimestampMs(exam.publishedAt),
+          toTimestampMs(exam.updatedAt),
+          toTimestampMs(exam.availableFrom),
+          toTimestampMs(exam.createdAt)
+        );
+        const attemptCompletionMs = Math.max(
+          Number(att.submittedAtMs || 0),
+          toTimestampMs(att.submittedAt),
+          toTimestampMs(att.releasedAt),
+          toTimestampMs(existingServerItem?.releasedAt),
+          Number(att.startedAtMs || 0)
+        );
+        const completedSortMs =
+          attemptCompletionMs > 0
+            ? attemptCompletionMs
+            : Math.max(
+                toTimestampMs(exam.manuallyClosedAt),
+                toTimestampMs(exam.autoClosedAt),
+                toTimestampMs(exam.updatedAt),
+                toTimestampMs(exam.availableUntil),
+                dueDateDeadline < Number.MAX_SAFE_INTEGER ? dueDateDeadline : 0,
+                toTimestampMs(exam.createdAt)
+              );
+
         examMap.set(String(exam.id), {
           id: exam.id,
           title: exam.title || "Assessment",
@@ -1229,6 +1318,8 @@ export default function StudentExaminations() {
           passcodeHash: exam.passcodeHash,
           questions: exam.questions,
           ...att,
+          completedSortMs,
+          examSortMs,
           resultReleased: releasedFlag,
           score: resolvedScore,
           ...(existingServerItem?.attemptId && !att.attemptId
@@ -1293,16 +1384,45 @@ export default function StudentExaminations() {
     };
   }, []);
 
-  const filtered = useMemo(
-    () =>
-      exams.filter((e) => {
-        if (workTypeTab !== "ALL" && normalizeWorkType(e.workType, e) !== workTypeTab) {
-          return false;
+  const filtered = useMemo(() => {
+    const matching = exams.filter((e) => {
+      if (workTypeTab !== "ALL" && normalizeWorkType(e.workType, e) !== workTypeTab) {
+        return false;
+      }
+      return e.status === tab;
+    });
+
+    return [...matching].sort((a, b) => {
+      if (tab === "completed") {
+        // Prioritize assessments the student actually submitted/completed over unattempted closed assessments,
+        // and within each group order strictly from newest (most recently completed) down to oldest.
+        const aHasAttempt = Boolean(a.attemptId) ? 1 : 0;
+        const bHasAttempt = Boolean(b.attemptId) ? 1 : 0;
+        if (bHasAttempt !== aHasAttempt) {
+          return bHasAttempt - aHasAttempt;
         }
-        return e.status === tab;
-      }),
-    [exams, tab, workTypeTab]
-  );
+        const bTime = Number(b.completedSortMs || b.submittedAtMs || b.examSortMs || 0);
+        const aTime = Number(a.completedSortMs || a.submittedAtMs || a.examSortMs || 0);
+        if (bTime !== aTime) {
+          return bTime - aTime;
+        }
+      } else if (tab === "active") {
+        const bTime = Number(b.examSortMs || b.completedSortMs || 0);
+        const aTime = Number(a.examSortMs || a.completedSortMs || 0);
+        if (bTime !== aTime) {
+          return bTime - aTime;
+        }
+      } else if (tab === "upcoming") {
+        const aFrom = toTimestampMs(a.availableFrom) || Number.MAX_SAFE_INTEGER;
+        const bFrom = toTimestampMs(b.availableFrom) || Number.MAX_SAFE_INTEGER;
+        if (aFrom !== bFrom) {
+          return aFrom - bFrom;
+        }
+      }
+      return String(a.title || "").localeCompare(String(b.title || ""));
+    });
+  }, [exams, tab, workTypeTab]);
+
   const upcomingCount = useMemo(
     () => exams.filter((e) => e.status === "upcoming").length,
     [exams]
@@ -1312,6 +1432,95 @@ export default function StudentExaminations() {
     () => exams.filter((e) => e.status === "completed").length,
     [exams]
   );
+
+  // Open a completed assessment directly on click (navigates to the attempt view or opens inline details modal)
+  const handleOpenCompletedAssessment = (exam: ExamCard) => {
+    const isExternal = exam.deliveryMode === "EXTERNAL_LINK";
+    const isCodingLab = exam.deliveryMode === "CODING_LAB";
+    if (!isExternal && exam.attemptId) {
+      window.location.assign(
+        isCodingLab
+          ? `/coding-lab/assessment/${encodeURIComponent(exam.attemptId)}`
+          : `/portal/student/exams/${encodeURIComponent(exam.attemptId)}`
+      );
+      return;
+    }
+    setPreviewCompletedExam(exam);
+  };
+
+  // Download Official Assessment Report PDF directly from the completed list context menu
+  const handleDownloadCompletedReport = async (exam: ExamCard) => {
+    const isReleased = Boolean(exam.releasedAt || exam.resultReleased);
+    if (!exam.attemptId || !isReleased) {
+      handleOpenCompletedAssessment(exam);
+      return;
+    }
+    setDownloadingReportId(exam.id);
+    try {
+      let attemptRecord: Record<string, any> = {
+        id: exam.attemptId,
+        examId: exam.id,
+        examTitle: exam.title,
+        studentName: studentInfo.name || "Student",
+        className: studentInfo.class || exam.targetClass || "General",
+        schoolId: studentInfo.schoolId || exam.schoolId || "",
+        schoolName: studentInfo.schoolName || exam.schoolName || "",
+        score: exam.score,
+        maxScore: exam.maxScore,
+        percentage: exam.percentage,
+        status: exam.attemptStatus || "submitted",
+        submittedAt: exam.submittedAt,
+        releasedAt: exam.releasedAt,
+        resultReleased: true,
+        feedback: exam.feedback || "",
+        answers: exam.answers || {},
+        questionResults: exam.questionResults || [],
+      };
+
+      for (const dbInst of getAllClientDatabases()) {
+        const snap = await getDoc(doc(dbInst, "jdiExamAttempts", exam.attemptId)).catch(() => null);
+        if (snap?.exists()) {
+          attemptRecord = { ...attemptRecord, ...snap.data(), id: snap.id };
+          break;
+        }
+      }
+
+      const pdfBytes = await generateExamReportPdf(
+        attemptRecord,
+        {
+          id: exam.id,
+          title: exam.title,
+          subject: exam.subject,
+          workType: exam.workType,
+          schoolId: exam.schoolId || studentInfo.schoolId,
+          schoolName: exam.schoolName || studentInfo.schoolName,
+          maxScore: exam.maxScore,
+          durationMinutes: exam.durationMinutes,
+          questions: Array.isArray(exam.questions) ? exam.questions : [],
+        },
+        { callerRole: "STUDENT", includeAnswerKey: true }
+      );
+
+      const blob = new Blob([pdfBytes as unknown as BlobPart], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeTitle = String(exam.title || "Assessment_Report")
+        .replace(/[^a-zA-Z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+      a.download = `${safeTitle}_Official_Report.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      logInternalDiagnostic("StudentExaminations::DownloadReport", err);
+      // Fallback to opening the attempt report page where the student can print/download
+      handleOpenCompletedAssessment(exam);
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
 
   // Compute SHA-256 for passcode check
   const computeHash = async (val: string) => {
@@ -1670,9 +1879,194 @@ export default function StudentExaminations() {
           </p>
         )}
 
-        {/* ASSESSMENT CARDS */}
+        {/* ASSESSMENT LIST (COMPLETED TAB) OR CARDS (ACTIVE / UPCOMING TABS) */}
         {loading ? (
           <ExamListSkeleton count={3} />
+        ) : tab === "completed" ? (
+          filtered.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  Sorted from <strong className="text-slate-700 dark:text-slate-200">most recent</strong> to oldest. Click any assessment to view what you did, or right-click for more options.
+                </span>
+                <span className="font-semibold tabular-nums">
+                  Showing {filtered.length} completed {filtered.length === 1 ? "assessment" : "assessments"}
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden shadow-xs">
+                {filtered.map((exam, index) => {
+                  const isExternal = exam.deliveryMode === "EXTERNAL_LINK";
+                  const isCodingLab = exam.deliveryMode === "CODING_LAB";
+                  const maxScore = computeExamMaxScore(exam);
+                  const isReleased = Boolean(exam.releasedAt || exam.resultReleased);
+                  const pct =
+                    isReleased && typeof exam.score === "number"
+                      ? calculateScorePercentage(exam.score, maxScore)
+                      : undefined;
+                  const typeLabels = getWorkTypeLabels(exam.workType, exam);
+                  const completedTimeMs = Number(
+                    exam.submittedAtMs || exam.completedSortMs || exam.examSortMs || 0
+                  );
+                  const completedDateText = formatCompletedTimestamp(completedTimeMs);
+                  const canRetake =
+                    !isExternal &&
+                    Boolean(exam.attemptId) &&
+                    exam.rawStatus !== "completed" &&
+                    !isExamPastEffectiveDeadline(exam, Date.now()) &&
+                    (exam.limitOneAttempt === false ||
+                      Number(exam.maxAttempts || 1) > 1 ||
+                      (exam.attemptStatus === "expired" && exam.hasEmptyExpiredAttempt));
+                  const isMostRecent = index === 0 && Boolean(exam.attemptId);
+
+                  return (
+                    <div
+                      key={exam.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleOpenCompletedAssessment(exam)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleOpenCompletedAssessment(exam);
+                        }
+                      }}
+                      onContextMenu={(e) => completedRowMenu.openFromContextMenu(e, exam)}
+                      aria-label={`Open completed ${typeLabels.lowerSingular} ${exam.title}`}
+                      className="group relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-slate-50 dark:hover:bg-slate-800/60 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 transition-colors cursor-pointer select-none"
+                    >
+                      <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
+                        <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-2.5 text-[#1E293B] dark:text-slate-200 shrink-0 group-hover:bg-white dark:group-hover:bg-slate-700 transition-colors">
+                          {isCodingLab ? (
+                            <Code2 size={20} />
+                          ) : isExternal ? (
+                            <ExternalLink size={20} />
+                          ) : (
+                            <BookOpenCheck size={20} />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                            <span className="font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                              {typeLabels.singular}
+                            </span>
+                            {isMostRecent && (
+                              <span className="inline-flex items-center rounded-md bg-red-50 dark:bg-red-950/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-300 border border-red-200/80 dark:border-red-800/70">
+                                Most Recent
+                              </span>
+                            )}
+                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                              ·
+                            </span>
+                            <span className="font-semibold text-slate-600 dark:text-slate-300 truncate">
+                              {exam.subject}
+                            </span>
+                            {completedDateText && (
+                              <>
+                                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                                  ·
+                                </span>
+                                <span className="font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {exam.attemptId ? `Completed ${completedDateText}` : `Closed ${completedDateText}`}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white group-hover:text-[#B91C1C] dark:group-hover:text-red-400 transition-colors truncate">
+                            {exam.title}
+                          </h3>
+
+                          {isReleased && exam.feedback && (
+                            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-1">
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                Tutor Remark:{" "}
+                              </span>
+                              {exam.feedback}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2.5 sm:gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/80 shrink-0">
+                        {/* Status & Official Score Pill */}
+                        {isReleased && exam.score !== undefined ? (
+                          <div className="inline-flex items-center gap-2 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 px-3 py-1.5 text-xs font-bold text-emerald-900 dark:text-emerald-200 tabular-nums">
+                            <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span>
+                              {exam.score} / {maxScore} ({pct}%)
+                            </span>
+                          </div>
+                        ) : exam.attemptId ? (
+                          <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-3 py-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                            <Clock3 size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>Submitted · Awaiting Release</span>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            <span>Closed</span>
+                          </div>
+                        )}
+
+                        <div
+                          className="inline-flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCompletedAssessment(exam)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          >
+                            <Eye size={14} />
+                            <span>{exam.attemptId ? "View Work" : "View Details"}</span>
+                          </button>
+
+                          {isReleased && exam.attemptId && !isExternal && (
+                            <button
+                              type="button"
+                              disabled={downloadingReportId === exam.id}
+                              onClick={() => void handleDownloadCompletedReport(exam)}
+                              title="Download Official Assessment Report (PDF)"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] dark:bg-slate-800 hover:bg-[#0F172A] dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                              <Download size={13} />
+                              <span className="hidden md:inline">
+                                {downloadingReportId === exam.id ? "PDF…" : "Report"}
+                              </span>
+                            </button>
+                          )}
+
+                          {canRetake && (
+                            <button
+                              type="button"
+                              disabled={busy === exam.id}
+                              onClick={() =>
+                                void unlock(
+                                  exam.id,
+                                  exam.passcode || passcodes[exam.id] || "",
+                                  true
+                                )
+                              }
+                              title={`Retake ${typeLabels.singular}`}
+                              className="inline-flex items-center gap-1 rounded-xl bg-[#B91C1C] hover:bg-red-800 px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50 transition-colors cursor-pointer"
+                            >
+                              <RotateCcw size={13} />
+                              <span className="hidden lg:inline">Retake</span>
+                            </button>
+                          )}
+
+                          <RowActionMenuButton
+                            onClick={(e) => completedRowMenu.openFromButton(e, exam)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )
         ) : (
           <div className="grid gap-4">
             {filtered.map((exam) => {
@@ -2083,6 +2477,238 @@ export default function StudentExaminations() {
           </div>
         )}
       </section>
+
+      {/* FLOATING RIGHT-CLICK / ACTION CONTEXT MENU FOR COMPLETED ASSESSMENTS */}
+      <FloatingActionMenu
+        coords={completedRowMenu.coords}
+        title={completedRowMenu.state?.data?.title || "Completed Assessment Options"}
+        onClose={completedRowMenu.close}
+        items={(() => {
+          const item = completedRowMenu.state?.data;
+          if (!item) return [];
+          const isExternal = item.deliveryMode === "EXTERNAL_LINK";
+          const isReleased = Boolean(item.releasedAt || item.resultReleased);
+          const typeLabels = getWorkTypeLabels(item.workType, item);
+          const mediaUrl = item.learningVideoUrl || item.videoUrl || item.resourceUrl || "";
+          const canRetake =
+            !isExternal &&
+            Boolean(item.attemptId) &&
+            item.rawStatus !== "completed" &&
+            !isExamPastEffectiveDeadline(item, Date.now()) &&
+            (item.limitOneAttempt === false ||
+              Number(item.maxAttempts || 1) > 1 ||
+              (item.attemptStatus === "expired" && item.hasEmptyExpiredAttempt));
+
+          const actions: RowActionItem[] = [
+            {
+              id: "open-work",
+              label: item.attemptId
+                ? `Open & View What You Did (${typeLabels.singular})`
+                : `View ${typeLabels.singular} Summary`,
+              icon: <Eye size={15} />,
+              onClick: () => handleOpenCompletedAssessment(item),
+            },
+            {
+              id: "quick-summary",
+              label: "Quick Summary & Instructions",
+              icon: <FileText size={15} />,
+              onClick: () => setPreviewCompletedExam(item),
+            },
+            {
+              id: "download-report",
+              label:
+                isReleased && item.attemptId && !isExternal
+                  ? "Download Official Report (PDF)"
+                  : item.attemptId && !isExternal
+                  ? "Download Report (Awaiting Tutor Release)"
+                  : "Official PDF Report Unavailable",
+              icon: isReleased && item.attemptId && !isExternal ? <Download size={15} /> : <Lock size={15} />,
+              disabled: !isReleased || !item.attemptId || isExternal,
+              dividerBefore: true,
+              onClick: () => {
+                void handleDownloadCompletedReport(item);
+              },
+            },
+          ];
+
+          if (mediaUrl) {
+            actions.push({
+              id: "open-resource",
+              label: "View Attached Learning Resource",
+              icon: <BookOpenCheck size={15} />,
+              onClick: () => setPreviewCompletedExam(item),
+            });
+          }
+
+          if (canRetake) {
+            actions.push({
+              id: "retake",
+              label: `Retake ${typeLabels.singular}`,
+              icon: <RotateCcw size={15} />,
+              dividerBefore: true,
+              onClick: () => {
+                void unlock(item.id, item.passcode || passcodes[item.id] || "", true);
+              },
+            });
+          }
+
+          return actions;
+        })()}
+      />
+
+      {/* QUICK SUMMARY & INSTRUCTIONS MODAL FOR COMPLETED ASSESSMENTS */}
+      {previewCompletedExam && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="completed-exam-preview-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto"
+          onClick={() => setPreviewCompletedExam(null)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-xl space-y-4 my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const ex = previewCompletedExam;
+              const isExternal = ex.deliveryMode === "EXTERNAL_LINK";
+              const maxScore = computeExamMaxScore(ex);
+              const isReleased = Boolean(ex.releasedAt || ex.resultReleased);
+              const pct =
+                isReleased && typeof ex.score === "number"
+                  ? calculateScorePercentage(ex.score, maxScore)
+                  : undefined;
+              const typeLabels = getWorkTypeLabels(ex.workType, ex);
+              const mediaUrl = ex.learningVideoUrl || ex.videoUrl || ex.resourceUrl || "";
+              const completedTimeMs = Number(
+                ex.submittedAtMs || ex.completedSortMs || ex.examSortMs || 0
+              );
+              const completedDateText = formatCompletedTimestamp(completedTimeMs);
+
+              return (
+                <>
+                  <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                        {typeLabels.singular} · Completed
+                      </span>
+                      <h2
+                        id="completed-exam-preview-title"
+                        className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white break-words"
+                      >
+                        {ex.title}
+                      </h2>
+                      <p className="mt-0.5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
+                        {ex.subject}
+                        {!isExternal && maxScore > 0 ? ` · Total Marks: ${maxScore}` : ""}
+                        {completedDateText ? ` · ${completedDateText}` : ""}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCompletedExam(null)}
+                      aria-label="Close summary modal"
+                      className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {isReleased && ex.score !== undefined ? (
+                    <div className="rounded-xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                          Official Released Score
+                        </p>
+                        <p className="mt-0.5 text-lg font-black text-emerald-950 dark:text-white tabular-nums">
+                          {ex.score} / {maxScore} ({pct}%)
+                        </p>
+                      </div>
+                      {ex.attemptId && !isExternal && (
+                        <button
+                          type="button"
+                          disabled={downloadingReportId === ex.id}
+                          onClick={() => void handleDownloadCompletedReport(ex)}
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#1E293B] dark:bg-slate-800 px-4 py-2 text-xs font-bold text-white hover:bg-[#0F172A] dark:hover:bg-slate-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Download size={14} />
+                          {downloadingReportId === ex.id
+                            ? "Generating PDF…"
+                            : "Download Official Report PDF"}
+                        </button>
+                      )}
+                    </div>
+                  ) : ex.attemptId ? (
+                    <div className="rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+                      <span className="font-bold">Submitted &amp; Recorded:</span> Your submission is
+                      saved. Official scores and the printable report will unlock once your tutor
+                      releases the results. You can still open your submission below to view what you
+                      answered.
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 text-xs text-slate-700 dark:text-slate-300">
+                      This {typeLabels.lowerSingular} window has closed.
+                    </div>
+                  )}
+
+                  {ex.description && (
+                    <div className="space-y-1">
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Instructions &amp; Description
+                      </p>
+                      <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                        {ex.description}
+                      </p>
+                    </div>
+                  )}
+
+                  {isReleased && ex.feedback && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 text-xs text-slate-800 dark:text-slate-200">
+                      <span className="font-bold text-[#1E293B] dark:text-white block mb-0.5">
+                        Tutor Feedback:
+                      </span>
+                      {ex.feedback}
+                    </div>
+                  )}
+
+                  {mediaUrl && (
+                    <div>
+                      <EmbeddedLearningMedia
+                        url={mediaUrl}
+                        title={`${ex.title} — Learning Resource`}
+                        hideExternalLink={true}
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+                    {!isExternal && ex.attemptId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewCompletedExam(null);
+                          handleOpenCompletedAssessment(ex);
+                        }}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 px-5 py-2.5 text-xs sm:text-sm font-bold text-white cursor-pointer"
+                      >
+                        <Eye size={15} />
+                        Open Full Submission &amp; View What You Did
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewCompletedExam(null)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </main>
   );
 }

@@ -2065,8 +2065,8 @@ const AdminSchools: React.FC = () => {
                                       updatedAlloc[idx] = {
                                         ...alloc,
                                         tutorId: e.target.value,
-                                        tutorName: selected?.name || alloc.tutorName,
-                                        tutorEmail: selected?.email || alloc.tutorEmail
+                                        tutorName: selected?.name || '',
+                                        tutorEmail: selected?.email || ''
                                       };
                                       setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
                                     }}

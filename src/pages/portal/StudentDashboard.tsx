@@ -1152,7 +1152,33 @@ export const StudentDashboard: React.FC = () => {
           } as ExamItem);
         }
       });
-      const resolvedExamsList = Array.from(examMap.values());
+      const parseTimeMs = (val: any): number => {
+        if (!val) return 0;
+        if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+        if (typeof val?.toMillis === 'function') return val.toMillis();
+        if (typeof val?.toDate === 'function') return val.toDate().getTime();
+        if (typeof val?.seconds === 'number') return val.seconds * 1000;
+        const parsed = new Date(String(val)).getTime();
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+
+      const resolvedExamsList = Array.from(examMap.values()).sort((a: any, b: any) => {
+        const tB = Math.max(
+          parseTimeMs(b.manuallyClosedAt),
+          parseTimeMs(b.updatedAt),
+          parseTimeMs(b.publishedAt),
+          parseTimeMs(b.availableFrom),
+          parseTimeMs(b.createdAt)
+        );
+        const tA = Math.max(
+          parseTimeMs(a.manuallyClosedAt),
+          parseTimeMs(a.updatedAt),
+          parseTimeMs(a.publishedAt),
+          parseTimeMs(a.availableFrom),
+          parseTimeMs(a.createdAt)
+        );
+        return tB - tA;
+      });
       setExams(resolvedExamsList);
 
       // Load released exam/test attempts for analytics grade trends
@@ -1184,11 +1210,11 @@ export const StudentDashboard: React.FC = () => {
                 ? Math.round(a.percentage)
                 : calculateScorePercentage(rawScore, maxScore);
             const dateVal =
-              typeof a.releasedAt?.toDate === 'function'
-                ? a.releasedAt.toDate().toISOString()
-                : typeof a.submittedAt?.toDate === 'function'
+              typeof a.submittedAt?.toDate === 'function'
                 ? a.submittedAt.toDate().toISOString()
-                : String(a.releasedAt || a.submittedAt || a.updatedAt || '');
+                : typeof a.releasedAt?.toDate === 'function'
+                ? a.releasedAt.toDate().toISOString()
+                : String(a.submittedAt || a.releasedAt || a.updatedAt || '');
             gradesMap.set(ad.id, {
               id: ad.id,
               date: dateVal,
@@ -1202,7 +1228,9 @@ export const StudentDashboard: React.FC = () => {
             });
           });
         });
-        resolvedReleasedGrades = Array.from(gradesMap.values());
+        resolvedReleasedGrades = Array.from(gradesMap.values()).sort(
+          (a, b) => parseTimeMs(b.date) - parseTimeMs(a.date)
+        );
         setReleasedGrades(resolvedReleasedGrades);
       } catch (gErr) {
         console.warn('Student released grades lookup notice:', gErr);

@@ -77,11 +77,28 @@ const StaffSchoolAssignments: React.FC = () => {
     setSaving(true);
     try {
       if (!auth.currentUser) throw new Error('Your admin session has expired. Please sign in again.');
-      await setDoc(doc(db, 'staffSchoolAccess', selectedStaffId), {
-        schoolIds: selectedSchoolIds,
-        updatedBy: auth.currentUser.uid,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      const primarySchoolId = selectedSchoolIds[0] || '';
+      await Promise.all([
+        setDoc(doc(db, 'staffSchoolAccess', selectedStaffId), {
+          staffId: selectedStaffId,
+          schoolIds: selectedSchoolIds,
+          schoolId: primarySchoolId,
+          updatedBy: auth.currentUser.uid,
+          updatedAt: serverTimestamp()
+        }, { merge: true }),
+        setDoc(doc(db, 'users', selectedStaffId), {
+          schoolIds: selectedSchoolIds,
+          schoolId: primarySchoolId,
+          assignedSchoolIds: selectedSchoolIds,
+          updatedAt: serverTimestamp()
+        }, { merge: true }).catch(() => {}),
+        setDoc(doc(db, 'tutors', selectedStaffId), {
+          schoolIds: selectedSchoolIds,
+          schoolId: primarySchoolId,
+          assignedSchoolIds: selectedSchoolIds,
+          updatedAt: serverTimestamp()
+        }, { merge: true }).catch(() => {})
+      ]);
       toast.success('Staff school access updated successfully.');
     } catch (error) {
       console.error(error);

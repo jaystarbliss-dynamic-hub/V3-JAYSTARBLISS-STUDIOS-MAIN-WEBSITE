@@ -288,28 +288,24 @@ async function resolveTutorSchoolIds(callerInfo: any): Promise<string[]> {
         sd.assignedTutorId === callerInfo.uid ||
         sd.assignedStaffId === callerInfo.uid ||
         sd.staffId === callerInfo.uid;
+      const matchesTutorEntry = (t: any) => {
+        if (!t) return false;
+        if (typeof t === "string") return t === callerInfo.uid;
+        const entryIds = [t?.id, t?.uid, t?.tutorId, t?.staffId, t?.userId]
+          .map((x: any) => String(x || "").trim())
+          .filter(Boolean);
+        if (entryIds.length > 0) {
+          return entryIds.includes(callerInfo.uid);
+        }
+        const entryEmail = String(t?.tutorEmail || t?.email || "").trim().toLowerCase();
+        return Boolean(callerInfo.email && entryEmail && entryEmail === callerInfo.email);
+      };
       const matchAssignedTutors =
-        Array.isArray(sd.assignedTutors) &&
-        sd.assignedTutors.some((t: any) =>
-          typeof t === "string"
-            ? t === callerInfo.uid
-            : [t?.id, t?.uid, t?.tutorId].map((x: any) => String(x || "")).includes(callerInfo.uid)
-        );
+        Array.isArray(sd.assignedTutors) && sd.assignedTutors.some(matchesTutorEntry);
       const matchAssignedStaff =
-        Array.isArray(sd.assignedStaff) &&
-        sd.assignedStaff.some((t: any) =>
-          typeof t === "string"
-            ? t === callerInfo.uid
-            : [t?.id, t?.uid, t?.staffId].map((x: any) => String(x || "")).includes(callerInfo.uid)
-        );
+        Array.isArray(sd.assignedStaff) && sd.assignedStaff.some(matchesTutorEntry);
       const matchTutors =
-        Array.isArray(sd.tutors) &&
-        sd.tutors.some((t: any) =>
-          typeof t === "string"
-            ? t === callerInfo.uid
-            : [t?.id, t?.uid, t?.tutorId].map((x: any) => String(x || "")).includes(callerInfo.uid) ||
-              (callerInfo.email && String(t?.email || "").toLowerCase() === callerInfo.email)
-        );
+        Array.isArray(sd.tutors) && sd.tutors.some(matchesTutorEntry);
       if (matchDirect || matchAssignedTutors || matchAssignedStaff || matchTutors) {
         ids.add(doc.id);
       }
@@ -1402,7 +1398,19 @@ export const handler: Handler = async event => {
           ),
         ]);
         for (const snap of [byCreatedBy, byTutorId, ...schoolSnaps]) {
-          snap.docs.forEach((d: any) => docs.set(d.id, d));
+          snap.docs.forEach((d: any) => {
+            const ed = d.data() || {};
+            const dSchoolId = String(ed.schoolId || "").trim();
+            if (
+              dSchoolId &&
+              dSchoolId.toLowerCase() !== "private" &&
+              String(ed.recipientMode || "").toUpperCase() !== "PRIVATE_LEARNERS" &&
+              !tutorSchoolIds.includes(dSchoolId)
+            ) {
+              return;
+            }
+            docs.set(d.id, d);
+          });
         }
       }
 
@@ -1484,8 +1492,9 @@ export const handler: Handler = async event => {
         const existingSnap = await adminDb.collection("jdiExams").doc(requestedExamId).get();
         if (existingSnap.exists) {
           existingDoc = existingSnap.data() || {};
-          if (!canManageExamRecord(existingDoc, c.uid, c.role)) {
-            return json(403, { error: "You can only edit or republish assessments that you created." });
+          const tutorSchoolIds = staffRoles.includes(c.role) ? await resolveTutorSchoolIds(c) : undefined;
+          if (!canManageExamRecord(existingDoc, c.uid, c.role, tutorSchoolIds)) {
+            return json(403, { error: "You can only edit or republish assessments for your assigned schools." });
           }
         }
       }

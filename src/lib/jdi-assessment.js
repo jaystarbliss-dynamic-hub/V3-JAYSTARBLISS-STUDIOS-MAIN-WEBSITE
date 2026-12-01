@@ -315,11 +315,12 @@ export function canAuthorOrMutateExam(role) {
 /**
  * Verifies whether a tutor or admin can edit/republish/delete a specific examination record.
  */
-export function canManageExamRecord(examOrOpts, callerUid, callerRole, assignedSchoolIds = []) {
+export function canManageExamRecord(examOrOpts, callerUid, callerRole, assignedSchoolIds) {
   let exam = examOrOpts;
   let uid = callerUid;
   let role = callerRole;
   let schoolIds = assignedSchoolIds;
+  let extraCallerIds = [];
   if (
     examOrOpts &&
     typeof examOrOpts === "object" &&
@@ -329,7 +330,8 @@ export function canManageExamRecord(examOrOpts, callerUid, callerRole, assignedS
     exam = examOrOpts.exam;
     uid = examOrOpts.uid;
     role = examOrOpts.role;
-    schoolIds = examOrOpts.assignedSchoolIds || [];
+    schoolIds = examOrOpts.assignedSchoolIds;
+    extraCallerIds = Array.isArray(examOrOpts.callerIds) ? examOrOpts.callerIds : [];
   }
   if (!exam || !uid) return false;
   if (isSchoolAdminRole(role)) return false;
@@ -338,6 +340,44 @@ export function canManageExamRecord(examOrOpts, callerUid, callerRole, assignedS
 
   const normalizedUid = String(uid).trim();
   if (!normalizedUid) return false;
+
+  const callerIdSet = new Set(
+    [normalizedUid, ...extraCallerIds].map(id => String(id || "").trim()).filter(Boolean)
+  );
+
+  // When an explicit assignedSchoolIds list is provided, a tutor can NEVER manage or view
+  // a partner-school assessment for a school outside their current assignedSchoolIds — even if they created it previously.
+  if (Array.isArray(schoolIds)) {
+    const isPrivateExam =
+      String(exam.recipientMode || "").trim().toUpperCase() === "PRIVATE_LEARNERS" ||
+      String(exam.schoolId || "").trim().toLowerCase() === "private";
+    if (!isPrivateExam) {
+      const compactKey = val => String(val || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      const examSchoolKeys = [
+        exam.schoolId,
+        ...(Array.isArray(exam.targetSchoolIds) ? exam.targetSchoolIds : []),
+        ...(Array.isArray(exam.schoolIds) ? exam.schoolIds : []),
+        resolvePartnerSchoolName(exam.schoolName),
+      ]
+        .map(s => String(s || "").trim().toLowerCase())
+        .filter(s => Boolean(s) && s !== "private" && s !== "all" && s !== "*");
+
+      if (examSchoolKeys.length > 0) {
+        const allowedLower = new Set(
+          schoolIds.map(s => String(s || "").trim().toLowerCase()).filter(Boolean)
+        );
+        const allowedCompact = new Set(
+          schoolIds.map(s => compactKey(s)).filter(Boolean)
+        );
+        const matchesAssignedSchool = examSchoolKeys.some(
+          k => allowedLower.has(k) || (compactKey(k) && allowedCompact.has(compactKey(k)))
+        );
+        if (!matchesAssignedSchool) {
+          return false;
+        }
+      }
+    }
+  }
 
   const ownerIds = [
     exam.tutorId,
@@ -357,7 +397,7 @@ export function canManageExamRecord(examOrOpts, callerUid, callerRole, assignedS
     .map(id => String(id || "").trim())
     .filter(Boolean);
 
-  if (ownerIds.includes(normalizedUid) || permittedTutorIds.includes(normalizedUid)) {
+  if (ownerIds.some(id => callerIdSet.has(id)) || permittedTutorIds.some(id => callerIdSet.has(id))) {
     return true;
   }
 
