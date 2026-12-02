@@ -12,6 +12,12 @@ import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
 import { ResourceListView } from '../../components/portal/ResourceListView';
+import {
+  ResourceClassCheckboxDropdown,
+  STANDARD_RESOURCE_CLASSES,
+  normalizeResourceAssignedClasses,
+} from '../../components/portal/ResourceClassCheckboxDropdown';
+import { normalizeClassName } from '../../lib/classes';
 import { triggerResourceNotification } from '../../utils/resourceTracking';
 import { fetchAcademicStudentsFallback, fetchAcademicSchoolsFallback } from '../../lib/academicFallback';
 import {
@@ -78,49 +84,7 @@ interface ResourceLibraryProps {
   role?: 'student' | 'school' | 'staff' | 'parent' | 'all';
 }
 
-const STANDARD_SCHOOL_CLASSES = [
-  'All Classes',
-  'Creche & Early Years',
-  'Nursery 1',
-  'Nursery 2',
-  'KG 1',
-  'KG 2',
-  'Primary 1',
-  'Primary 2',
-  'Primary 3',
-  'Primary 4',
-  'Primary 5',
-  'Primary 6',
-  'JSS 1',
-  'JSS 2',
-  'JSS 3',
-  'SSS 1',
-  'SSS 2',
-  'SSS 3',
-  'Grade 1',
-  'Grade 2',
-  'Grade 3',
-  'Grade 4',
-  'Grade 5',
-  'Grade 6',
-  'Grade 7',
-  'Grade 8',
-  'Grade 9',
-  'Grade 10',
-  'Grade 11',
-  'Grade 12'
-];
-
-const CLASS_LEVELS = [
-  'All Classes',
-  'Primary / Elementary (Grades 1-5)',
-  'JSS 1-3 / Junior Secondary',
-  'SSS 1-3 / Senior Secondary',
-  'Foundational Science & Technology (Ages 10-13)',
-  'Creative Coding (Ages 7-10)',
-  'Foundational (Ages 6-8)',
-  'Partner School Programmes (All Batches)'
-];
+const STANDARD_SCHOOL_CLASSES = STANDARD_RESOURCE_CLASSES;
 
 const SUBJECTS = [
   'All Subjects',
@@ -151,25 +115,14 @@ const DOC_TYPES = [
 // Helper to check if student class matches assigned classes or classLevel
 const checkClassMatch = (targetClass: string, assignedClasses?: string[], classLevel?: string): boolean => {
   if (!targetClass) return true;
-  const tc = targetClass.trim().toLowerCase();
-  
-  if (assignedClasses && Array.isArray(assignedClasses) && assignedClasses.length > 0) {
-    if (assignedClasses.some(c => c.toLowerCase() === 'all classes' || c.toLowerCase() === 'all' || c.toLowerCase() === 'general')) {
-      return true;
-    }
-    return assignedClasses.some(c => {
-      const cc = c.trim().toLowerCase();
-      return cc === tc || cc.includes(tc) || tc.includes(cc);
-    });
+  const normalizedTarget = normalizeClassName(targetClass) || targetClass.trim();
+  const normalizedAssigned = normalizeResourceAssignedClasses(assignedClasses, classLevel);
+  if (normalizedAssigned.includes('All Classes')) {
+    return true;
   }
-
-  if (classLevel) {
-    const cl = classLevel.trim().toLowerCase();
-    if (cl === 'all classes' || cl === 'all') return true;
-    return cl.includes(tc) || tc.includes(cl);
-  }
-
-  return true;
+  return normalizedAssigned.some(
+    (c) => c.toLowerCase() === normalizedTarget.toLowerCase()
+  );
 };
 
 const getDocTypeStyle = (type?: string) => {
@@ -287,7 +240,6 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
   const [assignModalDoc, setAssignModalDoc] = useState<ResourceDocument | null>(null);
   const [assignSelectedClasses, setAssignSelectedClasses] = useState<string[]>([]);
   const [assignInstructions, setAssignInstructions] = useState('');
-  const [customClassInput, setCustomClassInput] = useState('');
   const [savingAssignment, setSavingAssignment] = useState(false);
 
   // New Resource Upload Modal State (for tutors, school admins & super admins)
@@ -711,42 +663,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
   const handleOpenAssignModal = (docItem: ResourceDocument, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setAssignModalDoc(docItem);
-    setAssignSelectedClasses(docItem.assignedClasses && docItem.assignedClasses.length > 0 ? [...docItem.assignedClasses] : ['All Classes']);
+    setAssignSelectedClasses(
+      normalizeResourceAssignedClasses(docItem.assignedClasses, docItem.classLevel)
+    );
     setAssignInstructions(docItem.classInstructions || '');
-    setCustomClassInput('');
-  };
-
-  // Toggle class selection inside modal
-  const toggleClassSelection = (cls: string) => {
-    if (cls === 'All Classes') {
-      if (assignSelectedClasses.includes('All Classes')) {
-        setAssignSelectedClasses([]);
-      } else {
-        setAssignSelectedClasses(['All Classes']);
-      }
-      return;
-    }
-
-    setAssignSelectedClasses(prev => {
-      const withoutAll = prev.filter(c => c !== 'All Classes');
-      if (withoutAll.includes(cls)) {
-        const next = withoutAll.filter(c => c !== cls);
-        return next.length === 0 ? ['All Classes'] : next;
-      } else {
-        return [...withoutAll, cls];
-      }
-    });
-  };
-
-  // Add custom class label
-  const handleAddCustomClass = (e: React.FormEvent) => {
-    e.preventDefault();
-    const val = customClassInput.trim();
-    if (!val) return;
-    if (!assignSelectedClasses.includes(val)) {
-      setAssignSelectedClasses(prev => [...prev.filter(c => c !== 'All Classes'), val]);
-    }
-    setCustomClassInput('');
   };
 
   // Save Class Assignment to Firestore
@@ -756,7 +676,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
       return;
     }
     if (!assignModalDoc) return;
-    if (assignSelectedClasses.length === 0) {
+    const normalizedClasses = normalizeResourceAssignedClasses(assignSelectedClasses);
+    if (normalizedClasses.length === 0) {
       toast.error('Please select at least one target class or choose "All Classes".');
       return;
     }
@@ -765,6 +686,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
     try {
       const activeSchoolId = schoolId || studentInfo.schoolId || 'default_school';
       const activeSchoolName = schoolName || studentInfo.schoolName || 'School Institution';
+      const resolvedClassLevel = normalizedClasses.includes('All Classes')
+        ? 'All Classes'
+        : normalizedClasses.join(', ');
 
       // 1. Update in schoolResources collection
       const schoolResRef = doc(db, 'schoolResources', assignModalDoc.id);
@@ -778,7 +702,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         category: 'school',
         schoolId: activeSchoolId,
         schoolName: activeSchoolName,
-        assignedClasses: assignSelectedClasses,
+        classLevel: resolvedClassLevel,
+        assignedClasses: normalizedClasses,
         classInstructions: assignInstructions.trim(),
         assignedAt: serverTimestamp(),
         assignedBy: auth.currentUser?.email || 'School Administrator'
@@ -791,7 +716,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         title: assignModalDoc.title,
         description: assignInstructions.trim() || assignModalDoc.description,
         subject: assignModalDoc.subject,
-        assignedClasses: assignSelectedClasses,
+        assignedClasses: normalizedClasses,
         docType: assignModalDoc.docType,
         schoolId: activeSchoolId,
         schoolName: activeSchoolName,
@@ -804,7 +729,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         if (item.id === assignModalDoc.id) {
           return {
             ...item,
-            assignedClasses: assignSelectedClasses,
+            classLevel: resolvedClassLevel,
+            assignedClasses: normalizedClasses,
             classInstructions: assignInstructions.trim(),
             schoolId: activeSchoolId,
             schoolName: activeSchoolName
@@ -813,7 +739,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         return item;
       }));
 
-      toast.success(`Lesson "${assignModalDoc.title}" successfully assigned to ${assignSelectedClasses.join(', ')}!`);
+      toast.success(`Lesson "${assignModalDoc.title}" successfully assigned to ${normalizedClasses.join(', ')}!`);
       setAssignModalDoc(null);
     } catch (err: any) {
       console.error('Error assigning classes:', err);
@@ -865,14 +791,22 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         role: isCurrentUserAdmin ? 'admin' : currentUserRole || role,
       });
 
+      const normalizedUploadClasses = normalizeResourceAssignedClasses(
+        uploadForm.assignedClasses,
+        uploadForm.classLevel
+      );
+      const resolvedUploadClassLevel = normalizedUploadClasses.includes('All Classes')
+        ? 'All Classes'
+        : normalizedUploadClasses.join(', ');
+
       if (uploadForm.audienceMode === 'GENERAL') {
         await addDoc(collection(db, 'resources'), {
           title: uploadForm.title.trim(),
           subject: uploadForm.subject,
           docType: uploadForm.docType,
           type: uploadForm.docType,
-          classLevel: uploadForm.assignedClasses[0] || uploadForm.classLevel || 'All Classes',
-          assignedClasses: uploadForm.assignedClasses,
+          classLevel: resolvedUploadClassLevel,
+          assignedClasses: normalizedUploadClasses,
           description: uploadForm.description.trim() || 'General curriculum learning resource.',
           fileUrl: uploadForm.fileUrl.trim(),
           url: uploadForm.fileUrl.trim(),
@@ -919,8 +853,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           subject: uploadForm.subject,
           docType: uploadForm.docType,
           type: uploadForm.docType,
-          classLevel: uploadForm.classLevel,
-          assignedClasses: uploadForm.assignedClasses,
+          classLevel: resolvedUploadClassLevel,
+          assignedClasses: normalizedUploadClasses,
           description: uploadForm.description.trim() || 'School curriculum lesson material.',
           fileUrl: uploadForm.fileUrl.trim(),
           url: uploadForm.fileUrl.trim(),
@@ -941,8 +875,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           title: uploadForm.title.trim(),
           description: uploadForm.description.trim() || uploadForm.classInstructions.trim(),
           subject: uploadForm.subject,
-          classLevel: uploadForm.classLevel,
-          assignedClasses: uploadForm.assignedClasses,
+          classLevel: resolvedUploadClassLevel,
+          assignedClasses: normalizedUploadClasses,
           docType: uploadForm.docType,
           schoolId: activeSchoolId,
           schoolName: activeSchoolName,
@@ -1147,109 +1081,23 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
                   <div className="text-xs font-bold text-slate-900 dark:text-white">{assignModalDoc.docType}</div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">Default Grade</div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">{assignModalDoc.classLevel}</div>
-                </div>
-              </div>
-
-              {/* Class Selection */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <GraduationCap size={15} className="text-brand-red" />
-                    <span>Select Target Class(es)</span>
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAssignSelectedClasses(['All Classes'])}
-                      className="text-[11px] font-bold text-[#1E293B] dark:text-slate-200 hover:underline cursor-pointer"
-                    >
-                      All Classes
-                    </button>
-                    <span className="text-slate-300 dark:text-slate-700">|</span>
-                    <button
-                      type="button"
-                      onClick={() => setAssignSelectedClasses([])}
-                      className="text-[11px] font-bold text-slate-500 hover:underline cursor-pointer"
-                    >
-                      Clear All
-                    </button>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Current Grade(s)</div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    {normalizeResourceAssignedClasses(
+                      assignModalDoc.assignedClasses,
+                      assignModalDoc.classLevel
+                    ).join(', ')}
                   </div>
                 </div>
-
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3">
-                  Students registered under the selected classes will see this lesson plan in their portal dashboard.
-                </p>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1 custom-scrollbar">
-                  {STANDARD_SCHOOL_CLASSES.map(cls => {
-                    const isSelected = assignSelectedClasses.includes(cls);
-                    return (
-                      <button
-                        key={cls}
-                        type="button"
-                        onClick={() => toggleClassSelection(cls)}
-                        className={`p-2 rounded-xl text-left font-semibold text-xs transition-all flex items-center justify-between border cursor-pointer ${
-                          isSelected 
-                            ? 'bg-brand-red text-white border-brand-red shadow-2xs' 
-                            : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                        }`}
-                      >
-                        <span className="truncate">{cls}</span>
-                        {isSelected && <Check size={14} className="shrink-0 ml-1" />}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
-              {/* Custom Class Name Adder */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Add Custom Class Label (e.g. Basic 4 Diamond, Year 8 Alpha)
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={customClassInput}
-                    onChange={(e) => setCustomClassInput(e.target.value)}
-                    placeholder="Enter custom class name..."
-                    className="flex-1 px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs text-gray-900 dark:text-white outline-hidden focus:border-brand-red"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomClass}
-                    className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl transition-colors cursor-pointer"
-                  >
-                    Add Class
-                  </button>
-                </div>
-              </div>
-
-              {/* Currently Selected Summary */}
-              <div>
-                <div className="text-[11px] font-bold text-slate-500 mb-1.5">
-                  Selected Classes ({assignSelectedClasses.length}):
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {assignSelectedClasses.map(c => (
-                    <span
-                      key={c}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 dark:bg-red-950/40 text-brand-red border border-red-200 dark:border-red-900/60 font-bold text-xs"
-                    >
-                      <span>{c}</span>
-                      <button
-                        type="button"
-                        onClick={() => toggleClassSelection(c)}
-                        className="hover:text-red-800 cursor-pointer"
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </div>
+              {/* Class Selection Checkbox Dropdown */}
+              <ResourceClassCheckboxDropdown
+                label="Select Target Class(es)"
+                selectedClasses={assignSelectedClasses}
+                onChange={setAssignSelectedClasses}
+                helperText="Click the dropdown above to check one or more grades (Grade 1 – Grade 12), or choose All Classes. Students registered under the checked grades will receive this resource."
+              />
 
               {/* Class Instructions / Homework Note */}
               <div>
@@ -1531,18 +1379,20 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
                   )}
                 </div>
               ) : uploadForm.audienceMode === 'GENERAL' ? (
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Target Class Level</label>
-                  <select
-                    value={uploadForm.assignedClasses[0] || 'All Classes'}
-                    onChange={e => setUploadForm(prev => ({ ...prev, assignedClasses: [e.target.value], classLevel: e.target.value }))}
-                    className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs text-gray-900 dark:text-white outline-hidden focus:border-brand-red"
-                  >
-                    {STANDARD_SCHOOL_CLASSES.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
+                <ResourceClassCheckboxDropdown
+                  label="Target Class(es)"
+                  selectedClasses={uploadForm.assignedClasses}
+                  onChange={(next) =>
+                    setUploadForm((prev) => ({
+                      ...prev,
+                      assignedClasses: next,
+                      classLevel: next.includes('All Classes') ? 'All Classes' : next.join(', '),
+                    }))
+                  }
+                  helperText="Check one or more grades (Grade 1 – Grade 12) or leave on All Classes."
+                />
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-3">
                   {role === 'staff' && authorisedSchools.length > 0 && (
                     <div>
                       <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1560,16 +1410,18 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
                       </select>
                     </div>
                   )}
-                  <div className={role === 'staff' && authorisedSchools.length > 0 ? '' : 'sm:col-span-2'}>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Assign to Class</label>
-                    <select
-                      value={uploadForm.assignedClasses[0] || 'All Classes'}
-                      onChange={e => setUploadForm(prev => ({ ...prev, assignedClasses: [e.target.value] }))}
-                      className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs text-gray-900 dark:text-white outline-hidden focus:border-brand-red"
-                    >
-                      {STANDARD_SCHOOL_CLASSES.map(c => <option key={c} value={c}>{c}</option>)}
-                    </select>
-                  </div>
+                  <ResourceClassCheckboxDropdown
+                    label="Assign to Class(es)"
+                    selectedClasses={uploadForm.assignedClasses}
+                    onChange={(next) =>
+                      setUploadForm((prev) => ({
+                        ...prev,
+                        assignedClasses: next,
+                        classLevel: next.includes('All Classes') ? 'All Classes' : next.join(', '),
+                      }))
+                    }
+                    helperText="Click to check one or more target grades (Grade 1 – Grade 12) or All Classes."
+                  />
                 </div>
               )}
 
@@ -1622,13 +1474,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
                     {previewDoc.docType}
                   </span>
                   <span className="text-slate-500">
-                    · {previewDoc.classLevel}
+                    · Assigned: {normalizeResourceAssignedClasses(previewDoc.assignedClasses, previewDoc.classLevel).join(', ')}
                   </span>
-                  {previewDoc.assignedClasses && previewDoc.assignedClasses.length > 0 && (
-                    <span className="text-slate-500">
-                      · Assigned: {previewDoc.assignedClasses.join(', ')}
-                    </span>
-                  )}
                 </div>
                 <h2 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white">
                   {previewDoc.title}

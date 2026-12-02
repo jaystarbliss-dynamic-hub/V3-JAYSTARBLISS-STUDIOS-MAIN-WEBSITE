@@ -7,6 +7,10 @@ import {
 } from 'lucide-react';
 import { useResourceReadTracker, matchesDateFilter, type DateFilterType } from '../../utils/resourceTracking';
 import {
+  STANDARD_RESOURCE_CLASSES,
+  normalizeResourceAssignedClasses,
+} from './ResourceClassCheckboxDropdown';
+import {
   FloatingActionMenu,
   RowActionMenuButton,
   type RowActionItem,
@@ -80,15 +84,7 @@ const DATE_FILTER_OPTIONS: { id: DateFilterType; label: string }[] = [
   { id: 'oldest', label: 'Oldest First' }
 ];
 
-const STANDARD_CLASSES = [
-  'All Classes',
-  'Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5',
-  'Primary 1', 'Primary 2', 'Primary 3', 'Primary 4', 'Primary 5', 'Primary 6',
-  'JSS 1', 'JSS 2', 'JSS 3',
-  'SSS 1', 'SSS 2', 'SSS 3',
-  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
-  'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'
-];
+const STANDARD_CLASSES = STANDARD_RESOURCE_CLASSES;
 
 export const ResourceListView: React.FC<ResourceListViewProps> = ({
   resources,
@@ -171,39 +167,14 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
     return 0;
   };
 
-  const normalizeClass = (value?: string) => String(value || '')
-    .toLowerCase()
-    .replace(/[–—]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
-
   const classMatches = (resource: ResourceItem, selected: string) => {
-    const target = normalizeClass(selected);
-    if (!target || target === 'all classes') return true;
-    const values = [
-      resource.classLevel,
-      ...(Array.isArray(resource.assignedClasses) ? resource.assignedClasses : [])
-    ].filter(Boolean).map(normalizeClass);
-    return values.some(value => {
-      if (!value || ['all classes', 'all', 'general', 'universal'].includes(value)) return true;
-      if (value === target) return true;
-
-      const targetMatch = target.match(/^(year|primary|grade|jss|sss)\s*(\d+)$/);
-      const valueMatch = value.match(/^(year|primary|grade|jss|sss)\s*(\d+)$/);
-      if (targetMatch && valueMatch && targetMatch[1] === valueMatch[1] && targetMatch[2] === valueMatch[2]) return true;
-
-      // A resource may be assigned to a deliberate class range such as "Year 1 - Year 5".
-      // Match a selected class only when it falls inside the same named range.
-      const rangeMatch = value.match(/^(year|primary|grade|jss|sss)\s*(\d+)\s*-\s*(year|primary|grade|jss|sss)\s*(\d+)$/);
-      if (targetMatch && rangeMatch && rangeMatch[1] === rangeMatch[3] && targetMatch[1] === rangeMatch[1]) {
-        const targetNumber = Number(targetMatch[2]);
-        const startNumber = Number(rangeMatch[2]);
-        const endNumber = Number(rangeMatch[4]);
-        return targetNumber >= Math.min(startNumber, endNumber) && targetNumber <= Math.max(startNumber, endNumber);
-      }
-
-      return false;
-    });
+    if (!selected || selected === 'All Classes') return true;
+    const normalizedResourceClasses = normalizeResourceAssignedClasses(
+      resource.assignedClasses,
+      resource.classLevel
+    );
+    if (normalizedResourceClasses.includes('All Classes')) return true;
+    return normalizedResourceClasses.includes(selected);
   };
 
   // Filter & Sort Resources
@@ -697,16 +668,20 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
                     <span className="md:hidden text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-2">
                       Class:
                     </span>
-                    {item.assignedClasses && item.assignedClasses.length > 0 ? (
-                      <span className="text-[11px]">
-                        {item.assignedClasses.slice(0, 2).join(', ')}
-                        {item.assignedClasses.length > 2 ? ` (+${item.assignedClasses.length - 2})` : ''}
-                      </span>
-                    ) : (
-                      <span className="text-[11px]">
-                        {item.classLevel || 'All Classes'}
-                      </span>
-                    )}
+                    {(() => {
+                      const normalizedClasses = normalizeResourceAssignedClasses(
+                        item.assignedClasses,
+                        item.classLevel
+                      );
+                      return (
+                        <span className="text-[11px]">
+                          {normalizedClasses.slice(0, 2).join(', ')}
+                          {normalizedClasses.length > 2
+                            ? ` (+${normalizedClasses.length - 2})`
+                            : ''}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {/* Column 3: Type & Subject Metadata */}

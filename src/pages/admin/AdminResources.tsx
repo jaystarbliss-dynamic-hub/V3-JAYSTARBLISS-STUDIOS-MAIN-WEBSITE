@@ -6,21 +6,16 @@ import {
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { ResourceListView } from '../../components/portal/ResourceListView';
+import {
+  ResourceClassCheckboxDropdown,
+  normalizeResourceAssignedClasses,
+} from '../../components/portal/ResourceClassCheckboxDropdown';
 import { buildResourceCreatorMetadata } from '../../lib/resourcePermissions';
 import { 
   FolderOpen, Link as LinkIcon, Plus, Trash2, 
-  ExternalLink, Search, FileText, BookOpen, Edit3,
-  X, Check, Save, Layers, School, AlertTriangle, Loader2
+  ExternalLink, Search, FileText, Edit3,
+  X, Save, School, AlertTriangle, Loader2
 } from 'lucide-react';
-
-const AVAILABLE_CLASSES = [
-  'All Classes',
-  'Primary 1', 'Primary 2', 'Primary 3', 'Primary 4', 'Primary 5', 'Primary 6',
-  'Grade 1', 'Grade 2', 'Grade 3', 'Grade 4', 'Grade 5', 'Grade 6',
-  'JSS 1', 'JSS 2', 'JSS 3',
-  'SSS 1', 'SSS 2', 'SSS 3',
-  'Coding & Robotics Club', 'Creative Tech & Media'
-];
 
 const AdminResources: React.FC = () => {
   const { toast } = useToast();
@@ -198,12 +193,19 @@ const AdminResources: React.FC = () => {
     }
     setResSubmitting(true);
     try {
+      const normalizedAssigned = normalizeResourceAssignedClasses(
+        resForm.assignedClasses,
+        resForm.classLevel
+      );
+      const resolvedClassLevel = normalizedAssigned.includes('All Classes')
+        ? 'All Classes'
+        : normalizedAssigned.join(', ');
       await addDoc(collection(db, 'resources'), {
         title: resForm.title.trim(),
         category: resForm.category,
         subject: resForm.subject || 'Computer Science & ICT',
-        classLevel: resForm.classLevel || 'All Classes',
-        assignedClasses: resForm.assignedClasses || ['All Classes'],
+        classLevel: resolvedClassLevel,
+        assignedClasses: normalizedAssigned,
         assignedSchoolId: resForm.assignedSchoolId || 'all',
         schoolId: resForm.assignedSchoolId || 'all',
         assignedSchoolName: resForm.assignedSchoolName || 'All Schools (Universal)',
@@ -372,9 +374,15 @@ const AdminResources: React.FC = () => {
       };
 
       if (editingItem.type === 'resources') {
+        const normalizedAssigned = normalizeResourceAssignedClasses(
+          editingItem.assignedClasses,
+          editingItem.classLevel
+        );
         updates.subject = editingItem.subject || 'Computer Science & ICT';
-        updates.classLevel = editingItem.classLevel || 'All Classes';
-        updates.assignedClasses = editingItem.assignedClasses || [updates.classLevel];
+        updates.classLevel = normalizedAssigned.includes('All Classes')
+          ? 'All Classes'
+          : normalizedAssigned.join(', ');
+        updates.assignedClasses = normalizedAssigned;
         updates.fileUrl = targetUrl.trim();
         updates.url = targetUrl.trim();
       } else {
@@ -597,41 +605,21 @@ const AdminResources: React.FC = () => {
                 </select>
               </div>
 
-              {/* Target Class / Grade */}
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1.5">
-                  Target Class / Grade
-                </label>
-                <select
-                  value={resForm.classLevel}
-                  onChange={(e) => setResForm({ 
-                    ...resForm, 
-                    classLevel: e.target.value,
-                    assignedClasses: [e.target.value]
-                  })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white text-sm font-medium focus:outline-none focus:ring-2 focus:ring-brand-red"
-                >
-                  <option value="All Classes">All Classes (Universal Delivery)</option>
-                  <option value="Primary 1">Primary 1</option>
-                  <option value="Primary 2">Primary 2</option>
-                  <option value="Primary 3">Primary 3</option>
-                  <option value="Primary 4">Primary 4</option>
-                  <option value="Primary 5">Primary 5</option>
-                  <option value="Primary 6">Primary 6</option>
-                  <option value="JSS 1">JSS 1</option>
-                  <option value="JSS 2">JSS 2</option>
-                  <option value="JSS 3">JSS 3</option>
-                  <option value="SSS 1">SSS 1</option>
-                  <option value="SSS 2">SSS 2</option>
-                  <option value="SSS 3">SSS 3</option>
-                  <option value="Grade 1">Grade 1</option>
-                  <option value="Grade 2">Grade 2</option>
-                  <option value="Grade 3">Grade 3</option>
-                  <option value="Grade 4">Grade 4</option>
-                  <option value="Grade 5">Grade 5</option>
-                  <option value="Grade 6">Grade 6</option>
-                </select>
-              </div>
+              {/* Target Class / Grade Checkbox Dropdown */}
+              <ResourceClassCheckboxDropdown
+                label="Target Class / Grade(s)"
+                selectedClasses={resForm.assignedClasses}
+                onChange={(nextClasses) =>
+                  setResForm({
+                    ...resForm,
+                    classLevel: nextClasses.includes('All Classes')
+                      ? 'All Classes'
+                      : nextClasses.join(', '),
+                    assignedClasses: nextClasses,
+                  })
+                }
+                helperText="Check one or more grades (Grade 1 – Grade 12), or choose All Classes."
+              />
 
               {/* School & Program Scoping */}
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-gray-200 dark:border-slate-700 space-y-3">
@@ -753,22 +741,30 @@ const AdminResources: React.FC = () => {
               showDeleteButton={true}
               canEditItem={() => true}
               canDeleteItem={() => true}
-              onEdit={(item) => setEditingItem({
-                id: item.id,
-                collectionName: item._collection || 'resources',
-                type: 'resources',
-                title: item.title,
-                category: item.category || 'both',
-                subject: item.subject || 'Computer Science & ICT',
-                classLevel: item.classLevel || 'All Classes',
-                assignedClasses: item.assignedClasses || [item.classLevel || 'All Classes'],
-                description: item.description || '',
-                fileUrl: item.fileUrl || item.url || '',
-                assignedSchoolId: (item as any).assignedSchoolId || item.schoolId || 'all',
-                assignedSchoolName: (item as any).assignedSchoolName || item.schoolName || 'All Schools (Universal)',
-                assignedProgramId: (item as any).assignedProgramId || 'all',
-                assignedProgramName: (item as any).assignedProgramName || 'All Programmes (Universal)',
-              })}
+              onEdit={(item) => {
+                const normalizedAssigned = normalizeResourceAssignedClasses(
+                  item.assignedClasses,
+                  item.classLevel
+                );
+                setEditingItem({
+                  id: item.id,
+                  collectionName: item._collection || 'resources',
+                  type: 'resources',
+                  title: item.title,
+                  category: item.category || 'both',
+                  subject: item.subject || 'Computer Science & ICT',
+                  classLevel: normalizedAssigned.includes('All Classes')
+                    ? 'All Classes'
+                    : normalizedAssigned.join(', '),
+                  assignedClasses: normalizedAssigned,
+                  description: item.description || '',
+                  fileUrl: item.fileUrl || item.url || '',
+                  assignedSchoolId: (item as any).assignedSchoolId || item.schoolId || 'all',
+                  assignedSchoolName: (item as any).assignedSchoolName || item.schoolName || 'All Schools (Universal)',
+                  assignedProgramId: (item as any).assignedProgramId || 'all',
+                  assignedProgramName: (item as any).assignedProgramName || 'All Programmes (Universal)',
+                });
+              }}
               onDelete={(item) =>
                 requestDelete(
                   item.id,
@@ -1227,53 +1223,20 @@ const AdminResources: React.FC = () => {
 
               {/* Class Reassignment for Resources */}
               {editingItem.type === 'resources' && (
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-gray-400 mb-1.5">
-                    Class Assignment / Target Classes
-                  </label>
-                  <div className="p-3 rounded-2xl border border-gray-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-850 space-y-2.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      {AVAILABLE_CLASSES.map((cls) => {
-                        const isSelected = (editingItem.assignedClasses || []).includes(cls) || editingItem.classLevel === cls;
-                        return (
-                          <button
-                            type="button"
-                            key={cls}
-                            onClick={() => {
-                              let nextClasses: string[];
-                              if (cls === 'All Classes') {
-                                nextClasses = ['All Classes'];
-                              } else {
-                                const current = (editingItem.assignedClasses || []).filter(c => c !== 'All Classes');
-                                if (current.includes(cls)) {
-                                  nextClasses = current.filter(c => c !== cls);
-                                  if (nextClasses.length === 0) nextClasses = ['All Classes'];
-                                } else {
-                                  nextClasses = [...current, cls];
-                                }
-                              }
-                              setEditingItem({
-                                ...editingItem,
-                                classLevel: nextClasses[0] || 'All Classes',
-                                assignedClasses: nextClasses
-                              });
-                            }}
-                            className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all ${
-                              isSelected
-                                ? 'bg-brand-red text-white shadow-xs'
-                                : 'bg-white dark:bg-slate-800 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-slate-700 hover:border-brand-red'
-                            }`}
-                          >
-                            {cls}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <p className="text-[11px] text-gray-400">
-                      Select specific classes (e.g. Grade 1, Primary 3) so only students in those classes see this resource, or select "All Classes" for universal visibility.
-                    </p>
-                  </div>
-                </div>
+                <ResourceClassCheckboxDropdown
+                  label="Class Assignment / Target Classes"
+                  selectedClasses={editingItem.assignedClasses || [editingItem.classLevel || 'All Classes']}
+                  onChange={(nextClasses) =>
+                    setEditingItem({
+                      ...editingItem,
+                      classLevel: nextClasses.includes('All Classes')
+                        ? 'All Classes'
+                        : nextClasses.join(', '),
+                      assignedClasses: nextClasses,
+                    })
+                  }
+                  helperText="Select specific grades (Grade 1 – Grade 12) so only students in those grades see this resource, or select All Classes for universal visibility."
+                />
               )}
 
               {/* Institutional & Program Scoping */}

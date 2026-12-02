@@ -3072,7 +3072,7 @@ const AdminSchools: React.FC = () => {
                           required
                           value={resourceForm.title}
                           onChange={e => setResourceForm(r => ({ ...r, title: e.target.value }))}
-                          placeholder="e.g. Primary 5 Hardware & Electronics workspace Guide (Term 2)"
+                          placeholder="e.g. Grade 5 Hardware & Electronics workspace Guide (Term 2)"
                           className={inputClass}
                         />
                       </div>
