@@ -17,7 +17,10 @@ import {
   Eye,
 } from 'lucide-react';
 import { billingPost } from '../../lib/billing';
-import { generateAccessPassPdf } from '../../lib/pdf/accessPassPdfGenerator';
+import {
+  generateAccessPassPdf,
+  generateBulkCredentialsByGradePdf,
+} from '../../lib/pdf/accessPassPdfGenerator';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
 import { auth, db, getStandbyFirestore } from '../../lib/firebase';
@@ -513,20 +516,23 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
   };
 
   const handleExportCsv = () => {
-    const rowsWithCode = visibleStudents.filter((s) => issued[s.id]?.accessCode || s.accessCode);
-    if (rowsWithCode.length === 0) {
-      toast.error('Issue or load student access codes first before exporting CSV.');
+    const rowsToExport =
+      visibleStudents.filter((s) => issued[s.id]?.accessCode || s.accessCode).length > 0
+        ? visibleStudents.filter((s) => issued[s.id]?.accessCode || s.accessCode)
+        : visibleStudents;
+    if (rowsToExport.length === 0) {
+      toast.error('No student credential records available to export.');
       return;
     }
     const csvRows = [
       ['Full Name', 'Class', 'Programme', 'Username', 'Access Code', 'Portal URL'],
-      ...rowsWithCode.map((s) => {
+      ...rowsToExport.map((s) => {
         const cred = issued[s.id];
         const uname = cred?.username || s.username || s.id;
         const code = cred?.accessCode || s.accessCode || '';
         return [
           `"${String(s.fullName || s.studentName || 'Student').replace(/"/g, '""')}"`,
-          `"${String(s.class || 'Grade 1')}"`,
+          `"${String(formatNormalizedClassDisplay(s.class, 'Grade 1'))}"`,
           `"${String(s.track || s.programName || 'Digital Literacy')}"`,
           `"${uname}"`,
           `"${code}"`,
@@ -543,6 +549,50 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
     a.download = 'student_credentials_export.csv';
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportPdf = async () => {
+    if (visibleStudents.length === 0) {
+      toast.error('No student credential records available to export.');
+      return;
+    }
+    const firstWithSchool = visibleStudents.find((s) => s.schoolName || s.schoolId);
+    const resolvedSchoolId =
+      firstWithSchool?.schoolId ||
+      sessionStorage.getItem('schoolId') ||
+      localStorage.getItem('jaystar_cached_school_id') ||
+      '';
+    const resolvedSchoolName =
+      firstWithSchool?.schoolName ||
+      sessionStorage.getItem('schoolName') ||
+      localStorage.getItem('jaystar_cached_school_name') ||
+      '';
+
+    try {
+      await generateBulkCredentialsByGradePdf({
+        schoolId: resolvedSchoolId,
+        schoolName: resolvedSchoolName,
+        portalUrl: `${window.location.origin}/portal`,
+        students: visibleStudents.map((s) => {
+          const cred = issued[s.id];
+          return {
+            studentId: s.id,
+            studentName: s.fullName || s.studentName || s.name || 'Student',
+            className: formatNormalizedClassDisplay(s.class, 'Grade 1'),
+            programName: s.track || s.programName || 'Digital Literacy',
+            username: cred?.username || s.username || s.id,
+            accessCode: cred?.accessCode || s.accessCode || '',
+            schoolId: s.schoolId || resolvedSchoolId,
+            schoolName: s.schoolName || resolvedSchoolName,
+            enrolmentType: s.assignmentCategory === 'private' ? 'private' : undefined,
+            parentName: s.parentName,
+          };
+        }),
+      });
+      toast.success('Official Grade-by-Grade Student Credentials PDF exported.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to export PDF.');
+    }
   };
 
   const getInitials = (name: string) => {
@@ -577,7 +627,16 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             className="h-10 px-4 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#111114] text-xs font-semibold text-[#14284B] dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
           >
             <Download size={14} />
-            <span>Export credentials</span>
+            <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleExportPdf()}
+            className="h-10 px-4 rounded-xl border border-[#14284B]/20 dark:border-zinc-700 bg-[#14284B]/5 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 hover:bg-[#14284B]/10 dark:hover:bg-zinc-800 inline-flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
+          >
+            <FileText size={14} />
+            <span>Export PDF</span>
           </button>
 
           <button

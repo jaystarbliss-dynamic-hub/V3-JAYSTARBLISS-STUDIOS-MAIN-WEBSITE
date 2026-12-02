@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { CANONICAL_CLASSES, formatNormalizedClassDisplay } from '../classes';
 import {
   JDI_COLORS,
   JDI_CONTACTS,
@@ -13,6 +14,7 @@ import {
   preparePageBackgroundAndWatermark,
   applyFooterAcrossAllPages,
   drawTranslucentRect,
+  getSafeBottomY,
 } from './index';
 
 export interface AccessPassPdfInput {
@@ -27,6 +29,32 @@ export interface AccessPassPdfInput {
   enrolmentType?: string;
   parentId?: string;
   parentName?: string;
+}
+
+export interface BulkCredentialsPdfStudentRow {
+  studentId?: string;
+  studentName: string;
+  className?: string;
+  programName?: string;
+  username: string;
+  accessCode?: string;
+  schoolId?: string;
+  schoolName?: string;
+  enrolmentType?: string;
+  parentId?: string;
+  parentName?: string;
+  status?: string;
+}
+
+export interface BulkCredentialsPdfOptions {
+  students: BulkCredentialsPdfStudentRow[];
+  schoolId?: string;
+  schoolName?: string;
+  enrolmentType?: string;
+  parentId?: string;
+  parentName?: string;
+  portalUrl?: string;
+  fileName?: string;
 }
 
 export async function createAccessPassPdfDocument(data: AccessPassPdfInput): Promise<jsPDF> {
@@ -202,4 +230,355 @@ export async function generateAccessPassPdf(data: AccessPassPdfInput): Promise<v
   const doc = await createAccessPassPdfDocument(data);
   const slug = (data.studentName || 'student').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
   doc.save(`${slug}-access-pass.pdf`);
+}
+
+/**
+ * Generates an official multi-page Student Credentials Directory PDF separated by Class / Grade:
+ * - Grade 1 on Page 1
+ * - Grade 2 on Page 2
+ * - Grade 3 on Page 3
+ * - Grade 4 on Page 4
+ * - Grade 5 on Page 5, etc.
+ * Uses the exact institutional visual design, watermark, header, and typography as Official Academic Performance Reports.
+ */
+export async function createBulkCredentialsByGradePdfDocument(
+  options: BulkCredentialsPdfOptions
+): Promise<jsPDF> {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = PDF_LAYOUT.MARGIN_X;
+  const contentWidth = pageWidth - marginX * 2;
+  const watermarkAsset = await loadOfficialWatermarkAsset();
+
+  const firstStudentWithSchool = options.students.find((s) => s.schoolName || s.schoolId);
+  const distinctSchools = Array.from(
+    new Set(
+      options.students
+        .map((s) => String(s.schoolName || '').trim())
+        .filter((n) => n && n.toLowerCase() !== 'none')
+    )
+  );
+  const effectiveSchoolName =
+    options.schoolName ||
+    (distinctSchools.length === 1 ? distinctSchools[0] : '') ||
+    firstStudentWithSchool?.schoolName ||
+    '';
+  const effectiveSchoolId =
+    options.schoolId ||
+    (distinctSchools.length <= 1 ? firstStudentWithSchool?.schoolId : '') ||
+    '';
+
+  const identity = resolveDocumentIdentity({
+    schoolId: effectiveSchoolId,
+    schoolName: effectiveSchoolName,
+    enrolmentType: options.enrolmentType,
+    parentId: options.parentId,
+    parentName: options.parentName,
+  });
+
+  const shortDate = formatShortDateDDMMYY(new Date());
+  const portalUrl = sanitizePdfText(options.portalUrl || `https://${JDI_CONTACTS.portalUrl}`);
+
+  // Group students by normalized canonical Grade (Grade 1, Grade 2, Grade 3, ...)
+  const gradeMap = new Map<string, BulkCredentialsPdfStudentRow[]>();
+  for (const s of options.students) {
+    const normalizedGrade = formatNormalizedClassDisplay(s.className || 'Grade 1', 'Grade 1');
+    const bucket = gradeMap.get(normalizedGrade) || [];
+    bucket.push({
+      ...s,
+      className: normalizedGrade,
+    });
+    gradeMap.set(normalizedGrade, bucket);
+  }
+
+  const orderedCanonical: readonly string[] = CANONICAL_CLASSES;
+  const sortedGrades = Array.from(gradeMap.entries()).sort((a, b) => {
+    const idxA = orderedCanonical.indexOf(a[0]);
+    const idxB = orderedCanonical.indexOf(b[0]);
+    if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+    if (idxA >= 0) return -1;
+    if (idxB >= 0) return 1;
+    return a[0].localeCompare(b[0], undefined, { numeric: true });
+  });
+
+  const rowsPerPage = 18;
+  let isFirstPageOfDocument = true;
+
+  for (const [gradeName, rawGradeStudents] of sortedGrades) {
+    const gradeStudents = [...rawGradeStudents].sort((a, b) =>
+      String(a.studentName || '').localeCompare(String(b.studentName || ''), undefined, {
+        sensitivity: 'base',
+      })
+    );
+
+    const totalChunks = Math.max(1, Math.ceil(gradeStudents.length / rowsPerPage));
+
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx += 1) {
+      if (!isFirstPageOfDocument) {
+        doc.addPage();
+      }
+      isFirstPageOfDocument = false;
+
+      const pageStudents = gradeStudents.slice(
+        chunkIdx * rowsPerPage,
+        (chunkIdx + 1) * rowsPerPage
+      );
+      const refNo = formatDocumentRefNo(
+        'JDI-CRED',
+        `${effectiveSchoolName || 'ROSTER'}:${gradeName}:${chunkIdx + 1}`
+      );
+
+      preparePageBackgroundAndWatermark(doc, watermarkAsset);
+
+      const subtitleSuffix =
+        totalChunks > 1 ? ` (PART ${chunkIdx + 1} OF ${totalChunks})` : '';
+      let y = drawInstitutionalDocumentHeader(doc, {
+        institutionTitle: identity.headerTitle,
+        subtitleLine: `OFFICIAL STUDENT PORTAL CREDENTIALS DIRECTORY • ${gradeName.toUpperCase()}${subtitleSuffix}  |  DATE: ${shortDate}`,
+        refNo,
+      });
+
+      // SECTION 1: Grade & Cohort Summary Card (Official Academic Report Style)
+      const summaryH = 23;
+      drawTranslucentRect(
+        doc,
+        marginX,
+        y,
+        contentWidth,
+        summaryH,
+        JDI_COLORS.ICE_BG,
+        0.8,
+        JDI_COLORS.ICE_BORDER,
+        2.5
+      );
+
+      const col1X = marginX + 5;
+      const col2X = marginX + contentWidth * 0.56;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...JDI_COLORS.INK_MUTED);
+      doc.text(
+        identity.isSchoolDocument ? 'PARTNER INSTITUTION' : 'INSTITUTION / COHORT',
+        col1X,
+        y + 6.2
+      );
+      doc.text('CLASS / GRADE SECTION', col2X, y + 6.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(...JDI_COLORS.INK_DARK);
+      doc.text(
+        sanitizePdfText(
+          identity.isSchoolDocument
+            ? identity.schoolName
+            : distinctSchools.length > 1
+            ? `Multi-School Directory (${distinctSchools.length} Schools)`
+            : identity.enrolmentLabel
+        ),
+        col1X,
+        y + 11.4,
+        { maxWidth: contentWidth * 0.5 }
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(...JDI_COLORS.NAVY_PRIMARY);
+      doc.text(
+        sanitizePdfText(
+          `${gradeName.toUpperCase()}  (${gradeStudents.length} STUDENT${
+            gradeStudents.length === 1 ? '' : 'S'
+          })`
+        ),
+        col2X,
+        y + 11.4
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...JDI_COLORS.INK_MUTED);
+      doc.text('PORTAL SIGN-IN URL:', col1X, y + 18.2);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...JDI_COLORS.NAVY_ROYAL);
+      doc.text(portalUrl, col1X + 31, y + 18.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...JDI_COLORS.INK_MUTED);
+      doc.text('PAGE SCOPE:', col2X, y + 18.2);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(...JDI_COLORS.INK_BODY);
+      const startRowNum = chunkIdx * rowsPerPage + 1;
+      const endRowNum = chunkIdx * rowsPerPage + pageStudents.length;
+      doc.text(
+        sanitizePdfText(
+          `Showing ${startRowNum}-${endRowNum} of ${gradeStudents.length} in ${gradeName}`
+        ),
+        col2X + 20,
+        y + 18.2
+      );
+
+      y += summaryH + 5;
+
+      // SECTION 2: Student Credentials Table Header
+      const tableHeaderH = 8;
+      doc.setFillColor(...JDI_COLORS.NAVY_PRIMARY);
+      doc.roundedRect(marginX, y, contentWidth, tableHeaderH, 1.5, 1.5, 'F');
+
+      const cSnX = marginX + 3;
+      const cNameX = marginX + 13;
+      const cClassX = marginX + 70;
+      const cProgX = marginX + 93;
+      const cUserX = marginX + 128;
+      const cCodeX = marginX + 158;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(...JDI_COLORS.WHITE);
+      doc.text('S/N', cSnX, y + 5.3);
+      doc.text('STUDENT FULL NAME', cNameX, y + 5.3);
+      doc.text('CLASS', cClassX, y + 5.3);
+      doc.text('PROGRAMME / TRACK', cProgX, y + 5.3);
+      doc.text('USERNAME', cUserX, y + 5.3);
+      doc.text('ACCESS CODE', cCodeX, y + 5.3);
+
+      y += tableHeaderH + 0.8;
+
+      // Table Rows
+      const rowH = 8.4;
+      pageStudents.forEach((student, idx) => {
+        const globalIndex = chunkIdx * rowsPerPage + idx + 1;
+        const rowBg = idx % 2 === 0 ? JDI_COLORS.WHITE : JDI_COLORS.SOFT_TINT;
+
+        drawTranslucentRect(
+          doc,
+          marginX,
+          y,
+          contentWidth,
+          rowH,
+          rowBg,
+          0.78,
+          JDI_COLORS.BORDER_LIGHT,
+          0
+        );
+
+        const textY = y + 5.5;
+
+        // S/N
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.6);
+        doc.setTextColor(...JDI_COLORS.INK_MUTED);
+        doc.text(String(globalIndex).padStart(2, '0'), cSnX, textY);
+
+        // Student Full Name
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.4);
+        doc.setTextColor(...JDI_COLORS.INK_DARK);
+        doc.text(
+          sanitizePdfText(student.studentName || 'Student').slice(0, 34),
+          cNameX,
+          textY,
+          { maxWidth: 54 }
+        );
+
+        // Class
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(...JDI_COLORS.NAVY_PRIMARY);
+        doc.text(sanitizePdfText(student.className || gradeName), cClassX, textY, {
+          maxWidth: 21,
+        });
+
+        // Programme / Track
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.6);
+        doc.setTextColor(...JDI_COLORS.INK_BODY);
+        doc.text(
+          sanitizePdfText(student.programName || 'Digital Literacy').slice(0, 24),
+          cProgX,
+          textY,
+          { maxWidth: 33 }
+        );
+
+        // Username
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8.2);
+        doc.setTextColor(...JDI_COLORS.NAVY_PRIMARY);
+        doc.text(
+          sanitizePdfText(student.username || student.studentId || '—').slice(0, 18),
+          cUserX,
+          textY,
+          { maxWidth: 28 }
+        );
+
+        // Access Code
+        const cleanCode = String(student.accessCode || '').trim();
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8.6);
+        if (cleanCode) {
+          doc.setTextColor(...JDI_COLORS.CRIMSON);
+          doc.text(sanitizePdfText(cleanCode), cCodeX, textY, { maxWidth: 22 });
+        } else {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7);
+          doc.setTextColor(...JDI_COLORS.INK_MUTED);
+          doc.text('ISSUED (HASHED)', cCodeX, textY, { maxWidth: 22 });
+        }
+
+        y += rowH;
+      });
+
+      y += 4;
+
+      // Confidential Notice Banner at bottom of each Grade section
+      if (y + 16 <= getSafeBottomY(doc)) {
+        drawTranslucentRect(
+          doc,
+          marginX,
+          y,
+          contentWidth,
+          14.5,
+          JDI_COLORS.CREAM_BG,
+          0.85,
+          JDI_COLORS.CREAM_BORDER,
+          2
+        );
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.4);
+        doc.setTextColor(...JDI_COLORS.AMBER_TITLE);
+        doc.text(
+          `CONFIDENTIAL ${gradeName.toUpperCase()} CREDENTIAL ROSTER:`,
+          marginX + 4,
+          y + 5.4
+        );
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(...JDI_COLORS.AMBER_BODY);
+        doc.text(
+          `Distribute each student's username and access code privately to authorized learners/parents in ${gradeName}.`,
+          marginX + 4,
+          y + 10.6
+        );
+      }
+    }
+  }
+
+  applyFooterAcrossAllPages(doc);
+  return doc;
+}
+
+export async function generateBulkCredentialsByGradePdf(
+  options: BulkCredentialsPdfOptions
+): Promise<void> {
+  const doc = await createBulkCredentialsByGradePdfDocument(options);
+  const defaultSlug = (options.schoolName || 'student-credentials-by-grade')
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+  const finalFileName =
+    options.fileName ||
+    `${defaultSlug || 'student-credentials'}-${new Date().toISOString().slice(0, 10)}.pdf`;
+  doc.save(finalFileName);
 }

@@ -10,9 +10,10 @@ import { startImpersonation } from '../../utils/impersonation';
 import { 
   Users, UserPlus, Search, KeyRound, Copy, CheckCircle2, 
   Trash2, Send, RefreshCw, ShieldCheck, X, School, 
-  GraduationCap, UserCheck, Download, Link as LinkIcon,
+  GraduationCap, UserCheck, Download, FileText, Link as LinkIcon,
   Filter, ChevronDown, Plus, Settings, ChevronRight
 } from 'lucide-react';
+import { generateBulkCredentialsByGradePdf } from '../../lib/pdf/accessPassPdfGenerator';
 import { resolveRealName, formatTutorDropdownLabel } from '../../utils/userNames';
 import {
   CANONICAL_CLASSES,
@@ -1217,6 +1218,50 @@ const AdminStudents: React.FC = () => {
     toast.success('Student credentials & roster exported to CSV successfully.');
   };
 
+  // Action: Export Roster & Credentials to Multi-Page Grade-Separated PDF
+  const exportToPDF = async () => {
+    if (filteredStudents.length === 0) {
+      toast.error('No student records to export.');
+      return;
+    }
+    const distinctSchools = Array.from(
+      new Set(
+        filteredStudents
+          .map((s) => String(s.schoolName || '').trim())
+          .filter((n) => n && n.toLowerCase() !== 'none')
+      )
+    );
+    const singleSchoolName = distinctSchools.length === 1 ? distinctSchools[0] : '';
+    const singleSchoolId =
+      distinctSchools.length === 1
+        ? filteredStudents.find((s) => s.schoolName === singleSchoolName)?.schoolId || ''
+        : '';
+
+    try {
+      await generateBulkCredentialsByGradePdf({
+        schoolId: singleSchoolId,
+        schoolName: singleSchoolName,
+        portalUrl: `${window.location.origin}/portal`,
+        students: filteredStudents.map((s) => ({
+          studentId: s.id,
+          studentName: s.fullName || 'Student',
+          className: formatNormalizedClassDisplay(s.class || 'Grade 1', 'Grade 1'),
+          programName: s.track || 'Digital Literacy',
+          username: s.username || s.id,
+          accessCode: String((s as any).accessCode || (s as any).passcode || (s as any).code || ''),
+          schoolId: s.schoolId || singleSchoolId,
+          schoolName: s.schoolName || singleSchoolName,
+          enrolmentType: s.studentType === 'school' ? undefined : 'private',
+          parentName: s.parentName,
+          status: s.accountStatus || 'ACTIVE',
+        })),
+      });
+      toast.success('Official Grade-by-Grade Student Credentials PDF exported.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to export credentials PDF.');
+    }
+  };
+
   const copyToClipboard = async (text: string, label: string) => {
     await navigator.clipboard.writeText(text);
     toast.success(`${label} copied to clipboard!`);
@@ -1280,6 +1325,15 @@ const AdminStudents: React.FC = () => {
           >
             <Download size={14} aria-hidden="true" />
             Export CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void exportToPDF()}
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <FileText size={14} aria-hidden="true" />
+            Export PDF
           </button>
 
           <button

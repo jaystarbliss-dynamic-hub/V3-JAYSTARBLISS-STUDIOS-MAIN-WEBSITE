@@ -1690,6 +1690,7 @@ export default function StudentExaminations() {
             answers: {},
             startedAt: serverTimestamp(),
             deadlineAt,
+            allocatedDurationMinutes: durationMin > 0 ? durationMin : null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
@@ -2411,25 +2412,41 @@ export default function StudentExaminations() {
                                 <div className="relative flex-1 min-w-0">
                                   <input
                                     aria-label={`Passcode for ${exam.title}`}
+                                    name={`jdi_exam_access_token_${exam.id}`}
                                     autoComplete="off"
+                                    autoCorrect="off"
+                                    autoCapitalize="characters"
+                                    spellCheck={false}
+                                    data-lpignore="true"
+                                    data-1p-ignore="true"
+                                    data-bwignore="true"
+                                    data-form-type="other"
                                     value={passcodes[exam.id] || ""}
                                     onChange={(e) =>
                                       setPasscodes((prev) => ({ ...prev, [exam.id]: e.target.value }))
                                     }
-                                    type={visible[exam.id] ? "text" : "password"}
+                                    type="text"
+                                    style={
+                                      visible[exam.id] === false
+                                        ? ({ WebkitTextSecurity: "disc" } as React.CSSProperties)
+                                        : undefined
+                                    }
                                     maxLength={128}
                                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 pr-12 text-slate-900 dark:text-white outline-none focus:border-[#1E293B] focus:ring-2 focus:ring-slate-200 dark:focus:ring-slate-700 text-sm font-semibold tracking-wider"
                                     placeholder="Enter passcode (e.g. JDI-XXXXXX)"
                                   />
                                   <button
                                     type="button"
-                                    aria-label={visible[exam.id] ? "Hide passcode" : "Show passcode"}
+                                    aria-label={visible[exam.id] === false ? "Show passcode" : "Hide passcode"}
                                     onClick={() =>
-                                      setVisible((prev) => ({ ...prev, [exam.id]: !prev[exam.id] }))
+                                      setVisible((prev) => ({
+                                        ...prev,
+                                        [exam.id]: prev[exam.id] === false ? true : false,
+                                      }))
                                     }
                                     className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
                                   >
-                                    {visible[exam.id] ? <EyeOff size={18} /> : <Eye size={18} />}
+                                    {visible[exam.id] === false ? <Eye size={18} /> : <EyeOff size={18} />}
                                   </button>
                                 </div>
                                 <button

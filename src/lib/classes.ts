@@ -16,7 +16,9 @@ import {
   resolvePartnerSchoolName as sharedResolvePartnerSchoolName,
   resolveAttemptQuestions as sharedResolveAttemptQuestions,
   gradeAnswers as sharedGradeAnswers,
+  computeUpdatedAttemptTiming as sharedComputeUpdatedAttemptTiming,
   recalculateAttemptForUpdatedExam as sharedRecalculateAttemptForUpdatedExam,
+  type AttemptTimingUpdateResult,
   type RecalculatedAttemptResult,
   normalizeDeliveryMode as sharedNormalizeDeliveryMode,
   validateExternalExamUrl as sharedValidateExternalExamUrl,
@@ -370,14 +372,23 @@ export function gradeAnswers(
   return sharedGradeAnswers(exam, answers);
 }
 
-export function recalculateAttemptForUpdatedExam(
+export function computeUpdatedAttemptTiming(
   exam: Record<string, any>,
-  attempt: Record<string, any>
-): RecalculatedAttemptResult {
-  return sharedRecalculateAttemptForUpdatedExam(exam, attempt);
+  attempt: Record<string, any>,
+  previousDurationMinutes?: number | null
+): AttemptTimingUpdateResult {
+  return sharedComputeUpdatedAttemptTiming(exam, attempt, previousDurationMinutes);
 }
 
-export type { RecalculatedAttemptResult };
+export function recalculateAttemptForUpdatedExam(
+  exam: Record<string, any>,
+  attempt: Record<string, any>,
+  options?: { previousDurationMinutes?: number | null }
+): RecalculatedAttemptResult {
+  return sharedRecalculateAttemptForUpdatedExam(exam, attempt, options);
+}
+
+export type { AttemptTimingUpdateResult, RecalculatedAttemptResult };
 
 export function normalizeDeliveryMode(
   input: unknown,

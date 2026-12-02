@@ -142,6 +142,21 @@ export function gradeAnswers(
   questionResults: Array<Record<string, any>>;
 };
 
+export interface AttemptTimingUpdateResult {
+  changed: boolean;
+  previousDurationMinutes?: number;
+  allocatedDurationMinutes?: number;
+  durationDeltaMinutes?: number;
+  deadlineAt?: string | null;
+  remainingSecondsAtPause?: number;
+}
+
+export function computeUpdatedAttemptTiming(
+  exam: Record<string, any>,
+  attempt: Record<string, any>,
+  previousDurationMinutes?: number | null
+): AttemptTimingUpdateResult;
+
 export interface RecalculatedAttemptResult {
   skipped: boolean;
   changed: boolean;
@@ -151,11 +166,16 @@ export interface RecalculatedAttemptResult {
   percentage?: number;
   questionResults?: Array<Record<string, any>>;
   questionsSnapshot?: Array<Record<string, any>>;
+  deadlineAt?: string | null;
+  allocatedDurationMinutes?: number;
+  durationDeltaMinutes?: number;
+  remainingSecondsAtPause?: number;
 }
 
 export function recalculateAttemptForUpdatedExam(
   exam: Record<string, any>,
-  attempt: Record<string, any>
+  attempt: Record<string, any>,
+  options?: { previousDurationMinutes?: number | null }
 ): RecalculatedAttemptResult;
 
 export function schoolSafeQuestion(question: Record<string, any>): {

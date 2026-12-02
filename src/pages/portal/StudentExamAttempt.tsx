@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { auth, db, getAllClientDatabases } from "../../lib/firebase";
-import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, onSnapshot, serverTimestamp } from "firebase/firestore";
 import type { CodingLabAssessmentConfig, CodingLabSubmissionRecord } from "../../types/codingLab";
 import {
   downloadSubmittedCodingLabSb3,
@@ -13,6 +13,7 @@ import {
   resolveAttemptQuestions,
   computeExamMaxScore,
   calculateScorePercentage,
+  computeUpdatedAttemptTiming,
   normalizeClassName,
   resolvePartnerSchoolName,
   normalizeDeliveryMode,
@@ -103,7 +104,9 @@ type D = {
     schoolId?: string;
     schoolName?: string;
     status: string;
+    startedAt?: unknown;
     deadlineAt?: string | null;
+    allocatedDurationMinutes?: number | null;
     isPaused?: boolean;
     pausedAt?: string | null;
     remainingSecondsAtPause?: number | null;
@@ -510,6 +513,8 @@ export default function StudentExamAttempt() {
             schoolName: resolvedSchoolName,
             maxScore,
             deadlineAt: resolvedAttemptDeadlineIso,
+            allocatedDurationMinutes:
+              Number(attemptData.allocatedDurationMinutes || configuredDurationMin || 0) || null,
             isPaused: Boolean(attemptData.isPaused),
             pausedAt: attemptData.pausedAt || null,
             remainingSecondsAtPause:
@@ -660,6 +665,169 @@ export default function StudentExamAttempt() {
     data?.exam.hasTimeLimit,
     data?.exam.durationMinutes,
   ]);
+
+  // Real-time synchronization when a tutor increases or modifies the assessment duration during an active attempt
+  useEffect(() => {
+    if (!attemptId || !data || data.attempt.status !== "in_progress") return;
+    const activeExamId = String(data.exam.id || data.attempt.examId || "").trim();
+
+    const unsubAttempt = onSnapshot(
+      doc(db, "jdiExamAttempts", attemptId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const remote = snap.data() || {};
+        if (String(remote.status || "") !== "in_progress") return;
+
+        const remoteDeadlineIso =
+          typeof remote.deadlineAt?.toDate === "function"
+            ? remote.deadlineAt.toDate().toISOString()
+            : typeof remote.deadlineAt === "string"
+            ? remote.deadlineAt
+            : null;
+        const remoteAllocated =
+          Number(remote.allocatedDurationMinutes || 0) || null;
+        const remotePausedRemaining =
+          typeof remote.remainingSecondsAtPause === "number"
+            ? remote.remainingSecondsAtPause
+            : null;
+
+        setData((prev) => {
+          if (!prev || prev.attempt.status !== "in_progress") return prev;
+          const prevDeadlineMs = prev.attempt.deadlineAt
+            ? new Date(prev.attempt.deadlineAt).getTime()
+            : NaN;
+          const nextDeadlineMs = remoteDeadlineIso
+            ? new Date(remoteDeadlineIso).getTime()
+            : NaN;
+          const deadlineChanged =
+            remoteDeadlineIso &&
+            remoteDeadlineIso !== prev.attempt.deadlineAt &&
+            Number.isFinite(nextDeadlineMs);
+          const pausedRemChanged =
+            Boolean(prev.attempt.isPaused) &&
+            remotePausedRemaining !== null &&
+            remotePausedRemaining !== prev.attempt.remainingSecondsAtPause;
+
+          if (!deadlineChanged && !pausedRemChanged) return prev;
+
+          if (pausedRemChanged && remotePausedRemaining !== null) {
+            setSeconds(Math.max(0, Math.floor(remotePausedRemaining)));
+          } else if (deadlineChanged && Number.isFinite(nextDeadlineMs)) {
+            const nextSec = Math.max(0, Math.ceil((nextDeadlineMs - Date.now()) / 1000));
+            setSeconds(nextSec);
+            if (nextSec > 0) setAutoExpiredBanner(false);
+            if (Number.isFinite(prevDeadlineMs) && nextDeadlineMs > prevDeadlineMs + 30000) {
+              const addedMins = Math.round((nextDeadlineMs - prevDeadlineMs) / 60000);
+              setNotice(
+                `Your tutor updated the assessment duration (+${addedMins} minute${
+                  addedMins === 1 ? "" : "s"
+                } added to your timer).`
+              );
+            }
+          }
+
+          return {
+            ...prev,
+            attempt: {
+              ...prev.attempt,
+              ...(remoteDeadlineIso ? { deadlineAt: remoteDeadlineIso } : {}),
+              ...(remoteAllocated ? { allocatedDurationMinutes: remoteAllocated } : {}),
+              ...(remotePausedRemaining !== null
+                ? { remainingSecondsAtPause: remotePausedRemaining }
+                : {}),
+            },
+            exam: {
+              ...prev.exam,
+              ...(remoteAllocated ? { durationMinutes: remoteAllocated } : {}),
+            },
+          };
+        });
+      },
+      () => undefined
+    );
+
+    let unsubExam: (() => void) | undefined;
+    if (activeExamId) {
+      unsubExam = onSnapshot(
+        doc(db, "jdiExams", activeExamId),
+        (examSnap) => {
+          if (!examSnap.exists()) return;
+          const remoteExam = examSnap.data() || {};
+          setData((prev) => {
+            if (!prev || prev.attempt.status !== "in_progress") return prev;
+            const timing = computeUpdatedAttemptTiming(
+              remoteExam,
+              prev.attempt,
+              prev.attempt.allocatedDurationMinutes || prev.exam.durationMinutes
+            );
+            if (!timing.changed) return prev;
+
+            for (const dbInst of getAllClientDatabases()) {
+              setDoc(
+                doc(dbInst, "jdiExamAttempts", attemptId),
+                {
+                  deadlineAt: timing.deadlineAt,
+                  allocatedDurationMinutes: timing.allocatedDurationMinutes,
+                  ...(typeof timing.remainingSecondsAtPause === "number"
+                    ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
+                    : {}),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              ).catch(() => undefined);
+            }
+
+            if (prev.attempt.isPaused && typeof timing.remainingSecondsAtPause === "number") {
+              setSeconds(Math.max(0, Math.floor(timing.remainingSecondsAtPause)));
+            } else if (timing.deadlineAt) {
+              const nextSec = Math.max(
+                0,
+                Math.ceil((new Date(timing.deadlineAt).getTime() - Date.now()) / 1000)
+              );
+              setSeconds(nextSec);
+              setTimerInitialized(true);
+              if (nextSec > 0) setAutoExpiredBanner(false);
+            }
+
+            const delta = Number(timing.durationDeltaMinutes || 0);
+            if (delta !== 0) {
+              setNotice(
+                `Your tutor updated the assessment duration (${
+                  delta > 0 ? `+${delta}` : delta
+                } minute${Math.abs(delta) === 1 ? "" : "s"} ${
+                  delta > 0 ? "added to" : "adjusted on"
+                } your timer).`
+              );
+            }
+
+            return {
+              ...prev,
+              attempt: {
+                ...prev.attempt,
+                deadlineAt: timing.deadlineAt ?? prev.attempt.deadlineAt,
+                allocatedDurationMinutes:
+                  timing.allocatedDurationMinutes ?? prev.attempt.allocatedDurationMinutes,
+                ...(typeof timing.remainingSecondsAtPause === "number"
+                  ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
+                  : {}),
+              },
+              exam: {
+                ...prev.exam,
+                durationMinutes:
+                  timing.allocatedDurationMinutes ?? prev.exam.durationMinutes,
+              },
+            };
+          });
+        },
+        () => undefined
+      );
+    }
+
+    return () => {
+      unsubAttempt();
+      if (unsubExam) unsubExam();
+    };
+  }, [attemptId, data?.attempt.status, data?.exam.id, data?.attempt.examId]);
 
   // Explicit Save & Pause / Resume handlers strictly for ASSIGNMENT and ACTIVITY work types
   const handlePauseAttempt = async () => {

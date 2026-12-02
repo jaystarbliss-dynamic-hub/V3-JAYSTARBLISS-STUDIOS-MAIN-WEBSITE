@@ -1082,17 +1082,21 @@ export const handler: Handler = async event => {
           .catch(() => undefined);
 
         let recalculatedAttemptsCount = 0;
+        const previousDurationMinutes = Number(exam.durationMinutes || 0) || null;
         if (
           !attemptsSnap.empty &&
           (updates.questions !== undefined ||
             updates.gradingMode !== undefined ||
             updates.codingLabConfig !== undefined ||
-            updates.maxScore !== undefined)
+            updates.maxScore !== undefined ||
+            updates.durationMinutes !== undefined)
         ) {
           const pendingUpdates: Array<{ ref: any; data: Record<string, any> }> = [];
           for (const aDoc of attemptsSnap.docs) {
             const aData = aDoc.data() || {};
-            const recalc = recalculateAttemptForUpdatedExam(mergedExam, aData);
+            const recalc = recalculateAttemptForUpdatedExam(mergedExam, aData, {
+              previousDurationMinutes,
+            });
             if (recalc.skipped || !recalc.changed) continue;
             if (recalc.isSubmitted) {
               recalculatedAttemptsCount += 1;
@@ -1115,6 +1119,13 @@ export const handler: Handler = async event => {
                 data: {
                   maxScore: recalc.maxScore,
                   ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                  ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
+                  ...(recalc.allocatedDurationMinutes !== undefined
+                    ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
+                    : {}),
+                  ...(recalc.remainingSecondsAtPause !== undefined
+                    ? { remainingSecondsAtPause: recalc.remainingSecondsAtPause }
+                    : {}),
                   updatedAt: FieldValue.serverTimestamp(),
                 },
               });

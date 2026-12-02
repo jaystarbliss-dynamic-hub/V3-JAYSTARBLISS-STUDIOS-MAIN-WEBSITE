@@ -1255,6 +1255,7 @@ export const handler: Handler = async event => {
         questionOrderByGroup,
         startedAt: FieldValue.serverTimestamp(),
         deadlineAt: duration ? new Date(now + duration * 60000).toISOString() : null,
+        allocatedDurationMinutes: duration || null,
         isPaused: false,
         answers: {},
         questionOrder,
@@ -1753,10 +1754,13 @@ export const handler: Handler = async event => {
         .get()
         .catch(() => null);
       if (existingAttemptsSnap && !existingAttemptsSnap.empty) {
+        const previousDurationMinutes = Number(existingDoc?.durationMinutes || 0) || null;
         const pendingUpdates: Array<{ ref: any; data: Record<string, any> }> = [];
         for (const aDoc of existingAttemptsSnap.docs) {
           const aData = aDoc.data() || {};
-          const recalc = recalculateAttemptForUpdatedExam(payload, aData);
+          const recalc = recalculateAttemptForUpdatedExam(payload, aData, {
+            previousDurationMinutes,
+          });
           if (recalc.skipped || !recalc.changed) continue;
           if (recalc.isSubmitted) {
             recalculatedAttemptsCount += 1;
@@ -1779,6 +1783,13 @@ export const handler: Handler = async event => {
               data: {
                 maxScore: recalc.maxScore,
                 ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
+                ...(recalc.allocatedDurationMinutes !== undefined
+                  ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
+                  : {}),
+                ...(recalc.remainingSecondsAtPause !== undefined
+                  ? { remainingSecondsAtPause: recalc.remainingSecondsAtPause }
+                  : {}),
                 updatedAt: FieldValue.serverTimestamp(),
               },
             });

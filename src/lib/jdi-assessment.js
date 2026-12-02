@@ -1277,18 +1277,107 @@ function questionsSnapshotDiffers(prevSnap, nextSnap) {
   return false;
 }
 
+function parseAttemptTimestampMs(val) {
+  if (!val) return NaN;
+  if (typeof val === "number") return val;
+  if (typeof val?.toDate === "function") return val.toDate().getTime();
+  if (typeof val?.toMillis === "function") return val.toMillis();
+  if (typeof val?.seconds === "number") return val.seconds * 1000;
+  if (typeof val?._seconds === "number") return val._seconds * 1000;
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+/**
+ * Computes updated deadlineAt / remainingSecondsAtPause / allocatedDurationMinutes
+ * for an active (`in_progress`) student attempt when a tutor increases or modifies
+ * the assessment's durationMinutes (e.g., from 30 minutes to 60 minutes -> adds +30 minutes).
+ */
+export function computeUpdatedAttemptTiming(exam, attempt, previousDurationMinutes) {
+  if (!exam || !attempt || typeof attempt !== "object") {
+    return { changed: false };
+  }
+  const status = String(attempt.status || "").trim().toLowerCase();
+  if (status !== "in_progress") {
+    return { changed: false };
+  }
+  const hasTimeLimit =
+    exam.hasTimeLimit !== undefined
+      ? Boolean(exam.hasTimeLimit)
+      : exam.durationMinutes != null && Number(exam.durationMinutes) > 0;
+  const nextDurationMinutes = hasTimeLimit
+    ? Math.max(0, Number(exam.durationMinutes || 0))
+    : 0;
+  if (!hasTimeLimit || nextDurationMinutes <= 0) {
+    return { changed: false };
+  }
+
+  const startedMs = parseAttemptTimestampMs(attempt.startedAt);
+  const existingDeadlineMs = parseAttemptTimestampMs(attempt.deadlineAt);
+  const inferredPrevMinutes =
+    Number.isFinite(startedMs) &&
+    Number.isFinite(existingDeadlineMs) &&
+    existingDeadlineMs > startedMs
+      ? Math.max(1, Math.round((existingDeadlineMs - startedMs) / 60000))
+      : 0;
+
+  const prevDurationMinutes = Math.max(
+    0,
+    Number(
+      attempt.allocatedDurationMinutes ||
+        previousDurationMinutes ||
+        exam.previousDurationMinutes ||
+        inferredPrevMinutes ||
+        0
+    )
+  );
+
+  if (prevDurationMinutes <= 0 || nextDurationMinutes === prevDurationMinutes) {
+    return { changed: false };
+  }
+
+  const deltaMinutes = nextDurationMinutes - prevDurationMinutes;
+  const deltaMs = deltaMinutes * 60 * 1000;
+
+  let nextDeadlineAt = attempt.deadlineAt || null;
+  if (Number.isFinite(existingDeadlineMs) && existingDeadlineMs > 0) {
+    nextDeadlineAt = new Date(existingDeadlineMs + deltaMs).toISOString();
+  } else if (Number.isFinite(startedMs) && startedMs > 0) {
+    nextDeadlineAt = new Date(startedMs + nextDurationMinutes * 60000).toISOString();
+  } else {
+    nextDeadlineAt = new Date(Date.now() + nextDurationMinutes * 60000).toISOString();
+  }
+
+  const result = {
+    changed: true,
+    previousDurationMinutes: prevDurationMinutes,
+    allocatedDurationMinutes: nextDurationMinutes,
+    durationDeltaMinutes: deltaMinutes,
+    deadlineAt: nextDeadlineAt,
+  };
+
+  if (attempt.isPaused && typeof attempt.remainingSecondsAtPause === "number") {
+    result.remainingSecondsAtPause = Math.max(
+      0,
+      Math.round(attempt.remainingSecondsAtPause + deltaMinutes * 60)
+    );
+  }
+
+  return result;
+}
+
 /**
  * Automatically recalculates an existing student attempt's score, maxScore, percentage,
- * questionResults, and questionsSnapshot whenever an assessment's point values or answer keys
- * are updated — whether the assessment is active, completed/inactive, scheduled, or draft.
+ * questionResults, questionsSnapshot, and active attempt deadline whenever an assessment's
+ * point values, answer keys, or durationMinutes are updated.
  *
  * - Objective / auto-gradable questions are re-scored against the updated question `points` & keys.
  * - Manually graded questions preserve tutor-awarded marks (proportionally rescaled only if that
  *   question's max points changed, and always clamped to `[0, newMaxPoints]`).
- * - Unsubmitted `in_progress` attempts never have their score fabricated; only their
- *   `questionsSnapshot` & `maxScore` are synced so submission uses the updated point values.
+ * - Unsubmitted `in_progress` attempts never have their score fabricated; their
+ *   `questionsSnapshot`, `maxScore`, and `deadlineAt` (if durationMinutes changed) are synced.
  */
-export function recalculateAttemptForUpdatedExam(exam, attempt) {
+export function recalculateAttemptForUpdatedExam(exam, attempt, options = {}) {
   if (!attempt || typeof attempt !== "object") {
     return { skipped: true, changed: false, isSubmitted: false };
   }
@@ -1309,25 +1398,42 @@ export function recalculateAttemptForUpdatedExam(exam, attempt) {
     : undefined;
 
   if (!isSubmitted) {
-    if (status === "in_progress" && updatedQuestions.length > 0) {
-      const nextMaxScore = Number(
-        updatedQuestions
-          .reduce(
-            (sum, q) => sum + (String(q?.type || "") === "learning_resource" ? 0 : Math.max(0, Math.min(1000, Number(q?.points ?? 1) || 0))),
-            0
-          )
-          .toFixed(2)
+    if (status === "in_progress") {
+      const timingUpdate = computeUpdatedAttemptTiming(
+        exam,
+        attempt,
+        options?.previousDurationMinutes
       );
+      const nextMaxScore = updatedQuestions.length > 0
+        ? Number(
+            updatedQuestions
+              .reduce(
+                (sum, q) => sum + (String(q?.type || "") === "learning_resource" ? 0 : Math.max(0, Math.min(1000, Number(q?.points ?? 1) || 0))),
+                0
+              )
+              .toFixed(2)
+          )
+        : Number(attempt.maxScore ?? 0);
       const prevMax = Number(attempt.maxScore ?? 0);
-      const snapChanged = hasExistingSnapshot && questionsSnapshotDiffers(attempt.questionsSnapshot, syncedSnapshot);
-      const maxChanged = nextMaxScore !== prevMax;
-      if (snapChanged || maxChanged) {
+      const snapChanged = updatedQuestions.length > 0 && hasExistingSnapshot && questionsSnapshotDiffers(attempt.questionsSnapshot, syncedSnapshot);
+      const maxChanged = updatedQuestions.length > 0 && nextMaxScore !== prevMax;
+      if (snapChanged || maxChanged || timingUpdate.changed) {
         return {
           skipped: false,
           changed: true,
           isSubmitted: false,
           maxScore: nextMaxScore,
-          ...(hasExistingSnapshot ? { questionsSnapshot: syncedSnapshot } : {}),
+          ...(hasExistingSnapshot && syncedSnapshot ? { questionsSnapshot: syncedSnapshot } : {}),
+          ...(timingUpdate.changed
+            ? {
+                deadlineAt: timingUpdate.deadlineAt,
+                allocatedDurationMinutes: timingUpdate.allocatedDurationMinutes,
+                durationDeltaMinutes: timingUpdate.durationDeltaMinutes,
+                ...(typeof timingUpdate.remainingSecondsAtPause === "number"
+                  ? { remainingSecondsAtPause: timingUpdate.remainingSecondsAtPause }
+                  : {}),
+              }
+            : {}),
         };
       }
     }

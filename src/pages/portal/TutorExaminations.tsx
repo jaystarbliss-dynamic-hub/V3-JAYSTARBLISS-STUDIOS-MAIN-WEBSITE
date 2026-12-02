@@ -1778,6 +1778,8 @@ ANSWER KEY
     const recalculatedSubmittedIds = new Set<string>();
     const syncedInProgressIds = new Set<string>();
     const localPatchedById = new Map<string, Record<string, any>>();
+    const prevExamRecord = existingExams.find((e) => e.id === targetExamId);
+    const previousDurationMinutes = Number(prevExamRecord?.durationMinutes || 0) || null;
 
     for (const dbInstance of getAllClientDatabases()) {
       try {
@@ -1788,7 +1790,9 @@ ANSWER KEY
 
         for (const aDoc of snap.docs) {
           const aData = aDoc.data() || {};
-          const recalc = recalculateAttemptForUpdatedExam(updatedExamPayload, aData);
+          const recalc = recalculateAttemptForUpdatedExam(updatedExamPayload, aData, {
+            previousDurationMinutes,
+          });
           if (recalc.skipped || !recalc.changed) continue;
 
           const writePatch: Record<string, any> = recalc.isSubmitted
@@ -1805,6 +1809,13 @@ ANSWER KEY
             : {
                 maxScore: recalc.maxScore,
                 ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
+                ...(recalc.allocatedDurationMinutes !== undefined
+                  ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
+                  : {}),
+                ...(recalc.remainingSecondsAtPause !== undefined
+                  ? { remainingSecondsAtPause: recalc.remainingSecondsAtPause }
+                  : {}),
                 updatedAt: serverTimestamp(),
               };
 
@@ -1830,6 +1841,13 @@ ANSWER KEY
             localPatchedById.set(aDoc.id, {
               maxScore: recalc.maxScore,
               ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+              ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
+              ...(recalc.allocatedDurationMinutes !== undefined
+                ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
+                : {}),
+              ...(recalc.remainingSecondsAtPause !== undefined
+                ? { remainingSecondsAtPause: recalc.remainingSecondsAtPause }
+                : {}),
             });
           }
         }

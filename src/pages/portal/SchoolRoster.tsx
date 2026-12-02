@@ -26,7 +26,10 @@ import {
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, updateDoc, setDoc, query as fsQuery, where } from 'firebase/firestore';
 import SEO from '../../components/ui/SEO';
-import { generateAccessPassPdf } from '../../lib/pdf/accessPassPdfGenerator';
+import {
+  generateAccessPassPdf,
+  generateBulkCredentialsByGradePdf,
+} from '../../lib/pdf/accessPassPdfGenerator';
 import { auth, db, getClientDatabases, getStandbyFirestore } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
@@ -674,6 +677,75 @@ Important Security Notice:
     });
   };
 
+  const handleExportRosterCsv = () => {
+    if (filtered.length === 0) {
+      toast.error('No student records to export.');
+      return;
+    }
+    const csvRows = [
+      ['Full Name', 'Class', 'Programme', 'Username', 'Access Code', 'Portal URL'],
+      ...filtered.map((s) => [
+        `"${String(s.fullName || s.name || 'Student').replace(/"/g, '""')}"`,
+        `"${String(formatNormalizedClassDisplay(s.class || s.grade, 'Grade 1'))}"`,
+        `"${String(s.track || 'Digital Literacy').replace(/"/g, '""')}"`,
+        `"${String(s.username || s.id)}"`,
+        `"${String(s.accessCode || '')}"`,
+        `"${window.location.origin}/portal"`,
+      ]),
+    ];
+    const blob = new Blob([csvRows.map((r) => r.join(',')).join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'school_student_credentials.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success('Student credentials exported to CSV.');
+  };
+
+  const handleExportRosterPdf = async () => {
+    if (filtered.length === 0) {
+      toast.error('No student records to export.');
+      return;
+    }
+    const firstWithSchool = filtered.find((s) => s.schoolName || s.schoolId);
+    const schoolId = String(
+      firstWithSchool?.schoolId ||
+        sessionStorage.getItem('schoolId') ||
+        localStorage.getItem('jaystar_cached_school_id') ||
+        ''
+    ).trim();
+    const schoolName = String(
+      firstWithSchool?.schoolName ||
+        sessionStorage.getItem('schoolName') ||
+        localStorage.getItem('jaystar_cached_school_name') ||
+        ''
+    ).trim();
+
+    try {
+      await generateBulkCredentialsByGradePdf({
+        schoolId,
+        schoolName,
+        portalUrl: `${window.location.origin}/portal`,
+        students: filtered.map((s) => ({
+          studentId: s.id,
+          studentName: s.fullName || s.name || 'Student',
+          className: formatNormalizedClassDisplay(s.class || s.grade, 'Grade 1'),
+          programName: s.track || 'Digital Literacy',
+          username: s.username || s.id,
+          accessCode: s.accessCode || '',
+          schoolId: s.schoolId || schoolId,
+          schoolName: s.schoolName || schoolName,
+        })),
+      });
+      toast.success('Official Grade-by-Grade Student Credentials PDF exported.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to generate credentials PDF.');
+    }
+  };
+
   useEffect(() => { void load(); }, [load]);
 
   const classGroups = useMemo(() => {
@@ -766,6 +838,22 @@ Important Security Notice:
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportRosterCsv}
+            disabled={loading || filtered.length === 0}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-[#1E293B] dark:text-slate-200 disabled:opacity-50 inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Download size={14} /> Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportRosterPdf()}
+            disabled={loading || filtered.length === 0}
+            className="rounded-lg border border-[#1E293B]/20 dark:border-slate-700 bg-[#1E293B]/5 dark:bg-slate-800/80 hover:bg-[#1E293B]/10 dark:hover:bg-slate-800 px-3.5 py-2 text-xs font-semibold text-[#1E293B] dark:text-slate-100 disabled:opacity-50 inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <FileText size={14} /> Export PDF
+          </button>
           <button 
             type="button" 
             onClick={() => void load(true)} 
