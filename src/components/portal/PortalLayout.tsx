@@ -7,7 +7,7 @@ import {
   Library, SlidersHorizontal, WalletCards, Award, Headphones,
   HelpCircle, Keyboard, ChevronDown, PanelLeftClose, FileText, History,
   ChartNoAxesColumn, UserRoundCog, Wallet, Headset, Settings, Menu, Lock, Loader2,
-  Pin, PinOff, Code2, Compass
+  Pin, PinOff, Code2, Compass, ShieldCheck
 } from 'lucide-react';
 import { CODING_LAB_CONFIG } from '../../config/codingLabConfig';
 import { signOut } from 'firebase/auth';
@@ -80,6 +80,7 @@ function resolvePortalPageTitle(pathname: string, role: string, navGroups: NavGr
   if (clean.endsWith('/agreements')) return 'Agreements';
   if (clean.endsWith('/exam-history')) return 'Assessment History';
   if (clean.endsWith('/academic-reporting')) return 'Academic Reporting';
+  if (clean.endsWith('/reference-lookup')) return 'Reference Lookup';
   if (clean.endsWith('/exam-authoring') || clean.endsWith('/exams')) {
     if (role === 'school') return 'Assessment Overview';
     if (role === 'staff') return 'Assessments';
@@ -697,7 +698,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           items: [
             { name: 'Assessment Overview', path: '/portal/school/exams', icon: <FileText size={19} />, desc: 'School assessment management', tourId: 'nav-exams' },
             { name: 'Assessment History', path: '/portal/school/exam-history', icon: <History size={19} />, desc: 'Submissions & past assessment records', tourId: 'nav-exam-history' },
-            { name: 'Learner Progress', path: '/portal/school/learner-progress', icon: <ChartNoAxesColumn size={19} />, desc: 'Assignments, activities, tests, assessments & attendance', tourId: 'nav-learner-progress' }
+            { name: 'Learner Progress', path: '/portal/school/learner-progress', icon: <ChartNoAxesColumn size={19} />, desc: 'Assignments, activities, tests, assessments & attendance', tourId: 'nav-learner-progress' },
+            { name: 'Reference Lookup', path: '/portal/school/reference-lookup', icon: <ShieldCheck size={19} />, desc: 'Search & verify JDI report and resource reference numbers', tourId: 'nav-reference-lookup' }
           ]
         },
         {
@@ -813,6 +815,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
             { name: 'Assessments', path: '/portal/staff/assessments', icon: <ClipboardCheck size={19} />, desc: 'Create & manage assignments, activities, tests & assessments', tourId: 'nav-assessments' },
             { name: 'Assessment History', path: '/portal/staff/exam-history', icon: <History size={19} />, desc: 'Review history across assignments, activities, tests & assessments', tourId: 'nav-exam-history' },
             { name: 'Academic Reporting', path: '/portal/staff/academic-reporting', icon: <FileText size={19} />, desc: 'Grading profiles, reference lookup & official performance reports', tourId: 'nav-academic-reporting' },
+            { name: 'Reference Lookup', path: '/portal/staff/reference-lookup', icon: <ShieldCheck size={19} />, desc: 'Search & verify JDI report and resource reference numbers', tourId: 'nav-reference-lookup' },
             { name: 'Assignments & Review', path: '/portal/staff/assignments', icon: <FileText size={19} />, desc: 'Assign & grade individual student coursework', tourId: 'nav-assignments' },
             { name: 'Milestone Roadmap', path: '/portal/staff/milestones', icon: <GraduationCap size={19} />, desc: 'Track learner & school curriculum milestones', tourId: 'nav-milestones' }
           ]

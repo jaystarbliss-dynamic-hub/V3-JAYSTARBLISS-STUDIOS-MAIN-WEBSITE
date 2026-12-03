@@ -23,6 +23,12 @@ export interface ResourceItem {
   description?: string;
   category?: string;
   subject?: string;
+  programId?: string;
+  programName?: string;
+  assignedProgramId?: string;
+  assignedProgramName?: string;
+  isGeneralResource?: boolean;
+  assignedSchoolId?: string;
   docType?: string;
   classLevel?: string;
   assignedClasses?: string[];
@@ -86,6 +92,18 @@ const DATE_FILTER_OPTIONS: { id: DateFilterType; label: string }[] = [
 
 const STANDARD_CLASSES = STANDARD_RESOURCE_CLASSES;
 
+const getResourceProgramLabel = (item: ResourceItem): string =>
+  item.programName || item.assignedProgramName || item.subject || '';
+
+const isGeneralPlatformResource = (item: ResourceItem): boolean =>
+  Boolean(
+    item.isGeneralResource ||
+      item.sourceLabel === 'General Resource' ||
+      item._collection === 'resources' ||
+      item.assignedSchoolId === 'all' ||
+      item.schoolId === 'all'
+  );
+
 export const ResourceListView: React.FC<ResourceListViewProps> = ({
   resources,
   role = 'all',
@@ -112,7 +130,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDateFilter, setSelectedDateFilter] = useState<DateFilterType>('all');
   const [selectedClass, setSelectedClass] = useState<string>('All Classes');
-  const [selectedSubject, setSelectedSubject] = useState<string>('All Subjects');
+  const [selectedSubject, setSelectedSubject] = useState<string>('All Programmes');
   const [selectedDocType, setSelectedDocType] = useState<string>('All Formats');
   const [readFilter, setReadFilter] = useState<'all' | 'unread' | 'read'>('all');
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
@@ -120,13 +138,14 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
   const rowContextMenu = useRowActionMenu();
   const [contextResource, setContextResource] = useState<ResourceItem | null>(null);
 
-  // Extract unique subjects and docTypes from the current resource pool
+  // Extract unique programmes and docTypes from the current resource pool
   const availableSubjects = useMemo(() => {
     const set = new Set<string>();
     resources.forEach(r => {
-      if (r.subject) set.add(r.subject);
+      const prog = getResourceProgramLabel(r);
+      if (prog) set.add(prog);
     });
-    return ['All Subjects', ...Array.from(set).sort()];
+    return ['All Programmes', ...Array.from(set).sort()];
   }, [resources]);
 
   const availableDocTypes = useMemo(() => {
@@ -143,7 +162,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
     let count = 0;
     if (selectedDateFilter !== 'all') count++;
     if (selectedClass !== 'All Classes') count++;
-    if (selectedSubject !== 'All Subjects') count++;
+    if (selectedSubject !== 'All Programmes') count++;
     if (selectedDocType !== 'All Formats') count++;
     if (readFilter !== 'all') count++;
     return count;
@@ -153,7 +172,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
     setSearchQuery('');
     setSelectedDateFilter('all');
     setSelectedClass('All Classes');
-    setSelectedSubject('All Subjects');
+    setSelectedSubject('All Programmes');
     setSelectedDocType('All Formats');
     setReadFilter('all');
   };
@@ -181,6 +200,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
   const filteredResources = useMemo(() => {
     let list = resources.filter(item => {
       const readStatus = isRead(item.id);
+      const itemProgram = getResourceProgramLabel(item);
 
       // Read filter
       if (readFilter === 'unread' && readStatus) return false;
@@ -193,8 +213,8 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
       // Class / grade filter
       if (!classMatches(item, selectedClass)) return false;
 
-      // Subject Filter
-      if (selectedSubject !== 'All Subjects' && item.subject !== selectedSubject) {
+      // Programme Filter
+      if (selectedSubject !== 'All Programmes' && itemProgram !== selectedSubject) {
         return false;
       }
 
@@ -210,7 +230,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
         const q = searchQuery.toLowerCase();
         const titleMatch = item.title?.toLowerCase().includes(q);
         const descMatch = item.description?.toLowerCase().includes(q);
-        const subjectMatch = item.subject?.toLowerCase().includes(q);
+        const subjectMatch = itemProgram.toLowerCase().includes(q);
         const classMatch = item.classLevel?.toLowerCase().includes(q) || item.assignedClasses?.some(c => c.toLowerCase().includes(q));
         const tagMatch = item.tags?.some(t => t.toLowerCase().includes(q));
         const schoolMatch = item.schoolName?.toLowerCase().includes(q);
@@ -478,10 +498,10 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
               </select>
             </div>
 
-            {/* 3. Subject Filter */}
+            {/* 3. Programme Filter */}
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                Subject
+                Programme
               </label>
               <select
                 value={selectedSubject}
@@ -571,7 +591,7 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
           <div className="hidden md:grid grid-cols-[2.2fr_1fr_1fr_0.85fr_72px] gap-4 px-5 py-3 border-b border-slate-200/70 dark:border-zinc-800 text-[11px] uppercase tracking-wider font-black text-slate-400 dark:text-zinc-500 bg-slate-50/70 dark:bg-[#18181B]">
             <span>Document / Resource</span>
             <span>Target Class</span>
-            <span>Type &amp; Subject</span>
+            <span>Type &amp; Programme</span>
             <span>Date Added</span>
             <span className="text-right">Actions</span>
           </div>
@@ -582,6 +602,11 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
               const unread = !isRead(item.id);
               const formattedDate = formatResourceDate(item);
               const resourceActions = buildResourceActions(item);
+              const isGeneral = isGeneralPlatformResource(item);
+              const resolvedSourceBadge = isGeneral
+                ? 'General Resource'
+                : item.sourceLabel || '';
+              const resolvedProgram = getResourceProgramLabel(item);
 
               return (
                 <div
@@ -614,27 +639,35 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      {(item.schoolName || item.isFeatured || item.sourceLabel || item.createdByName) && (
+                      {(item.schoolName || item.isFeatured || resolvedSourceBadge || item.createdByName) && (
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mb-0.5 text-[10px] font-bold">
-                          {item.sourceLabel && (
-                            <span className="text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                              {item.sourceLabel}
+                          {resolvedSourceBadge && (
+                            <span
+                              className={
+                                isGeneral
+                                  ? 'px-1.5 py-0.5 rounded bg-brand-red/10 text-brand-red dark:bg-brand-red/20 dark:text-red-400 uppercase tracking-wider font-black'
+                                  : 'text-slate-500 dark:text-slate-400 uppercase tracking-wider'
+                              }
+                            >
+                              {resolvedSourceBadge}
                             </span>
                           )}
-                          {item.sourceLabel && item.schoolName && <span className="text-slate-300 dark:text-slate-700">·</span>}
-                          {item.schoolName && (
+                          {resolvedSourceBadge && item.schoolName && !isGeneral && (
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                          )}
+                          {item.schoolName && !isGeneral && (
                             <span className="text-[#1E293B] dark:text-slate-300 inline-flex items-center gap-1">
                               <School size={10} />
                               <span className="truncate max-w-[140px]">{item.schoolName}</span>
                             </span>
                           )}
-                          {(item.schoolName || item.sourceLabel) && item.createdByName && <span className="text-slate-300 dark:text-slate-700">·</span>}
+                          {(item.schoolName || resolvedSourceBadge) && item.createdByName && <span className="text-slate-300 dark:text-slate-700">·</span>}
                           {item.createdByName && (
                             <span className="text-slate-500 dark:text-slate-400 font-medium truncate max-w-[160px]">
                               By {item.createdByName}
                             </span>
                           )}
-                          {(item.schoolName || item.sourceLabel || item.createdByName) && item.isFeatured && <span className="text-slate-300 dark:text-slate-700">·</span>}
+                          {(item.schoolName || resolvedSourceBadge || item.createdByName) && item.isFeatured && <span className="text-slate-300 dark:text-slate-700">·</span>}
                           {item.isFeatured && (
                             <span className="text-[#B91C1C] dark:text-red-400 uppercase tracking-wider font-black">
                               Featured
@@ -684,14 +717,14 @@ export const ResourceListView: React.FC<ResourceListViewProps> = ({
                     })()}
                   </div>
 
-                  {/* Column 3: Type & Subject Metadata */}
+                  {/* Column 3: Type & Programme Metadata */}
                   <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-bold">
                     <span className="md:hidden text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-                      Subject:
+                      Programme:
                     </span>
-                    {item.subject && (
+                    {resolvedProgram && (
                       <>
-                        <span className="text-slate-600 dark:text-slate-300">{item.subject}</span>
+                        <span className="text-slate-600 dark:text-slate-300">{resolvedProgram}</span>
                         <span className="text-slate-300 dark:text-slate-700">·</span>
                       </>
                     )}

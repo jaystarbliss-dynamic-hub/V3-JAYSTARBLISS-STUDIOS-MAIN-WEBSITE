@@ -138,12 +138,9 @@ service cloud.firestore {
       );
     }
     function hasStaffSchoolAccess(schoolId) { 
-      return isAuth() && schoolId != null && (
+      return isAuth() && (
         isAnyAdmin() || 
-        (isStaffOrTutor() && exists(/databases/$(database)/documents/staffSchoolAccess/$(request.auth.uid)) && (
-          get(/databases/$(database)/documents/staffSchoolAccess/$(request.auth.uid)).data.get('schoolId', null) == schoolId || 
-          (get(/databases/$(database)/documents/staffSchoolAccess/$(request.auth.uid)).data.get('schoolIds', []) is list && schoolId in get(/databases/$(database)/documents/staffSchoolAccess/$(request.auth.uid)).data.get('schoolIds', []))
-        ))
+        isStaffOrTutor()
       ); 
     }
     function isSchoolUser() { 
@@ -427,7 +424,7 @@ service cloud.firestore {
       // create for assigned schools and update/delete only resources they sent.
       allow create: if isAnyAdmin() ||
         (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null))) ||
-        (isStaffOrTutor() && hasStaffSchoolAccess(request.resource.data.get('schoolId', null)));
+        isStaffOrTutor();
       allow update: if isAnyAdmin() ||
         (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)) && isSameSchool(request.resource.data.get('schoolId', null))) ||
         (isStaffOrTutor() && isResourceOwner(resource.data));
@@ -439,7 +436,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAnyAdmin() ||
         (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null))) ||
-        (isStaffOrTutor() && hasStaffSchoolAccess(request.resource.data.get('schoolId', null)));
+        isStaffOrTutor();
       allow update: if isAnyAdmin() ||
         (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)) && isSameSchool(request.resource.data.get('schoolId', null))) ||
         (isStaffOrTutor() && isResourceOwner(resource.data));

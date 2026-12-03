@@ -2754,65 +2754,153 @@ ANSWER KEY
   };
 
   // Save manual per-question or overall grade for a student submission
-  const handleSaveManualGrade = async (attempt: ExamAttemptRecord, releaseImmediately = false) => {
+  const handleSaveManualGrade = async (
+    attempt: ExamAttemptRecord,
+    releaseImmediately = false,
+    overrides?: { itemScores?: Record<string, number>; remark?: string }
+  ) => {
     setSavingGradeId(attempt.id);
     setErrorMessage("");
     try {
-      const perQOverrides = manualScoresByAttempt[attempt.id] || {};
+      const perQOverrides: Record<string, number> = {
+        ...(manualScoresByAttempt[attempt.id] || {}),
+        ...(overrides?.itemScores || {}),
+      };
       const existingResults = Array.isArray(attempt.questionResults) ? attempt.questionResults : [];
-      const updatedResults = questions.map((q, idx) => {
-        const qId = String(q.id || `q${idx + 1}`);
-        const prevRes = existingResults.find((r: any) => String(r?.questionId) === qId) || {};
-        const maxPts = q.type === "learning_resource" ? 0 : Math.max(0, Number(q.points ?? defaultPointValue) || 1);
-        const overrideVal = perQOverrides[qId];
-        const awarded =
-          overrideVal !== undefined && Number.isFinite(Number(overrideVal))
-            ? Math.max(0, Math.min(maxPts, Number(overrideVal)))
-            : Number(prevRes.pointsAwarded ?? 0);
-        return {
-          ...prevRes,
-          questionId: qId,
-          pointsAwarded: Number(awarded.toFixed(2)),
-          maxPoints: maxPts,
-          manualReview: false,
-          gradedByTutor: true,
-        };
-      });
+      const activeQuestions =
+        questions.length > 0
+          ? questions
+          : Array.isArray((attempt as any).questionsSnapshot) && (attempt as any).questionsSnapshot.length > 0
+            ? (attempt as any).questionsSnapshot
+            : [];
+      const manualMarksMap: Record<string, number> = {
+        ...(((attempt as any).manualMarks && typeof (attempt as any).manualMarks === "object")
+          ? (attempt as any).manualMarks
+          : {}),
+      };
+
+      const updatedResults =
+        activeQuestions.length > 0
+          ? activeQuestions.map((q: any, idx: number) => {
+              const qId = String(q.id || `q${idx + 1}`);
+              const prevRes =
+                existingResults.find((r: any) => String(r?.questionId) === qId) ||
+                existingResults[idx] ||
+                {};
+              const maxPts =
+                q.type === "learning_resource"
+                  ? 0
+                  : Math.max(0, Number(q.points ?? prevRes.maxPoints ?? defaultPointValue) || 1);
+              const overrideVal = perQOverrides[qId] ?? perQOverrides[String(q.id ?? "")];
+              const awarded =
+                overrideVal !== undefined && Number.isFinite(Number(overrideVal))
+                  ? Math.max(0, Math.min(maxPts, Number(overrideVal)))
+                  : Number(prevRes.pointsAwarded ?? manualMarksMap[qId] ?? 0);
+              const cleanAwarded = Number(awarded.toFixed(2));
+              manualMarksMap[qId] = cleanAwarded;
+              if (q.id && String(q.id) !== qId) {
+                manualMarksMap[String(q.id)] = cleanAwarded;
+              }
+              const ans = prevRes.answer !== undefined ? prevRes.answer : attempt.answers?.[qId];
+              const sanitizedPrev: Record<string, any> = {};
+              for (const [k, v] of Object.entries(prevRes)) {
+                if (v !== undefined) sanitizedPrev[k] = v;
+              }
+              return {
+                ...sanitizedPrev,
+                questionId: qId,
+                ...(ans !== undefined ? { answer: ans } : {}),
+                pointsAwarded: cleanAwarded,
+                maxPoints: maxPts,
+                manualReview: false,
+                gradedByTutor: true,
+              };
+            })
+          : existingResults.map((prevRes: any, idx: number) => {
+              const qId = String(prevRes?.questionId || `q${idx + 1}`);
+              const maxPts = Math.max(0, Number(prevRes?.maxPoints ?? defaultPointValue) || 1);
+              const overrideVal = perQOverrides[qId];
+              const awarded =
+                overrideVal !== undefined && Number.isFinite(Number(overrideVal))
+                  ? Math.max(0, Math.min(maxPts, Number(overrideVal)))
+                  : Number(prevRes?.pointsAwarded ?? manualMarksMap[qId] ?? 0);
+              const cleanAwarded = Number(awarded.toFixed(2));
+              manualMarksMap[qId] = cleanAwarded;
+              const sanitizedPrev: Record<string, any> = {};
+              for (const [k, v] of Object.entries(prevRes || {})) {
+                if (v !== undefined) sanitizedPrev[k] = v;
+              }
+              return {
+                ...sanitizedPrev,
+                questionId: qId,
+                pointsAwarded: cleanAwarded,
+                maxPoints: maxPts,
+                manualReview: false,
+                gradedByTutor: true,
+              };
+            });
 
       const computedMax = Math.max(
         1,
-        updatedResults.reduce((s, r) => s + Number(r.maxPoints || 0), 0) || Number(attempt.maxScore || totalExamMarks || 100)
+        updatedResults.reduce((s: number, r: any) => s + Number(r.maxPoints || 0), 0) ||
+          Number(attempt.maxScore || totalExamMarks || 100)
       );
       const rawTotalOverride = manualTotalScoreByAttempt[attempt.id];
       const computedScore =
         rawTotalOverride !== undefined && rawTotalOverride.trim() !== "" && Number.isFinite(Number(rawTotalOverride))
           ? Math.max(0, Math.min(computedMax, Number(rawTotalOverride)))
-          : updatedResults.reduce((s, r) => s + Number(r.pointsAwarded || 0), 0);
+          : updatedResults.reduce((s: number, r: any) => s + Number(r.pointsAwarded || 0), 0);
       const finalScore = Number(computedScore.toFixed(2));
       const finalPct = Number(((finalScore / computedMax) * 100).toFixed(2));
       const currentRemark = String(
-        tutorRemarksByAttempt[attempt.id] ?? attempt.feedback ?? attempt.tutorFeedback ?? ""
+        overrides?.remark !== undefined
+          ? overrides.remark
+          : tutorRemarksByAttempt[attempt.id] ?? attempt.feedback ?? attempt.tutorFeedback ?? ""
       ).trim();
+      const nowIso = new Date().toISOString();
+      const willRelease = Boolean(releaseImmediately || attempt.resultReleased);
 
       const updatePayload: Record<string, any> = {
         score: finalScore,
         maxScore: computedMax,
         percentage: finalPct,
+        manualMarks: manualMarksMap,
         questionResults: updatedResults,
         feedback: currentRemark,
         tutorFeedback: currentRemark,
         status: "graded",
-        ...(releaseImmediately ? { resultReleased: true, releasedAt: serverTimestamp() } : {}),
-        updatedAt: serverTimestamp(),
+        gradedAt: nowIso,
+        gradedBy: auth.currentUser?.uid || "tutor",
+        ...(willRelease
+          ? {
+              resultReleased: true,
+              releasedAt: attempt.releasedAt || nowIso,
+              releasedBy: auth.currentUser?.uid || "tutor",
+            }
+          : {}),
+        updatedAt: nowIso,
       };
 
-      await Promise.all(
-        getAllClientDatabases().map((dbInstance) =>
-          setDoc(doc(dbInstance, "jdiExamAttempts", attempt.id), updatePayload, { merge: true }).catch(
-            () => undefined
-          )
-        )
+      const writeResults = await Promise.all(
+        getAllClientDatabases().map(async (dbInstance) => {
+          const ref = doc(dbInstance, "jdiExamAttempts", attempt.id);
+          try {
+            await updateDoc(ref, updatePayload);
+            return true;
+          } catch {
+            try {
+              await setDoc(ref, updatePayload, { merge: true });
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        })
       );
+
+      if (!writeResults.some(Boolean)) {
+        throw new Error("Could not save grade to database. Please check your connection and try again.");
+      }
 
       setExamAttempts((prev) =>
         prev.map((at) =>
@@ -2822,11 +2910,14 @@ ANSWER KEY
                 score: finalScore,
                 maxScore: computedMax,
                 percentage: finalPct,
+                ...( { manualMarks: manualMarksMap } as any ),
                 questionResults: updatedResults,
                 feedback: currentRemark,
                 tutorFeedback: currentRemark,
                 status: "graded",
-                ...(releaseImmediately ? { resultReleased: true, releasedAt: new Date().toISOString() } : {}),
+                ...(willRelease
+                  ? { resultReleased: true, releasedAt: attempt.releasedAt || nowIso }
+                  : {}),
               }
             : at
         )
@@ -3680,7 +3771,7 @@ ANSWER KEY
                 [attempt.id]: overrides.remark || "",
               }));
             }
-            await handleSaveManualGrade(attempt, andRelease);
+            await handleSaveManualGrade(attempt, andRelease, overrides);
           }}
           onSaveTutorRemark={async (attempt, remark) => {
             await handleSaveTutorRemark(attempt, remark);

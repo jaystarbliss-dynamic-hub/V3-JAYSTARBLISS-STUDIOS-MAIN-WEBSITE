@@ -26,12 +26,22 @@ import {
   isAdminRole,
   isStaffRole,
 } from '../../lib/resourcePermissions';
+import {
+  fetchAllProgramsMap,
+  PRIMARY_PROGRAM_ROOTS,
+  KNOWN_SUB_PROGRAMMES,
+} from '../../lib/programHierarchy';
 
 export interface ResourceDocument {
   id: string;
   title: string;
   category: 'student' | 'school' | 'both' | 'staff' | 'all';
   subject: string;
+  programId?: string;
+  programName?: string;
+  assignedProgramId?: string;
+  assignedProgramName?: string;
+  isGeneralResource?: boolean;
   classLevel: string;
   docType:
     | 'PDF'
@@ -85,18 +95,6 @@ interface ResourceLibraryProps {
 }
 
 const STANDARD_SCHOOL_CLASSES = STANDARD_RESOURCE_CLASSES;
-
-const SUBJECTS = [
-  'All Subjects',
-  'Computer Science & ICT',
-  'Python Programming',
-  'Web Development (React & Tailwind)',
-  'Hardware & Electronics',
-  'Scratch & Visual Logic',
-  'Digital Literacy & Safety',
-  'UI/UX & Creative Design',
-  'Data Structures & Algorithms'
-];
 
 const DOC_TYPES = [
   'All Types',
@@ -245,6 +243,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
   // New Resource Upload Modal State (for tutors, school admins & super admins)
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [authorisedSchools, setAuthorisedSchools] = useState<{ id: string; name: string }[]>([]);
+  const [registeredPrograms, setRegisteredPrograms] = useState<
+    { id: string; title: string; isSubProgram?: boolean }[]
+  >([]);
   const [privateLearners, setPrivateLearners] = useState<{
     id: string;
     name: string;
@@ -256,7 +257,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
   const [learnerTab, setLearnerTab] = useState<'all' | 'school' | 'private'>('all');
   const [uploadForm, setUploadForm] = useState({
     title: '',
-    subject: 'Computer Science & ICT',
+    programId: 'all',
+    programName: 'All Programmes (Universal)',
+    subject: 'All Programmes (Universal)',
     docType: 'Lesson Note' as ResourceDocument['docType'],
     classLevel: 'All Classes',
     assignedClasses: ['All Classes'],
@@ -269,19 +272,75 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
   });
   const [uploadSubmitting, setUploadSubmitting] = useState(false);
 
-  // Load authorised schools and assigned learners (School-Assigned + Private Learners) for tutors/staff
+  // Load registered programs & sub-programs, authorised schools, and assigned learners for tutors/staff/schools
   useEffect(() => {
-    if (role !== 'staff' && role !== 'school') return;
     let mounted = true;
     const loadTargets = async () => {
       try {
-        const [fallbackSchools, fallbackStudents] = await Promise.all([
-          fetchAcademicSchoolsFallback().catch(() => []),
-          fetchAcademicStudentsFallback({ scope: role === 'school' ? 'school' : 'tutor', schoolId }).catch(() => []),
+        const [progMap, fallbackSchools, fallbackStudents] = await Promise.all([
+          fetchAllProgramsMap().catch(() => new Map()),
+          role === 'staff' || role === 'school'
+            ? fetchAcademicSchoolsFallback().catch(() => [])
+            : Promise.resolve([]),
+          role === 'staff' || role === 'school'
+            ? fetchAcademicStudentsFallback({ scope: role === 'school' ? 'school' : 'tutor', schoolId }).catch(() => [])
+            : Promise.resolve([]),
         ]);
+
+        // Build unified registered programs + sub-programs catalog
+        const progByTitle = new Map<string, { id: string; title: string; isSubProgram?: boolean }>();
+        PRIMARY_PROGRAM_ROOTS.forEach((root) => {
+          progByTitle.set(root.title.toLowerCase(), {
+            id: root.slug || root.title,
+            title: root.title,
+            isSubProgram: false,
+          });
+        });
+        KNOWN_SUB_PROGRAMMES.forEach((sub) => {
+          progByTitle.set(sub.title.toLowerCase(), {
+            id: sub.slug || sub.title,
+            title: sub.title,
+            isSubProgram: true,
+          });
+        });
+        progMap.forEach((rec) => {
+          const title = (rec.title || '').trim();
+          if (!title) return;
+          const key = title.toLowerCase();
+          if (!progByTitle.has(key)) {
+            progByTitle.set(key, {
+              id: rec.id,
+              title,
+              isSubProgram: Boolean(rec.isSubProgram || rec.parentProgramId),
+            });
+          }
+        });
+
         const mySchools = fallbackSchools
           .filter((s: any) => (role === 'school' ? s.id === schoolId : true))
-          .map((s: any) => ({ id: s.id, name: s.name || s.schoolName || 'Partner School' }));
+          .map((s: any) => {
+            if (Array.isArray(s.programs)) {
+              s.programs.forEach((sp: any) => {
+                const spName = String(sp?.name || sp?.title || '').trim();
+                if (spName && !progByTitle.has(spName.toLowerCase())) {
+                  progByTitle.set(spName.toLowerCase(), {
+                    id: String(sp?.id || spName),
+                    title: spName,
+                    isSubProgram: false,
+                  });
+                }
+              });
+            }
+            return { id: s.id, name: s.name || s.schoolName || 'Partner School' };
+          });
+
+        const sortedPrograms = Array.from(progByTitle.values()).sort((a, b) => {
+          if (Boolean(a.isSubProgram) !== Boolean(b.isSubProgram)) {
+            return a.isSubProgram ? 1 : -1;
+          }
+          return a.title.localeCompare(b.title);
+        });
+
         const learners = fallbackStudents.map((sd: any) => {
           const isPriv = sd.assignmentCategory === 'private' || (!sd.schoolId && sd.assignmentCategory !== 'school');
           return {
@@ -294,8 +353,15 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           };
         });
         if (mounted) {
+          setRegisteredPrograms(sortedPrograms);
           setAuthorisedSchools(mySchools);
           setPrivateLearners(learners);
+          if (role === 'staff' && mySchools.length === 1) {
+            setUploadForm((prev) => ({
+              ...prev,
+              targetSchoolId: prev.targetSchoolId || mySchools[0].id,
+            }));
+          }
         }
       } catch {
         // Ignore target lookup error
@@ -337,39 +403,59 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           ...schoolResSnap.docs.map((dDoc: any) => ({ dDoc, col: 'schoolResources', label: 'School Resource' })),
         ];
 
-        dbItems = taggedList.map(({ dDoc, col, label }) => {
-          const d = dDoc.data();
-          return {
-            id: dDoc.id,
-            _collection: col,
-            sourceLabel: label,
-            title: d.title || 'Curriculum Resource',
-            category: (d.category as any) || 'school',
-            subject: d.subject || d.subjectTrack || 'Computer Science & ICT',
-            classLevel: d.classLevel || d.gradeLevel || 'All Classes',
-            docType: (d.type as any) || (d.docType as any) || 'Lesson Note',
-            description: d.description || 'Institutional lesson plan, worksheet or syllabus.',
-            fileUrl: d.fileUrl || d.url || '',
-            fileSize: d.fileSize || 'PDF Document',
-            author: d.author || d.createdByName || d.instructor || 'Jaystarbliss Tutors',
-            assignedClasses: Array.isArray(d.assignedClasses) ? d.assignedClasses : (d.targetClass ? [d.targetClass] : (d.class ? [d.class] : [])),
-            classInstructions: d.classInstructions || d.instructions || '',
-            schoolId: d.schoolId || sSchoolId,
-            schoolName: d.schoolName || sSchoolName,
-            createdByUid: d.createdByUid || '',
-            uploadedByUid: d.uploadedByUid || '',
-            createdByEmail: d.createdByEmail || '',
-            uploadedByEmail: d.uploadedByEmail || '',
-            createdByName: d.createdByName || d.author || '',
-            createdByRole: d.createdByRole || '',
-            assignedBy: d.assignedBy || '',
-            tutorId: d.tutorId || '',
-            staffId: d.staffId || '',
-            dateAdded: d.timestamp?.toDate ? d.timestamp.toDate().toISOString() : (d.assignedAt?.toDate ? d.assignedAt.toDate().toISOString() : (d.dateAdded || d.createdAt || '')),
-            tags: d.tags || ['Curriculum Resource'],
-            content: d.content
-          };
-        });
+        dbItems = taggedList
+          .filter(({ dDoc, col }) => {
+            if (col !== 'schoolResources') return true;
+            const d = dDoc.data();
+            const rSchoolId = d.assignedSchoolId || d.schoolId || '';
+            if (!rSchoolId || rSchoolId === 'all') return true;
+            return !sSchoolId || rSchoolId === sSchoolId;
+          })
+          .map(({ dDoc, col, label }) => {
+            const d = dDoc.data();
+            const isGeneral =
+              col === 'resources' ||
+              d.assignedSchoolId === 'all' ||
+              d.schoolId === 'all' ||
+              d.category === 'both';
+            const resolvedProgName =
+              d.assignedProgramName || d.programName || d.subject || d.subjectTrack || 'All Programmes (Universal)';
+            return {
+              id: dDoc.id,
+              _collection: col,
+              sourceLabel: isGeneral ? 'General Resource' : label,
+              isGeneralResource: isGeneral,
+              title: d.title || 'Curriculum Resource',
+              category: (d.category as any) || 'school',
+              subject: resolvedProgName,
+              programId: d.assignedProgramId || d.programId || 'all',
+              programName: resolvedProgName,
+              assignedProgramId: d.assignedProgramId || d.programId || 'all',
+              assignedProgramName: resolvedProgName,
+              classLevel: d.classLevel || d.gradeLevel || 'All Classes',
+              docType: (d.type as any) || (d.docType as any) || 'Lesson Note',
+              description: d.description || 'Institutional lesson plan, worksheet or syllabus.',
+              fileUrl: d.fileUrl || d.url || '',
+              fileSize: d.fileSize || 'PDF Document',
+              author: d.author || d.createdByName || d.instructor || 'Jaystarbliss Tutors',
+              assignedClasses: Array.isArray(d.assignedClasses) ? d.assignedClasses : (d.targetClass ? [d.targetClass] : (d.class ? [d.class] : [])),
+              classInstructions: d.classInstructions || d.instructions || '',
+              schoolId: d.schoolId || sSchoolId,
+              schoolName: isGeneral ? '' : (d.schoolName || sSchoolName),
+              createdByUid: d.createdByUid || '',
+              uploadedByUid: d.uploadedByUid || '',
+              createdByEmail: d.createdByEmail || '',
+              uploadedByEmail: d.uploadedByEmail || '',
+              createdByName: d.createdByName || d.author || '',
+              createdByRole: d.createdByRole || '',
+              assignedBy: d.assignedBy || '',
+              tutorId: d.tutorId || '',
+              staffId: d.staffId || '',
+              dateAdded: d.timestamp?.toDate ? d.timestamp.toDate().toISOString() : (d.assignedAt?.toDate ? d.assignedAt.toDate().toISOString() : (d.dateAdded || d.createdAt || '')),
+              tags: d.tags || ['Curriculum Resource'],
+              content: d.content
+            };
+          });
       } else if (role === 'staff') {
         const currentEmail = (auth.currentUser?.email || '').toLowerCase();
         const personalQueries: Promise<any>[] = [];
@@ -406,13 +492,25 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           const compositeKey = `${col}:${dDoc.id}`;
           if (staffMap.has(compositeKey)) return;
           const d = dDoc.data();
+          const isGeneral =
+            col === 'resources' ||
+            d.assignedSchoolId === 'all' ||
+            d.schoolId === 'all' ||
+            d.category === 'both';
+          const resolvedProgName =
+            d.assignedProgramName || d.programName || d.subject || d.subjectTrack || 'All Programmes (Universal)';
           staffMap.set(compositeKey, {
             id: dDoc.id,
             _collection: col,
-            sourceLabel: label,
+            sourceLabel: isGeneral ? 'General Resource' : label,
+            isGeneralResource: isGeneral,
             title: d.title || 'Teaching Resource',
             category: 'staff',
-            subject: d.subject || d.subjectTrack || 'General',
+            subject: resolvedProgName,
+            programId: d.assignedProgramId || d.programId || 'all',
+            programName: resolvedProgName,
+            assignedProgramId: d.assignedProgramId || d.programId || 'all',
+            assignedProgramName: resolvedProgName,
             classLevel: d.classLevel || d.gradeLevel || 'All Classes',
             docType: (d.type as any) || (d.docType as any) || 'Lesson Note',
             description: d.description || 'Teaching material and curriculum resources.',
@@ -422,7 +520,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
             assignedClasses: Array.isArray(d.assignedClasses) ? d.assignedClasses : (d.targetClass ? [d.targetClass] : []),
             classInstructions: d.classInstructions || '',
             schoolId: d.schoolId || '',
-            schoolName: d.schoolName || '',
+            schoolName: isGeneral ? '' : (d.schoolName || ''),
             studentId: d.studentId || '',
             studentName: d.studentName || '',
             createdByUid: d.createdByUid || '',
@@ -441,21 +539,38 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         });
         dbItems = Array.from(staffMap.values());
       } else if (role === 'student') {
-        // Resolve student program and permissions
+        // Resolve student program, class, and permissions
         let studentProgramId = '';
         let studentProgramName = 'General Programme';
         let studentHasResources = true;
+        let effectiveStudentClass = normalizeClassName(sClass) || sClass;
+        let effectiveSchoolId = sSchoolId;
+        let effectiveSchoolName = sSchoolName;
 
-        if (sDocId) {
+        const lookupDocId = sDocId || currentUid;
+        if (lookupDocId) {
           try {
             const [sSnap, iSnap] = await Promise.all([
-              getDoc(doc(db, 'students', sDocId)).catch(() => null),
-              getDoc(doc(db, 'individualStudents', sDocId)).catch(() => null)
+              getDoc(doc(db, 'students', lookupDocId)).catch(() => null),
+              getDoc(doc(db, 'individualStudents', lookupDocId)).catch(() => null)
             ]);
             const sData = sSnap?.exists() ? sSnap.data() : (iSnap?.exists() ? iSnap.data() : null);
             if (sData) {
               studentProgramId = sData.programId || sData.assignedProgramId || '';
               studentProgramName = sData.programName || sData.program || sData.plan || sData.track || 'General Programme';
+              const dbClass = normalizeClassName(sData.class || sData.classLevel || sData.grade || '') || String(sData.class || sData.classLevel || sData.grade || '').trim();
+              if (dbClass) {
+                effectiveStudentClass = dbClass;
+                sessionStorage.setItem('studentClass', dbClass);
+              }
+              if (!effectiveSchoolId && sData.schoolId) {
+                effectiveSchoolId = String(sData.schoolId);
+                sessionStorage.setItem('schoolId', effectiveSchoolId);
+              }
+              if (!effectiveSchoolName && sData.schoolName) {
+                effectiveSchoolName = String(sData.schoolName);
+                sessionStorage.setItem('schoolName', effectiveSchoolName);
+              }
             }
           } catch (e) {
             console.warn('Student record fetch notice:', e);
@@ -463,16 +578,15 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         }
 
         // If school is present, resolve school programs
-        if (sSchoolId) {
+        if (effectiveSchoolId) {
           try {
-            const schDoc = await getDoc(doc(db, 'schools', sSchoolId));
+            const schDoc = await getDoc(doc(db, 'schools', effectiveSchoolId));
             if (schDoc.exists()) {
               const schData = schDoc.data();
               const schPrograms: any[] = Array.isArray(schData.programs) ? schData.programs : [];
               if (schPrograms.length > 0) {
                 let matched = schPrograms.find(p => p.id === studentProgramId || (p.name && p.name.toLowerCase() === studentProgramName.toLowerCase()));
                 if (!matched) {
-                  // Fall back to school general program
                   matched = schPrograms.find(p => p.isGeneralProgram) || schPrograms[0];
                 }
                 if (matched) {
@@ -489,95 +603,137 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
 
         setStudentInfo(prev => ({
           ...prev,
+          studentClass: effectiveStudentClass || prev.studentClass,
+          schoolId: effectiveSchoolId || prev.schoolId,
+          schoolName: effectiveSchoolName || prev.schoolName,
           programId: studentProgramId,
           programName: studentProgramName,
           hasResources: studentHasResources
         }));
 
         // Students can access:
-        // 1. All curriculum resources uploaded by Admin
-        // 2. All school resources uploaded for their affiliated school (with class & program assignments)
-        // 3. Personal resources assigned to this student
-        const fetchPromises: Promise<any>[] = [
-          getDocs(collection(db, 'resources')).catch(() => ({ docs: [] }))
-        ];
-
-        if (sSchoolId) {
-          fetchPromises.push(
-            getDocs(query(collection(db, 'schoolResources'), where('schoolId', '==', sSchoolId))).catch(() => 
+        // 1. General curriculum resources uploaded to `resources`
+        // 2. School resources uploaded for their affiliated school AND matching their class/grade
+        // 3. Personal resources assigned specifically to this student
+        const generalPromise = getDocs(collection(db, 'resources')).catch(() => ({ docs: [] }));
+        const schoolPromise = effectiveSchoolId
+          ? getDocs(query(collection(db, 'schoolResources'), where('schoolId', '==', effectiveSchoolId))).catch(() =>
               getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] }))
             )
-          );
-        } else {
-          fetchPromises.push(getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] })));
-        }
+          : getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] }));
 
-        let learnerIds = [sDocId, currentUid].filter(Boolean);
-        if (learnerIds.length > 0) {
-          learnerIds.forEach(id => {
-            fetchPromises.push(
-              getDocs(query(collection(db, 'personalResources'), where('studentId', '==', id))).catch(() => ({ docs: [] }))
-            );
-          });
-        }
+        const learnerIds = Array.from(new Set([sDocId, currentUid].filter(Boolean)));
+        const personalPromises = learnerIds.map((id) =>
+          getDocs(query(collection(db, 'personalResources'), where('studentId', '==', id))).catch(() => ({ docs: [] }))
+        );
 
-        const results = await Promise.all(fetchPromises);
-        const allFetchedDocs: any[] = [];
-        results.forEach(res => {
-          if (res?.docs) allFetchedDocs.push(...res.docs);
-        });
+        const [generalRes, schoolRes, ...personalResList] = await Promise.all([
+          generalPromise,
+          schoolPromise,
+          ...personalPromises,
+        ]);
+
+        const taggedFetchedDocs: Array<{ dDoc: any; col: string }> = [
+          ...(generalRes?.docs || []).map((dDoc: any) => ({ dDoc, col: 'resources' })),
+          ...(schoolRes?.docs || []).map((dDoc: any) => ({ dDoc, col: 'schoolResources' })),
+          ...personalResList.flatMap((res: any) =>
+            (res?.docs || []).map((dDoc: any) => ({ dDoc, col: 'personalResources' }))
+          ),
+        ];
 
         const seenMap = new Map<string, ResourceDocument>();
 
-        allFetchedDocs.forEach(dDoc => {
+        taggedFetchedDocs.forEach(({ dDoc, col }) => {
           const d = dDoc.data();
           const docId = dDoc.id;
-          if (seenMap.has(docId)) return;
+          const mapKey = `${col}:${docId}`;
+          if (seenMap.has(mapKey)) return;
 
-          // Scope check: School scoping
-          const rSchoolId = d.assignedSchoolId || d.schoolId || '';
-          if (rSchoolId && rSchoolId !== 'all') {
-            if (!sSchoolId || rSchoolId !== sSchoolId) {
-              return; // Not for this student's school
+          const isGeneralResource =
+            col === 'resources' ||
+            d.assignedSchoolId === 'all' ||
+            d.schoolId === 'all' ||
+            d.category === 'both';
+
+          if (col !== 'personalResources') {
+            // Scope check 1: School scoping
+            const rSchoolId = d.assignedSchoolId || d.schoolId || '';
+            if (rSchoolId && rSchoolId !== 'all') {
+              if (!effectiveSchoolId || rSchoolId !== effectiveSchoolId) {
+                return; // Not for this student's school
+              }
+            } else if (col === 'schoolResources' && !isGeneralResource && !effectiveSchoolId) {
+              return; // Private student should not see school-only resources
+            }
+
+            // Scope check 2: Programme scoping
+            const rProgId = d.assignedProgramId || d.programId || '';
+            const rProgName = d.assignedProgramName || d.programName || '';
+            if (
+              rProgId &&
+              rProgId !== 'all' &&
+              rProgName.toLowerCase() !== 'all programmes (universal)'
+            ) {
+              const matchesProgId = Boolean(studentProgramId && rProgId === studentProgramId);
+              const matchesProgName = Boolean(
+                studentProgramName &&
+                  rProgName &&
+                  (rProgName.toLowerCase() === studentProgramName.toLowerCase() ||
+                    studentProgramName.toLowerCase().includes(rProgName.toLowerCase()) ||
+                    rProgName.toLowerCase().includes(studentProgramName.toLowerCase()))
+              );
+              if (!matchesProgId && !matchesProgName) {
+                return; // Exclude because student is on a different programme
+              }
             }
           }
 
-          // Scope check: Programme scoping
-          const rProgId = d.assignedProgramId || d.programId || '';
-          const rProgName = d.assignedProgramName || '';
-          if (rProgId && rProgId !== 'all') {
-            const matchesProgId = studentProgramId && (rProgId === studentProgramId);
-            const matchesProgName = studentProgramName && (
-              rProgName.toLowerCase() === studentProgramName.toLowerCase() ||
-              studentProgramName.toLowerCase().includes(rProgName.toLowerCase()) ||
-              rProgName.toLowerCase().includes(studentProgramName.toLowerCase())
-            );
-            if (!matchesProgId && !matchesProgName) {
-              return; // Exclude because student is on a different program!
-            }
+          const assignedClasses: string[] = Array.isArray(d.assignedClasses)
+            ? d.assignedClasses
+            : d.targetClass
+            ? [d.targetClass]
+            : d.class
+            ? [d.class]
+            : [];
+
+          const isClassAssigned = effectiveStudentClass
+            ? checkClassMatch(effectiveStudentClass, assignedClasses, d.classLevel || d.gradeLevel)
+            : true;
+
+          // Strict Class Scope Enforcement: If assigned to specific class(es) and this student is not in that class, exclude it!
+          if (col !== 'personalResources' && !isClassAssigned) {
+            return;
           }
 
-          const assignedClasses: string[] = Array.isArray(d.assignedClasses) 
-            ? d.assignedClasses 
-            : (d.targetClass ? [d.targetClass] : (d.class ? [d.class] : []));
+          const resolvedProgName =
+            d.assignedProgramName || d.programName || d.subject || d.subjectTrack || 'All Programmes (Universal)';
 
-          const isClassAssigned = sClass ? checkClassMatch(sClass, assignedClasses, d.classLevel || d.gradeLevel) : true;
-
-          seenMap.set(docId, {
+          seenMap.set(mapKey, {
             id: docId,
+            _collection: col,
+            sourceLabel: isGeneralResource
+              ? 'General Resource'
+              : col === 'personalResources'
+              ? 'Personal Resource'
+              : 'School Resource',
+            isGeneralResource,
             title: d.title || 'Learning Resource',
             category: (d.category as any) || (d.schoolId ? 'school' : 'student'),
-            subject: d.subject || d.subjectTrack || 'Computer Science & ICT',
+            subject: resolvedProgName,
+            programId: d.assignedProgramId || d.programId || 'all',
+            programName: resolvedProgName,
+            assignedProgramId: d.assignedProgramId || d.programId || 'all',
+            assignedProgramName: resolvedProgName,
             classLevel: d.classLevel || d.gradeLevel || 'All Classes',
             docType: (d.type as any) || (d.docType as any) || 'Lesson Note',
             description: d.description || 'Lesson materials, practical exercises and guides.',
             fileUrl: d.fileUrl || d.url || '',
             fileSize: d.fileSize || 'PDF Document',
-            author: d.author || d.instructor || 'Jaystarbliss Tutors',
+            author: d.author || d.createdByName || d.instructor || 'Jaystarbliss Tutors',
             assignedClasses,
             classInstructions: d.classInstructions || d.instructions || '',
             schoolId: d.schoolId || '',
-            schoolName: d.schoolName || '',
+            schoolName: isGeneralResource ? '' : (d.schoolName || ''),
             isClassAssigned,
             dateAdded: d.timestamp?.toDate ? d.timestamp.toDate().toISOString() : (d.assignedAt?.toDate ? d.assignedAt.toDate().toISOString() : (d.dateAdded || d.createdAt || '')),
             tags: d.tags || ['Study Material'],
@@ -589,10 +745,16 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
       } else {
         // Parent or general visitor
         let learnerIds = [sDocId, currentUid].filter(Boolean);
+        let childClasses = new Set<string>();
         if (role === 'parent' && currentUid) {
           try {
             const childSnap = await getDocs(query(collection(db, 'individualStudents'), where('parentId', '==', currentUid)));
             learnerIds = [...new Set([...learnerIds, ...childSnap.docs.map(d => d.id)])];
+            childSnap.docs.forEach((cd) => {
+              const cData = cd.data();
+              const normC = normalizeClassName(cData.class || cData.classLevel || cData.grade || '');
+              if (normC) childClasses.add(normC);
+            });
           } catch {}
         }
 
@@ -602,27 +764,66 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           ...learnerIds.map(id => getDocs(query(collection(db, 'personalResources'), where('studentId', '==', id))).catch(() => ({ docs: [] })))
         ]);
 
-        const combined = [...resSnap.docs, ...schoolResSnap.docs, ...personalDocs.flatMap((p: any) => p.docs || [])];
+        const taggedCombined = [
+          ...resSnap.docs.map((dDoc: any) => ({ dDoc, col: 'resources' })),
+          ...schoolResSnap.docs.map((dDoc: any) => ({ dDoc, col: 'schoolResources' })),
+          ...personalDocs.flatMap((p: any) => (p.docs || []).map((dDoc: any) => ({ dDoc, col: 'personalResources' }))),
+        ];
         const seenMap = new Map<string, ResourceDocument>();
 
-        combined.forEach(dDoc => {
+        taggedCombined.forEach(({ dDoc, col }) => {
           const d = dDoc.data();
-          if (seenMap.has(dDoc.id)) return;
-          seenMap.set(dDoc.id, {
+          const mapKey = `${col}:${dDoc.id}`;
+          if (seenMap.has(mapKey)) return;
+
+          const isGeneralResource =
+            col === 'resources' ||
+            d.assignedSchoolId === 'all' ||
+            d.schoolId === 'all' ||
+            d.category === 'both';
+
+          const assignedClasses: string[] = Array.isArray(d.assignedClasses)
+            ? d.assignedClasses
+            : d.targetClass
+            ? [d.targetClass]
+            : [];
+
+          if (col !== 'personalResources' && childClasses.size > 0) {
+            const matchesAnyChildClass = Array.from(childClasses).some((cc) =>
+              checkClassMatch(cc, assignedClasses, d.classLevel || d.gradeLevel)
+            );
+            if (!matchesAnyChildClass) return;
+          }
+
+          const resolvedProgName =
+            d.assignedProgramName || d.programName || d.subject || d.subjectTrack || 'All Programmes (Universal)';
+
+          seenMap.set(mapKey, {
             id: dDoc.id,
+            _collection: col,
+            sourceLabel: isGeneralResource
+              ? 'General Resource'
+              : col === 'personalResources'
+              ? 'Personal Resource'
+              : 'School Resource',
+            isGeneralResource,
             title: d.title || 'Curriculum Resource',
             category: (d.category as any) || 'student',
-            subject: d.subject || d.subjectTrack || 'Computer Science & ICT',
+            subject: resolvedProgName,
+            programId: d.assignedProgramId || d.programId || 'all',
+            programName: resolvedProgName,
+            assignedProgramId: d.assignedProgramId || d.programId || 'all',
+            assignedProgramName: resolvedProgName,
             classLevel: d.classLevel || d.gradeLevel || 'All Classes',
             docType: (d.type as any) || (d.docType as any) || 'Lesson Note',
             description: d.description || 'Reference notes, syllabus, or worksheet.',
             fileUrl: d.fileUrl || d.url || '',
             fileSize: d.fileSize || 'PDF Document',
-            author: d.author || d.instructor || 'Jaystarbliss Tutors',
-            assignedClasses: Array.isArray(d.assignedClasses) ? d.assignedClasses : [],
+            author: d.author || d.createdByName || d.instructor || 'Jaystarbliss Tutors',
+            assignedClasses,
             classInstructions: d.classInstructions || '',
             schoolId: d.schoolId || '',
-            schoolName: d.schoolName || '',
+            schoolName: isGeneralResource ? '' : (d.schoolName || ''),
             dateAdded: d.timestamp?.toDate ? d.timestamp.toDate().toISOString() : (d.dateAdded || d.createdAt || ''),
             tags: d.tags || ['Study Material'],
             content: d.content
@@ -684,20 +885,40 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
 
     setSavingAssignment(true);
     try {
-      const activeSchoolId = schoolId || studentInfo.schoolId || 'default_school';
-      const activeSchoolName = schoolName || studentInfo.schoolName || 'School Institution';
+      const fallbackTutorSchool = authorisedSchools[0];
+      const activeSchoolId =
+        assignModalDoc.schoolId && assignModalDoc.schoolId !== 'all'
+          ? assignModalDoc.schoolId
+          : schoolId || studentInfo.schoolId || fallbackTutorSchool?.id || 'default_school';
+      const activeSchoolName =
+        assignModalDoc.schoolName ||
+        schoolName ||
+        studentInfo.schoolName ||
+        fallbackTutorSchool?.name ||
+        'School Institution';
       const resolvedClassLevel = normalizedClasses.includes('All Classes')
         ? 'All Classes'
         : normalizedClasses.join(', ');
 
       // 1. Update in schoolResources collection
       const schoolResRef = doc(db, 'schoolResources', assignModalDoc.id);
+      const resolvedProgramName =
+        assignModalDoc.programName ||
+        assignModalDoc.assignedProgramName ||
+        assignModalDoc.subject ||
+        'All Programmes (Universal)';
+      const resolvedProgramId =
+        assignModalDoc.programId || assignModalDoc.assignedProgramId || 'all';
       
       const payload = {
         title: assignModalDoc.title,
         description: assignModalDoc.description,
         fileUrl: assignModalDoc.fileUrl || '',
-        subject: assignModalDoc.subject,
+        subject: resolvedProgramName,
+        programId: resolvedProgramId,
+        programName: resolvedProgramName,
+        assignedProgramId: resolvedProgramId,
+        assignedProgramName: resolvedProgramName,
         docType: assignModalDoc.docType,
         category: 'school',
         schoolId: activeSchoolId,
@@ -715,7 +936,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
       void triggerResourceNotification({
         title: assignModalDoc.title,
         description: assignInstructions.trim() || assignModalDoc.description,
-        subject: assignModalDoc.subject,
+        subject: resolvedProgramName,
         assignedClasses: normalizedClasses,
         docType: assignModalDoc.docType,
         schoolId: activeSchoolId,
@@ -770,20 +991,12 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
       return;
     }
 
+    const resolvedProgramId = uploadForm.programId || 'all';
+    const resolvedProgramName =
+      uploadForm.programName || uploadForm.subject || 'All Programmes (Universal)';
+
     setUploadSubmitting(true);
     try {
-      const selectedSch = authorisedSchools.find((s) => s.id === uploadForm.targetSchoolId);
-      const activeSchoolId =
-        uploadForm.audienceMode === 'PRIVATE_LEARNERS' || uploadForm.audienceMode === 'GENERAL'
-          ? ''
-          : uploadForm.targetSchoolId || schoolId || studentInfo.schoolId || 'default_school';
-      const activeSchoolName =
-        uploadForm.audienceMode === 'PRIVATE_LEARNERS'
-          ? 'Private Learners'
-          : uploadForm.audienceMode === 'GENERAL'
-          ? 'All Schools (Universal)'
-          : selectedSch?.name || schoolName || studentInfo.schoolName || 'School Institution';
-
       const creatorMeta = buildResourceCreatorMetadata({
         uid: auth.currentUser?.uid,
         email: auth.currentUser?.email,
@@ -802,7 +1015,11 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
       if (uploadForm.audienceMode === 'GENERAL') {
         await addDoc(collection(db, 'resources'), {
           title: uploadForm.title.trim(),
-          subject: uploadForm.subject,
+          subject: resolvedProgramName,
+          programId: resolvedProgramId,
+          programName: resolvedProgramName,
+          assignedProgramId: resolvedProgramId,
+          assignedProgramName: resolvedProgramName,
           docType: uploadForm.docType,
           type: uploadForm.docType,
           classLevel: resolvedUploadClassLevel,
@@ -815,9 +1032,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           assignedSchoolId: 'all',
           schoolId: 'all',
           assignedSchoolName: 'All Schools (Universal)',
-          assignedProgramId: 'all',
-          programId: 'all',
-          assignedProgramName: 'All Programmes (Universal)',
+          isGeneralResource: true,
+          sourceLabel: 'General Resource',
           tutorId: auth.currentUser?.uid || '',
           assignedBy: auth.currentUser?.email || 'Tutor',
           ...creatorMeta,
@@ -831,7 +1047,11 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
             studentId,
             studentName: learner?.name || 'Learner',
             title: uploadForm.title.trim(),
-            subject: uploadForm.subject,
+            subject: resolvedProgramName,
+            programId: resolvedProgramId,
+            programName: resolvedProgramName,
+            assignedProgramId: resolvedProgramId,
+            assignedProgramName: resolvedProgramName,
             docType: uploadForm.docType,
             type: uploadForm.docType,
             classLevel: 'Private Learner',
@@ -848,53 +1068,94 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
           });
         }
       } else {
-        const newDoc = {
-          title: uploadForm.title.trim(),
-          subject: uploadForm.subject,
-          docType: uploadForm.docType,
-          type: uploadForm.docType,
-          classLevel: resolvedUploadClassLevel,
-          assignedClasses: normalizedUploadClasses,
-          description: uploadForm.description.trim() || 'School curriculum lesson material.',
-          fileUrl: uploadForm.fileUrl.trim(),
-          url: uploadForm.fileUrl.trim(),
-          classInstructions: uploadForm.classInstructions.trim(),
-          category: 'school',
-          schoolId: activeSchoolId,
-          schoolName: activeSchoolName,
-          tutorId: auth.currentUser?.uid || '',
-          assignedAt: serverTimestamp(),
-          timestamp: serverTimestamp(),
-          assignedBy: auth.currentUser?.email || 'Educator',
-          ...creatorMeta,
-        };
+        // SCHOOL_CLASS mode: resolve target school(s) cleanly so tutors never hit missing schoolId permission errors
+        let targetSchoolsList: { id: string; name: string }[] = [];
+        if (uploadForm.targetSchoolId) {
+          const matchedSch = authorisedSchools.find((s) => s.id === uploadForm.targetSchoolId);
+          targetSchoolsList = [
+            {
+              id: uploadForm.targetSchoolId,
+              name: matchedSch?.name || schoolName || studentInfo.schoolName || 'Partner School',
+            },
+          ];
+        } else if (role === 'staff' && authorisedSchools.length > 0) {
+          // Tutor left dropdown on "All Authorised Schools" — publish to each assigned school
+          targetSchoolsList = authorisedSchools;
+        } else if (schoolId || studentInfo.schoolId) {
+          targetSchoolsList = [
+            {
+              id: schoolId || studentInfo.schoolId,
+              name: schoolName || studentInfo.schoolName || 'School Institution',
+            },
+          ];
+        }
 
-        await addDoc(collection(db, 'schoolResources'), newDoc);
+        if (targetSchoolsList.length === 0) {
+          toast.error(
+            'No assigned school found for your account. Please select "General Resource" or "Private Learner(s)", or contact an administrator.'
+          );
+          setUploadSubmitting(false);
+          return;
+        }
 
-        void triggerResourceNotification({
-          title: uploadForm.title.trim(),
-          description: uploadForm.description.trim() || uploadForm.classInstructions.trim(),
-          subject: uploadForm.subject,
-          classLevel: resolvedUploadClassLevel,
-          assignedClasses: normalizedUploadClasses,
-          docType: uploadForm.docType,
-          schoolId: activeSchoolId,
-          schoolName: activeSchoolName,
-          uploaderName: auth.currentUser?.email || 'Educator',
-          targetRole: 'student',
-        });
+        for (const targetSch of targetSchoolsList) {
+          const newDoc = {
+            title: uploadForm.title.trim(),
+            subject: resolvedProgramName,
+            programId: resolvedProgramId,
+            programName: resolvedProgramName,
+            assignedProgramId: resolvedProgramId,
+            assignedProgramName: resolvedProgramName,
+            docType: uploadForm.docType,
+            type: uploadForm.docType,
+            classLevel: resolvedUploadClassLevel,
+            assignedClasses: normalizedUploadClasses,
+            description: uploadForm.description.trim() || 'School curriculum lesson material.',
+            fileUrl: uploadForm.fileUrl.trim(),
+            url: uploadForm.fileUrl.trim(),
+            classInstructions: uploadForm.classInstructions.trim(),
+            category: 'school',
+            schoolId: targetSch.id,
+            assignedSchoolId: targetSch.id,
+            schoolName: targetSch.name,
+            assignedSchoolName: targetSch.name,
+            sourceLabel: 'School Resource',
+            tutorId: auth.currentUser?.uid || '',
+            assignedAt: serverTimestamp(),
+            timestamp: serverTimestamp(),
+            assignedBy: auth.currentUser?.email || 'Educator',
+            ...creatorMeta,
+          };
+
+          await addDoc(collection(db, 'schoolResources'), newDoc);
+
+          void triggerResourceNotification({
+            title: uploadForm.title.trim(),
+            description: uploadForm.description.trim() || uploadForm.classInstructions.trim(),
+            subject: resolvedProgramName,
+            classLevel: resolvedUploadClassLevel,
+            assignedClasses: normalizedUploadClasses,
+            docType: uploadForm.docType,
+            schoolId: targetSch.id,
+            schoolName: targetSch.name,
+            uploaderName: auth.currentUser?.email || 'Educator',
+            targetRole: 'student',
+          });
+        }
       }
 
       toast.success(`Resource "${uploadForm.title}" published & assigned successfully!`);
       setIsUploadModalOpen(false);
       setUploadForm({
         title: '',
-        subject: 'Computer Science & ICT',
+        programId: 'all',
+        programName: 'All Programmes (Universal)',
+        subject: 'All Programmes (Universal)',
         docType: 'Lesson Note',
         classLevel: 'All Classes',
         assignedClasses: ['All Classes'],
         audienceMode: 'SCHOOL_CLASS',
-        targetSchoolId: '',
+        targetSchoolId: role === 'staff' && authorisedSchools.length === 1 ? authorisedSchools[0].id : '',
         targetStudentIds: [],
         description: '',
         fileUrl: '',
@@ -1073,8 +1334,10 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
               {/* Resource Meta Box */}
               <div className="p-3.5 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between">
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-slate-400">Subject Track</div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">{assignModalDoc.subject}</div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Programme</div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    {assignModalDoc.programName || assignModalDoc.assignedProgramName || assignModalDoc.subject}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold uppercase text-slate-400">Doc Type</div>
@@ -1184,13 +1447,37 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Subject Track</label>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Programme / Sub-Programme</label>
                   <select
-                    value={uploadForm.subject}
-                    onChange={e => setUploadForm(prev => ({ ...prev, subject: e.target.value }))}
+                    value={uploadForm.programId}
+                    onChange={e => {
+                      const selId = e.target.value;
+                      if (selId === 'all') {
+                        setUploadForm(prev => ({
+                          ...prev,
+                          programId: 'all',
+                          programName: 'All Programmes (Universal)',
+                          subject: 'All Programmes (Universal)',
+                        }));
+                      } else {
+                        const found = registeredPrograms.find(p => p.id === selId || p.title === selId);
+                        const resolvedTitle = found?.title || selId;
+                        setUploadForm(prev => ({
+                          ...prev,
+                          programId: found?.id || selId,
+                          programName: resolvedTitle,
+                          subject: resolvedTitle,
+                        }));
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-gray-50 dark:bg-slate-950 border border-gray-200 dark:border-slate-800 rounded-xl text-xs text-gray-900 dark:text-white outline-hidden focus:border-brand-red"
                   >
-                    {SUBJECTS.filter(s => s !== 'All Subjects').map(s => <option key={s} value={s}>{s}</option>)}
+                    <option value="all">All Programmes (Universal)</option>
+                    {registeredPrograms.map(p => (
+                      <option key={`${p.id}-${p.title}`} value={p.id}>
+                        {p.title}{p.isSubProgram ? ' (Sub-Programme)' : ''}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -1557,7 +1844,7 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
             {/* Modal Footer */}
             <div className="p-4 sm:p-6 border-t border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-950 flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-gray-500">
-                <span>Subject: <strong className="text-gray-700 dark:text-gray-300">{previewDoc.subject}</strong></span>
+                <span>Programme: <strong className="text-gray-700 dark:text-gray-300">{previewDoc.programName || previewDoc.assignedProgramName || previewDoc.subject}</strong></span>
               </div>
 
               <div className="flex items-center gap-2 w-full sm:w-auto">

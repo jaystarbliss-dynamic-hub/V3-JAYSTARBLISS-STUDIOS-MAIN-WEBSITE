@@ -27,7 +27,10 @@ import { auth, db, getStandbyFirestore } from '../../lib/firebase';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { CANONICAL_CLASSES, formatNormalizedClassDisplay } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
-import { fetchAcademicStudentsFallback } from '../../lib/academicFallback';
+import {
+  fetchAcademicSchoolsFallback,
+  fetchAcademicStudentsFallback,
+} from '../../lib/academicFallback';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
 
@@ -43,8 +46,12 @@ type Student = {
   grade?: string;
   schoolName?: string;
   schoolId?: string;
+  parentId?: string;
   parentName?: string;
+  parentEmail?: string;
   assignmentCategory?: 'school' | 'private';
+  privateSubType?: 'parent' | 'individual' | null;
+  studentType?: 'school' | 'parent' | 'personal';
   track?: string;
   programName?: string;
   accessCode?: string;
@@ -55,16 +62,25 @@ type Student = {
 
 const PAGE_SIZE = 10;
 
+const isParentEnrolledPrivateStudent = (s: Student): boolean => {
+  if (s.privateSubType === 'parent' || s.studentType === 'parent') return true;
+  if (s.privateSubType === 'individual' || s.studentType === 'personal') return false;
+  return Boolean((s.parentId && s.parentId.trim()) || (s.parentName && s.parentName.trim()));
+};
+
 const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
   const { toast } = useToast();
   const isSchool = role === 'school';
   const [students, setStudents] = useState<Student[]>([]);
+  const [affiliatedSchools, setAffiliatedSchools] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [issued, setIssued] = useState<Record<string, { username: string; accessCode: string; portal: string }>>({});
   // Track codes explicitly generated/rotated in this session so they display in plaintext immediately
   const [sessionRevealedIds, setSessionRevealedIds] = useState<Record<string, boolean>>({});
-  const [filterTab, setFilterTab] = useState<'all' | 'school' | 'private' | 'classes' | 'tracks'>('all');
+  const [filterTab, setFilterTab] = useState<'all' | 'school' | 'private'>('all');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('ALL');
+  const [privateSubFilter, setPrivateSubFilter] = useState<'all' | 'parent' | 'individual'>('all');
   const [selectedClass, setSelectedClass] = useState('All Classes');
   const [selectedTrack, setSelectedTrack] = useState('All Tracks');
   const [searchTerm, setSearchTerm] = useState('');
@@ -100,25 +116,55 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
         '';
 
       // For staff/tutors, always load all assigned students (both school-assigned and private learners)
+      // plus all affiliated schools for the school dropdown
       if (!isSchool) {
-        const tutorStudents = await fetchAcademicStudentsFallback().catch(() => []);
+        const [tutorStudents, tutorSchools] = await Promise.all([
+          fetchAcademicStudentsFallback().catch(() => []),
+          fetchAcademicSchoolsFallback().catch(() => []),
+        ]);
+        const schoolMap = new Map<string, { id: string; name: string }>();
+        tutorSchools.forEach((sch: any) => {
+          if (sch && sch.id) {
+            schoolMap.set(sch.id, {
+              id: String(sch.id),
+              name: String(sch.name || sch.schoolName || 'Partner School').trim(),
+            });
+          }
+        });
+
         tutorStudents.forEach((s) => {
+          if (s.assignmentCategory === 'school' && s.schoolId) {
+            if (!schoolMap.has(s.schoolId)) {
+              schoolMap.set(s.schoolId, {
+                id: s.schoolId,
+                name: s.schoolName || 'Partner School',
+              });
+            }
+          }
           combinedMap.set(s.id, {
             id: s.id,
             fullName: s.fullName,
             studentName: s.fullName,
             username: s.username || s.id,
             class: formatNormalizedClassDisplay(s.class || s.grade, 'Grade 1'),
-            schoolName: s.schoolName || '',
+            schoolName: s.schoolName || (s.schoolId ? schoolMap.get(s.schoolId)?.name || '' : ''),
             schoolId: s.schoolId || '',
+            parentId: s.parentId || '',
             parentName: s.parentName || '',
+            parentEmail: s.parentEmail || '',
             assignmentCategory: s.assignmentCategory,
+            privateSubType: s.privateSubType,
+            studentType: s.studentType,
             track: s.track || s.plan || 'Digital Literacy Junior',
             accessCode: s.accessCode,
             portalAccessEnabled: s.portalAccessEnabled !== false,
             accountStatus: s.accountStatus || 'ACTIVE',
           });
         });
+
+        setAffiliatedSchools(
+          Array.from(schoolMap.values()).sort((a, b) => a.name.localeCompare(b.name))
+        );
       }
 
       if (currentUser && isSchool) {
@@ -255,9 +301,100 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
     void load();
   }, []);
 
+  const schoolStudentsList = useMemo(
+    () =>
+      students.filter(
+        (s) =>
+          s.assignmentCategory === 'school' ||
+          Boolean(s.schoolId && s.schoolId !== 'private')
+      ),
+    [students]
+  );
+
+  const privateStudentsList = useMemo(
+    () =>
+      students.filter(
+        (s) =>
+          s.assignmentCategory === 'private' ||
+          (!s.schoolId && s.assignmentCategory !== 'school')
+      ),
+    [students]
+  );
+
+  const parentEnrolledPrivateCount = useMemo(
+    () => privateStudentsList.filter((s) => isParentEnrolledPrivateStudent(s)).length,
+    [privateStudentsList]
+  );
+
+  const individualPrivateCount = useMemo(
+    () => privateStudentsList.filter((s) => !isParentEnrolledPrivateStudent(s)).length,
+    [privateStudentsList]
+  );
+
+  // Build available schools with student counts for the School dropdown
+  const availableSchoolsWithCounts = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; count: number }>();
+    affiliatedSchools.forEach((sch) => {
+      map.set(sch.id, { id: sch.id, name: sch.name, count: 0 });
+    });
+    schoolStudentsList.forEach((s) => {
+      const sid = String(s.schoolId || s.schoolName || '').trim();
+      const sname = String(s.schoolName || 'Partner School').trim();
+      if (!sid) return;
+      const existing = map.get(sid);
+      if (existing) {
+        existing.count += 1;
+        if ((!existing.name || existing.name === 'Partner School') && sname) {
+          existing.name = sname;
+        }
+      } else {
+        map.set(sid, { id: sid, name: sname, count: 1 });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [affiliatedSchools, schoolStudentsList]);
+
+  // Base students matching the current primary scope (All, School + Selected School, or Private + Private Sub-filter)
+  // used to populate the contextual Class dropdown
+  const scopeBaseStudents = useMemo(() => {
+    return students.filter((student) => {
+      const isSchoolStudent =
+        student.assignmentCategory === 'school' ||
+        Boolean(student.schoolId && student.schoolId !== 'private');
+
+      if (!isSchool) {
+        if (filterTab === 'school') {
+          if (!isSchoolStudent) return false;
+          if (selectedSchoolId !== 'ALL') {
+            const matchesId = student.schoolId === selectedSchoolId;
+            const selectedObj = availableSchoolsWithCounts.find((s) => s.id === selectedSchoolId);
+            const matchesName =
+              Boolean(selectedObj?.name) &&
+              String(student.schoolName || '').trim().toLowerCase() ===
+                selectedObj!.name.toLowerCase();
+            if (!matchesId && !matchesName) return false;
+          }
+        } else if (filterTab === 'private') {
+          if (isSchoolStudent) return false;
+          const isParentEnrolled = isParentEnrolledPrivateStudent(student);
+          if (privateSubFilter === 'parent' && !isParentEnrolled) return false;
+          if (privateSubFilter === 'individual' && isParentEnrolled) return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    students,
+    isSchool,
+    filterTab,
+    selectedSchoolId,
+    privateSubFilter,
+    availableSchoolsWithCounts,
+  ]);
+
   const classGroups = useMemo(() => {
     const map = new Map<string, number>();
-    students.forEach((student) => {
+    scopeBaseStudents.forEach((student) => {
       const key = formatNormalizedClassDisplay(student.class || student.classLevel || student.grade, 'Grade 1');
       map.set(key, (map.get(key) || 0) + 1);
     });
@@ -270,11 +407,11 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
       if (ia < 0 && ib >= 0) return 1;
       return a[0].localeCompare(b[0], undefined, { numeric: true });
     });
-  }, [students]);
+  }, [scopeBaseStudents]);
 
   const trackGroups = useMemo(() => {
     const map = new Map<string, number>();
-    students.forEach((student) => {
+    scopeBaseStudents.forEach((student) => {
       const t = (student.track || student.programName || 'Digital Literacy Junior').trim();
       const parts = t
         .split(',')
@@ -284,25 +421,20 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
       list.forEach((p) => map.set(p, (map.get(p) || 0) + 1));
     });
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [students]);
+  }, [scopeBaseStudents]);
 
   const visibleStudents = useMemo(() => {
-    const filtered = students.filter((student) => {
+    const filtered = scopeBaseStudents.filter((student) => {
       const studentClass = formatNormalizedClassDisplay(
         student.class || student.classLevel || student.grade,
         'Grade 1'
       );
       const studentTrack = (student.track || student.programName || 'Digital Literacy Junior').trim();
-      const isSchoolStudent =
-        student.assignmentCategory === 'school' ||
-        Boolean(student.schoolId && student.schoolId !== 'private');
 
-      if (filterTab === 'school' && !isSchoolStudent) return false;
-      if (filterTab === 'private' && isSchoolStudent) return false;
-      if (filterTab === 'classes' && selectedClass !== 'All Classes' && studentClass !== selectedClass) {
+      if (selectedClass !== 'All Classes' && studentClass !== selectedClass) {
         return false;
       }
-      if (filterTab === 'tracks' && selectedTrack !== 'All Tracks' && !studentTrack.includes(selectedTrack)) {
+      if (selectedTrack !== 'All Tracks' && !studentTrack.includes(selectedTrack)) {
         return false;
       }
 
@@ -339,12 +471,12 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
       const nb = String(b.fullName || b.studentName || b.name || '');
       return na.localeCompare(nb);
     });
-  }, [students, filterTab, selectedClass, selectedTrack, searchTerm, sortBy]);
+  }, [scopeBaseStudents, selectedClass, selectedTrack, searchTerm, sortBy]);
 
   // Reset pagination whenever filters or search change
   useEffect(() => {
     setCurrentPage(1);
-  }, [filterTab, selectedClass, selectedTrack, searchTerm, sortBy]);
+  }, [filterTab, selectedSchoolId, privateSubFilter, selectedClass, selectedTrack, searchTerm, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(visibleStudents.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -521,17 +653,26 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
         ? visibleStudents.filter((s) => issued[s.id]?.accessCode || s.accessCode)
         : visibleStudents;
     if (rowsToExport.length === 0) {
-      toast.error('No student credential records available to export.');
+      toast.error('No student credential records available to export for the current filter.');
       return;
     }
     const csvRows = [
-      ['Full Name', 'Class', 'Programme', 'Username', 'Access Code', 'Portal URL'],
+      ['Full Name', 'Affiliation / School', 'Class', 'Programme', 'Username', 'Access Code', 'Portal URL'],
       ...rowsToExport.map((s) => {
         const cred = issued[s.id];
         const uname = cred?.username || s.username || s.id;
         const code = cred?.accessCode || s.accessCode || '';
+        const isPriv =
+          s.assignmentCategory === 'private' ||
+          (!s.schoolId && s.assignmentCategory !== 'school');
+        const affiliation = isPriv
+          ? isParentEnrolledPrivateStudent(s)
+            ? `Parent-Enrolled${s.parentName ? ` (${s.parentName})` : ''}`
+            : 'Individually Enrolled'
+          : s.schoolName || 'Partner School';
         return [
           `"${String(s.fullName || s.studentName || 'Student').replace(/"/g, '""')}"`,
+          `"${String(affiliation).replace(/"/g, '""')}"`,
           `"${String(formatNormalizedClassDisplay(s.class, 'Grade 1'))}"`,
           `"${String(s.track || s.programName || 'Digital Literacy')}"`,
           `"${uname}"`,
@@ -553,28 +694,114 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
 
   const handleExportPdf = async () => {
     if (visibleStudents.length === 0) {
-      toast.error('No student credential records available to export.');
+      toast.error('No student credential records available to export for the current filter.');
       return;
     }
-    const firstWithSchool = visibleStudents.find((s) => s.schoolName || s.schoolId);
-    const resolvedSchoolId =
-      firstWithSchool?.schoolId ||
-      sessionStorage.getItem('schoolId') ||
-      localStorage.getItem('jaystar_cached_school_id') ||
-      '';
-    const resolvedSchoolName =
-      firstWithSchool?.schoolName ||
-      sessionStorage.getItem('schoolName') ||
-      localStorage.getItem('jaystar_cached_school_name') ||
-      '';
+
+    let resolvedSchoolId = '';
+    let resolvedSchoolName = '';
+    let headerTitleOverride: string | undefined;
+    let cohortLabelOverride: string | undefined;
+    let cohortFieldTitle: string | undefined;
+    let showAffiliationSubline = false;
+
+    if (isSchool) {
+      const firstWithSchool = visibleStudents.find((s) => s.schoolName || s.schoolId);
+      resolvedSchoolId =
+        firstWithSchool?.schoolId ||
+        sessionStorage.getItem('schoolId') ||
+        localStorage.getItem('jaystar_cached_school_id') ||
+        '';
+      resolvedSchoolName =
+        firstWithSchool?.schoolName ||
+        sessionStorage.getItem('schoolName') ||
+        localStorage.getItem('jaystar_cached_school_name') ||
+        'Partner School';
+      headerTitleOverride = resolvedSchoolName;
+      cohortLabelOverride =
+        selectedClass !== 'All Classes'
+          ? `${resolvedSchoolName} — ${selectedClass}`
+          : resolvedSchoolName;
+      cohortFieldTitle = 'PARTNER INSTITUTION';
+      showAffiliationSubline = false;
+    } else if (filterTab === 'school') {
+      if (selectedSchoolId !== 'ALL') {
+        const selectedObj = availableSchoolsWithCounts.find((s) => s.id === selectedSchoolId);
+        const firstInSchool = visibleStudents.find((s) => s.schoolName || s.schoolId);
+        resolvedSchoolId = selectedObj?.id || firstInSchool?.schoolId || selectedSchoolId;
+        resolvedSchoolName =
+          selectedObj?.name || firstInSchool?.schoolName || 'Partner School';
+        headerTitleOverride = resolvedSchoolName;
+        cohortLabelOverride =
+          selectedClass !== 'All Classes'
+            ? `${resolvedSchoolName} — ${selectedClass}`
+            : resolvedSchoolName;
+        cohortFieldTitle = 'PARTNER INSTITUTION';
+        showAffiliationSubline = false;
+      } else {
+        headerTitleOverride = 'School Students';
+        cohortFieldTitle = 'AFFILIATED PARTNER SCHOOLS';
+        cohortLabelOverride =
+          selectedClass !== 'All Classes'
+            ? `School Students — ${selectedClass}`
+            : `School Students (${availableSchoolsWithCounts.length || 1} Affiliated School${
+                availableSchoolsWithCounts.length === 1 ? '' : 's'
+              })`;
+        showAffiliationSubline = true;
+      }
+    } else if (filterTab === 'private') {
+      cohortFieldTitle = 'PRIVATE ENROLMENT CATEGORY';
+      showAffiliationSubline = true;
+      if (privateSubFilter === 'parent') {
+        headerTitleOverride = 'Parent-Enrolled Students';
+        cohortLabelOverride =
+          selectedClass !== 'All Classes'
+            ? `Parent-Enrolled Students — ${selectedClass}`
+            : 'Parent-Enrolled Students';
+      } else if (privateSubFilter === 'individual') {
+        headerTitleOverride = 'Individually Enrolled Students';
+        cohortLabelOverride =
+          selectedClass !== 'All Classes'
+            ? `Individually Enrolled Students — ${selectedClass}`
+            : 'Individually Enrolled Students';
+      } else {
+        headerTitleOverride = 'Private Students';
+        cohortLabelOverride =
+          selectedClass !== 'All Classes'
+            ? `Private Students — ${selectedClass}`
+            : 'Private Students';
+      }
+    } else {
+      // filterTab === 'all' for Tutor
+      headerTitleOverride = 'All Assigned Students';
+      cohortFieldTitle = 'ASSIGNED LEARNER DIRECTORY';
+      cohortLabelOverride =
+        selectedClass !== 'All Classes'
+          ? `All Assigned Students — ${selectedClass}`
+          : 'All Assigned Students (School & Private)';
+      showAffiliationSubline = true;
+    }
 
     try {
       await generateBulkCredentialsByGradePdf({
-        schoolId: resolvedSchoolId,
-        schoolName: resolvedSchoolName,
+        schoolId: resolvedSchoolId || undefined,
+        schoolName: resolvedSchoolName || undefined,
+        headerTitleOverride,
+        cohortLabelOverride,
+        cohortFieldTitle,
+        showAffiliationSubline,
         portalUrl: `${window.location.origin}/portal`,
         students: visibleStudents.map((s) => {
           const cred = issued[s.id];
+          const isPriv =
+            s.assignmentCategory === 'private' ||
+            (!s.schoolId && s.assignmentCategory !== 'school');
+          const affiliationLabel = isPriv
+            ? isParentEnrolledPrivateStudent(s)
+              ? `Parent-Enrolled${s.parentName ? ` (${s.parentName})` : ''}`
+              : 'Individually Enrolled'
+            : s.schoolName || 'Partner School';
+
           return {
             studentId: s.id,
             studentName: s.fullName || s.studentName || s.name || 'Student',
@@ -582,14 +809,19 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             programName: s.track || s.programName || 'Digital Literacy',
             username: cred?.username || s.username || s.id,
             accessCode: cred?.accessCode || s.accessCode || '',
-            schoolId: s.schoolId || resolvedSchoolId,
-            schoolName: s.schoolName || resolvedSchoolName,
-            enrolmentType: s.assignmentCategory === 'private' ? 'private' : undefined,
+            schoolId: isPriv ? 'private' : s.schoolId || resolvedSchoolId,
+            schoolName: isPriv ? '' : s.schoolName || resolvedSchoolName,
+            enrolmentType: isPriv ? 'private' : undefined,
             parentName: s.parentName,
+            affiliationLabel,
           };
         }),
       });
-      toast.success('Official Grade-by-Grade Student Credentials PDF exported.');
+      toast.success(
+        `Exported ${visibleStudents.length} student credential${
+          visibleStudents.length === 1 ? '' : 's'
+        } (${headerTitleOverride || 'Directory'}) to PDF.`
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to export PDF.');
     }
@@ -670,12 +902,12 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
         </span>
       </div>
 
-      {/* Unified Search & Filter Toolbar */}
+      {/* Unified Search & Streamlined Filter Toolbar */}
       <div className="rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 p-3.5 sm:p-4 space-y-3 shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 flex-wrap">
             {/* Search Input */}
-            <div className="relative w-full sm:max-w-xs">
+            <div className="relative w-full sm:w-64">
               <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -686,81 +918,182 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
               />
             </div>
 
-            {/* Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterTab('all');
-                  setSelectedClass('All Classes');
-                  setSelectedTrack('All Tracks');
-                }}
-                className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                  filterTab === 'all'
-                    ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
-                    : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
-                }`}
-              >
-                All students <span className="opacity-80 ml-1">{students.length}</span>
-              </button>
+            {/* Streamlined Primary Category Filters: All | School Students | Private Students */}
+            {!isSchool ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterTab('all');
+                    setSelectedSchoolId('ALL');
+                    setPrivateSubFilter('all');
+                    setSelectedClass('All Classes');
+                    setSelectedTrack('All Tracks');
+                  }}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                    filterTab === 'all'
+                      ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
+                      : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  All <span className="opacity-80 ml-1">{students.length}</span>
+                </button>
 
-              {!isSchool && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setFilterTab('school')}
-                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                      filterTab === 'school'
-                        ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
-                        : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
-                    }`}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterTab('school');
+                    setSelectedClass('All Classes');
+                  }}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                    filterTab === 'school'
+                      ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
+                      : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  School Students{' '}
+                  <span className="opacity-80 ml-1">{schoolStudentsList.length}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterTab('private');
+                    setSelectedClass('All Classes');
+                  }}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                    filterTab === 'private'
+                      ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
+                      : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                  }`}
+                >
+                  Private Students{' '}
+                  <span className="opacity-80 ml-1">{privateStudentsList.length}</span>
+                </button>
+              </div>
+            ) : null}
+
+            {/* Contextual Dropdowns for School Students */}
+            {!isSchool && filterTab === 'school' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Select affiliated school"
+                  value={selectedSchoolId}
+                  onChange={(e) => {
+                    setSelectedSchoolId(e.target.value);
+                    setSelectedClass('All Classes');
+                  }}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
+                >
+                  <option value="ALL">
+                    All Affiliated Schools ({schoolStudentsList.length})
+                  </option>
+                  {availableSchoolsWithCounts.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name} ({sch.count})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="Select class in school"
+                  value={selectedClass}
+                  onChange={(e) => setSelectedClass(e.target.value)}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
+                >
+                  <option value="All Classes">
+                    All Classes ({scopeBaseStudents.length})
+                  </option>
+                  {classGroups.map(([cls, count]) => (
+                    <option key={cls} value={cls}>
+                      {cls} ({count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Contextual Dropdowns for Private Students */}
+            {!isSchool && filterTab === 'private' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Select private student enrolment type"
+                  value={privateSubFilter}
+                  onChange={(e) => {
+                    setPrivateSubFilter(e.target.value as 'all' | 'parent' | 'individual');
+                    setSelectedClass('All Classes');
+                  }}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
+                >
+                  <option value="all">
+                    All Private Students ({privateStudentsList.length})
+                  </option>
+                  <option value="parent">
+                    Parent-Enrolled Students ({parentEnrolledPrivateCount})
+                  </option>
+                  <option value="individual">
+                    Individually Enrolled Students ({individualPrivateCount})
+                  </option>
+                </select>
+
+                {classGroups.length > 0 && (
+                  <select
+                    aria-label="Select class for private students"
+                    value={selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
                   >
-                    School{' '}
-                    <span className="opacity-80 ml-1">
-                      {students.filter((s) => s.assignmentCategory === 'school' || Boolean(s.schoolId)).length}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFilterTab('private')}
-                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                      filterTab === 'private'
-                        ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
-                        : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
-                    }`}
+                    <option value="All Classes">
+                      All Classes ({scopeBaseStudents.length})
+                    </option>
+                    {classGroups.map(([cls, count]) => (
+                      <option key={cls} value={cls}>
+                        {cls} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {/* Class & Programme Dropdowns when on "All" or when viewing as a School Admin */}
+            {(isSchool || filterTab === 'all') && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Filter by class"
+                  value={selectedClass}
+                  onChange={(e) => setSelectedClass(e.target.value)}
+                  className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
+                >
+                  <option value="All Classes">
+                    All Classes ({scopeBaseStudents.length})
+                  </option>
+                  {classGroups.map(([cls, count]) => (
+                    <option key={cls} value={cls}>
+                      {cls} ({count})
+                    </option>
+                  ))}
+                </select>
+
+                {trackGroups.length > 1 && (
+                  <select
+                    aria-label="Filter by programme"
+                    value={selectedTrack}
+                    onChange={(e) => setSelectedTrack(e.target.value)}
+                    className="h-9 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-[#18181B] text-xs font-semibold text-[#14284B] dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/25 focus:border-[#B91C1C] cursor-pointer"
                   >
-                    Private{' '}
-                    <span className="opacity-80 ml-1">
-                      {students.filter((s) => s.assignmentCategory === 'private' || (!s.schoolId && s.assignmentCategory !== 'school')).length}
-                    </span>
-                  </button>
-                </>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setFilterTab('classes')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                  filterTab === 'classes'
-                    ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
-                    : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
-                }`}
-              >
-                Classes <span className="opacity-80 ml-1">{classGroups.length}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setFilterTab('tracks')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
-                  filterTab === 'tracks'
-                    ? 'bg-[#14284B] dark:bg-[#B91C1C] text-white shadow-2xs'
-                    : 'border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-slate-600 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
-                }`}
-              >
-                Program tracks <span className="opacity-80 ml-1">{trackGroups.length}</span>
-              </button>
-            </div>
+                    <option value="All Tracks">
+                      All Programmes ({scopeBaseStudents.length})
+                    </option>
+                    {trackGroups.map(([tr, count]) => (
+                      <option key={tr} value={tr}>
+                        {tr} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Live Count Indicator */}
@@ -771,68 +1104,6 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             </span>
           </div>
         </div>
-
-        {/* Sub-filter chips for Classes */}
-        {filterTab === 'classes' && (
-          <div className="pt-2.5 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedClass('All Classes')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                selectedClass === 'All Classes'
-                  ? 'bg-[#B91C1C] text-white'
-                  : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              All Classes ({students.length})
-            </button>
-            {classGroups.map(([cls, count]) => (
-              <button
-                key={cls}
-                type="button"
-                onClick={() => setSelectedClass(cls)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  selectedClass === cls
-                    ? 'bg-[#B91C1C] text-white'
-                    : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-                }`}
-              >
-                {cls} <span className="opacity-75 font-mono text-[10px]">({count})</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Sub-filter chips for Program Tracks */}
-        {filterTab === 'tracks' && (
-          <div className="pt-2.5 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedTrack('All Tracks')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                selectedTrack === 'All Tracks'
-                  ? 'bg-[#B91C1C] text-white'
-                  : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              All Tracks ({students.length})
-            </button>
-            {trackGroups.map(([tr, count]) => (
-              <button
-                key={tr}
-                type="button"
-                onClick={() => setSelectedTrack(tr)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                  selectedTrack === tr
-                    ? 'bg-[#B91C1C] text-white'
-                    : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-                }`}
-              >
-                {tr} <span className="opacity-75 font-mono text-[10px]">({count})</span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* Single Tabular Student Directory */}
@@ -926,7 +1197,9 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
                             <p className="font-bold text-[#14284B] dark:text-white truncate">{name}</p>
                             <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
                               {isPrivate
-                                ? `Private learner${student.parentName ? ` · ${student.parentName}` : ''}`
+                                ? isParentEnrolledPrivateStudent(student)
+                                  ? `Parent-enrolled${student.parentName ? ` · ${student.parentName}` : ''}`
+                                  : 'Individually enrolled'
                                 : `School-assigned${student.schoolName ? ` · ${student.schoolName}` : ''}`}
                             </p>
                           </div>

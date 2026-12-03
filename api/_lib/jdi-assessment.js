@@ -1540,9 +1540,7 @@ export function recalculateAttemptForUpdatedExam(exam, attempt, options = {}) {
       const prevMax = Math.max(0, Number(prevRes?.maxPoints ?? 0) || 0);
       const prevAwarded = Math.max(0, Number(prevRes?.pointsAwarded ?? 0) || 0);
       const hadCustomTutorOverride =
-        Boolean(prevRes?.gradedByTutor) &&
-        prevMax > 0 &&
-        ((prevAwarded > 0 && prevAwarded < prevMax) || (prevRes?.correct === false && prevAwarded > 0));
+        Boolean(prevRes?.gradedByTutor) && prevMax > 0;
 
       const pointsAwarded = hadCustomTutorOverride
         ? Math.max(0, Math.min(maxPoints, Number(((prevAwarded / prevMax) * maxPoints).toFixed(2))))

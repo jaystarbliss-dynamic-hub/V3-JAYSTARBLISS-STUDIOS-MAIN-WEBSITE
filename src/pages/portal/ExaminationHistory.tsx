@@ -108,6 +108,93 @@ function attemptStatusRank(status?: string): number {
   return 0;
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function resolveQuestionMaxPoints(
+  q: any,
+  fallbackResult?: any,
+  fallbackManual?: any
+): number {
+  if (String(q?.type || "") === "learning_resource") return 0;
+  const raw =
+    q?.points ??
+    q?.maxPoints ??
+    q?.marks ??
+    fallbackManual?.maxPoints ??
+    fallbackResult?.maxPoints ??
+    fallbackResult?.points ??
+    1;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? num : 1;
+}
+
+function resolveReviewQuestionsForAttempt(
+  exam: Exam | undefined,
+  attempt: Attempt
+): Question[] {
+  const base = resolveAttemptQuestions(exam || {}, attempt) as any[];
+  const existingResults = Array.isArray(attempt?.questionResults)
+    ? attempt.questionResults
+    : [];
+  const existingManual = Array.isArray(attempt?.manualMarks)
+    ? attempt.manualMarks
+    : [];
+
+  if (base.length > 0) {
+    return base.map((q, idx) => {
+      const qId = String(q?.id ?? `q${idx + 1}`);
+      const resMatch =
+        existingResults.find((r: any) => String(r?.questionId ?? "") === qId) ||
+        existingResults[idx];
+      const manMatch =
+        existingManual.find((m: any) => String(m?.questionId ?? "") === qId) ||
+        existingManual[idx];
+      return {
+        ...q,
+        id: qId,
+        prompt: String(q?.prompt || q?.title || q?.label || `Question ${idx + 1}`),
+        type: String(q?.type || "single_choice"),
+        points: resolveQuestionMaxPoints(q, resMatch, manMatch),
+      };
+    });
+  }
+
+  if (existingResults.length > 0) {
+    return existingResults.map((r: any, idx: number) => {
+      const qId = String(r?.questionId ?? r?.criterionId ?? r?.id ?? `q${idx + 1}`);
+      const manMatch =
+        existingManual.find((m: any) => String(m?.questionId ?? "") === qId) ||
+        existingManual[idx];
+      return {
+        id: qId,
+        prompt: String(r?.prompt || r?.label || r?.title || `Item ${idx + 1}`),
+        type: String(r?.type || "practical_task"),
+        points: resolveQuestionMaxPoints(r, r, manMatch),
+      };
+    });
+  }
+
+  return [];
+}
+
 function isTutorAssignedToSchoolData(
   s: Record<string, any>,
   uidOrAliases: string | Set<string>,
@@ -527,9 +614,12 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
   // Detailed Submission Review & Marking Modal state
   const [reviewModalAttempt, setReviewModalAttempt] = useState<Attempt | null>(null);
   const [reviewMarksMap, setReviewMarksMap] = useState<Record<string, number>>({});
+  const [reviewMarksInputMap, setReviewMarksInputMap] = useState<Record<string, string>>({});
   const [reviewTotalOverride, setReviewTotalOverride] = useState<string>("");
+  const [reviewHasCustomTotalOverride, setReviewHasCustomTotalOverride] = useState<boolean>(false);
   const [reviewRemarkInput, setReviewRemarkInput] = useState<string>("");
   const [reviewSaving, setReviewSaving] = useState(false);
+  const serverManagementUnavailableRef = useRef<boolean>(false);
 
   // Detailed Archived Assessment Modal state
   const [archivedDetailExam, setArchivedDetailExam] = useState<Exam | null>(null);
@@ -618,39 +708,44 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         : "manual_activation";
 
     let handledServerSide = false;
-    try {
-      const res = await fetch("/.netlify/functions/jdi-exam-management", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          action: "activate",
-          examId: exam.id,
-          status: nextStatus,
-          allowInProgressFinish: false,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      const isRecoverableProfileFallback =
-        res.status === 403 &&
-        typeof data?.error === "string" &&
-        /portal profile not found/i.test(data.error);
-      if (res.ok && !data.fallback) {
-        handledServerSide = true;
-      } else if (
-        !data.fallback &&
-        !isRecoverableProfileFallback &&
-        res.status !== 404 &&
-        res.status !== 503
-      ) {
-        throw new Error(data.error || "Unable to update assessment status.");
-      }
-    } catch (serverErr) {
-      if (serverErr instanceof Error && !serverErr.message.includes("Failed to fetch")) {
-        setMessage(serverErr.message);
-        throw serverErr;
+    if (!serverManagementUnavailableRef.current) {
+      try {
+        const res = await fetch("/.netlify/functions/jdi-exam-management", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: "activate",
+            examId: exam.id,
+            status: nextStatus,
+            allowInProgressFinish: false,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 503 || data?.fallback) {
+          serverManagementUnavailableRef.current = true;
+        }
+        const isRecoverableProfileFallback =
+          res.status === 403 &&
+          typeof data?.error === "string" &&
+          /portal profile not found/i.test(data.error);
+        if (res.ok && !data.fallback) {
+          handledServerSide = true;
+        } else if (
+          !data.fallback &&
+          !isRecoverableProfileFallback &&
+          res.status !== 404 &&
+          res.status !== 503
+        ) {
+          throw new Error(data.error || "Unable to update assessment status.");
+        }
+      } catch (serverErr) {
+        if (serverErr instanceof Error && !serverErr.message.includes("Failed to fetch")) {
+          setMessage(serverErr.message);
+          throw serverErr;
+        }
       }
     }
 
@@ -1170,24 +1265,26 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       const serverExams: Exam[] = [];
       const serverAttempts: Attempt[] = [];
 
-      // 1. Try server function
-      try {
-        if (auth.currentUser) {
-          const token = await auth.currentUser.getIdToken();
-          const url =
-            "/.netlify/functions/jdi-exam-management?schoolId=" +
-            encodeURIComponent(schoolId || "");
-          const r = await fetch(url, { headers: { Authorization: "Bearer " + token } });
-          if (r.ok) {
+      // 1. Try server function (skipped automatically if server Admin SDK reported fallback/503)
+      if (!serverManagementUnavailableRef.current) {
+        try {
+          if (auth.currentUser) {
+            const token = await auth.currentUser.getIdToken();
+            const url =
+              "/.netlify/functions/jdi-exam-management?schoolId=" +
+              encodeURIComponent(schoolId || "");
+            const r = await fetch(url, { headers: { Authorization: "Bearer " + token } });
             const d = await r.json().catch(() => ({}));
-            if (!d.fallback && Array.isArray(d.exams)) {
+            if (r.status === 503 || d?.fallback) {
+              serverManagementUnavailableRef.current = true;
+            } else if (r.ok && Array.isArray(d.exams)) {
               serverExams.push(...d.exams);
               if (Array.isArray(d.attempts)) serverAttempts.push(...d.attempts);
             }
           }
+        } catch (err) {
+          console.warn("Server exam history notice, merging with Firestore:", err);
         }
-      } catch (err) {
-        console.warn("Server exam history notice, merging with Firestore:", err);
       }
 
       // 2. Direct Firestore merge across all client databases
@@ -1411,9 +1508,25 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         }
         const exRel = isAttemptResultReleased(existing);
         const inRel = isAttemptResultReleased(incoming);
+        const exUpdatedMs = Math.max(
+          toTimestampMs(existing.updatedAt),
+          toTimestampMs(existing.gradedAt),
+          toTimestampMs(existing.releasedAt),
+          toTimestampMs(existing.submittedAt)
+        );
+        const inUpdatedMs = Math.max(
+          toTimestampMs(incoming.updatedAt),
+          toTimestampMs(incoming.gradedAt),
+          toTimestampMs(incoming.releasedAt),
+          toTimestampMs(incoming.submittedAt)
+        );
         if (inRel && !exRel) {
           rawAttemptMap.set(d.id, { ...existing, ...incoming });
         } else if (exRel && !inRel) {
+          rawAttemptMap.set(d.id, { ...incoming, ...existing });
+        } else if (inUpdatedMs > exUpdatedMs && exUpdatedMs > 0) {
+          rawAttemptMap.set(d.id, { ...existing, ...incoming });
+        } else if (exUpdatedMs > inUpdatedMs && inUpdatedMs > 0) {
           rawAttemptMap.set(d.id, { ...incoming, ...existing });
         } else if (attemptStatusRank(incoming.status) >= attemptStatusRank(existing.status)) {
           rawAttemptMap.set(d.id, { ...existing, ...incoming });
@@ -1521,41 +1634,67 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
   // Open Detailed Submission Review & Marking Modal
   const openReviewSubmissionModal = (attempt: Attempt) => {
     const exam = exams.find((e) => e.id === attempt.examId);
-    const questions = resolveAttemptQuestions(exam || {}, attempt) as Question[];
+    const questions = resolveReviewQuestionsForAttempt(exam, attempt);
     const initialMarks: Record<string, number> = {};
+    const initialInputs: Record<string, string> = {};
 
+    const resultsList = Array.isArray(attempt.questionResults) ? attempt.questionResults : [];
+    const manualList = Array.isArray(attempt.manualMarks) ? attempt.manualMarks : [];
     const resultsMap = new Map<string, any>();
-    (attempt.questionResults || []).forEach((r) => {
-      if (r?.questionId) resultsMap.set(String(r.questionId), r);
+
+    resultsList.forEach((r, idx) => {
+      const key = String(r?.questionId ?? (r as any)?.criterionId ?? `q${idx + 1}`);
+      resultsMap.set(key, r);
     });
-    (attempt.manualMarks || []).forEach((m) => {
-      if (m?.questionId) {
-        resultsMap.set(String(m.questionId), {
-          ...(resultsMap.get(String(m.questionId)) || {}),
-          pointsAwarded: m.pointsAwarded,
-          maxPoints: m.maxPoints,
-        });
-      }
+    manualList.forEach((m, idx) => {
+      const key = String(m?.questionId ?? `q${idx + 1}`);
+      resultsMap.set(key, {
+        ...(resultsMap.get(key) || {}),
+        pointsAwarded: m.pointsAwarded,
+        maxPoints: m.maxPoints,
+      });
     });
 
-    questions.forEach((q) => {
-      const r = resultsMap.get(q.id);
-      if (r && typeof r.pointsAwarded === "number") {
-        initialMarks[q.id] = r.pointsAwarded;
-      } else {
-        initialMarks[q.id] = 0;
-      }
+    let sumMarks = 0;
+    questions.forEach((q, idx) => {
+      const qId = String(q.id || `q${idx + 1}`);
+      const r =
+        resultsMap.get(qId) ||
+        resultsList[idx] ||
+        manualList[idx];
+      const numVal =
+        r && Number.isFinite(Number(r.pointsAwarded))
+          ? Math.max(0, Number(r.pointsAwarded))
+          : 0;
+      initialMarks[qId] = numVal;
+      initialInputs[qId] = String(numVal);
+      sumMarks += numVal;
     });
+
+    const existingTotal =
+      typeof attempt.score === "number" && Number.isFinite(attempt.score)
+        ? Number(attempt.score.toFixed(2))
+        : questions.length > 0
+        ? Number(sumMarks.toFixed(2))
+        : 0;
+    const hasCustomTotal =
+      questions.length > 0 &&
+      typeof attempt.score === "number" &&
+      Math.abs(attempt.score - sumMarks) > 0.01 &&
+      resultsList.length === 0 &&
+      manualList.length === 0;
 
     setReviewMarksMap(initialMarks);
-    setReviewTotalOverride(typeof attempt.score === "number" ? String(attempt.score) : "");
+    setReviewMarksInputMap(initialInputs);
+    setReviewTotalOverride(String(existingTotal));
+    setReviewHasCustomTotalOverride(hasCustomTotal);
     const existingRemark = String(attempt.feedback || attempt.tutorFeedback || "").trim();
     if (existingRemark) {
       setReviewRemarkInput(existingRemark);
     } else {
-      const max = computeExamMaxScore(exam, attempt);
-      const pct =
-        typeof attempt.score === "number" ? calculateScorePercentage(attempt.score, max) : 0;
+      const rawMax = computeExamMaxScore(exam, attempt);
+      const max = rawMax > 0 ? rawMax : 100;
+      const pct = calculateScorePercentage(existingTotal, max);
       setReviewRemarkInput(getSuggestedTutorRemark(pct));
     }
     setReviewModalAttempt(attempt);
@@ -1621,51 +1760,99 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
     setMessage("");
     try {
       const exam = exams.find((e) => e.id === reviewModalAttempt.examId);
-      const questions = resolveAttemptQuestions(exam || {}, reviewModalAttempt) as Question[];
-      const maxScore = computeExamMaxScore(exam, reviewModalAttempt);
+      const questions = resolveReviewQuestionsForAttempt(exam, reviewModalAttempt);
+      const existingResults = Array.isArray(reviewModalAttempt.questionResults)
+        ? reviewModalAttempt.questionResults
+        : [];
 
       let computedSum = 0;
+      let computedQuestionsMax = 0;
       const manualMarksList: { questionId: string; pointsAwarded: number; maxPoints: number }[] = [];
-      const updatedQuestionResults = questions.map((q) => {
-        const maxPts = Number(q.points) || 1;
-        const awarded = Math.max(0, Math.min(maxPts, Number(reviewMarksMap[q.id] ?? 0)));
+      const updatedQuestionResults = questions.map((q, idx) => {
+        const qId = String(q.id || `q${idx + 1}`);
+        const prevRes =
+          existingResults.find((r: any) => String(r?.questionId ?? "") === qId) ||
+          existingResults[idx] ||
+          {};
+        const maxPts = resolveQuestionMaxPoints(q, prevRes);
+        const rawInputVal = reviewMarksInputMap[qId];
+        const parsedInput =
+          rawInputVal !== undefined && rawInputVal.trim() !== ""
+            ? Number(rawInputVal)
+            : Number(reviewMarksMap[qId] ?? 0);
+        const safeNum = Number.isFinite(parsedInput) ? parsedInput : 0;
+        const awarded = Number(Math.max(0, Math.min(maxPts, safeNum)).toFixed(2));
         computedSum += awarded;
+        computedQuestionsMax += maxPts;
+
         manualMarksList.push({
-          questionId: q.id,
+          questionId: qId,
           pointsAwarded: awarded,
           maxPoints: maxPts,
         });
-        return {
-          questionId: q.id,
-          answer: reviewModalAttempt.answers?.[q.id],
-          correct: awarded >= maxPts && maxPts > 0,
+
+        const rawAnswer =
+          reviewModalAttempt.answers?.[qId] !== undefined
+            ? reviewModalAttempt.answers[qId]
+            : reviewModalAttempt.answers?.[String(idx + 1)] !== undefined
+            ? reviewModalAttempt.answers[String(idx + 1)]
+            : prevRes?.answer;
+
+        return stripUndefinedDeep({
+          ...prevRes,
+          questionId: qId,
+          ...(rawAnswer !== undefined ? { answer: rawAnswer } : {}),
+          correct: maxPts > 0 ? awarded >= maxPts : true,
+          manualReview: false,
+          gradedByTutor: true,
           pointsAwarded: awarded,
           maxPoints: maxPts,
-        };
+        });
       });
 
-      const finalScore =
-        questions.length > 0
+      const baseMaxScore = computeExamMaxScore(exam, reviewModalAttempt);
+      const maxScore = Number(
+        (
+          computedQuestionsMax > 0
+            ? computedQuestionsMax
+            : baseMaxScore > 0
+            ? baseMaxScore
+            : Number(reviewModalAttempt.maxScore || exam?.maxScore || 100) || 100
+        ).toFixed(2)
+      );
+
+      const hasOverrideScore =
+        (questions.length === 0 || reviewHasCustomTotalOverride) &&
+        reviewTotalOverride.trim() !== "" &&
+        Number.isFinite(Number(reviewTotalOverride));
+
+      const finalScore = Number(
+        (hasOverrideScore
+          ? Math.max(0, Math.min(maxScore, Number(reviewTotalOverride)))
+          : questions.length > 0
           ? computedSum
-          : reviewTotalOverride.trim() !== ""
-          ? Math.max(0, Number(reviewTotalOverride) || 0)
           : typeof reviewModalAttempt.score === "number"
           ? reviewModalAttempt.score
-          : 0;
+          : 0
+        ).toFixed(2)
+      );
 
       const finalPercentage = calculateScorePercentage(finalScore, maxScore);
       const trimmedRemark = reviewRemarkInput.trim();
       const willBeReleased = releaseNow || isAttemptResultReleased(reviewModalAttempt);
+      const nowIso = new Date().toISOString();
 
-      const patch: Record<string, any> = {
+      const patch: Record<string, any> = stripUndefinedDeep({
         score: finalScore,
         maxScore,
         percentage: finalPercentage,
         manualMarks: manualMarksList,
-        questionResults: updatedQuestionResults,
+        ...(updatedQuestionResults.length > 0 ? { questionResults: updatedQuestionResults } : {}),
         feedback: trimmedRemark,
         tutorFeedback: trimmedRemark,
         status: "graded",
+        gradedAt: serverTimestamp(),
+        ...(auth.currentUser?.uid ? { gradedBy: auth.currentUser.uid } : {}),
         ...(willBeReleased
           ? {
               resultReleased: true,
@@ -1673,12 +1860,31 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
             }
           : {}),
         updatedAt: serverTimestamp(),
-      };
+      });
 
-      try {
-        if (auth.currentUser) {
+      let wroteToFirestore = false;
+      let lastFirestoreError: unknown = null;
+
+      for (const dbInstance of getAllClientDatabases()) {
+        try {
+          await setDoc(doc(dbInstance, "jdiExamAttempts", reviewModalAttempt.id), patch, {
+            merge: true,
+          });
+          wroteToFirestore = true;
+        } catch (setErr) {
+          try {
+            await updateDoc(doc(dbInstance, "jdiExamAttempts", reviewModalAttempt.id), patch);
+            wroteToFirestore = true;
+          } catch (updErr) {
+            lastFirestoreError = updErr || setErr;
+          }
+        }
+      }
+
+      if (!serverManagementUnavailableRef.current && auth.currentUser) {
+        try {
           const token = await auth.currentUser.getIdToken();
-          await fetch("/.netlify/functions/jdi-exam-management", {
+          const res = await fetch("/.netlify/functions/jdi-exam-management", {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
             body: JSON.stringify({
@@ -1694,27 +1900,61 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
               tutorFeedback: trimmedRemark,
             }),
           });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 503 || data?.fallback) {
+            serverManagementUnavailableRef.current = true;
+          } else if (res.ok && !data?.fallback) {
+            wroteToFirestore = true;
+          }
+        } catch {
+          // client Firestore write above already handled persistence
         }
-      } catch {
-        // fallback to Firestore below
       }
 
-      for (const dbInstance of getAllClientDatabases()) {
-        await setDoc(doc(dbInstance, "jdiExamAttempts", reviewModalAttempt.id), patch, {
-          merge: true,
-        }).catch(() =>
-          updateDoc(doc(dbInstance, "jdiExamAttempts", reviewModalAttempt.id), patch).catch(
-            () => undefined
-          )
-        );
+      if (!wroteToFirestore) {
+        throw lastFirestoreError instanceof Error
+          ? lastFirestoreError
+          : new Error("Could not save updated scores to the database. Please check your connection.");
       }
+
+      const targetAttemptId = reviewModalAttempt.id;
+      const targetStudentName = reviewModalAttempt.studentName;
+
+      // Immediately update local state so table & modal reflect the new score without delay
+      setAttempts((prev) =>
+        prev.map((item) =>
+          item.id === targetAttemptId
+            ? {
+                ...item,
+                score: finalScore,
+                maxScore,
+                percentage: finalPercentage,
+                manualMarks: manualMarksList,
+                ...(updatedQuestionResults.length > 0
+                  ? { questionResults: updatedQuestionResults }
+                  : {}),
+                feedback: trimmedRemark,
+                tutorFeedback: trimmedRemark,
+                status: "graded",
+                ...(willBeReleased
+                  ? {
+                      resultReleased: true,
+                      releasedAt: item.releasedAt || nowIso,
+                    }
+                  : {}),
+                gradedAt: nowIso,
+                updatedAt: nowIso,
+              }
+            : item
+        )
+      );
 
       setReviewModalAttempt(null);
       await load();
       setMessage(
         releaseNow
-          ? `Marks, feedback, and official result released for ${reviewModalAttempt.studentName}!`
-          : `Marks and tutor feedback saved for ${reviewModalAttempt.studentName} (${finalScore}/${maxScore} · ${finalPercentage}%).`
+          ? `Marks, feedback, and official result released for ${targetStudentName} (${finalScore}/${maxScore} · ${finalPercentage}%)!`
+          : `Marks and tutor feedback saved for ${targetStudentName} (${finalScore}/${maxScore} · ${finalPercentage}%).`
       );
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Could not save marks.");
@@ -1748,10 +1988,10 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
     setActionBusy(attempt.id + action);
     setMessage("");
     try {
-      try {
-        if (auth.currentUser) {
+      if (!serverManagementUnavailableRef.current && auth.currentUser) {
+        try {
           const token = await auth.currentUser.getIdToken();
-          await fetch("/.netlify/functions/jdi-exam-management", {
+          const res = await fetch("/.netlify/functions/jdi-exam-management", {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
             body: JSON.stringify({
@@ -1762,12 +2002,16 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
               tutorFeedback: trimmedRemark,
             }),
           });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 503 || data?.fallback) {
+            serverManagementUnavailableRef.current = true;
+          }
+        } catch (netErr) {
+          console.warn("Server action notice, mirroring to Firestore:", netErr);
         }
-      } catch (netErr) {
-        console.warn("Server action notice, mirroring to Firestore:", netErr);
       }
 
-      const releasePatch: Record<string, any> = {
+      const releasePatch: Record<string, any> = stripUndefinedDeep({
         resultReleased: true,
         releasedAt: serverTimestamp(),
         status: "graded",
@@ -1775,7 +2019,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           ? { feedback: trimmedRemark, tutorFeedback: trimmedRemark }
           : {}),
         updatedAt: serverTimestamp(),
-      };
+      });
 
       for (const dbInstance of getAllClientDatabases()) {
         await setDoc(doc(dbInstance, "jdiExamAttempts", attempt.id), releasePatch, {
@@ -4579,8 +4823,21 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         >
           {(() => {
             const exam = exams.find((e) => e.id === reviewModalAttempt.examId);
-            const questions = resolveAttemptQuestions(exam || {}, reviewModalAttempt) as Question[];
-            const maxScore = computeExamMaxScore(exam, reviewModalAttempt);
+            const questions = resolveReviewQuestionsForAttempt(exam, reviewModalAttempt);
+            const questionsMaxSum = questions.reduce(
+              (sum, q) => sum + resolveQuestionMaxPoints(q),
+              0
+            );
+            const baseMax = computeExamMaxScore(exam, reviewModalAttempt);
+            const maxScore = Number(
+              (
+                questionsMaxSum > 0
+                  ? questionsMaxSum
+                  : baseMax > 0
+                  ? baseMax
+                  : Number(reviewModalAttempt.maxScore || exam?.maxScore || 100) || 100
+              ).toFixed(2)
+            );
             const submittedLinks = extractAttemptSubmittedLinks(reviewModalAttempt, exam);
             const isReleased = isAttemptResultReleased(reviewModalAttempt);
             const schoolDisplay = resolveSchoolLabel(
@@ -4590,19 +4847,33 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
               reviewModalAttempt.studentUid
             );
 
+            const perQuestionSum = Number(
+              questions
+                .reduce((sum, q, idx) => {
+                  const qId = String(q.id || `q${idx + 1}`);
+                  const maxPts = resolveQuestionMaxPoints(q);
+                  const rawStr = reviewMarksInputMap[qId];
+                  const numVal =
+                    rawStr !== undefined && rawStr.trim() !== ""
+                      ? Number(rawStr)
+                      : Number(reviewMarksMap[qId] ?? 0);
+                  return (
+                    sum +
+                    Math.max(0, Math.min(maxPts, Number.isFinite(numVal) ? numVal : 0))
+                  );
+                }, 0)
+                .toFixed(2)
+            );
+
             const currentCalculatedScore =
-              questions.length > 0
-                ? questions.reduce(
-                    (sum, q) =>
-                      sum +
-                      Math.max(
-                        0,
-                        Math.min(Number(q.points) || 1, Number(reviewMarksMap[q.id] ?? 0))
-                      ),
-                    0
+              (questions.length === 0 || reviewHasCustomTotalOverride) &&
+              reviewTotalOverride.trim() !== "" &&
+              Number.isFinite(Number(reviewTotalOverride))
+                ? Number(
+                    Math.max(0, Math.min(maxScore, Number(reviewTotalOverride))).toFixed(2)
                   )
-                : reviewTotalOverride.trim() !== ""
-                ? Math.max(0, Number(reviewTotalOverride) || 0)
+                : questions.length > 0
+                ? perQuestionSum
                 : Number(reviewModalAttempt.score || 0);
             const currentPct = calculateScorePercentage(currentCalculatedScore, maxScore);
 
@@ -4732,8 +5003,12 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                             type="number"
                             min={0}
                             max={maxScore}
+                            step="0.5"
                             value={reviewTotalOverride}
-                            onChange={(e) => setReviewTotalOverride(e.target.value)}
+                            onChange={(e) => {
+                              setReviewTotalOverride(e.target.value);
+                              setReviewHasCustomTotalOverride(true);
+                            }}
                             className="mt-1.5 w-40 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-bold text-slate-900 dark:text-white"
                           />
                         </label>
@@ -4741,15 +5016,29 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                     ) : (
                       <div className="space-y-3">
                         {questions.map((q, idx) => {
-                          const rawAns = reviewModalAttempt.answers?.[q.id];
+                          const qId = String(q.id || `q${idx + 1}`);
+                          const existingRes = Array.isArray(reviewModalAttempt.questionResults)
+                            ? reviewModalAttempt.questionResults.find(
+                                (r: any) => String(r?.questionId ?? "") === qId
+                              ) || reviewModalAttempt.questionResults[idx]
+                            : undefined;
+                          const rawAns =
+                            reviewModalAttempt.answers?.[qId] !== undefined
+                              ? reviewModalAttempt.answers[qId]
+                              : reviewModalAttempt.answers?.[String(idx + 1)] !== undefined
+                              ? reviewModalAttempt.answers[String(idx + 1)]
+                              : existingRes?.answer;
                           const formatted = formatQuestionAnswerForTutor(q, rawAns);
                           const expectedKey = formatExpectedKeyForTutor(q);
-                          const maxPts = Number(q.points) || 1;
-                          const awarded = Number(reviewMarksMap[q.id] ?? 0);
+                          const maxPts = resolveQuestionMaxPoints(q, existingRes);
+                          const inputVal =
+                            reviewMarksInputMap[qId] !== undefined
+                              ? reviewMarksInputMap[qId]
+                              : String(reviewMarksMap[qId] ?? 0);
 
                           return (
                             <div
-                              key={q.id || idx}
+                              key={qId}
                               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-3"
                             >
                               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -4777,13 +5066,44 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                                     min={0}
                                     max={maxPts}
                                     step="0.5"
-                                    value={awarded}
+                                    value={inputVal}
                                     onChange={(e) => {
-                                      const val = Math.max(
-                                        0,
-                                        Math.min(maxPts, Number(e.target.value) || 0)
-                                      );
-                                      setReviewMarksMap((prev) => ({ ...prev, [q.id]: val }));
+                                      const raw = e.target.value;
+                                      setReviewHasCustomTotalOverride(false);
+                                      setReviewMarksInputMap((prev) => ({
+                                        ...prev,
+                                        [qId]: raw,
+                                      }));
+                                      if (raw.trim() === "") {
+                                        setReviewMarksMap((prev) => ({ ...prev, [qId]: 0 }));
+                                        return;
+                                      }
+                                      const parsed = Number(raw);
+                                      if (Number.isFinite(parsed)) {
+                                        const clamped = Math.max(0, Math.min(maxPts, parsed));
+                                        setReviewMarksMap((prev) => ({
+                                          ...prev,
+                                          [qId]: clamped,
+                                        }));
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      const raw = reviewMarksInputMap[qId];
+                                      const parsed =
+                                        raw !== undefined && raw.trim() !== ""
+                                          ? Number(raw)
+                                          : 0;
+                                      const clamped = Number.isFinite(parsed)
+                                        ? Math.max(0, Math.min(maxPts, parsed))
+                                        : 0;
+                                      setReviewMarksMap((prev) => ({
+                                        ...prev,
+                                        [qId]: clamped,
+                                      }));
+                                      setReviewMarksInputMap((prev) => ({
+                                        ...prev,
+                                        [qId]: String(clamped),
+                                      }));
                                     }}
                                     className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-center text-xs font-bold tabular-nums text-slate-900 dark:text-white"
                                   />

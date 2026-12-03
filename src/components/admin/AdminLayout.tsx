@@ -71,6 +71,7 @@ function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string
   if (clean === '/admin/examinations') return 'Assessments';
   if (clean === '/admin/examination-history') return 'Assessment History';
   if (clean === '/admin/academic-reporting') return 'Academic Reporting';
+  if (clean === '/admin/reference-lookup') return 'Reference Lookup';
   if (clean === '/admin/billing') return 'Billing';
   if (clean === '/admin/settings') return 'Settings';
   if (clean === '/admin/support') return 'Support';
@@ -425,6 +426,7 @@ const AdminLayout: React.FC = () => {
         { name: "Assessments", href: "/admin/examinations", icon: FileText, desc: "Create, schedule, secure and manage assessments" },
         { name: "Assessment History", href: "/admin/examination-history", icon: FileText, desc: "Review submissions, grading, results and export reports" },
         { name: "Academic Reporting", href: "/admin/academic-reporting", icon: Award, desc: "Grading profiles, reference lookup & official term/session/programme reports" },
+        { name: "Reference Lookup", href: "/admin/reference-lookup", icon: Search, desc: "Search & verify JDI report, assessment, and resource reference numbers" },
       ]
     },
     {
@@ -471,6 +473,7 @@ const AdminLayout: React.FC = () => {
             { name: "Assessments", href: "/admin/examinations", icon: FileText, desc: "Create, schedule, secure and manage assessments" },
             { name: "Assessment History", href: "/admin/examination-history", icon: FileText, desc: "Review submissions, grading, results and export reports" },
             { name: "Academic Reporting", href: "/admin/academic-reporting", icon: Award, desc: "Grading profiles, reference lookup & official term/session/programme reports" },
+            { name: "Reference Lookup", href: "/admin/reference-lookup", icon: Search, desc: "Search & verify JDI report, assessment, and resource reference numbers" },
           ]
         }
       ];

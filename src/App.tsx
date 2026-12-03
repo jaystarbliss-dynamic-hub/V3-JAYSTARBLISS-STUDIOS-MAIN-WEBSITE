@@ -114,6 +114,7 @@ const AdminPromotions = lazy(() => import("./pages/admin/AdminPromotions"));
 const StudentEdgeClub = lazy(() => import("./pages/portal/StudentEdgeClub"));
 const AdminSupportCenter = lazy(() => import("./pages/admin/AdminSupportCenter"));
 const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReportingCenter"));
+const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
 
 const StudentBillingGate = () => {
   const [decision, setDecision] = useState<"checking" | "allow" | "deny">(() => {
@@ -312,6 +313,7 @@ function AnimatedRoutes() {
           <Route path="exam-history" element={<ExaminationHistory mode="history" />} />
           <Route path="exam-authoring" element={<TutorExaminations />} />
           <Route path="academic-reporting" element={<AcademicReportingCenter />} />
+          <Route path="reference-lookup" element={<ReferenceVerificationCenter />} />
           <Route path="agreements" element={<AgreementsCenter role="staff" />} />
           <Route path="calendar" element={<PortalCalendar />} />
           <Route path="payments" element={<BillingCenter role="staff" />} />
@@ -343,6 +345,7 @@ function AnimatedRoutes() {
           <Route path="credentials" element={<StudentCredentialCenter role="school" />} />
           <Route path="exams" element={<SchoolExaminationOverview />} />
           <Route path="exam-history" element={<ExaminationHistory mode="history" />} />
+          <Route path="reference-lookup" element={<ReferenceVerificationCenter />} />
           <Route path="agreements" element={<AgreementsCenter role="school" />} />
           <Route path="links" element={<SchoolDashboard initialTab="links" />} />
           <Route path="schedules" element={<SchoolDashboard initialTab="schedules" />} />
@@ -366,6 +369,7 @@ function AnimatedRoutes() {
           <Route path="examinations" element={<TutorExaminations />} />
           <Route path="examination-history" element={<ExaminationHistory mode="history" />} />
           <Route path="academic-reporting" element={<AcademicReportingCenter />} />
+          <Route path="reference-lookup" element={<ReferenceVerificationCenter />} />
           <Route path="agreements" element={<AgreementsCenter role="admin" />} />
           <Route path="billing" element={<AdminBilling />} />
           <Route path="reports" element={<AdminReports />} />

@@ -393,7 +393,8 @@ export type LookupRecordClassification =
   | 'SCHOOL_TERM_REPORT'
   | 'SCHOOL_SESSION_REPORT'
   | 'PRIVATE_PROGRAMME_REPORT'
-  | 'PRIVATE_ANNUAL_REPORT';
+  | 'PRIVATE_ANNUAL_REPORT'
+  | 'CURRICULUM_RESOURCE';
 
 export interface AcademicReferenceLookupItem {
   refNo: string;
@@ -423,6 +424,9 @@ export interface AcademicReferenceLookupItem {
   reportSnapshot?: AcademicPerformanceReportSnapshot;
   rawAssessmentData?: Record<string, any>;
   rawAttemptData?: Record<string, any>;
+  rawResourceData?: Record<string, any>;
+  accessRestricted?: boolean;
+  restrictedReason?: string;
 }
 
 export type AcademicAuditActionType =

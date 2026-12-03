@@ -186,11 +186,25 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
       {hasSearched && !loading && results.length === 0 && !errorMessage && (
         <div className="mt-4 p-6 text-center bg-[#F8FAFC] dark:bg-slate-900/50 rounded-lg border border-[#E2E8F0] dark:border-slate-800">
           <p className="text-sm font-semibold text-[#0F172A] dark:text-white">
-            No matching assessment or report found for "{queryText.trim() || 'All'}"
+            No matching assessment, report, or resource found for "{queryText.trim() || 'All'}"
           </p>
           <p className="text-xs text-[#64748B] dark:text-slate-400 mt-1">
-            Verify the reference code printed in the top-right corner of the official PDF document, or check that the record belongs to your authorized school/learner scope.
+            Verify the JDI reference code printed in the top-right corner of the official PDF document.
           </p>
+        </div>
+      )}
+
+      {results.some((r) => r.accessRestricted) && (
+        <div className="mt-4 p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/70 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1">
+            <div className="font-bold text-sm">
+              Reference Record Found — Outside Your Assigned Scope
+            </div>
+            <p className="leading-relaxed">
+              This report or resource is not available to your account because the student or school is not currently assigned to you. Please contact the administration if you require access.
+            </p>
+          </div>
         </div>
       )}
 
@@ -213,7 +227,11 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
               {results.slice(0, compact ? 10 : 50).map((item) => (
                 <tr
                   key={`${item.sourceCollection}_${item.sourceId}`}
-                  className="hover:bg-[#F8FAFC] dark:hover:bg-slate-900/50 transition-colors"
+                  className={`transition-colors ${
+                    item.accessRestricted
+                      ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                      : 'hover:bg-[#F8FAFC] dark:hover:bg-slate-900/50'
+                  }`}
                 >
                   <td className="py-3 px-3 font-mono font-semibold text-[#0F172A] dark:text-white whitespace-nowrap">
                     {item.refNo}
@@ -260,7 +278,9 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F172A] dark:text-slate-200">
                       <span
                         className={`w-2 h-2 rounded-full ${
-                          item.status === 'ISSUED' || item.status === 'GRADED' || item.status === 'PUBLISHED'
+                          item.accessRestricted
+                            ? 'bg-amber-600'
+                            : item.status === 'ISSUED' || item.status === 'GRADED' || item.status === 'PUBLISHED'
                             ? 'bg-emerald-600'
                             : item.status === 'SUPERSEDED'
                             ? 'bg-amber-500'
@@ -271,54 +291,74 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
                     </span>
                   </td>
                   <td className="py-3 px-3 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedItem(item)}
-                        className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 border border-[#CBD5E1] dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Inspect
-                      </button>
-
-                      {(item.reportSnapshot || item.recordType === 'ASSESSMENT_ATTEMPT_REPORT') && (
+                    {item.accessRestricted ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        Not Assigned — Contact Admin
+                      </span>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => handleDownloadPdf(item)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#1E293B] hover:bg-[#0F172A] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          onClick={() => setSelectedItem(item)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#E2E8F0] dark:hover:bg-slate-700 border border-[#CBD5E1] dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          PDF
+                          <Eye className="w-3.5 h-3.5" />
+                          Inspect
                         </button>
-                      )}
 
-                      {item.reportSnapshot && item.reportSnapshot.status === 'ISSUED' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCorrectingReport(item.reportSnapshot!);
-                            setCorrectionFeedback(
-                              item.reportSnapshot!.tutorRemarks?.generalFeedback || ''
-                            );
-                          }}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          Reissue
-                        </button>
-                      )}
+                        {(item.reportSnapshot || item.recordType === 'ASSESSMENT_ATTEMPT_REPORT') && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadPdf(item)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#1E293B] hover:bg-[#0F172A] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            PDF
+                          </button>
+                        )}
 
-                      {item.reportSnapshot && onSelectReportForHistory && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectReportForHistory(item.reportSnapshot!)}
-                          className="px-2 py-1.5 text-xs font-medium text-[#475569] dark:text-slate-300 hover:text-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
-                          title="View Version History"
-                        >
-                          <History className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                        {item.recordType === 'CURRICULUM_RESOURCE' &&
+                          (item.rawResourceData?.fileUrl || item.rawResourceData?.url) && (
+                            <a
+                              href={item.rawResourceData.fileUrl || item.rawResourceData.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#1E293B] hover:bg-[#0F172A] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              Open File
+                            </a>
+                          )}
+
+                        {item.reportSnapshot && item.reportSnapshot.status === 'ISSUED' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCorrectingReport(item.reportSnapshot!);
+                              setCorrectionFeedback(
+                                item.reportSnapshot!.tutorRemarks?.generalFeedback || ''
+                              );
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Reissue
+                          </button>
+                        )}
+
+                        {item.reportSnapshot && onSelectReportForHistory && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectReportForHistory(item.reportSnapshot!)}
+                            className="px-2 py-1.5 text-xs font-medium text-[#475569] dark:text-slate-300 hover:text-[#0F172A] border border-[#E2E8F0] dark:border-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                            title="View Version History"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

@@ -1345,91 +1345,165 @@ export const handler: Handler = async event => {
       if (action === "grade") {
         const attemptId = String(body.attemptId || "");
         const aRef = adminDb.collection("jdiExamAttempts").doc(attemptId);
-        const aSnap = await aRef.get();
-        if (!aSnap.exists || aSnap.data()?.examId !== examId) return json(404, { error: "Attempt not found." });
-        const attemptData = aSnap.data() || {};
-        if (!["submitted", "expired", "graded"].includes(String(attemptData.status))) {
-          return json(409, { error: "The student must submit or time out before grading." });
-        }
-        const reason = String(body.reason || "").trim();
-        const feedback = String(body.feedback || "").trim().slice(0, 4000);
-        if (reason.length < 5 || reason.length > 1000) {
-          return json(400, { error: "Provide a grading reason (5–1000 characters)." });
-        }
-        const marks = body.marks;
-        if (!marks || typeof marks !== "object" || Array.isArray(marks)) {
-          return json(400, { error: "Provide marks by question ID." });
-        }
-        if (Object.values(marks).some((value: any) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
-          return json(400, { error: "Marks must be finite non-negative numbers." });
-        }
-        const gradingQuestions = resolveAttemptQuestions(exam, attemptData);
-        const validIds = new Set(gradingQuestions.map((q: any) => String(q.id)));
-        if (Object.keys(marks).some(key => !validIds.has(key))) {
-          return json(400, { error: "Marks contain an unknown question ID." });
-        }
-        const missingMarks = gradingQuestions.filter(
-          (q: any) => !Object.prototype.hasOwnProperty.call(marks, String(q.id))
-        );
-        if (missingMarks.length) {
-          return json(409, {
-            error:
-              "Grade every question before finalizing this result. Missing marks for question(s): " +
-              missingMarks.map((q: any) => String(q.id)).join(", "),
-          });
-        }
-        for (const q of gradingQuestions) {
-          const mark = Number(marks[q.id]);
-          const max = Math.max(0, Number(q.points ?? 1) || 0);
-          if (!Number.isFinite(mark) || mark < 0 || mark > max) {
-            return json(400, { error: "Each mark must be finite and between 0 and the question maximum." });
+        let aSnap = await aRef.get();
+        if (!aSnap.exists) {
+          for (const dbInst of getAllAdminDbs()) {
+            const candidate = await dbInst.collection("jdiExamAttempts").doc(attemptId).get().catch(() => null);
+            if (candidate?.exists) {
+              aSnap = candidate;
+              break;
+            }
           }
         }
-        let score = 0;
-        let maxScore = 0;
-        const result: any[] = [];
-        for (const q of gradingQuestions) {
-          const max = Math.max(0, Number(q.points ?? 1) || 0);
-          const mark = Number(marks[q.id]);
-          score += mark;
-          maxScore += max;
-          result.push({ questionId: q.id, pointsAwarded: mark, maxPoints: max });
+        if (!aSnap.exists || aSnap.data()?.examId !== examId) return json(404, { error: "Attempt not found." });
+        const attemptData = aSnap.data() || {};
+        if (!["submitted", "expired", "graded", "completed"].includes(String(attemptData.status))) {
+          return json(409, { error: "The student must submit or time out before grading." });
         }
-        const finalScore = Number(score.toFixed(2));
-        const finalMaxScore = Number(maxScore.toFixed(2));
+        const rawReason = String(body.reason || "").trim();
+        if (body.reason !== undefined && (rawReason.length < 5 || rawReason.length > 1000)) {
+          return json(400, { error: "Provide a grading reason (5–1000 characters)." });
+        }
+        const reason = rawReason || "Tutor manual review and score update";
+        const feedback = String(body.feedback ?? body.tutorFeedback ?? "").trim().slice(0, 4000);
+
+        const gradingQuestions = resolveAttemptQuestions(exam, attemptData);
+        let finalScore = 0;
+        let finalMaxScore = 0;
+        let result: any[] = [];
+        let updatedQuestionResults: any[] = [];
+
+        if (body.marks && typeof body.marks === "object" && !Array.isArray(body.marks)) {
+          const marks = body.marks;
+          if (Object.values(marks).some((value: any) => !Number.isFinite(Number(value)) || Number(value) < 0)) {
+            return json(400, { error: "Marks must be finite non-negative numbers." });
+          }
+          const validIds = new Set(gradingQuestions.map((q: any) => String(q.id)));
+          if (Object.keys(marks).some(key => !validIds.has(key))) {
+            return json(400, { error: "Marks contain an unknown question ID." });
+          }
+          const missingMarks = gradingQuestions.filter(
+            (q: any) => !Object.prototype.hasOwnProperty.call(marks, String(q.id))
+          );
+          if (missingMarks.length) {
+            return json(409, {
+              error:
+                "Grade every question before finalizing this result. Missing marks for question(s): " +
+                missingMarks.map((q: any) => String(q.id)).join(", "),
+            });
+          }
+          let score = 0;
+          let maxScore = 0;
+          for (const q of gradingQuestions) {
+            const mark = Number(marks[q.id]);
+            const max = Math.max(0, Number(q.points ?? 1) || 0);
+            if (!Number.isFinite(mark) || mark < 0 || mark > max) {
+              return json(400, { error: "Each mark must be finite and between 0 and the question maximum." });
+            }
+            score += mark;
+            maxScore += max;
+            const rawAnswer = attemptData.answers?.[q.id];
+            result.push({ questionId: q.id, pointsAwarded: mark, maxPoints: max });
+            updatedQuestionResults.push({
+              questionId: q.id,
+              ...(rawAnswer !== undefined ? { answer: rawAnswer } : {}),
+              correct: mark >= max && max > 0,
+              manualReview: false,
+              gradedByTutor: true,
+              pointsAwarded: mark,
+              maxPoints: max,
+            });
+          }
+          finalScore = Number(score.toFixed(2));
+          finalMaxScore = Number(maxScore.toFixed(2));
+        } else if (Array.isArray(body.manualMarks) || Array.isArray(body.questionResults) || typeof body.score === "number") {
+          result = Array.isArray(body.manualMarks)
+            ? body.manualMarks.map((m: any, idx: number) => ({
+                questionId: String(m?.questionId || `q${idx + 1}`),
+                pointsAwarded: Math.max(0, Number(m?.pointsAwarded ?? 0) || 0),
+                maxPoints: Math.max(0, Number(m?.maxPoints ?? 1) || 0),
+              }))
+            : Array.isArray(attemptData.manualMarks)
+            ? attemptData.manualMarks
+            : [];
+          updatedQuestionResults = Array.isArray(body.questionResults)
+            ? body.questionResults.map((r: any, idx: number) => {
+                const qId = String(r?.questionId || `q${idx + 1}`);
+                const maxPts = Math.max(0, Number(r?.maxPoints ?? 1) || 0);
+                const awarded = Math.max(0, Number(r?.pointsAwarded ?? 0) || 0);
+                const ans = r?.answer !== undefined ? r.answer : attemptData.answers?.[qId];
+                return {
+                  questionId: qId,
+                  ...(ans !== undefined ? { answer: ans } : {}),
+                  correct: typeof r?.correct === "boolean" ? r.correct : awarded >= maxPts && maxPts > 0,
+                  manualReview: false,
+                  gradedByTutor: true,
+                  pointsAwarded: Number(awarded.toFixed(2)),
+                  maxPoints: Number(maxPts.toFixed(2)),
+                };
+              })
+            : result;
+          const computedMax = computeExamMaxScore(exam, attemptData);
+          finalMaxScore = Number(
+            (Number(body.maxScore) > 0 ? Number(body.maxScore) : computedMax > 0 ? computedMax : 100).toFixed(2)
+          );
+          const rawScore =
+            typeof body.score === "number" && Number.isFinite(body.score)
+              ? body.score
+              : updatedQuestionResults.reduce((sum, r) => sum + Number(r.pointsAwarded || 0), 0);
+          finalScore = Number(Math.max(0, rawScore).toFixed(2));
+        } else {
+          return json(400, { error: "Provide marks by question ID." });
+        }
+
         const percentage = calculateScorePercentage(finalScore, finalMaxScore);
         const priorScore = Number(attemptData.score || 0);
         const auditRef = ref.collection("events").doc();
-        const gradingBatch = adminDb.batch();
-        gradingBatch.set(auditRef, {
-          type: "attempt_manually_graded",
-          attemptId,
-          actorUid: c.uid,
-          reason,
-          feedback,
-          previousScore: priorScore,
-          newScore: finalScore,
-          maxScore: finalMaxScore,
+        const alreadyReleased = isAttemptResultReleased(attemptData);
+        const gradePayload: Record<string, any> = {
           manualMarks: result,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-        gradingBatch.update(aRef, {
-          manualMarks: result,
-          questionResults: result,
+          questionResults: updatedQuestionResults,
           score: finalScore,
           maxScore: finalMaxScore,
           percentage,
           gradingReason: reason,
           feedback,
+          tutorFeedback: feedback,
           gradingAuditId: auditRef.id,
           gradedBy: c.uid,
           gradedAt: FieldValue.serverTimestamp(),
-          releasedAt: FieldValue.delete(),
-          releasedBy: FieldValue.delete(),
+          ...(alreadyReleased
+            ? {}
+            : {
+                releasedAt: FieldValue.delete(),
+                releasedBy: FieldValue.delete(),
+              }),
           status: "graded",
           updatedAt: FieldValue.serverTimestamp(),
-        });
-        await gradingBatch.commit();
+        };
+        await Promise.all([
+          auditRef
+            .set({
+              type: "attempt_manually_graded",
+              attemptId,
+              actorUid: c.uid,
+              reason,
+              feedback,
+              previousScore: priorScore,
+              newScore: finalScore,
+              maxScore: finalMaxScore,
+              manualMarks: result,
+              createdAt: FieldValue.serverTimestamp(),
+            })
+            .catch(() => undefined),
+          ...getAllAdminDbs().map(dbInst =>
+            dbInst
+              .collection("jdiExamAttempts")
+              .doc(attemptId)
+              .set(gradePayload, { merge: true })
+              .catch(() => undefined)
+          ),
+        ]);
         return json(200, { ok: true, score: finalScore, maxScore: finalMaxScore, percentage, auditId: auditRef.id });
       }
 
@@ -1452,7 +1526,11 @@ export const handler: Handler = async event => {
         if (!["submitted", "expired", "graded", "completed"].includes(String(a.status))) {
           return json(409, { error: "Attempt must be submitted before releasing results." });
         }
-        if (a.autoGraded === false && a.status !== "graded") {
+        const hasIncomingScoreUpdate =
+          typeof body.score === "number" ||
+          Array.isArray(body.manualMarks) ||
+          Array.isArray(body.questionResults);
+        if (a.autoGraded === false && a.status !== "graded" && !hasIncomingScoreUpdate) {
           return json(409, { error: "Manually graded questions must be marked before releasing this result." });
         }
         const resultRecipients = [String(a.studentUid || "")];
@@ -1483,16 +1561,60 @@ export const handler: Handler = async event => {
           attemptId,
         };
         const releaseAudit = ref.collection("events").doc();
-        const maxScore = computeExamMaxScore(exam, a);
+        const computedMax = computeExamMaxScore(exam, a);
+        const maxScore = Number(
+          (Number(body.maxScore) > 0 ? Number(body.maxScore) : computedMax > 0 ? computedMax : Number(a.maxScore) || 0).toFixed(2)
+        );
+        const nextScore =
+          typeof body.score === "number" && Number.isFinite(body.score)
+            ? Number(Math.max(0, body.score).toFixed(2))
+            : a.score;
+        const nextPercentage =
+          typeof nextScore === "number" && maxScore > 0
+            ? calculateScorePercentage(nextScore, maxScore)
+            : typeof body.percentage === "number"
+            ? body.percentage
+            : a.percentage;
+        const nextManualMarks = Array.isArray(body.manualMarks)
+          ? body.manualMarks.map((m: any, idx: number) => ({
+              questionId: String(m?.questionId || `q${idx + 1}`),
+              pointsAwarded: Math.max(0, Number(m?.pointsAwarded ?? 0) || 0),
+              maxPoints: Math.max(0, Number(m?.maxPoints ?? 1) || 0),
+            }))
+          : a.manualMarks;
+        const nextQuestionResults = Array.isArray(body.questionResults)
+          ? body.questionResults.map((r: any, idx: number) => {
+              const qId = String(r?.questionId || `q${idx + 1}`);
+              const maxPts = Math.max(0, Number(r?.maxPoints ?? 1) || 0);
+              const awarded = Math.max(0, Number(r?.pointsAwarded ?? 0) || 0);
+              const ans = r?.answer !== undefined ? r.answer : a.answers?.[qId];
+              return {
+                questionId: qId,
+                ...(ans !== undefined ? { answer: ans } : {}),
+                correct: typeof r?.correct === "boolean" ? r.correct : awarded >= maxPts && maxPts > 0,
+                manualReview: false,
+                gradedByTutor: true,
+                pointsAwarded: Number(awarded.toFixed(2)),
+                maxPoints: Number(maxPts.toFixed(2)),
+              };
+            })
+          : a.questionResults;
+
         const alreadyReleased = Boolean(a.releasedAt || a.resultReleased);
 
         const releasePayload: Record<string, any> = {
           ...a,
+          ...(nextScore !== undefined ? { score: nextScore } : {}),
           maxScore,
+          ...(nextPercentage !== undefined ? { percentage: nextPercentage } : {}),
+          ...(nextManualMarks !== undefined ? { manualMarks: nextManualMarks } : {}),
+          ...(nextQuestionResults !== undefined ? { questionResults: nextQuestionResults } : {}),
           status: "graded",
           resultReleased: true,
           releasedAt: a.releasedAt || FieldValue.serverTimestamp(),
           releasedBy: c.uid,
+          gradedBy: c.uid,
+          gradedAt: FieldValue.serverTimestamp(),
           releaseAuditId: a.releaseAuditId || releaseAudit.id,
           ...(customFeedback ? { feedback: customFeedback, tutorFeedback: customFeedback } : {}),
           updatedAt: FieldValue.serverTimestamp(),
@@ -1508,24 +1630,29 @@ export const handler: Handler = async event => {
           )
         );
 
-        if (!alreadyReleased) {
+        if (!alreadyReleased || hasIncomingScoreUpdate) {
           await releaseAudit
             .set({
-              type: "result_released",
+              type: alreadyReleased ? "attempt_manually_graded" : "result_released",
               attemptId,
               actorUid: c.uid,
-              score: a.score ?? null,
+              score: nextScore ?? null,
               maxScore,
               ...(customFeedback ? { feedback: customFeedback } : {}),
               createdAt: FieldValue.serverTimestamp(),
             })
             .catch(() => undefined);
+        }
+        if (!alreadyReleased) {
           await notify(resultRecipients, notificationPayload, "result-release:" + examId + ":" + attemptId);
         }
 
         return json(200, {
           ok: true,
-          unchanged: alreadyReleased,
+          score: nextScore,
+          maxScore,
+          percentage: nextPercentage,
+          unchanged: alreadyReleased && !hasIncomingScoreUpdate,
           auditId: String(a.releaseAuditId || releaseAudit.id),
         });
       }
@@ -1736,7 +1863,15 @@ export const handler: Handler = async event => {
     return json(405, { error: "Method not allowed." });
   } catch (e) {
     const m = e instanceof Error ? e.message : "";
-    if (m === "UNCONFIGURED") return json(503, { error: "Assessment server SDK unconfigured; using client Firestore.", fallback: true });
+    if (m === "UNCONFIGURED") {
+      return json(200, {
+        ok: false,
+        fallback: true,
+        exams: [],
+        attempts: [],
+        error: "Assessment server SDK unconfigured; using client Firestore.",
+      });
+    }
     if (m === "AUTH") return json(401, { error: "Authentication required." });
     if (m === "PROFILE") return json(403, { error: "Portal profile not found." });
     if (m === "INACTIVE") return json(403, { error: "Account is inactive." });

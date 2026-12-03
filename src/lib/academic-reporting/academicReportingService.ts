@@ -2530,25 +2530,69 @@ export async function fetchAcademicReports(options?: {
 }
 
 /**
- * Searches assessments, individual attempt reports, and all four official performance report types
- * by reference number (case- and whitespace-insensitive).
- * Strictly enforces Part 3:
- * - Only Platform Administrators and Authorized Tutors can use the Reference Lookup facility.
- * - Preserves existing `JDI-*` reference numbers and deterministic references for historical records.
+ * Searches assessments, individual attempt reports, curriculum resources, and all four official
+ * performance report types by reference number (case- and whitespace-insensitive).
+ * Strictly enforces role & assignment scope:
+ * - If a reference number exists in the system but belongs to a school or student not assigned
+ *   to the tutor or school administrator, returns an explicit `accessRestricted: true` item so the UI
+ *   informs the user that the record is not assigned to their account and advises contacting administration.
  */
 export async function searchAcademicRecordsByReference(
   rawQuery: string,
   authority?: ReportAuthorityContext
 ): Promise<AcademicReferenceLookupItem[]> {
   const authCtx = authority || (await resolveReportAuthorityContext());
-  assertGradingAndReportingAuthority(authCtx);
+  if (!authCtx.isPlatformAdmin && !authCtx.isAuthorizedTutor && !authCtx.isSchoolAdmin) {
+    throw new Error(
+      'Access Denied: Reference Lookup is restricted to Platform Administrators, Authorized Tutors, and Partner School Administrators.'
+    );
+  }
+
+  const canCallerAccessScope = (target: {
+    schoolId?: string;
+    schoolName?: string;
+    studentId?: string;
+    isGeneralResource?: boolean;
+  }): boolean => {
+    if (authCtx.isPlatformAdmin) return true;
+    if (target.isGeneralResource) return true;
+    if (authCtx.isAuthorizedTutor) {
+      return canTutorManageTarget(authCtx, target);
+    }
+    if (authCtx.isSchoolAdmin) {
+      const sId = norm(target.schoolId);
+      const sName = normLower(target.schoolName);
+      const canonicalSchool = normLower(
+        resolvePartnerSchoolName(target.schoolName || target.schoolId || '')
+      );
+      if (sId && authCtx.authorizedSchoolIds.has(sId)) return true;
+      if (sName && authCtx.authorizedSchoolNames.has(sName)) return true;
+      if (canonicalSchool && authCtx.authorizedSchoolNames.has(canonicalSchool)) return true;
+      return false;
+    }
+    return false;
+  };
+
+  const RESTRICTED_NOTICE =
+    'This report or resource is not available to your account because the student or school is not currently assigned to you. Please contact the administration.';
 
   const normalizedQuery = normalizeReferenceCode(rawQuery);
-  const [reportsDocs, examsDocs, schoolExamsDocs, attemptsDocs] = await Promise.all([
+  const [
+    reportsDocs,
+    examsDocs,
+    schoolExamsDocs,
+    attemptsDocs,
+    generalResourcesDocs,
+    schoolResourcesDocs,
+    personalResourcesDocs,
+  ] = await Promise.all([
     queryDocsAcrossDbs('academicPerformanceReports'),
     queryDocsAcrossDbs('jdiExams'),
     queryDocsAcrossDbs('schoolExams'),
     queryDocsAcrossDbs('jdiExamAttempts'),
+    queryDocsAcrossDbs('resources'),
+    queryDocsAcrossDbs('schoolResources'),
+    queryDocsAcrossDbs('personalResources'),
   ]);
 
   const results: AcademicReferenceLookupItem[] = [];
@@ -2557,50 +2601,79 @@ export async function searchAcademicRecordsByReference(
   // 1. Search Official Performance Reports (`academicPerformanceReports`)
   reportsDocs.forEach(({ id, data }) => {
     const snap = { ...(data as AcademicPerformanceReportSnapshot), id: norm(data.id || id) };
-    if (!canUserViewReportSnapshot(authCtx, snap)) return;
-
     const refNo = norm(snap.reportRef || formatDocumentRefNo('JDI-RPT', snap.id));
     const normRef = normalizeReferenceCode(refNo);
 
-    if (
-      !normalizedQuery ||
-      normRef === normalizedQuery ||
-      normRef.includes(normalizedQuery) ||
-      normLower(snap.studentName).includes(rawQuery.trim().toLowerCase())
-    ) {
-      const key = `rpt_${snap.id}`;
-      if (seenKeys.has(key)) return;
-      seenKeys.add(key);
+    const isRefMatch =
+      Boolean(normalizedQuery) &&
+      (normRef === normalizedQuery || normRef.includes(normalizedQuery));
+    const isNameMatch =
+      Boolean(rawQuery.trim()) &&
+      normLower(snap.studentName).includes(rawQuery.trim().toLowerCase());
+    const hasAccess = canUserViewReportSnapshot(authCtx, snap);
 
+    if (!normalizedQuery && !hasAccess) return;
+    if (normalizedQuery && !isRefMatch && !(hasAccess && isNameMatch)) return;
+
+    const key = `rpt_${snap.id}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+
+    if (!hasAccess) {
       results.push({
         refNo,
         normalizedRef: normRef,
         recordType: getLookupClassificationForReportType(snap.reportType),
         recordTypeLabel: getReportTypeLabel(snap.reportType),
-        title: `${getReportTypeLabel(snap.reportType)} — ${snap.periodLabel}`,
-        studentId: snap.studentId,
-        studentName: snap.studentName,
+        title: `${getReportTypeLabel(snap.reportType)} (Unassigned Scope)`,
+        studentName: 'Restricted Record (Unassigned Learner / School)',
         enrolmentCategory: snap.enrolmentCategory,
-        enrolmentLabel: snap.enrolmentLabel,
-        schoolId: snap.schoolId,
-        schoolName: snap.schoolName,
-        className: snap.className,
-        programName: snap.programName,
-        periodLabel: snap.periodLabel,
+        enrolmentLabel: 'Assigned to Another School / Educator',
+        className: snap.className || '—',
+        programName: snap.programName || '—',
+        periodLabel: snap.periodLabel || '—',
         generatedAt: snap.issuedAt || snap.generatedAt,
-        status: snap.status,
-        scoreSummary:
-          snap.overallPercentage !== null
-            ? `${snap.overallPercentage.toFixed(1)}% (Grade ${snap.overallGrade})`
-            : 'Incomplete / Pending',
-        percentage: snap.overallPercentage,
-        grade: snap.overallGrade,
+        status: 'RESTRICTED',
+        scoreSummary: 'Access Restricted',
+        percentage: null,
+        grade: '—',
         version: snap.version || 1,
         sourceCollection: 'academicPerformanceReports',
         sourceId: snap.id,
-        reportSnapshot: snap,
+        accessRestricted: true,
+        restrictedReason: RESTRICTED_NOTICE,
       });
+      return;
     }
+
+    results.push({
+      refNo,
+      normalizedRef: normRef,
+      recordType: getLookupClassificationForReportType(snap.reportType),
+      recordTypeLabel: getReportTypeLabel(snap.reportType),
+      title: `${getReportTypeLabel(snap.reportType)} — ${snap.periodLabel}`,
+      studentId: snap.studentId,
+      studentName: snap.studentName,
+      enrolmentCategory: snap.enrolmentCategory,
+      enrolmentLabel: snap.enrolmentLabel,
+      schoolId: snap.schoolId,
+      schoolName: snap.schoolName,
+      className: snap.className,
+      programName: snap.programName,
+      periodLabel: snap.periodLabel,
+      generatedAt: snap.issuedAt || snap.generatedAt,
+      status: snap.status,
+      scoreSummary:
+        snap.overallPercentage !== null
+          ? `${snap.overallPercentage.toFixed(1)}% (Grade ${snap.overallGrade})`
+          : 'Incomplete / Pending',
+      percentage: snap.overallPercentage,
+      grade: snap.overallGrade,
+      version: snap.version || 1,
+      sourceCollection: 'academicPerformanceReports',
+      sourceId: snap.id,
+      reportSnapshot: snap,
+    });
   });
 
   // Index exam definitions for attempt lookup
@@ -2625,13 +2698,6 @@ export async function searchAcademicRecordsByReference(
     );
     const studentId = norm(data.studentId || data.studentUid || '');
 
-    if (
-      !authCtx.isPlatformAdmin &&
-      !canTutorManageTarget(authCtx, { schoolId, schoolName, studentId })
-    ) {
-      continue;
-    }
-
     // Use stored reference or deterministic formatDocumentRefNo('JDI', id)
     const storedRef = norm(data.referenceNumber || data.refNo || data.reportRef || '');
     const deterministicRef = formatDocumentRefNo('JDI', id);
@@ -2646,6 +2712,38 @@ export async function searchAcademicRecordsByReference(
       (altNormRef && (altNormRef === normalizedQuery || altNormRef.includes(normalizedQuery)));
 
     if (!matchesRef) continue;
+
+    const hasAccess = canCallerAccessScope({ schoolId, schoolName, studentId });
+    if (!normalizedQuery && !hasAccess) continue;
+
+    if (!hasAccess) {
+      results.push({
+        refNo,
+        normalizedRef: normRef,
+        recordType: 'ASSESSMENT_ATTEMPT_REPORT',
+        recordTypeLabel: 'Individual Assessment Attempt Report',
+        title: norm(data.examTitle || examData?.title || 'Assessment Attempt (Restricted)'),
+        studentName: 'Restricted Record (Unassigned Learner / School)',
+        enrolmentCategory: 'school',
+        enrolmentLabel: 'Assigned to Another School / Educator',
+        className:
+          formatNormalizedClassDisplay(data.className || data.grade || examData?.targetClass || '') ||
+          '—',
+        programName: norm(data.programName || examData?.programName || examData?.subject || '—'),
+        periodLabel: norm(examData?.session || '2026/2027 Academic Session'),
+        generatedAt: toIso(data.submittedAt || data.completedAt || data.startedAt) || new Date().toISOString(),
+        status: 'RESTRICTED',
+        scoreSummary: 'Access Restricted',
+        percentage: null,
+        grade: '—',
+        version: 1,
+        sourceCollection: 'jdiExamAttempts',
+        sourceId: id,
+        accessRestricted: true,
+        restrictedReason: RESTRICTED_NOTICE,
+      });
+      continue;
+    }
 
     // Backfill reference on historical attempt record if missing so it remains permanently stored
     if (!storedRef && normalizedQuery && normRef === normalizedQuery) {
@@ -2709,15 +2807,45 @@ export async function searchAcademicRecordsByReference(
   for (const [examId, { sourceCollection, data }] of examMap.entries()) {
     const schoolId = norm(data.schoolId || '');
     const schoolName = norm(resolvePartnerSchoolName(data.schoolName || schoolId) || data.schoolName || '');
-    if (!authCtx.isPlatformAdmin && !canTutorManageTarget(authCtx, { schoolId, schoolName })) {
-      continue;
-    }
 
     const storedRef = norm(data.referenceNumber || data.refNo || '');
     const refNo = storedRef || formatDocumentRefNo('JDI', examId);
     const normRef = normalizeReferenceCode(refNo);
 
     if (!normalizedQuery || normRef === normalizedQuery || normRef.includes(normalizedQuery)) {
+      const hasAccess = canCallerAccessScope({ schoolId, schoolName });
+      if (!normalizedQuery && !hasAccess) continue;
+
+      if (!hasAccess) {
+        results.push({
+          refNo,
+          normalizedRef: normRef,
+          recordType: 'ASSESSMENT',
+          recordTypeLabel: `Assessment Master (${norm(data.workType || data.activityType || 'EXAMINATION')})`,
+          title: norm(data.title || 'Assessment (Restricted)'),
+          studentName: 'Restricted Cohort (Unassigned School / Class)',
+          enrolmentCategory: 'school_wide',
+          enrolmentLabel: 'Assigned to Another School / Educator',
+          className:
+            formatNormalizedClassDisplay(
+              data.targetClass || (Array.isArray(data.classIds) ? data.classIds.join(', ') : '')
+            ) || '—',
+          programName: norm(data.programName || data.subject || '—'),
+          periodLabel: norm(data.session || '2026/2027 Academic Session'),
+          generatedAt: toIso(data.createdAt || data.updatedAt) || new Date().toISOString(),
+          status: 'RESTRICTED',
+          scoreSummary: 'Access Restricted',
+          percentage: null,
+          grade: '—',
+          version: 1,
+          sourceCollection,
+          sourceId: examId,
+          accessRestricted: true,
+          restrictedReason: RESTRICTED_NOTICE,
+        });
+        continue;
+      }
+
       if (!storedRef && normalizedQuery && normRef === normalizedQuery) {
         try {
           await updateDoc(doc(db, sourceCollection, examId), { referenceNumber: refNo });
@@ -2760,11 +2888,114 @@ export async function searchAcademicRecordsByReference(
     }
   }
 
-  // Sort exact reference matches first, then most recent
+  // 4. Search Curriculum Resources (`resources`, `schoolResources`, `personalResources`)
+  const taggedResources: Array<{ id: string; sourceCollection: string; data: Record<string, any> }> = [
+    ...generalResourcesDocs.map(({ id, data }) => ({ id, sourceCollection: 'resources', data })),
+    ...schoolResourcesDocs.map(({ id, data }) => ({ id, sourceCollection: 'schoolResources', data })),
+    ...personalResourcesDocs.map(({ id, data }) => ({ id, sourceCollection: 'personalResources', data })),
+  ];
+
+  for (const { id: resId, sourceCollection, data } of taggedResources) {
+    const storedRef = norm(data.referenceNumber || data.refNo || '');
+    const refNo = storedRef || formatDocumentRefNo('JDI', resId);
+    const normRef = normalizeReferenceCode(refNo);
+
+    if (!normalizedQuery || (normRef !== normalizedQuery && !normRef.includes(normalizedQuery))) {
+      continue;
+    }
+
+    const isGeneral =
+      sourceCollection === 'resources' ||
+      norm(data.assignedSchoolId) === 'all' ||
+      norm(data.schoolId) === 'all' ||
+      norm(data.category) === 'both';
+    const schoolId = isGeneral ? '' : norm(data.assignedSchoolId || data.schoolId || '');
+    const schoolName = isGeneral
+      ? ''
+      : norm(resolvePartnerSchoolName(data.schoolName || schoolId) || data.schoolName || '');
+    const studentId = norm(data.studentId || '');
+
+    const hasAccess = canCallerAccessScope({
+      schoolId,
+      schoolName,
+      studentId,
+      isGeneralResource: isGeneral,
+    });
+
+    if (!hasAccess) {
+      results.push({
+        refNo,
+        normalizedRef: normRef,
+        recordType: 'CURRICULUM_RESOURCE',
+        recordTypeLabel: `Curriculum Resource (${norm(data.docType || data.type || 'Lesson Material')})`,
+        title: norm(data.title || 'Learning Resource (Restricted)'),
+        studentName: 'Restricted Resource (Unassigned School / Learner)',
+        enrolmentCategory: 'school_wide',
+        enrolmentLabel: 'Assigned to Another School / Educator',
+        className: norm(data.classLevel || '—'),
+        programName: norm(data.assignedProgramName || data.programName || data.subject || '—'),
+        periodLabel: 'Curriculum Repository',
+        generatedAt: toIso(data.timestamp || data.assignedAt || data.createdAt) || new Date().toISOString(),
+        status: 'RESTRICTED',
+        scoreSummary: 'Access Restricted',
+        percentage: null,
+        grade: '—',
+        version: 1,
+        sourceCollection,
+        sourceId: resId,
+        accessRestricted: true,
+        restrictedReason: RESTRICTED_NOTICE,
+      });
+      continue;
+    }
+
+    results.push({
+      refNo,
+      normalizedRef: normRef,
+      recordType: 'CURRICULUM_RESOURCE',
+      recordTypeLabel: isGeneral
+        ? `General Resource (${norm(data.docType || data.type || 'Document')})`
+        : `Curriculum Resource (${norm(data.docType || data.type || 'Document')})`,
+      title: norm(data.title || 'Curriculum Resource'),
+      studentName: isGeneral
+        ? 'All Platform Scholars (General Resource)'
+        : schoolName
+        ? `School: ${schoolName}`
+        : norm(data.studentName || 'Assigned Learner'),
+      enrolmentCategory: isGeneral || schoolName ? 'school_wide' : 'private_individual',
+      enrolmentLabel: isGeneral
+        ? 'General Resource'
+        : schoolName
+        ? `School Resource (${schoolName})`
+        : 'Private Learner Resource',
+      schoolId: schoolId || undefined,
+      schoolName: schoolName || undefined,
+      className: norm(data.classLevel || 'All Classes'),
+      programName: norm(
+        data.assignedProgramName || data.programName || data.subject || 'All Programmes (Universal)'
+      ),
+      periodLabel: 'Curriculum Repository',
+      generatedAt: toIso(data.timestamp || data.assignedAt || data.createdAt) || new Date().toISOString(),
+      status: 'PUBLISHED',
+      scoreSummary: isGeneral ? 'General Resource' : norm(data.docType || 'Resource'),
+      percentage: null,
+      grade: '—',
+      version: 1,
+      sourceCollection,
+      sourceId: resId,
+      rawResourceData: data,
+    });
+  }
+
+  // Sort exact reference matches first, then unrestricted before restricted, then most recent
   return results.sort((a, b) => {
     const aExact = normalizedQuery && a.normalizedRef === normalizedQuery ? 1 : 0;
     const bExact = normalizedQuery && b.normalizedRef === normalizedQuery ? 1 : 0;
     if (aExact !== bExact) return bExact - aExact;
+    const aRestr = a.accessRestricted ? 1 : 0;
+    const bRestr = b.accessRestricted ? 1 : 0;
+    if (aRestr !== bRestr) return aRestr - bRestr;
     return new Date(b.generatedAt || 0).getTime() - new Date(a.generatedAt || 0).getTime();
   });
 }
+

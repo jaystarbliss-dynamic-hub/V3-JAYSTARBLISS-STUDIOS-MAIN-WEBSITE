@@ -43,6 +43,7 @@ export interface BulkCredentialsPdfStudentRow {
   enrolmentType?: string;
   parentId?: string;
   parentName?: string;
+  affiliationLabel?: string;
   status?: string;
 }
 
@@ -53,6 +54,10 @@ export interface BulkCredentialsPdfOptions {
   enrolmentType?: string;
   parentId?: string;
   parentName?: string;
+  headerTitleOverride?: string;
+  cohortLabelOverride?: string;
+  cohortFieldTitle?: string;
+  showAffiliationSubline?: boolean;
   portalUrl?: string;
   fileName?: string;
 }
@@ -258,15 +263,20 @@ export async function createBulkCredentialsByGradePdfDocument(
         .filter((n) => n && n.toLowerCase() !== 'none')
     )
   );
-  const effectiveSchoolName =
-    options.schoolName ||
-    (distinctSchools.length === 1 ? distinctSchools[0] : '') ||
-    firstStudentWithSchool?.schoolName ||
-    '';
-  const effectiveSchoolId =
-    options.schoolId ||
-    (distinctSchools.length <= 1 ? firstStudentWithSchool?.schoolId : '') ||
-    '';
+  const hasPrivateStudents = options.students.some(
+    (s) =>
+      String(s.enrolmentType || '').toLowerCase().includes('private') ||
+      (!s.schoolName && (!s.schoolId || s.schoolId === 'private'))
+  );
+  const isSingleHomogeneousSchool =
+    Boolean(options.schoolName) || (distinctSchools.length === 1 && !hasPrivateStudents);
+
+  const effectiveSchoolName = isSingleHomogeneousSchool
+    ? options.schoolName || distinctSchools[0] || ''
+    : '';
+  const effectiveSchoolId = isSingleHomogeneousSchool
+    ? options.schoolId || firstStudentWithSchool?.schoolId || ''
+    : '';
 
   const identity = resolveDocumentIdentity({
     schoolId: effectiveSchoolId,
@@ -275,6 +285,47 @@ export async function createBulkCredentialsByGradePdfDocument(
     parentId: options.parentId,
     parentName: options.parentName,
   });
+
+  const resolvedHeaderTitle = sanitizePdfText(
+    options.headerTitleOverride
+      ? options.headerTitleOverride.toUpperCase()
+      : isSingleHomogeneousSchool && identity.isSchoolDocument
+      ? identity.headerTitle
+      : distinctSchools.length > 1 && !hasPrivateStudents
+      ? 'SCHOOL STUDENTS'
+      : hasPrivateStudents && distinctSchools.length === 0
+      ? 'PRIVATE STUDENTS'
+      : identity.headerTitle
+  );
+
+  const resolvedCohortFieldTitle = sanitizePdfText(
+    options.cohortFieldTitle
+      ? options.cohortFieldTitle.toUpperCase()
+      : isSingleHomogeneousSchool && identity.isSchoolDocument
+      ? 'PARTNER INSTITUTION'
+      : 'INSTITUTION / COHORT SCOPE'
+  );
+
+  const resolvedCohortLabel = sanitizePdfText(
+    options.cohortLabelOverride
+      ? options.cohortLabelOverride
+      : options.headerTitleOverride
+      ? options.headerTitleOverride
+      : isSingleHomogeneousSchool && identity.isSchoolDocument
+      ? identity.schoolName
+      : distinctSchools.length > 1 && !hasPrivateStudents
+      ? `School Students (${distinctSchools.length} Partner Schools)`
+      : hasPrivateStudents && distinctSchools.length === 0
+      ? 'Private Students'
+      : distinctSchools.length > 0 && hasPrivateStudents
+      ? `All Assigned Students (${distinctSchools.length} School${distinctSchools.length === 1 ? '' : 's'} & Private)`
+      : identity.enrolmentLabel
+  );
+
+  const showAffiliationSubline =
+    options.showAffiliationSubline !== undefined
+      ? options.showAffiliationSubline
+      : !isSingleHomogeneousSchool;
 
   const shortDate = formatShortDateDDMMYY(new Date());
   const portalUrl = sanitizePdfText(options.portalUrl || `https://${JDI_CONTACTS.portalUrl}`);
@@ -301,7 +352,7 @@ export async function createBulkCredentialsByGradePdfDocument(
     return a[0].localeCompare(b[0], undefined, { numeric: true });
   });
 
-  const rowsPerPage = 18;
+  const rowsPerPage = showAffiliationSubline ? 16 : 18;
   let isFirstPageOfDocument = true;
 
   for (const [gradeName, rawGradeStudents] of sortedGrades) {
@@ -325,7 +376,7 @@ export async function createBulkCredentialsByGradePdfDocument(
       );
       const refNo = formatDocumentRefNo(
         'JDI-CRED',
-        `${effectiveSchoolName || 'ROSTER'}:${gradeName}:${chunkIdx + 1}`
+        `${resolvedHeaderTitle || 'ROSTER'}:${gradeName}:${chunkIdx + 1}`
       );
 
       preparePageBackgroundAndWatermark(doc, watermarkAsset);
@@ -333,7 +384,7 @@ export async function createBulkCredentialsByGradePdfDocument(
       const subtitleSuffix =
         totalChunks > 1 ? ` (PART ${chunkIdx + 1} OF ${totalChunks})` : '';
       let y = drawInstitutionalDocumentHeader(doc, {
-        institutionTitle: identity.headerTitle,
+        institutionTitle: resolvedHeaderTitle,
         subtitleLine: `OFFICIAL STUDENT PORTAL CREDENTIALS DIRECTORY • ${gradeName.toUpperCase()}${subtitleSuffix}  |  DATE: ${shortDate}`,
         refNo,
       });
@@ -358,28 +409,13 @@ export async function createBulkCredentialsByGradePdfDocument(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7.2);
       doc.setTextColor(...JDI_COLORS.INK_MUTED);
-      doc.text(
-        identity.isSchoolDocument ? 'PARTNER INSTITUTION' : 'INSTITUTION / COHORT',
-        col1X,
-        y + 6.2
-      );
+      doc.text(resolvedCohortFieldTitle, col1X, y + 6.2);
       doc.text('CLASS / GRADE SECTION', col2X, y + 6.2);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(...JDI_COLORS.INK_DARK);
-      doc.text(
-        sanitizePdfText(
-          identity.isSchoolDocument
-            ? identity.schoolName
-            : distinctSchools.length > 1
-            ? `Multi-School Directory (${distinctSchools.length} Schools)`
-            : identity.enrolmentLabel
-        ),
-        col1X,
-        y + 11.4,
-        { maxWidth: contentWidth * 0.5 }
-      );
+      doc.text(resolvedCohortLabel, col1X, y + 11.4, { maxWidth: contentWidth * 0.5 });
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
@@ -447,7 +483,7 @@ export async function createBulkCredentialsByGradePdfDocument(
       y += tableHeaderH + 0.8;
 
       // Table Rows
-      const rowH = 8.4;
+      const rowH = showAffiliationSubline ? 9.4 : 8.4;
       pageStudents.forEach((student, idx) => {
         const globalIndex = chunkIdx * rowsPerPage + idx + 1;
         const rowBg = idx % 2 === 0 ? JDI_COLORS.WHITE : JDI_COLORS.SOFT_TINT;
@@ -464,17 +500,26 @@ export async function createBulkCredentialsByGradePdfDocument(
           0
         );
 
-        const textY = y + 5.5;
+        const affiliationText = sanitizePdfText(
+          student.affiliationLabel ||
+            (student.schoolName
+              ? student.schoolName
+              : student.parentName
+              ? `Parent-Enrolled (${student.parentName})`
+              : 'Private Student')
+        );
+        const hasSubline = showAffiliationSubline && Boolean(affiliationText);
+        const textY = hasSubline ? y + 4.3 : y + 5.5;
 
         // S/N
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.6);
         doc.setTextColor(...JDI_COLORS.INK_MUTED);
-        doc.text(String(globalIndex).padStart(2, '0'), cSnX, textY);
+        doc.text(String(globalIndex).padStart(2, '0'), cSnX, y + rowH * 0.62);
 
-        // Student Full Name
+        // Student Full Name (+ Affiliation Subline when multi-school / private export)
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8.4);
+        doc.setFontSize(8.3);
         doc.setTextColor(...JDI_COLORS.INK_DARK);
         doc.text(
           sanitizePdfText(student.studentName || 'Student').slice(0, 34),
@@ -482,12 +527,20 @@ export async function createBulkCredentialsByGradePdfDocument(
           textY,
           { maxWidth: 54 }
         );
+        if (hasSubline) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(6.4);
+          doc.setTextColor(...JDI_COLORS.INK_MUTED);
+          doc.text(affiliationText.slice(0, 42), cNameX, y + 7.8, { maxWidth: 54 });
+        }
+
+        const midY = y + rowH * 0.62;
 
         // Class
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.8);
         doc.setTextColor(...JDI_COLORS.NAVY_PRIMARY);
-        doc.text(sanitizePdfText(student.className || gradeName), cClassX, textY, {
+        doc.text(sanitizePdfText(student.className || gradeName), cClassX, midY, {
           maxWidth: 21,
         });
 
@@ -498,7 +551,7 @@ export async function createBulkCredentialsByGradePdfDocument(
         doc.text(
           sanitizePdfText(student.programName || 'Digital Literacy').slice(0, 24),
           cProgX,
-          textY,
+          midY,
           { maxWidth: 33 }
         );
 
@@ -509,7 +562,7 @@ export async function createBulkCredentialsByGradePdfDocument(
         doc.text(
           sanitizePdfText(student.username || student.studentId || '—').slice(0, 18),
           cUserX,
-          textY,
+          midY,
           { maxWidth: 28 }
         );
 
@@ -519,12 +572,12 @@ export async function createBulkCredentialsByGradePdfDocument(
         doc.setFontSize(8.6);
         if (cleanCode) {
           doc.setTextColor(...JDI_COLORS.CRIMSON);
-          doc.text(sanitizePdfText(cleanCode), cCodeX, textY, { maxWidth: 22 });
+          doc.text(sanitizePdfText(cleanCode), cCodeX, midY, { maxWidth: 22 });
         } else {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7);
           doc.setTextColor(...JDI_COLORS.INK_MUTED);
-          doc.text('ISSUED (HASHED)', cCodeX, textY, { maxWidth: 22 });
+          doc.text('ISSUED (HASHED)', cCodeX, midY, { maxWidth: 22 });
         }
 
         y += rowH;
@@ -573,7 +626,11 @@ export async function generateBulkCredentialsByGradePdf(
   options: BulkCredentialsPdfOptions
 ): Promise<void> {
   const doc = await createBulkCredentialsByGradePdfDocument(options);
-  const defaultSlug = (options.schoolName || 'student-credentials-by-grade')
+  const defaultSlug = (
+    options.headerTitleOverride ||
+    options.schoolName ||
+    'student-credentials-by-grade'
+  )
     .replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase();
