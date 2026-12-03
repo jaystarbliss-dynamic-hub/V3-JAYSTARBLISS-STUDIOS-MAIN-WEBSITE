@@ -19,6 +19,31 @@
 
 # Legacy domain migration: permanently redirect the old .name.ng host to the new .com domain.
 # Keep these hostname-specific rules before the API proxy and SPA fallback rules.
+# The exact legacy index.html URL gets its own rule so it lands on the real homepage.
+[[redirects]]
+  from = "https://jaystarbliss-studios.name.ng/index.html"
+  to = "https://jaystarblissstudios.com/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "http://jaystarbliss-studios.name.ng/index.html"
+  to = "https://jaystarblissstudios.com/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "https://www.jaystarbliss-studios.name.ng/index.html"
+  to = "https://jaystarblissstudios.com/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "http://www.jaystarbliss-studios.name.ng/index.html"
+  to = "https://jaystarblissstudios.com/"
+  status = 301
+  force = true
+
 [[redirects]]
   from = "https://jaystarbliss-studios.name.ng/*"
   to = "https://jaystarblissstudios.com/:splat"
@@ -43,6 +68,14 @@
   status = 301
   force = true
 
+# Normalize the old static entry URL to the clean homepage.
+# Force is required because index.html exists in the built site.
+[[redirects]]
+  from = "/index.html"
+  to = "/"
+  status = 301
+  force = true
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
@@ -58,4 +91,3 @@
   for = "/*"
   [headers.values]
     Cross-Origin-Opener-Policy = "same-origin-allow-popups"
-
