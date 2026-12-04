@@ -24,6 +24,7 @@ import {
   buildAssessmentProjectId,
   loadAssessmentProjectFromFirestore,
 } from '../services/codingLab/CodingLabProjectService';
+import { resolveSchoolCodingLabEligibility } from '../lib/schoolProgrammeEntitlement';
 
 interface LoadedAssessmentAttempt {
   attemptId: string;
@@ -145,6 +146,53 @@ const CodingLabAssessmentPage: React.FC = () => {
             navigate(`/portal/student/exams/${encodeURIComponent(attemptId)}`, { replace: true });
           }
           return;
+        }
+
+        const attemptStatus = String(attemptData.status || 'in_progress').toLowerCase();
+        const resolvedSchoolId = String(attemptData.schoolId || examData.schoolId || '').trim();
+
+        // For active in-progress attempts, verify school programme Coding Lab entitlement.
+        // Already-submitted work remains viewable in read-only history mode even if a programme later ends.
+        if (attemptStatus === 'in_progress') {
+          if (!resolvedSchoolId || resolvedSchoolId.toLowerCase() === 'private') {
+            if (active) {
+              setError('Coding Lab assessments are only available under an approved school programme.');
+              setLoading(false);
+            }
+            return;
+          }
+          const [schoolSnap, subSnap] = await Promise.all([
+            getDoc(doc(matchedDb, 'schools', resolvedSchoolId)).catch(() => null),
+            getDoc(doc(matchedDb, 'billingSubscriptions', `school_${resolvedSchoolId}`)).catch(() => null),
+          ]);
+          const schoolDoc = schoolSnap?.exists()
+            ? { id: schoolSnap.id, ...(schoolSnap.data() as Record<string, any>) }
+            : null;
+          const subscriptionDoc = subSnap?.exists()
+            ? (subSnap.data() as Record<string, any>)
+            : null;
+          const check = resolveSchoolCodingLabEligibility({
+            schoolDoc,
+            subscriptionDoc,
+            targetClass: String(
+              attemptData.studentClass ||
+                attemptData.className ||
+                examData.targetClass ||
+                (Array.isArray(examData.targetClasses) ? examData.targetClasses[0] : '') ||
+                ''
+            ),
+            programmeId: String(examData.schoolProgramId || examData.programId || ''),
+          });
+          if (!check.eligible) {
+            if (active) {
+              setError(
+                check.reason ||
+                  'Your school programme does not currently have active Coding Lab access.'
+              );
+              setLoading(false);
+            }
+            return;
+          }
         }
 
         const hasTimeLimit =

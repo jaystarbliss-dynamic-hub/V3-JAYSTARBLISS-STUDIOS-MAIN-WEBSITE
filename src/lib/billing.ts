@@ -7,7 +7,6 @@ import {
 import { SUPER_ADMIN_EMAILS, resolveCanonicalAdminScope } from '../utils/adminRbac';
 import {
   handleBillingAdminFirestoreFallback,
-  handleFinancialResetFirestoreFallback,
 } from './billingFirestoreFallback';
 
 export interface FeePolicy { percentage: number; flat: number; cap: number; waiveFlatBelow: number; enabled: boolean; }
@@ -603,16 +602,17 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
     path === 'paystack-initialize' ||
     path === 'paystack-verify' ||
     path === 'wallet-withdraw' ||
+    path === 'admin-financial-reset' ||
     action === 'initialize_payment';
   const supportsAdminFirestoreFallback =
     path === 'billing-admin' ||
-    path.includes('billing-admin') ||
-    path === 'admin-financial-reset';
+    path.includes('billing-admin');
 
   try {
     const token = await user.getIdToken();
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const timeoutMs = path === 'admin-financial-reset' ? 45000 : path === 'paystack-verify' ? 14000 : 8000;
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const response = await fetch(`/.netlify/functions/${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
@@ -626,6 +626,17 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
       const isJson = contentType.includes('application/json');
       const parsedBody = isJson ? await response.json().catch(() => null) : null;
 
+      // For paystack-verify, return the structured verification result directly (including 202 pending, 402 failed/abandoned/reversed, or 503 verification_unavailable)
+      if (
+        path === 'paystack-verify' &&
+        parsedBody &&
+        typeof parsedBody === 'object' &&
+        typeof parsedBody.verified === 'boolean' &&
+        typeof parsedBody.status === 'string'
+      ) {
+        return parsedBody as T;
+      }
+
       if (response.ok) {
         apiResult = parsedBody;
         if (apiResult && !apiResult.fallback && apiResult.status !== 'dev_mock_success') {
@@ -633,7 +644,7 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
         }
       } else if (parsedBody && typeof parsedBody.error === 'string' && parsedBody.error.trim()) {
         const msg = parsedBody.error.trim();
-        // Always surface 4xx validation/auth/RBAC/conflict errors and all Paystack/payout errors immediately.
+        // Always surface 4xx validation/auth/RBAC/conflict errors and all Paystack/payout/reset errors immediately.
         if (response.status < 500 || isStrictGatewayEndpoint || !supportsAdminFirestoreFallback) {
           serverErrorMessage = msg;
         } else {
@@ -655,17 +666,33 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
     return apiResult as T;
   }
 
-  // Strictly block any client-side fallback for Paystack checkout, verification, or payouts
+  // Strictly block any client-side fallback for Paystack checkout, verification, payouts, or financial reset
   if (path === 'paystack-initialize' || action === 'initialize_payment') {
     throw new Error('Unable to initialize Paystack checkout. Please ensure the payment gateway service is online and configured.');
   }
 
   if (path === 'paystack-verify') {
-    throw new Error('Unable to verify payment with Paystack right now. Please refresh or wait for webhook confirmation.');
+    return {
+      verified: false,
+      status: 'verification_unavailable',
+      applicationStatus: 'VERIFICATION_UNAVAILABLE',
+      retryable: true,
+      reference: String(body.reference || ''),
+      message:
+        'Payment could not be verified at this moment due to a temporary network or gateway interruption. Click Retry Verification — do not pay again.',
+      error:
+        'Payment could not be verified right now. Please click Retry Verification or wait for webhook confirmation.',
+    } as unknown as T;
   }
 
   if (path === 'wallet-withdraw') {
     throw new Error('The wallet payout service is unavailable. Please try again when the payout service is online.');
+  }
+
+  if (path === 'admin-financial-reset') {
+    throw new Error(
+      'The server-side Controlled Financial Data Reset endpoint (/.netlify/functions/admin-financial-reset) is unavailable. Client-side execution is disabled for safety.'
+    );
   }
 
   if (path === 'student-credential-issue' || path.includes('student-credential-issue')) {
@@ -914,10 +941,6 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
       }, { merge: true });
     }
     return { updated: true, programs } as unknown as T;
-  }
-
-  if (path === 'admin-financial-reset') {
-    return await handleFinancialResetFirestoreFallback<T>(action, body);
   }
 
   if (path === 'billing-admin' || path.includes('billing-admin')) {

@@ -67,6 +67,7 @@ export interface SchoolProgram {
   hasResources?: boolean;
   hasAssessments?: boolean;
   hasLiveClasses?: boolean;
+  hasCodingLab?: boolean;
   isGeneralProgram?: boolean;
   sessionsPerWeek?: number;
   sessionDuration?: string;
@@ -1955,7 +1956,7 @@ const AdminSchools: React.FC = () => {
                       <label className="text-[11px] font-black uppercase tracking-wider text-slate-500 block">
                         Entitlements &amp; Module Permissions for this Track
                       </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                         <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
                           <input
                             type="checkbox"
@@ -1991,6 +1992,15 @@ const AdminSchools: React.FC = () => {
                             className="rounded text-brand-red focus:ring-brand-red"
                           />
                           <span>🎥 Live Classes</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs font-black cursor-pointer text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-2.5 py-1.5 rounded-lg border border-indigo-500/30">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingProgram.hasCodingLab === true)}
+                            onChange={e => setEditingProgram(p => p ? { ...p, hasCodingLab: e.target.checked } : null)}
+                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>🧩 Coding Lab</span>
                         </label>
                       </div>
                     </div>
@@ -2226,6 +2236,11 @@ const AdminSchools: React.FC = () => {
                                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-50 text-brand-red dark:bg-red-950/40">
                                         {prog.status}
                                       </span>
+                                      {prog.hasCodingLab === true && (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                                          🧩 Coding Lab Enabled
+                                        </span>
+                                      )}
                                       {prog.isGeneralProgram && (
                                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40">
                                           🎓 General School Track

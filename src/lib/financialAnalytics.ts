@@ -170,8 +170,11 @@ export function classifyStatusBucket(rawStatus: unknown): {
   if (isSuccessfulPaymentStatus(norm)) {
     return { bucket: 'successful', label: 'Successful', isVerifiedPaid: true };
   }
-  if (['PENDING', 'PROCESSING', 'AWAITING', 'INITIALIZED', 'INITIATED', 'ABANDONED'].includes(norm)) {
-    return { bucket: 'pending', label: norm === 'ABANDONED' ? 'Abandoned / Pending' : 'Pending', isVerifiedPaid: false };
+  if (norm === 'ABANDONED') {
+    return { bucket: 'pending', label: 'Abandoned', isVerifiedPaid: false };
+  }
+  if (['PENDING', 'PROCESSING', 'ONGOING', 'QUEUED', 'AWAITING', 'INITIALIZED', 'INITIATED'].includes(norm)) {
+    return { bucket: 'pending', label: 'Pending', isVerifiedPaid: false };
   }
   if (['REVERSED', 'REFUNDED', 'CANCELLED', 'CANCELED'].includes(norm)) {
     return {
@@ -189,8 +192,15 @@ export function classifyStatusBucket(rawStatus: unknown): {
 export function resolveVerifiedChannelLabel(t: TransactionReceiptData): string {
   const rawChannel = String((t as any).channel || '').trim().toLowerCase();
   const rawMethod = String((t as any).paymentMethod || '').trim().toLowerCase();
+  const rawProvider = String((t as any).checkoutProvider || '').trim().toLowerCase();
   const candidate = rawChannel || rawMethod;
 
+  if (rawProvider === 'manual_admin' || candidate === 'manual' || candidate === 'admin_manual') {
+    return 'Admin Manual Recording';
+  }
+  if (candidate === 'offline_bank_transfer' || candidate === 'direct_bank_deposit') {
+    return 'Offline Bank Transfer';
+  }
   if (!candidate || ['unknown', 'not recorded', 'paystack', 'n/a', 'none', 'paystack direct bank / card'].includes(candidate)) {
     return 'Unknown / Not Recorded';
   }

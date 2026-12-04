@@ -77,6 +77,12 @@ import { CODING_LAB_CONFIG } from '../../config/codingLabConfig';
 import type { CodingLabAssessmentConfig } from '../../types/codingLab';
 import { CodingLabAssessmentConfigPanel } from '../coding-lab/CodingLabAssessmentConfigPanel';
 import { CodingLabSubmissionReviewModal } from '../coding-lab/CodingLabSubmissionReviewModal';
+import {
+  expandCanonicalClassRangeString,
+  isSchoolProgrammeActiveForTerm,
+  normalizeSchoolProgrammeRecord,
+  resolveSchoolCodingLabEligibility,
+} from '../../lib/schoolProgrammeEntitlement';
 
 const generateAccessCode = () =>
   Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -159,9 +165,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   initialTab = 'questions',
   initialPreviewOpen = false,
 }) => {
-  // Whether initial 3-stage setup modal is open (only when creating brand new)
+  // Whether initial 5-stage setup modal is open (only when creating brand new)
   const [showInitialSetupModal, setShowInitialSetupModal] = useState<boolean>(isCreatingNew);
-  const [setupStep, setSetupStep] = useState<1 | 2 | 3>(1);
+  const [setupStep, setSetupStep] = useState<1 | 2 | 3 | 4 | 5>(1);
 
   // Active Workspace Tab (Questions | Responses | Settings)
   const [activeTab, setActiveTab] = useState<'questions' | 'responses' | 'settings'>(initialTab);
@@ -289,6 +295,142 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
     initialExam?.targetStudentIds || []
   );
   const [showRecipientModal, setShowRecipientModal] = useState<boolean>(false);
+
+  const canonicalSelectableClasses = useMemo(
+    () => CANONICAL_CLASSES.filter((c) => c && c.toLowerCase() !== 'all'),
+    []
+  );
+
+  // Preselect first authorized school (or private learners mode if tutor only has private learners) when creating a new assessment
+  useEffect(() => {
+    if (!isCreatingNew) return;
+    if (targetSchoolIds.length === 0 && targetStudentIds.length === 0) {
+      if (assignedSchools.length > 0) {
+        const firstSchool = assignedSchools[0];
+        setRecipientMode('SCHOOL_CLASS');
+        setTargetSchoolIds([firstSchool.id]);
+      } else if (assignedPrivateStudents.length > 0) {
+        setRecipientMode('PRIVATE_LEARNERS');
+      }
+    }
+  }, [isCreatingNew, assignedSchools, assignedPrivateStudents, targetSchoolIds.length, targetStudentIds.length]);
+
+  const selectedSchoolForSetup = useMemo(() => {
+    if (recipientMode === 'PRIVATE_LEARNERS' || targetSchoolIds.length === 0) return null;
+    return assignedSchools.find((s) => s.id === targetSchoolIds[0]) || null;
+  }, [assignedSchools, recipientMode, targetSchoolIds]);
+
+  const availableSchoolClassesForSetup = useMemo(() => {
+    if (!selectedSchoolForSetup) return canonicalSelectableClasses;
+    const rawPrograms = Array.isArray(selectedSchoolForSetup.programs)
+      ? selectedSchoolForSetup.programs
+      : Array.isArray(selectedSchoolForSetup.approvedPrograms)
+      ? selectedSchoolForSetup.approvedPrograms
+      : [];
+    const coveredSet = new Set<string>();
+    rawPrograms.forEach((rawProg: any, idx: number) => {
+      const prog = normalizeSchoolProgrammeRecord(rawProg, idx);
+      if (!isSchoolProgrammeActiveForTerm(prog)) return;
+      prog.targetClasses.forEach((cls) => coveredSet.add(cls));
+      expandCanonicalClassRangeString(prog.classRange).classes.forEach((cls) => coveredSet.add(cls));
+    });
+    if (coveredSet.size === 0) return canonicalSelectableClasses;
+    return canonicalSelectableClasses.filter((cls) => coveredSet.has(cls));
+  }, [selectedSchoolForSetup, canonicalSelectableClasses]);
+
+  // Keep selected class valid for the selected school during new assessment setup
+  useEffect(() => {
+    if (!isCreatingNew || recipientMode === 'PRIVATE_LEARNERS') return;
+    if (availableSchoolClassesForSetup.length === 0) return;
+    const currentEffective =
+      classIds.length > 0 ? classIds[0] : targetClass && targetClass.toLowerCase() !== 'all' ? targetClass : '';
+    if (!currentEffective || !availableSchoolClassesForSetup.includes(currentEffective as any)) {
+      const fallbackClass = availableSchoolClassesForSetup[0];
+      setTargetClass(fallbackClass);
+      setClassIds([fallbackClass]);
+      setGradeTargetMode('SPECIFIC');
+    } else if (classIds.length === 0) {
+      setClassIds([currentEffective]);
+      setGradeTargetMode('SPECIFIC');
+    }
+  }, [isCreatingNew, recipientMode, availableSchoolClassesForSetup, targetClass, classIds]);
+
+  const effectiveTargetClasses = useMemo(() => {
+    if (gradeTargetMode === 'ALL') return canonicalSelectableClasses;
+    if (classIds.length > 0) return classIds;
+    if (targetClass && targetClass.toLowerCase() !== 'all') return [targetClass];
+    return [];
+  }, [gradeTargetMode, classIds, targetClass, canonicalSelectableClasses]);
+
+  // Evaluate whether the selected school(s) and class(es) qualify for Integrated Coding Lab
+  const codingLabFormatEligibility = useMemo(() => {
+    if (!CODING_LAB_CONFIG.enabled) {
+      return {
+        eligible: false,
+        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
+        reason: 'Coding Lab is disabled by platform configuration.',
+      };
+    }
+    if (recipientMode === 'PRIVATE_LEARNERS' || targetSchoolIds.length === 0) {
+      return {
+        eligible: false,
+        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
+        reason: 'Coding Lab is only available for partner school programmes with Coding Lab enabled.',
+      };
+    }
+    if (effectiveTargetClasses.length === 0) {
+      return {
+        eligible: false,
+        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
+        reason: 'Select a target class covered by an active Coding Lab programme.',
+      };
+    }
+
+    const selectedSchools = assignedSchools.filter((s) => targetSchoolIds.includes(s.id));
+    if (selectedSchools.length === 0) {
+      return {
+        eligible: false,
+        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
+        reason: 'Selected school was not found in your authorized schools.',
+      };
+    }
+
+    const allQualifying: ReturnType<typeof normalizeSchoolProgrammeRecord>[] = [];
+    for (const sch of selectedSchools) {
+      const check = resolveSchoolCodingLabEligibility({
+        schoolDoc: sch,
+        isLocked: sch.isPaidEntitled === false,
+        targetClasses: effectiveTargetClasses,
+      });
+      if (!check.eligible) {
+        return {
+          eligible: false,
+          qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
+          reason:
+            check.reason ||
+            `${sch.name} does not have an active, paid programme with Coding Lab enabled for the selected class.`,
+        };
+      }
+      check.qualifyingProgrammes.forEach((qp) => {
+        if (!allQualifying.some((existing) => existing.id === qp.id)) {
+          allQualifying.push(qp);
+        }
+      });
+    }
+
+    return {
+      eligible: allQualifying.length > 0,
+      qualifyingProgrammes: allQualifying,
+      reason: undefined,
+    };
+  }, [recipientMode, targetSchoolIds, effectiveTargetClasses, assignedSchools]);
+
+  // Reactive guard: prevent forcing CODING_LAB via stale state, URL manipulation, or switching to a non-qualifying school/class
+  useEffect(() => {
+    if (deliveryMode === 'CODING_LAB' && !codingLabFormatEligibility.eligible) {
+      setDeliveryMode('NATIVE');
+    }
+  }, [deliveryMode, codingLabFormatEligibility.eligible]);
 
   // -------------------------------------------------------------
   // Questions State
@@ -1144,7 +1286,13 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         targetStudentIds,
         questions: deliveryMode === 'NATIVE' ? questions : [],
         assessmentLayout: deliveryMode === 'NATIVE' ? assessmentLayout : null,
-        ...(deliveryMode === 'CODING_LAB' ? { codingLabConfig } : {}),
+        ...(deliveryMode === 'CODING_LAB'
+          ? {
+              codingLabConfig,
+              schoolProgramId:
+                codingLabFormatEligibility.qualifyingProgrammes[0]?.id || programId.trim(),
+            }
+          : {}),
         // Settings
         makeQuiz,
         gradingMode:
@@ -1255,7 +1403,10 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   return (
     <div className="assessment-workspace min-h-screen min-w-0 w-full bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 flex flex-col">
       {/* ============================================================== */}
-      {/* STAGE 1-3 INITIAL SETUP MODAL (Only when creating brand new)   */}
+      {/* STAGE 1-5 INITIAL SETUP MODAL (Only when creating brand new)   */}
+      {/* Step 1: Select School -> Step 2: Select Class ->               */}
+      {/* Step 3: Select Assessment Type -> Step 4: Select Format ->     */}
+      {/* Step 5: Configure and Publish                                  */}
       {/* ============================================================== */}
       {showInitialSetupModal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
@@ -1264,14 +1415,18 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/50 dark:bg-slate-900/50">
               <div>
                 <span className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400 tabular-nums">
-                  Step {setupStep} of 3
+                  Step {setupStep} of 5
                 </span>
                 <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
                   {setupStep === 1
-                    ? 'What type of assessment are you creating?'
+                    ? 'Step 1 — Select School'
                     : setupStep === 2
-                    ? 'How would you like to create this assessment?'
-                    : 'Who is this assessment for?'}
+                    ? 'Step 2 — Select Class'
+                    : setupStep === 3
+                    ? 'Step 3 — Select Assessment Type'
+                    : setupStep === 4
+                    ? 'Step 4 — Select Assessment Format'
+                    : 'Step 5 — Configure and Publish'}
                 </h3>
               </div>
               <button
@@ -1285,8 +1440,251 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
 
             {/* Modal Body */}
             <div className="p-5 sm:p-6 overflow-y-auto space-y-4">
-              {/* STAGE 1: Assessment Type Selection */}
+              {/* STEP 1: Select School */}
               {setupStep === 1 && (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-500 mb-2">
+                    Select the partner school for which you are creating this assessment. Only schools assigned to your account are shown:
+                  </p>
+
+                  {assignedSchools.length === 0 && assignedPrivateStudents.length === 0 ? (
+                    <div className="p-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+                      <School size={28} className="mx-auto text-slate-400" />
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        No assigned partner schools found
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Please contact the platform administrator to be assigned to a school or learner cohort.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                      {assignedSchools.map((sch) => {
+                        const isSelected =
+                          recipientMode !== 'PRIVATE_LEARNERS' && targetSchoolIds.includes(sch.id);
+                        const schoolCodingCheck = resolveSchoolCodingLabEligibility({
+                          schoolDoc: sch,
+                          isLocked: sch.isPaidEntitled === false,
+                        });
+                        const activeProgs = (
+                          Array.isArray(sch.programs) ? sch.programs : []
+                        )
+                          .map((p: any, idx: number) => normalizeSchoolProgrammeRecord(p, idx))
+                          .filter((p) => isSchoolProgrammeActiveForTerm(p));
+
+                        return (
+                          <label
+                            key={sch.id}
+                            onClick={() => {
+                              setRecipientMode('SCHOOL_CLASS');
+                              setTargetSchoolIds([sch.id]);
+                              setTargetStudentIds([]);
+                            }}
+                            className={`p-4 rounded-2xl border flex items-start gap-3.5 cursor-pointer transition-all ${
+                              isSelected
+                                ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100/80 dark:bg-slate-800/70 ring-2 ring-[#1E293B]/15 dark:ring-white/15'
+                                : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/40'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="initSelectSchool"
+                              checked={isSelected}
+                              onChange={() => {
+                                setRecipientMode('SCHOOL_CLASS');
+                                setTargetSchoolIds([sch.id]);
+                                setTargetStudentIds([]);
+                              }}
+                              className="mt-1 w-4 h-4 accent-[#B91C1C]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                                  <School size={15} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                                  {sch.name}
+                                </span>
+                                {schoolCodingCheck.eligible && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                    <Code2 size={11} /> Coding Lab Programme Active
+                                  </span>
+                                )}
+                              </div>
+                              {activeProgs.length > 0 ? (
+                                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                  {activeProgs.map((prog) => (
+                                    <span
+                                      key={prog.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300"
+                                    >
+                                      {prog.name}
+                                      {prog.classRange ? ` (${prog.classRange})` : ''}
+                                      {prog.hasCodingLab ? ' · 🧩 Coding Lab' : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-500 mt-0.5 block">
+                                  Authorized Partner School
+                                </span>
+                              )}
+                            </div>
+                          </label>
+                        );
+                      })}
+
+                      {assignedPrivateStudents.length > 0 && (
+                        <label
+                          onClick={() => {
+                            setRecipientMode('PRIVATE_LEARNERS');
+                            setTargetSchoolIds([]);
+                            if (deliveryMode === 'CODING_LAB') {
+                              setDeliveryMode('NATIVE');
+                            }
+                          }}
+                          className={`p-4 rounded-2xl border flex items-start gap-3.5 cursor-pointer transition-all ${
+                            recipientMode === 'PRIVATE_LEARNERS'
+                              ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100/80 dark:bg-slate-800/70 ring-2 ring-[#1E293B]/15 dark:ring-white/15'
+                              : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/40'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="initSelectSchool"
+                            checked={recipientMode === 'PRIVATE_LEARNERS'}
+                            onChange={() => {
+                              setRecipientMode('PRIVATE_LEARNERS');
+                              setTargetSchoolIds([]);
+                              if (deliveryMode === 'CODING_LAB') {
+                                setDeliveryMode('NATIVE');
+                              }
+                            }}
+                            className="mt-1 w-4 h-4 accent-[#B91C1C]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-1.5">
+                              <Users size={15} className="text-slate-600 dark:text-slate-300 shrink-0" />
+                              Private / Individual Learners ({assignedPrivateStudents.length})
+                            </span>
+                            <span className="text-xs text-slate-500 mt-0.5 block">
+                              Create a Native or External Link assessment for assigned private learners.
+                            </span>
+                          </div>
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 2: Select Class */}
+              {setupStep === 2 && (
+                <div className="space-y-4">
+                  {recipientMode === 'PRIVATE_LEARNERS' ? (
+                    <div className="space-y-3">
+                      <p className="text-xs text-slate-500">
+                        Select the private learner(s) who will receive this assessment:
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
+                        {assignedPrivateStudents.map((st) => {
+                          const checked = targetStudentIds.includes(st.id);
+                          return (
+                            <label
+                              key={st.id}
+                              className={`p-3 rounded-xl border flex items-center gap-2.5 cursor-pointer text-xs transition-all ${
+                                checked
+                                  ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100 dark:bg-slate-800 font-bold'
+                                  : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setTargetStudentIds((prev) =>
+                                    prev.includes(st.id)
+                                      ? prev.filter((id) => id !== st.id)
+                                      : [...prev, st.id]
+                                  );
+                                }}
+                                className="w-4 h-4 accent-[#B91C1C]"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <span className="block truncate text-slate-900 dark:text-white">
+                                  {st.fullName || st.name}
+                                </span>
+                                <span className="text-[10px] text-slate-500">
+                                  {st.class || st.className || 'Private Learner'}
+                                </span>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs text-slate-500">
+                          Select the target class/grade at{' '}
+                          <span className="font-bold text-slate-800 dark:text-slate-200">
+                            {selectedSchoolForSetup?.name || 'the selected school'}
+                          </span>
+                          :
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                        {availableSchoolClassesForSetup.map((cls) => {
+                          const isSelected =
+                            (classIds.length > 0 && classIds.includes(cls)) ||
+                            (classIds.length === 0 && targetClass === cls);
+                          const classCodingEligibility = selectedSchoolForSetup
+                            ? resolveSchoolCodingLabEligibility({
+                                schoolDoc: selectedSchoolForSetup,
+                                isLocked: selectedSchoolForSetup.isPaidEntitled === false,
+                                targetClass: cls,
+                              })
+                            : { eligible: false, qualifyingProgrammes: [] };
+
+                          return (
+                            <button
+                              key={cls}
+                              type="button"
+                              onClick={() => {
+                                setTargetClass(cls);
+                                setClassIds([cls]);
+                                setGradeTargetMode('SPECIFIC');
+                              }}
+                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-1 ${
+                                isSelected
+                                  ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100/90 dark:bg-slate-800/80 ring-2 ring-[#1E293B]/15 dark:ring-white/15'
+                                  : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/40'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  {cls}
+                                </span>
+                                {isSelected && (
+                                  <Check size={14} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
+                                )}
+                              </div>
+                              {classCodingEligibility.eligible && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <Code2 size={10} /> Coding Lab
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 3: Select Assessment Type */}
+              {setupStep === 3 && (
                 <div className="space-y-3">
                   <p className="text-xs text-slate-500 mb-2">
                     Select the assessment classification. This controls student portal display and weighting:
@@ -1344,11 +1742,19 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 </div>
               )}
 
-              {/* STAGE 2: Assessment Format Selection */}
-              {setupStep === 2 && (
+              {/* STEP 4: Select Assessment Format */}
+              {setupStep === 4 && (
                 <div className="space-y-3">
                   <p className="text-xs text-slate-500 mb-2">
-                    Choose how students will complete this assessment:
+                    Choose how students in{' '}
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      {recipientMode === 'PRIVATE_LEARNERS'
+                        ? 'Private Learners'
+                        : `${selectedSchoolForSetup?.name || 'Selected School'} (${
+                            effectiveTargetClasses.join(', ') || targetClass
+                          })`}
+                    </span>{' '}
+                    will complete this assessment:
                   </p>
                   <label
                     onClick={() => setDeliveryMode('NATIVE')}
@@ -1407,9 +1813,18 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     </div>
                   </label>
 
-                  {CODING_LAB_CONFIG.enabled && (
+                  {CODING_LAB_CONFIG.enabled && codingLabFormatEligibility.eligible && (
                     <label
-                      onClick={() => setDeliveryMode('CODING_LAB')}
+                      onClick={() => {
+                        setDeliveryMode('CODING_LAB');
+                        const qp = codingLabFormatEligibility.qualifyingProgrammes[0];
+                        if (qp) {
+                          setProgramId(qp.id);
+                          setProgramTitle(qp.name);
+                          setProgramBreadcrumbs(qp.name);
+                          setPrimaryCategory(qp.name);
+                        }
+                      }}
                       className={`p-4 rounded-2xl border flex items-start gap-3.5 cursor-pointer transition-all ${
                         deliveryMode === 'CODING_LAB'
                           ? 'border-[#1E293B] dark:border-slate-300 bg-slate-100/80 dark:bg-slate-800/70 ring-2 ring-[#1E293B]/15 dark:ring-white/15'
@@ -1420,7 +1835,16 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                         type="radio"
                         name="initFormat"
                         checked={deliveryMode === 'CODING_LAB'}
-                        onChange={() => setDeliveryMode('CODING_LAB')}
+                        onChange={() => {
+                          setDeliveryMode('CODING_LAB');
+                          const qp = codingLabFormatEligibility.qualifyingProgrammes[0];
+                          if (qp) {
+                            setProgramId(qp.id);
+                            setProgramTitle(qp.name);
+                            setProgramBreadcrumbs(qp.name);
+                            setPrimaryCategory(qp.name);
+                          }
+                        }}
                         className="mt-1 w-4 h-4 accent-[#B91C1C]"
                       />
                       <div className="min-w-0 flex-1">
@@ -1433,68 +1857,79 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                         <span className="text-xs text-slate-500 mt-1 block leading-relaxed">
                           Interactive Scratch 3 visual programming workspace with starter .sb3 templates, automatic structural grading rules, manual/hybrid review, and cloud autosave.
                         </span>
+                        {codingLabFormatEligibility.qualifyingProgrammes[0] && (
+                          <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                            Programme: {codingLabFormatEligibility.qualifyingProgrammes[0].name}
+                          </span>
+                        )}
                       </div>
                     </label>
                   )}
                 </div>
               )}
 
-              {/* STAGE 3: Target Recipients Selection */}
-              {setupStep === 3 && (
+              {/* STEP 5: Configure and Publish Summary */}
+              {setupStep === 5 && (
                 <div className="space-y-4">
                   <p className="text-xs text-slate-500">
-                    Select the schools or private learners who will receive this assessment:
+                    Review your assessment setup below, then open the editor workspace to configure questions or Coding Lab rules and publish:
                   </p>
 
-                  <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
-                        Selected Cohorts ({recipientSummary.totalCount})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowRecipientModal(true)}
-                        className="text-xs font-bold text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1"
-                      >
-                        <Users size={13} /> {recipientSummary.totalCount > 0 ? 'Edit Recipients' : '+ Choose Recipients'}
-                      </button>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          1. Target School / Cohort
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                          {recipientMode === 'PRIVATE_LEARNERS'
+                            ? `Private Learners (${targetStudentIds.length} selected)`
+                            : selectedSchoolForSetup?.name || recipientSummary.schools.join(', ') || 'None'}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          2. Selected Class
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                          {recipientMode === 'PRIVATE_LEARNERS'
+                            ? 'Individual Learner Grades'
+                            : effectiveTargetClasses.join(', ') || targetClass}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          3. Assessment Type
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                          {workType.charAt(0) + workType.slice(1).toLowerCase()}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                          4. Assessment Format
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                          {deliveryMode === 'CODING_LAB'
+                            ? 'Integrated Coding Lab (Visual Block Coding)'
+                            : deliveryMode === 'EXTERNAL_LINK'
+                            ? 'External Third-Party Link'
+                            : 'Native Assessment'}
+                        </span>
+                      </div>
                     </div>
 
-                    {recipientSummary.totalCount === 0 ? (
-                      <div className="p-6 text-center border border-dashed rounded-xl border-slate-300 dark:border-slate-700">
-                        <Users size={28} className="mx-auto text-slate-400 mb-2" />
-                        <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                          No recipients chosen yet
-                        </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Click below to select school classes or private students.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setShowRecipientModal(true)}
-                          className="mt-3 px-4 py-2 rounded-xl bg-[#1E293B] hover:bg-[#0F172A] dark:bg-white dark:text-[#1E293B] text-white text-xs font-bold transition-colors"
-                        >
-                          Select Target Recipients
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
-                        {recipientSummary.schools.map((name) => (
-                          <span
-                            key={name}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-[#1E293B] dark:text-slate-200"
-                          >
-                            <School size={11} className="text-[#B91C1C] dark:text-red-400" /> {name}
-                          </span>
-                        ))}
-                        {recipientSummary.students.map((name) => (
-                          <span
-                            key={name}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-300"
-                          >
-                            <User size={11} className="text-slate-500" /> {name}
-                          </span>
-                        ))}
+                    {deliveryMode === 'CODING_LAB' && codingLabFormatEligibility.qualifyingProgrammes[0] && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex items-center justify-between text-xs">
+                        <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                          <Code2 size={14} /> Linked School Programme:
+                        </span>
+                        <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                          {codingLabFormatEligibility.qualifyingProgrammes[0].name}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -1507,7 +1942,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
               {setupStep > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setSetupStep((prev) => (prev - 1) as 1 | 2 | 3)}
+                  onClick={() => setSetupStep((prev) => (prev - 1) as 1 | 2 | 3 | 4 | 5)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   ← Back
@@ -1522,11 +1957,22 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 </button>
               )}
 
-              {setupStep < 3 ? (
+              {setupStep < 5 ? (
                 <button
                   type="button"
-                  onClick={() => setSetupStep((prev) => (prev + 1) as 1 | 2 | 3)}
-                  className="px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors"
+                  disabled={
+                    (setupStep === 1 &&
+                      recipientMode !== 'PRIVATE_LEARNERS' &&
+                      targetSchoolIds.length === 0) ||
+                    (setupStep === 2 &&
+                      recipientMode === 'PRIVATE_LEARNERS' &&
+                      targetStudentIds.length === 0) ||
+                    (setupStep === 2 &&
+                      recipientMode !== 'PRIVATE_LEARNERS' &&
+                      effectiveTargetClasses.length === 0)
+                  }
+                  onClick={() => setSetupStep((prev) => (prev + 1) as 1 | 2 | 3 | 4 | 5)}
+                  className="px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 disabled:opacity-50 text-white text-xs font-bold transition-colors"
                 >
                   Continue →
                 </button>
@@ -1534,12 +1980,22 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    if (
+                      deliveryMode === 'CODING_LAB' &&
+                      codingLabFormatEligibility.qualifyingProgrammes[0]
+                    ) {
+                      const qp = codingLabFormatEligibility.qualifyingProgrammes[0];
+                      setProgramId(qp.id);
+                      setProgramTitle(qp.name);
+                      setProgramBreadcrumbs(qp.name);
+                      setPrimaryCategory(qp.name);
+                    }
                     setShowInitialSetupModal(false);
                     setActiveTab('questions');
                   }}
                   className="px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
                 >
-                  Launch Assessment Workspace →
+                  Configure &amp; Publish Assessment →
                 </button>
               )}
             </div>

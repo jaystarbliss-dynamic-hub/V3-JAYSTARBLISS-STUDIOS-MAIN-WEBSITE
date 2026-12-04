@@ -12,7 +12,14 @@ import {
   PaymentPlan
 } from "./billing";
 import { createPortalNotification } from "./email";
-import { extractPolicyAuditFromMetadata } from "./paystack-policy";
+import {
+  detectPaystackKeyEnvironment,
+  extractPolicyAuditFromMetadata,
+  mapPaystackTransactionStatus,
+  validatePaystackEnvironmentMatch,
+  validatePaystackTransactionIntegrity,
+  type PaystackAttemptRecord,
+} from "./paystack-policy";
 import {
   calculateRenewedPeriod,
   computeLockdownAt,
@@ -64,13 +71,45 @@ async function verifyAndLoadStudent(studentId: string, ownerId: string, ownerRol
 
 export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string) {
   const reference = asString(tx.reference);
-  const metadata = tx.metadata || {};
-  const userId = asString(metadata.userId);
-  const requestedRole = asString(metadata.role).toLowerCase();
-  const planId = asString(metadata.planId);
-  const enrollmentRequestId = asString(metadata.enrollmentRequestId);
+  if (!reference) throw new Error("PAYMENT_METADATA_INVALID");
+
+  const attemptRef = adminDb.collection("paystackPaymentAttempts").doc(reference);
+  const attemptSnap = await attemptRef.get().catch(() => null);
+  const attemptDoc = attemptSnap?.exists
+    ? (attemptSnap.data() as Partial<PaystackAttemptRecord>)
+    : null;
+
+  const metadata = tx.metadata && typeof tx.metadata === "object" ? tx.metadata : {};
+  const userId = asString(metadata.userId || attemptDoc?.userId);
+  const requestedRole = asString(metadata.role || attemptDoc?.billingRole).toLowerCase();
+  const planId = asString(metadata.planId || attemptDoc?.planId);
+  const enrollmentRequestId = asString(
+    metadata.enrollmentRequestId || attemptDoc?.enrollmentRequestId
+  );
   if (!reference || !userId || !planId) throw new Error("PAYMENT_METADATA_INVALID");
   if (verifiedUserId && userId !== verifiedUserId) throw new Error("PAYMENT_OWNER_MISMATCH");
+  if (attemptDoc?.userId && asString(attemptDoc.userId) !== userId) {
+    throw new Error("PAYMENT_OWNER_MISMATCH");
+  }
+
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (secretKey && (tx.domain || attemptDoc?.paymentEnvironment)) {
+    const envMatch = validatePaystackEnvironmentMatch({
+      secretKey,
+      transactionDomain: tx.domain,
+      expectedEnvironment: attemptDoc?.paymentEnvironment,
+    });
+    if (!envMatch.matches) {
+      throw new Error("PAYMENT_ENVIRONMENT_MISMATCH");
+    }
+  }
+  const keyEnv = detectPaystackKeyEnvironment(secretKey);
+  const paymentEnvironment: "live" | "test" =
+    asString(tx.domain).toLowerCase() === "live" ||
+    attemptDoc?.paymentEnvironment === "live" ||
+    keyEnv === "live"
+      ? "live"
+      : "test";
 
   const config = await getPaymentConfig();
   const userSnap = await adminDb.collection("users").doc(userId).get();
@@ -84,7 +123,9 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   // =========================================================================
   // DEDICATED SELF-FUNDED STUDENT PROGRAMME ENROLMENT RECONCILIATION
   // =========================================================================
-  const programmeEnrollmentId = asString(metadata.programmeEnrollmentId);
+  const programmeEnrollmentId = asString(
+    metadata.programmeEnrollmentId || attemptDoc?.programmeEnrollmentId
+  );
   if (
     role === "student" &&
     asString(metadata.billingContext) === "STUDENT_PROGRAMME_ENROLLMENT" &&
@@ -130,11 +171,18 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     const amountMatchesBasePlusVerifiedFee =
       hasVerifiedGatewayFee && providerAmountMinor === expectedBaseMinor + actualTransactionFeeMinor;
 
-    if (String(tx.status || "").toLowerCase() !== "success") {
-      throw new Error("PAYMENT_NOT_SUCCESSFUL");
-    }
-    if (String(tx.currency || "").toUpperCase() !== "NGN") {
-      throw new Error("PAYMENT_CURRENCY_MISMATCH");
+    const integrity = validatePaystackTransactionIntegrity({
+      requestedReference: reference,
+      txData: tx,
+      expectedAmountKobo: expectedBaseMinor,
+      expectedBaseAmountKobo: expectedBaseMinor,
+      expectedUserId: verifiedUserId || userId,
+      expectedRole: role,
+      secretKey,
+      attemptRecord: attemptDoc,
+    });
+    if (!integrity.valid) {
+      throw new Error(integrity.code || "PAYMENT_AMOUNT_MISMATCH");
     }
     if (!amountMatchesBase && !amountMatchesBasePlusVerifiedFee) {
       throw new Error("PAYMENT_AMOUNT_MISMATCH");
@@ -255,6 +303,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         providerTransactionId: tx.id || null,
         gatewayResponse: tx.gateway_response || null,
         gatewayFeeVerified: hasVerifiedGatewayFee,
+        paymentEnvironment,
+        verificationStatus: "PAYSTACK_VERIFIED",
         paidAt,
         createdAt: new Date(),
         verifiedAt: new Date(),
@@ -274,6 +324,25 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       };
 
       transaction.set(canonicalPaymentRef, paymentData);
+      transaction.set(
+        attemptRef,
+        {
+          reference,
+          userId,
+          status: "SUCCESSFUL",
+          paystackRawStatus: "success",
+          paystackTransactionId: tx.id || null,
+          paymentEnvironment,
+          paidAt: paidAt.toISOString(),
+          reconciledAt: new Date().toISOString(),
+          lastVerifiedAt: new Date().toISOString(),
+          gatewayResponse: tx.gateway_response || null,
+          failureReason: null,
+          verificationSource: verifiedUserId ? "portal_return" : "paystack_webhook",
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
       transaction.set(
         enrollRef,
         {
@@ -604,11 +673,18 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   const amountMatchesBasePlusVerifiedFee =
     hasVerifiedGatewayFee && providerAmountMinor === expectedBaseMinor + actualTransactionFeeMinor;
 
-  if (String(tx.status || "").toLowerCase() !== "success") {
-    throw new Error("PAYMENT_NOT_SUCCESSFUL");
-  }
-  if (String(tx.currency || "").toUpperCase() !== "NGN") {
-    throw new Error("PAYMENT_CURRENCY_MISMATCH");
+  const integrity = validatePaystackTransactionIntegrity({
+    requestedReference: reference,
+    txData: tx,
+    expectedAmountKobo: expectedBaseMinor,
+    expectedBaseAmountKobo: expectedBaseMinor,
+    expectedUserId: verifiedUserId || userId,
+    expectedRole: role,
+    secretKey,
+    attemptRecord: attemptDoc,
+  });
+  if (!integrity.valid) {
+    throw new Error(integrity.code || "PAYMENT_AMOUNT_MISMATCH");
   }
   if (!amountMatchesBase && !amountMatchesBasePlusVerifiedFee) {
     throw new Error("PAYMENT_AMOUNT_MISMATCH");
@@ -796,6 +872,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       providerTransactionId: tx.id || null,
       gatewayResponse: tx.gateway_response || null,
       gatewayFeeVerified: Number.isFinite(Number(tx.fees)),
+      paymentEnvironment,
+      verificationStatus: "PAYSTACK_VERIFIED",
       paidAt,
       createdAt: new Date(),
       verifiedAt: new Date(),
@@ -805,6 +883,25 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     };
 
     transaction.create(canonicalPaymentRef, paymentData);
+    transaction.set(
+      attemptRef,
+      {
+        reference,
+        userId,
+        status: "SUCCESSFUL",
+        paystackRawStatus: "success",
+        paystackTransactionId: tx.id || null,
+        paymentEnvironment,
+        paidAt: paidAt.toISOString(),
+        reconciledAt: new Date().toISOString(),
+        lastVerifiedAt: new Date().toISOString(),
+        gatewayResponse: tx.gateway_response || null,
+        failureReason: null,
+        verificationSource: verifiedUserId ? "portal_return" : "paystack_webhook",
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
     created = true;
 
     // Update school billing record & canonical subscription (supports full and partial installment settlements)
@@ -818,8 +915,13 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         : paidThrough.toISOString();
 
       transaction.set(targetSchoolRef, {
+        status: "ACTIVE",
+        onboardingStatus: "ACTIVE",
+        partnershipStatus: "ACTIVE",
+        paymentStatus: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
         billing: {
           status: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
+          initialPaymentRequired: false,
           lastPaidAt: paidAt.toISOString(),
           paidThrough: schoolNextDueIso,
           nextDueDate: schoolNextDueIso,
@@ -834,32 +936,51 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         }
       }, { merge: true });
 
+      transaction.set(adminDb.collection("users").doc(userId), {
+        onboardingStatus: "ACTIVE",
+        applicationStatus: "ACTIVE",
+        accountStatus: "ACTIVE",
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+
+      transaction.set(adminDb.collection("schoolPartnershipApplications").doc(userId), {
+        onboardingStatus: "ACTIVE",
+        applicationStatus: "ACTIVE",
+        activatedAt: paidAt.toISOString(),
+        lastPaymentReference: reference,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+
       transaction.set(
         primarySubRef,
-        buildCanonicalSubscriptionWritePayload({
-          id: primarySubId,
-          accountType: "SCHOOL",
-          accountId: targetSchoolDocId,
-          accountName: asString(targetSchoolSnapForRenewal?.data()?.schoolName || targetSchoolSnapForRenewal?.data()?.name || userRecord.name || "School"),
-          recipientEmail: asString(tx.customer?.email || userRecord.email) || null,
-          schoolId: targetSchoolDocId,
-          billingResponsibility: "SCHOOL",
-          status: isSchoolPartial ? "PARTIALLY_PAID" : "ACTIVE",
-          planId,
-          planName: plan.name,
-          amount: contractTotal,
-          amountPaid: amountPaidTotal,
-          remainingBalance: remainingSchoolBalance,
-          currency: "NGN",
-          billingCycle: schoolBillingCycle,
-          durationWeeks,
-          currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : (existingPrimarySub?.currentPeriodStartAt || paidAt),
-          currentPeriodEndAt: schoolNextDueIso,
-          nextDueAt: schoolNextDueIso,
-          graceEndsAt: renewedPeriod ? renewedPeriod.graceEndsAt : computeLockdownAt(schoolNextDueIso),
-          lastSuccessfulPaymentAt: paidAt,
-          lastPaymentReference: reference,
-        }),
+        {
+          ...buildCanonicalSubscriptionWritePayload({
+            id: primarySubId,
+            accountType: "SCHOOL",
+            accountId: targetSchoolDocId,
+            accountName: asString(targetSchoolSnapForRenewal?.data()?.schoolName || targetSchoolSnapForRenewal?.data()?.name || userRecord.name || "School"),
+            recipientEmail: asString(tx.customer?.email || userRecord.email) || null,
+            schoolId: targetSchoolDocId,
+            billingResponsibility: "SCHOOL",
+            status: isSchoolPartial ? "PARTIALLY_PAID" : "ACTIVE",
+            planId,
+            planName: plan.name,
+            amount: contractTotal,
+            amountPaid: amountPaidTotal,
+            remainingBalance: remainingSchoolBalance,
+            currency: "NGN",
+            billingCycle: schoolBillingCycle,
+            durationWeeks,
+            currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : (existingPrimarySub?.currentPeriodStartAt || paidAt),
+            currentPeriodEndAt: schoolNextDueIso,
+            nextDueAt: schoolNextDueIso,
+            graceEndsAt: renewedPeriod ? renewedPeriod.graceEndsAt : computeLockdownAt(schoolNextDueIso),
+            lastSuccessfulPaymentAt: paidAt,
+            lastPaymentReference: reference,
+          }),
+          onboardingStatus: "ACTIVE",
+          initialPaymentRequired: false,
+        },
         { merge: true }
       );
     }
@@ -1067,4 +1188,199 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   if (paymentData.tutorId && paymentData.tutorEmail) await createPortalNotification({ recipientId: paymentData.tutorId, email: paymentData.tutorEmail, title: "Student payment received", message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`, type: "STUDENT_PAYMENT", data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount } });
   return { created: true, payment: paymentData };
 }
+
+/**
+ * Records a non-successful or pending Paystack verification outcome on `paystackPaymentAttempts/{reference}`
+ * WITHOUT writing to `payments/{reference}` or activating any entitlement.
+ */
+export async function recordPaymentAttemptVerificationState(params: {
+  reference: string;
+  txData: Record<string, any>;
+  source: "portal_return" | "paystack_webhook";
+  userId?: string;
+}) {
+  const reference = asString(params.reference || params.txData?.reference);
+  if (!reference) return null;
+
+  const mapped = mapPaystackTransactionStatus(params.txData?.status);
+  const nowIso = new Date().toISOString();
+  const attemptRef = adminDb.collection("paystackPaymentAttempts").doc(reference);
+  const existingSnap = await attemptRef.get().catch(() => null);
+  const existingData = existingSnap?.exists ? existingSnap.data() || {} : {};
+
+  // Never downgrade an already reconciled SUCCESSFUL attempt to PENDING/ABANDONED/FAILED
+  if (String(existingData.status || "").toUpperCase() === "SUCCESSFUL" && mapped.applicationStatus !== "REVERSED") {
+    return mapped;
+  }
+
+  await attemptRef
+    .set(
+      {
+        reference,
+        ...(params.userId ? { userId: params.userId } : {}),
+        status: mapped.applicationStatus,
+        paystackRawStatus: mapped.rawStatus,
+        paystackTransactionId: params.txData?.id || existingData.paystackTransactionId || null,
+        lastVerifiedAt: nowIso,
+        gatewayResponse:
+          asString(params.txData?.gateway_response) || existingData.gatewayResponse || null,
+        failureReason: mapped.isPaid
+          ? null
+          : asString(params.txData?.gateway_response) || mapped.userMessage,
+        verificationSource: params.source,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    )
+    .catch(() => undefined);
+
+  return mapped;
+}
+
+/**
+ * Handles a reversed or refunded Paystack transaction (`data.status === "reversed"` or `charge.reversed` / `refund.processed`).
+ * - Marks `paystackPaymentAttempts/{reference}` as `REVERSED`.
+ * - Marks `payments/{reference}` (if previously recorded) as `REVERSED` and excludes it from collected revenue.
+ * - Re-locks any subscription/enrolment that was activated by that payment reference.
+ * - Logs a financial review alert in `treasuryLogs` and `adminAuditLogs`.
+ */
+export async function reconcileReversedCharge(
+  txData: Record<string, any>,
+  source: "portal_return" | "paystack_webhook" = "paystack_webhook"
+) {
+  const reference = asString(txData?.reference);
+  if (!reference) {
+    throw new Error("PAYMENT_METADATA_INVALID");
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const attemptRef = adminDb.collection("paystackPaymentAttempts").doc(reference);
+  const paymentRef = adminDb.collection("payments").doc(reference);
+
+  await attemptRef
+    .set(
+      {
+        reference,
+        status: "REVERSED",
+        paystackRawStatus: asString(txData?.status || "reversed").toLowerCase(),
+        paystackTransactionId: txData?.id || null,
+        reversedAt: nowIso,
+        lastVerifiedAt: nowIso,
+        gatewayResponse: asString(txData?.gateway_response) || "Transaction reversed by Paystack",
+        failureReason: "Transaction was reversed or refunded.",
+        verificationSource: source,
+        requiresFinancialReview: true,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    )
+    .catch(() => undefined);
+
+  const paymentSnap = await paymentRef.get().catch(() => null);
+  let paymentReversed = false;
+
+  if (paymentSnap?.exists) {
+    const payData = paymentSnap.data() || {};
+    const priorStatus = asString(payData.status).toUpperCase();
+
+    if (priorStatus !== "REVERSED") {
+      paymentReversed = true;
+      await paymentRef.set(
+        {
+          status: "REVERSED",
+          reversedAt: nowIso,
+          reversalSource: source,
+          reversalReason:
+            asString(txData?.gateway_response) ||
+            "Charge reversed or refunded by payment processor",
+          requiresFinancialReview: true,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      const subId = asString(payData.subscriptionId);
+      const contractAmount = Number(payData.fullContractAmount || payData.baseAmount || 0);
+      if (subId) {
+        await adminDb
+          .collection("billingSubscriptions")
+          .doc(subId)
+          .set(
+            {
+              status: "LOCKED",
+              amountPaid: 0,
+              remainingBalance: contractAmount,
+              reversalFlaggedAt: nowIso,
+              lastReversalReference: reference,
+              requiresFinancialReview: true,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+      }
+
+      const schoolId = asString(payData.schoolId);
+      if (schoolId) {
+        await adminDb
+          .collection("schools")
+          .doc(schoolId)
+          .set(
+            {
+              paymentStatus: "UNPAID",
+              onboardingStatus: "PAYMENT_LOCKED",
+              "billing.status": "LOCKED",
+              "billing.amountPaid": 0,
+              "billing.remainingBalance": contractAmount,
+              "billing.lastReversalReference": reference,
+              "billing.updatedAt": nowIso,
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+      }
+
+      const programmeEnrollmentId = asString(payData.programmeEnrollmentId);
+      if (programmeEnrollmentId) {
+        await adminDb
+          .collection("programme_enrollments")
+          .doc(programmeEnrollmentId)
+          .set(
+            {
+              paymentStatus: "UNPAID",
+              enrollmentStatus: "APPROVED_AWAITING_PAYMENT",
+              amountPaid: 0,
+              remainingBalance: contractAmount,
+              lastReversalReference: reference,
+              updatedAt: now,
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  await adminDb
+    .collection("treasuryLogs")
+    .add({
+      type: "PAYSTACK_CHARGE_REVERSED",
+      reference,
+      source,
+      paymentReversed,
+      amountMinor: Number(txData?.amount || 0),
+      gatewayResponse: asString(txData?.gateway_response) || null,
+      requiresFinancialReview: true,
+      createdAt: now,
+    })
+    .catch(() => undefined);
+
+  return {
+    reference,
+    status: "REVERSED" as const,
+    paymentReversed,
+  };
+}
+
 

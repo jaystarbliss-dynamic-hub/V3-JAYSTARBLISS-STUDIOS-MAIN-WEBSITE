@@ -26,6 +26,7 @@ import {
   isPlatformAdminRole,
   isTutorRole,
 } from '../../api/_lib/jdi-assessment.js';
+import { resolveSchoolCodingLabEligibility } from '../../api/_lib/school-programme-entitlement';
 
 const HEADERS = {
   'Content-Type': 'application/json',
@@ -196,6 +197,59 @@ export const handler: Handler = async (event) => {
         statusCode: 403,
         headers: HEADERS,
         body: JSON.stringify({ error: 'Attempt does not match the specified assessment.' }),
+      };
+    }
+
+    // Verify school programme Coding Lab entitlement before accepting a live submission
+    const resolvedSchoolId = String(
+      initialAttempt.schoolId || exam.schoolId || caller.schoolId || ''
+    ).trim();
+    if (!resolvedSchoolId || resolvedSchoolId.toLowerCase() === 'private') {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({
+          error: 'Coding Lab submissions are only permitted under an active school programme.',
+        }),
+      };
+    }
+    const [schoolSnap, subSnap] = await Promise.all([
+      adminDb.collection('schools').doc(resolvedSchoolId).get().catch(() => null),
+      adminDb
+        .collection('billingSubscriptions')
+        .doc(`school_${resolvedSchoolId}`)
+        .get()
+        .catch(() => null),
+    ]);
+    if (!schoolSnap?.exists) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({
+          error: 'School record could not be verified for Coding Lab submission.',
+        }),
+      };
+    }
+    const programmeCheck = resolveSchoolCodingLabEligibility({
+      schoolDoc: { id: schoolSnap.id, ...(schoolSnap.data() || {}) },
+      subscriptionDoc: subSnap?.exists ? subSnap.data() || null : null,
+      targetClass: String(
+        initialAttempt.className ||
+          initialAttempt.studentClass ||
+          exam.targetClass ||
+          ''
+      ),
+      programmeId: String(exam.schoolProgramId || exam.programId || '').trim() || undefined,
+    });
+    if (!programmeCheck.eligible) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({
+          error:
+            programmeCheck.reason ||
+            'Your school programme does not currently have active Coding Lab entitlement.',
+        }),
       };
     }
 

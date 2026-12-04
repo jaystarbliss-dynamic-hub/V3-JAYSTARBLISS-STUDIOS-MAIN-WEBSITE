@@ -1,57 +1,100 @@
-# Paystack Payment Operations
+# Paystack Payment Operations & Production Cutover Guide
 
-## Required server configuration
+## 1. Required Server Configuration
 
-The Netlify environment must provide:
+Configure the following environment variables in your server / Netlify production environment (never expose secret keys in `VITE_*` variables or client-side code):
 
-- `PAYSTACK_SECRET_KEY` — the server-side Paystack secret key. Never expose this through `VITE_*` variables or browser code.
-- `PUBLIC_APP_URL` — the canonical HTTPS origin used to construct payment callbacks.
+- `PAYSTACK_PUBLIC_KEY` — Paystack public key (`pk_live_...` in production, `pk_test_...` in staging/test).
+- `PAYSTACK_SECRET_KEY` — Authoritative server-side Paystack secret key (`sk_live_...` in production, `sk_test_...` in staging/test). Used by `paystack-initialize`, `paystack-verify`, `paystack-banks`, and `wallet-withdraw`.
+- `PAYSTACK_WEBHOOK_SECRET` — Server-side secret used to validate Paystack webhook HMAC-SHA512 signatures (`paystack-signature` and `x-paystack-signature`).
+- `PUBLIC_APP_URL` — Canonical HTTPS origin used to construct payment return URLs.
 
-## Webhook registration
+### Controlled Financial Data Reset Cutover Variables (Keep Disabled After Cutover)
+- `EXPECTED_FIREBASE_PROJECT_ID` — Independently configured Firebase project ID that must match the active server Admin SDK project ID before a reset can run.
+- `ALLOW_PRODUCTION_FINANCIAL_RESET=false` — Must remain `false` during normal operations. Only set to `true` temporarily during the one-time production cutover reset, then immediately revert to `false`.
+- `FINANCIAL_RESET_BACKUP_DIR=/tmp/jdh-financial-reset-backups` — Server filesystem directory outside live Firestore where verified JSON backups are written before any reset deletion executes.
 
-Register this HTTPS endpoint in the Paystack dashboard as the integration webhook URL:
+---
+
+## 2. Unique Reference Lifecycle (`JDH-YYYYMMDD-<TOKEN>`)
+
+1. Every Paystack checkout session initialized via `/.netlify/functions/paystack-initialize` generates a fresh, cryptographically random, application-owned reference in the format:
+   `JDH-YYYYMMDD-<16-CHAR-ALPHANUMERIC>`
+2. Before calling Paystack `POST https://api.paystack.co/transaction/initialize`, the server atomically reserves `paystackPaymentAttempts/{reference}` in Firestore via `adminDb.runTransaction` with:
+   - `reference`, `idempotencyKey`, `userId`, `accountId`, `billingRole`, `billingContext`
+   - `expectedBaseAmountNaira`, `expectedAmountKobo`, `currency: "NGN"`
+   - `paymentEnvironment: "live" | "test"` (derived from `PAYSTACK_SECRET_KEY`)
+   - `status: "INITIATED"` (transitioned to `"PENDING"` once Paystack returns `authorization_url`)
+3. **Duplicate Checkout Prevention**: Rapid double-clicks or page refreshes with the same checkout intent (`idempotencyKey`) within a 15-minute window reuse the active `PENDING` attempt instead of creating duplicate payment attempts.
+4. **Separation of Attempts vs Settled Payments**: Pre-reserved attempts live in `paystackPaymentAttempts/{reference}`. Only verified successful payments (`data.data.status === "success"`) are written to `payments/{reference}`, preventing pending/failed/abandoned attempts from polluting revenue analytics or blocking legitimate reconciliation.
+
+---
+
+## 3. Authoritative Server-Side Verification (`paystack-verify`)
+
+`POST /.netlify/functions/paystack-verify` calls `GET https://api.paystack.co/transaction/verify/{reference}` on the server using `PAYSTACK_SECRET_KEY`.
+
+### Authoritative Status Mapping (`data.data.status`)
+
+Note: Top-level `data.status === true` only means the HTTP API call succeeded. The customer's payment status is determined strictly from `data.data.status`:
+
+| Paystack `data.data.status` | Application Status | Portal Banner State | Grants Entitlement? | Retryable? |
+| :--- | :--- | :--- | :--- | :--- |
+| `success` | `SUCCESSFUL` | `verified` | **Yes** (after integrity checks) | No |
+| `pending`, `processing`, `ongoing`, `queued` | `PENDING` | `pending` | **No** | **Yes** |
+| `failed` | `FAILED` | `failed` | **No** | No |
+| `abandoned` | `ABANDONED` | `abandoned` | **No** | No |
+| `reversed` | `REVERSED` | `reversed` | **No** (revokes & flags for review) | No |
+| Any other status | `UNKNOWN` | `unknown` | **No** | **Yes** |
+| Network timeout / HTTP 5xx / 429 / missing key | `VERIFICATION_UNAVAILABLE` | `verification_unavailable` | **No** (does NOT mark attempt `FAILED`) | **Yes** |
+
+### Pre-Reconciliation Integrity Checks
+
+Before activating any school partnership, parent tuition, student subscription, or programme enrolment, the server verifies:
+1. Valid JSON response from Paystack with `data.status === true` and `data.data.status === "success"`.
+2. `data.data.reference` exactly matches the requested reference.
+3. `data.data.currency === "NGN"`.
+4. `data.data.amount` (in kobo) matches the expected server-calculated amount and the pre-reserved `paystackPaymentAttempts/{reference}` amount.
+5. `data.data.domain` (`live` vs `test`) matches the server's configured `PAYSTACK_SECRET_KEY` environment (`sk_live_` vs `sk_test_`).
+6. Authenticated user / account ownership and billing role/plan match the database record.
+
+---
+
+## 4. Webhook Hardening (`paystack-webhook`)
+
+Register this HTTPS endpoint in the Paystack Dashboard:
 
 `https://<your-public-domain>/.netlify/functions/paystack-webhook`
 
-The webhook validates Paystack's `x-paystack-signature` using HMAC-SHA512 and `PAYSTACK_SECRET_KEY` before processing the event.
+1. **HMAC-SHA512 Signature Verification**:
+   - Validates `paystack-signature` using `PAYSTACK_WEBHOOK_SECRET` (or `x-paystack-signature` using `PAYSTACK_WEBHOOK_SECRET || PAYSTACK_SECRET_KEY`) over the exact raw request body bytes via `timingSafeEqual`.
+   - Missing or invalid signatures are rejected immediately with `HTTP 401`.
+2. **Idempotent Event Ledger (`paystackWebhookEvents/{eventKey}`)**:
+   - Every webhook delivery is tracked with `status: 'PROCESSING' | 'PROCESSED' | 'FAILED_RETRYABLE' | 'FAILED_TERMINAL'`, `attemptCount`, `lastAttemptAt`, and `lastError`.
+   - Duplicate deliveries of an already `PROCESSED` event return `HTTP 200` without re-crediting wallets or duplicating receipts.
+   - Transient infrastructure failures return `HTTP 500` (`FAILED_RETRYABLE`) so Paystack retries automatically.
+   - Permanent validation mismatches (amount/currency/environment/owner mismatch) are logged to `treasuryLogs`, marked `FAILED_TERMINAL`, and acknowledged with `HTTP 200`.
+3. **Events Handled**:
+   - `charge.success` — Reconciles payment, activates subscription/enrolment, updates `paystackPaymentAttempts/{reference}`, and records `payments/{reference}`.
+   - `charge.reversed` / `refund.processed` — Marks `payments/{reference}` and `paystackPaymentAttempts/{reference}` as `REVERSED`, re-locks the linked subscription/enrolment, and logs a financial review alert in `treasuryLogs`.
+   - `charge.failed` / `charge.abandoned` — Updates `paystackPaymentAttempts/{reference}` without creating a `payments` record.
+   - `transfer.success` / `transfer.failed` / `transfer.reversed` — Reconciles staff wallet payouts in `walletWithdrawals` and `staffWallets`.
 
-## Events handled
+---
 
-The webhook processes `charge.success`. Other Paystack events are acknowledged without changing tuition records.
+## 5. Controlled Test Financial Data Reset (Production Cutover Procedure)
 
-## Payment integrity rules
+Before switching from Paystack test keys (`sk_test_`) to live keys (`sk_live_`), run the two-stage Controlled Test Financial Data Reset in **Admin Billing → Guardrails & Access Control → Test Financial Reset**:
 
-A successful transaction is recorded only when all of the following agree with the server-side plan table:
-
-- Paystack reports `success`.
-- Currency is `NGN`.
-- The transaction amount exactly matches the expected plan amount in kobo.
-- The plan ID is known.
-- The role is allowed for that plan.
-- The metadata contains the authenticated portal user ID used to initialize the transaction.
-- An enrollment-linked transaction uses the `parent` role and references an enrollment request owned by that same parent.
-
-## Idempotency and consistency
-
-New verified payments use the Paystack transaction reference as the deterministic Firestore payment document ID. This prevents duplicate records during concurrent callback/webhook delivery.
-
-Payment creation and enrollment `paymentStatus` updates are performed together in a Firestore transaction. A failure cannot leave a newly-created payment marked paid while the linked enrollment remains unpaid.
-
-Existing legacy payment documents that were created with autogenerated Firestore IDs remain supported by the verification fallback query.
-
-## Customer return flow
-
-The portal callback still calls `paystack-verify` so the customer receives immediate confirmation after returning from checkout. The webhook is the independent server-side reconciliation path and must not depend on the customer returning to the browser.
-
-## Deployment checklist
-
-After deploying to production:
-
-1. Confirm `PAYSTACK_SECRET_KEY` is set in the Netlify production environment.
-2. Confirm `PUBLIC_APP_URL` resolves to the production origin with HTTPS.
-3. Register the webhook URL in Paystack.
-4. Make a controlled test transaction in the correct Paystack environment.
-5. Confirm a `charge.success` event reaches the webhook and the matching `payments/{reference}` document is created.
-6. For an enrollment-linked payment, confirm the exact `enrollment_requests/{id}` document changes to `paymentStatus: "PAID"`.
-7. Re-deliver the same webhook/test callback and confirm no duplicate payment document is created.
-8. Review Netlify function logs for rejected signatures, metadata mismatches, or enrollment ownership mismatches.
+1. Set `EXPECTED_FIREBASE_PROJECT_ID=<your-firebase-project-id>` and temporarily set `ALLOW_PRODUCTION_FINANCIAL_RESET=true` in the server environment.
+2. **Stage A (Read-Only Dry Run)**: Click **Run Stage A Dry Run** to inspect the active Firebase project ID, active Paystack key environment, collection counts, Naira totals, and deterministic `previewSignature` without modifying Firestore.
+3. **Stage B (Execution)**:
+   - Enter the active Firebase project ID and the exact phrase `CLEAR TEST FINANCIAL DATA IN PRODUCTION`.
+   - The server re-verifies the fresh inventory signature, exports and verifies a complete JSON backup file on the server filesystem (`/tmp/jdh-financial-reset-backups/finreset_<timestamp>_<uid>.json` with SHA-256 verification), and aborts if backup verification fails.
+   - Deletes all test documents in `payments`, `walletWithdrawals`, `withdrawals`, `tutorSettlements`, `treasuryLogs`, `subscriptionReminders`, `paystackPaymentAttempts`, `paystackWebhookEvents`, `financialResetBackups`, and payment-only test notifications.
+   - Resets `staffWallets` balances (`availableBalance`, `reservedBalance`, `lifetimeEarned`) to `0` while preserving tutor identity and payout bank details.
+   - Resets embedded payment settlement fields on `schools`, `users`, `parents`, `individualStudents`, `students`, `programme_enrollments`, `enrollment_requests`, and `billingSubscriptions`. Non-exempt accounts and subscriptions are set to `LOCKED` / `APPROVED_AWAITING_PAYMENT` / `UNPAID` with `amountPaid: 0` (never left `ACTIVE` without a real payment).
+   - Writes a permanent audit log in `financialResetAuditLogs/{operationId}` and sets the single-execution cutover lock in `systemSettings/financialCutoverReset`.
+4. Immediately after cutover reset completes:
+   - Set `ALLOW_PRODUCTION_FINANCIAL_RESET=false`.
+   - Replace `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_SECRET_KEY`, and `PAYSTACK_WEBHOOK_SECRET` with live Paystack credentials (`pk_live_...`, `sk_live_...`).

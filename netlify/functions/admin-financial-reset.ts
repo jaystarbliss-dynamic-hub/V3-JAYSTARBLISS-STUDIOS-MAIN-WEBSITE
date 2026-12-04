@@ -1,14 +1,20 @@
 import type { Handler } from "@netlify/functions";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { adminAuth, adminDb, getAdminApp, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
 import { getUserRecord, normaliseRole } from "../../api/_lib/billing";
+import { detectPaystackKeyEnvironment } from "../../api/_lib/paystack-policy";
 import {
   DERIVED_BALANCE_COLLECTIONS,
+  PAYMENT_NOTIFICATION_TYPES,
   PRESERVED_COLLECTIONS,
   PRESERVED_CONFIG_DOCS,
   TARGET_FINANCIAL_COLLECTIONS,
   computePreviewSignature,
   stripTestPaymentFieldsFromBillingObject,
   stripTestPaymentFieldsFromProgrammeEnrollment,
+  stripTestPaymentFieldsFromSubscription,
   summarizeCollectionDocs,
   validateResetEnvironmentGuard,
   validateResetExecutionRequest,
@@ -28,6 +34,7 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
 });
 
 const BATCH_LIMIT = 400;
+const CUTOVER_LOCK_DOC_PATH = "systemSettings/financialCutoverReset";
 
 function resolveActiveProjectId(): string {
   const fromApp = String((getAdminApp()?.options as any)?.projectId || "").trim();
@@ -54,15 +61,55 @@ function serializeForBackup(value: any): any {
   return value;
 }
 
+/**
+ * Reads all documents from a Firestore collection using cursor-based pagination (`startAfter`)
+ * so collections larger than 400 or 1,000 documents are completely scanned.
+ */
+async function scanCollectionPaginated(
+  colName: string
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const results: Array<{ id: string; data: Record<string, any> }> = [];
+  let lastDoc: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+
+  while (true) {
+    let q: FirebaseFirestore.Query = adminDb
+      .collection(colName)
+      .orderBy("__name__")
+      .limit(BATCH_LIMIT);
+    if (lastDoc) {
+      q = q.startAfter(lastDoc);
+    }
+    const snap = await q.get();
+    if (snap.empty) break;
+    for (const d of snap.docs) {
+      results.push({ id: d.id, data: d.data() || {} });
+    }
+    if (snap.docs.length < BATCH_LIMIT) break;
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return results;
+}
+
 async function scanInventory(): Promise<{
   inventory: FinancialResetInventory;
   rawDocsByCollection: Record<string, Array<{ id: string; data: Record<string, any> }>>;
 }> {
   const activeProjectId = resolveActiveProjectId();
+  const paystackKeyEnvironment = detectPaystackKeyEnvironment(process.env.PAYSTACK_SECRET_KEY);
+
+  const lockSnap = await adminDb.doc(CUTOVER_LOCK_DOC_PATH).get().catch(() => null);
+  const alreadyExecuted = Boolean(lockSnap?.exists && lockSnap.data()?.executed === true);
+
   const guard = validateResetEnvironmentGuard({
     activeProjectId,
+    expectedProjectId: process.env.EXPECTED_FIREBASE_PROJECT_ID,
     expectedTestProjectId: process.env.EXPECTED_TEST_FIREBASE_PROJECT_ID,
+    allowProductionResetFlag: process.env.ALLOW_PRODUCTION_FINANCIAL_RESET,
     allowResetFlag: process.env.ALLOW_TEST_FINANCIAL_RESET,
+    paystackKeyEnvironment,
+    alreadyExecuted,
+    allowRepeatResetFlag: process.env.ALLOW_REPEAT_FINANCIAL_RESET,
     firebaseEnv: process.env.FIREBASE_ENV || process.env.APP_ENV || process.env.CONTEXT,
     nodeEnv: process.env.NODE_ENV,
   });
@@ -70,32 +117,54 @@ async function scanInventory(): Promise<{
   const collections: CollectionInventorySummary[] = [];
   const rawDocsByCollection: Record<string, Array<{ id: string; data: Record<string, any> }>> = {};
 
-  // 1. Financial transaction & reminder collections (candidates for deletion)
+  // 1. Financial transaction, attempt, webhook, & legacy backup collections (candidates for full deletion)
   for (const colName of TARGET_FINANCIAL_COLLECTIONS) {
-    const snap = await adminDb.collection(colName).get();
-    const entries = snap.docs.map((d) => ({ id: d.id, data: d.data() || {} }));
+    const entries = await scanCollectionPaginated(colName);
     rawDocsByCollection[colName] = entries;
     collections.push(
       summarizeCollectionDocs({
         collection: colName,
         action: "DELETE_DOCUMENTS",
         docs: entries.map((e) => e.data),
-        notes: "Test transaction / payout / reminder history documents",
+        notes:
+          colName === "paystackPaymentAttempts"
+            ? "Pre-reserved Paystack checkout attempt lifecycle records"
+            : colName === "paystackWebhookEvents"
+            ? "Paystack webhook delivery & idempotency state records"
+            : colName === "financialResetBackups"
+            ? "Legacy in-Firestore backup snapshots (migrated to external private backup)"
+            : "Test transaction / payout / reminder history documents",
       })
     );
   }
 
+  // 1b. Payment-related test notifications in `notifications`
+  const allNotificationDocs = await scanCollectionPaginated("notifications");
+  const paymentNotifications = allNotificationDocs.filter((e) => {
+    const typeNorm = String(e.data.type || "").trim().toUpperCase();
+    return PAYMENT_NOTIFICATION_TYPES.has(typeNorm) || e.id.startsWith("prog_active_");
+  });
+  rawDocsByCollection["notifications:payment_only"] = paymentNotifications;
+  collections.push(
+    summarizeCollectionDocs({
+      collection: "notifications (payment alerts only)",
+      action: "DELETE_DOCUMENTS",
+      docs: paymentNotifications.map((e) => e.data),
+      notes: "Deletes only test payment/withdrawal notifications while preserving non-payment notifications",
+    })
+  );
+
   // 2. Derived wallet balances (zeroed, preserving payout bank metadata)
   for (const colName of DERIVED_BALANCE_COLLECTIONS) {
-    const snap = await adminDb.collection(colName).get();
-    const affected = snap.docs
-      .map((d) => ({ id: d.id, data: d.data() || {} }))
-      .filter(
-        (e) =>
-          Number(e.data.availableBalance || 0) !== 0 ||
-          Number(e.data.reservedBalance || 0) !== 0 ||
-          Number(e.data.lifetimeEarned || 0) !== 0
-      );
+    const allWalletDocs = await scanCollectionPaginated(colName);
+    const affected = allWalletDocs.filter(
+      (e) =>
+        Number(e.data.availableBalance || 0) !== 0 ||
+        Number(e.data.reservedBalance || 0) !== 0 ||
+        Number(e.data.lifetimeEarned || 0) !== 0 ||
+        Number(e.data.pendingPayoutBalance || 0) !== 0 ||
+        Number(e.data.totalWithdrawn || 0) !== 0
+    );
     rawDocsByCollection[colName] = affected;
     collections.push(
       summarizeCollectionDocs({
@@ -107,7 +176,23 @@ async function scanInventory(): Promise<{
     );
   }
 
-  // 3. Embedded test payment history fields (documents preserved; contract config preserved)
+  // 3. Embedded test payment history fields (documents preserved; contract config preserved; non-exempt returned to LOCKED/UNPAID)
+  const hasEmbeddedBillingSettlement = (d: Record<string, any>) =>
+    Boolean(
+      d.billing &&
+        (d.billing.lastPaidAt ||
+          d.billing.paidAt ||
+          d.billing.lastSuccessfulPaymentAt ||
+          d.billing.lastPaymentReference ||
+          d.billing.paymentReference ||
+          Number(d.billing.amountPaid || 0) > 0 ||
+          d.billing.paidThrough ||
+          d.billing.lastPaidThrough ||
+          String(d.billing.status || "").toUpperCase() === "PAID" ||
+          String(d.billing.status || "").toUpperCase() === "PARTIALLY_PAID" ||
+          (Array.isArray(d.billing.paymentHistory) && d.billing.paymentHistory.length > 0))
+    );
+
   const embeddedChecks: Array<{
     collection: string;
     predicate: (d: Record<string, any>) => boolean;
@@ -116,26 +201,23 @@ async function scanInventory(): Promise<{
     {
       collection: "schools",
       predicate: (d) =>
-        Boolean(
-          d.billing &&
-            (d.billing.lastPaidAt ||
-              d.billing.lastPaymentReference ||
-              Number(d.billing.amountPaid || 0) > 0 ||
-              d.billing.paidThrough)
-        ),
-      notes: "Resets schools.billing settlement history while preserving school record & baseAmount/cycle/plan config",
+        hasEmbeddedBillingSettlement(d) ||
+        String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+        String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID",
+      notes:
+        "Resets schools.billing settlement history to LOCKED/UNPAID (never ACTIVE for unpaid schools) while preserving school record & baseAmount/cycle/plan config",
     },
     {
       collection: "users",
-      predicate: (d) =>
-        Boolean(
-          d.billing &&
-            (d.billing.lastPaidAt ||
-              d.billing.lastPaymentReference ||
-              Number(d.billing.amountPaid || 0) > 0 ||
-              d.billing.paidThrough)
-        ),
-      notes: "Resets users.billing settlement history while preserving user accounts & billing configuration",
+      predicate: hasEmbeddedBillingSettlement,
+      notes:
+        "Resets users.billing settlement history to LOCKED/UNPAID while preserving user accounts & billing configuration",
+    },
+    {
+      collection: "parents",
+      predicate: hasEmbeddedBillingSettlement,
+      notes:
+        "Resets parents.billing settlement history to LOCKED/UNPAID while preserving parent accounts & linked children",
     },
     {
       collection: "individualStudents",
@@ -144,7 +226,8 @@ async function scanInventory(): Promise<{
           d.lastPaidAt ||
             d.lastPaymentReference ||
             Number(d.amountPaid || 0) > 0 ||
-            d.paidThrough
+            d.paidThrough ||
+            String(d.paymentStatus || "").toUpperCase() === "PAID"
         ),
       notes: "Clears test payment timestamps/references while preserving student accounts & classes",
     },
@@ -155,7 +238,8 @@ async function scanInventory(): Promise<{
           d.lastPaidAt ||
             d.lastPaymentReference ||
             Number(d.amountPaid || 0) > 0 ||
-            d.paidThrough
+            d.paidThrough ||
+            String(d.paymentStatus || "").toUpperCase() === "PAID"
         ),
       notes: "Clears test payment timestamps/references while preserving student accounts & classes",
     },
@@ -166,13 +250,21 @@ async function scanInventory(): Promise<{
           d.lastPaidAt ||
             d.lastPaymentReference ||
             Number(d.amountPaid || 0) > 0 ||
+            String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID" ||
             (Array.isArray(d.paymentHistory) && d.paymentHistory.length > 0)
         ),
-      notes: "Clears test paymentHistory & amountPaid while preserving enrolment & approvedFee",
+      notes:
+        "Returns test-paid enrolments to APPROVED_AWAITING_PAYMENT / UNPAID while preserving enrolment & approvedFee",
     },
     {
       collection: "enrollment_requests",
-      predicate: (d) => Boolean(d.paymentReference || d.paymentStatus === "PAID"),
+      predicate: (d) =>
+        Boolean(
+          d.paymentReference ||
+            String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            d.paidAt
+        ),
       notes: "Clears test paymentReference/paymentStatus while preserving enrolment request records",
     },
     {
@@ -181,17 +273,20 @@ async function scanInventory(): Promise<{
         Boolean(
           d.lastSuccessfulPaymentAt ||
             d.lastPaymentReference ||
-            Number(d.amountPaid || 0) > 0
+            Number(d.amountPaid || 0) > 0 ||
+            (!d.exemption?.exempt &&
+              !d.exempt &&
+              (String(d.status || "").toUpperCase() === "ACTIVE" ||
+                String(d.status || "").toUpperCase() === "PARTIALLY_PAID"))
         ),
-      notes: "Resets test payment settlement history on subscriptions while preserving plan/amount config",
+      notes:
+        "Resets test payment settlement history on subscriptions and sets non-exempt subscriptions to LOCKED (never ACTIVE)",
     },
   ];
 
   for (const check of embeddedChecks) {
-    const snap = await adminDb.collection(check.collection).get();
-    const affected = snap.docs
-      .map((d) => ({ id: d.id, data: d.data() || {} }))
-      .filter((e) => check.predicate(e.data));
+    const allDocs = await scanCollectionPaginated(check.collection);
+    const affected = allDocs.filter((e) => check.predicate(e.data));
     rawDocsByCollection[`embedded:${check.collection}`] = affected;
     collections.push(
       summarizeCollectionDocs({
@@ -227,6 +322,7 @@ async function scanInventory(): Promise<{
   return {
     inventory: {
       activeProjectId: guard.activeProjectId,
+      paystackKeyEnvironment,
       environmentLabel: guard.environmentLabel,
       guard,
       collections,
@@ -243,49 +339,103 @@ async function scanInventory(): Promise<{
   };
 }
 
-async function writeBackupChunks(params: {
+/**
+ * Exports and verifies a private JSON backup file on the server filesystem outside live Firestore.
+ * Aborts by throwing an error if the backup file cannot be written, read back, or parsed.
+ */
+async function writeAndVerifyExternalBackupFile(params: {
   operationId: string;
   actorUid: string;
   actorEmail: string;
   inventory: FinancialResetInventory;
   rawDocsByCollection: Record<string, Array<{ id: string; data: Record<string, any> }>>;
-}): Promise<{ backupDocId: string; chunkCount: number }> {
-  const backupRef = adminDb.collection("financialResetBackups").doc(params.operationId);
-  await backupRef.set({
+}): Promise<{
+  backupFilePath: string;
+  backupByteSize: number;
+  backupSha256: string;
+}> {
+  const backupDir = String(
+    process.env.FINANCIAL_RESET_BACKUP_DIR || "/tmp/jdh-financial-reset-backups"
+  ).trim();
+  await mkdir(backupDir, { recursive: true });
+
+  const backupFilePath = path.join(backupDir, `${params.operationId}.json`);
+  const serializedCollections: Record<string, Array<{ id: string; data: any }>> = {};
+  for (const [key, docs] of Object.entries(params.rawDocsByCollection)) {
+    serializedCollections[key] = docs.map((entry) => ({
+      id: entry.id,
+      data: serializeForBackup(entry.data),
+    }));
+  }
+
+  const backupPayload = {
     operationId: params.operationId,
     activeProjectId: params.inventory.activeProjectId,
+    paystackKeyEnvironment: params.inventory.paystackKeyEnvironment,
     environmentLabel: params.inventory.environmentLabel,
     createdByUid: params.actorUid,
     createdByEmail: params.actorEmail,
     previewSignature: params.inventory.previewSignature,
+    createdAt: new Date().toISOString(),
     summary: {
       totalFinancialDocumentsToDelete: params.inventory.totalFinancialDocumentsToDelete,
       totalDerivedWalletDocsToZero: params.inventory.totalDerivedWalletDocsToZero,
       totalEmbeddedRecordsToClean: params.inventory.totalEmbeddedRecordsToClean,
       totalAggregateAmountNaira: params.inventory.totalAggregateAmountNaira,
     },
-    createdAt: new Date().toISOString(),
-  });
+    collections: serializedCollections,
+  };
 
-  let chunkIndex = 0;
-  const CHUNK_SIZE = 50;
-  for (const [key, docs] of Object.entries(params.rawDocsByCollection)) {
-    for (let i = 0; i < docs.length; i += CHUNK_SIZE) {
-      const slice = docs.slice(i, i + CHUNK_SIZE).map((entry) => ({
-        id: entry.id,
-        data: serializeForBackup(entry.data),
-      }));
-      await backupRef.collection("chunks").doc(`chunk_${String(chunkIndex).padStart(4, "0")}`).set({
-        sourceKey: key,
-        chunkIndex,
-        count: slice.length,
-        documents: slice,
-      });
-      chunkIndex += 1;
-    }
+  const jsonContent = JSON.stringify(backupPayload, null, 2);
+  await writeFile(backupFilePath, jsonContent, "utf8");
+
+  // Verify backup file exists, is non-empty, and parses cleanly
+  const fileStat = await stat(backupFilePath);
+  if (!fileStat.isFile() || fileStat.size <= 0) {
+    throw new Error("External financial backup file verification failed: file is empty.");
   }
 
-  return { backupDocId: params.operationId, chunkCount: chunkIndex };
+  const readBackRaw = await readFile(backupFilePath, "utf8");
+  const parsedBack = JSON.parse(readBackRaw);
+  if (
+    !parsedBack ||
+    parsedBack.operationId !== params.operationId ||
+    parsedBack.previewSignature !== params.inventory.previewSignature
+  ) {
+    throw new Error("External financial backup file verification failed: integrity mismatch.");
+  }
+
+  const backupSha256 = createHash("sha256").update(readBackRaw, "utf8").digest("hex");
+
+  return {
+    backupFilePath,
+    backupByteSize: fileStat.size,
+    backupSha256,
+  };
+}
+
+/**
+ * Deletes legacy `financialResetBackups/{docId}/chunks/*` subcollection documents before deleting parent backup docs.
+ */
+async function deleteLegacyFirestoreBackups(
+  backupDocs: Array<{ id: string; data: Record<string, any> }>
+): Promise<number> {
+  let deletedTotal = 0;
+  for (const bDoc of backupDocs) {
+    const chunksCol = adminDb.collection("financialResetBackups").doc(bDoc.id).collection("chunks");
+    while (true) {
+      const chunkSnap = await chunksCol.limit(BATCH_LIMIT).get();
+      if (chunkSnap.empty) break;
+      const batch = adminDb.batch();
+      for (const cDoc of chunkSnap.docs) {
+        batch.delete(cDoc.ref);
+      }
+      await batch.commit();
+      deletedTotal += chunkSnap.docs.length;
+      if (chunkSnap.docs.length < BATCH_LIMIT) break;
+    }
+  }
+  return deletedTotal;
 }
 
 export const handler: Handler = async (event) => {
@@ -293,7 +443,10 @@ export const handler: Handler = async (event) => {
     return json(405, { error: "Method Not Allowed" });
   }
   if (!hasAdminAuth() || !hasAdminDb()) {
-    return json(200, { fallback: true, reason: "ADMIN_SDK_UNAVAILABLE" });
+    return json(503, {
+      error:
+        "Firebase Admin SDK is not configured on the server. Controlled Financial Data Reset can only execute on the server.",
+    });
   }
 
   try {
@@ -327,15 +480,19 @@ export const handler: Handler = async (event) => {
     }
 
     // =========================================================================
-    // STAGE B: CONTROLLED EXECUTION (BACKUP + BATCHED RESET + AUDIT LOG)
+    // STAGE B: CONTROLLED EXECUTION (EXTERNAL BACKUP + PAGINATED RESET + CUTOVER LOCK)
     // =========================================================================
     if (action === "execute") {
       const { inventory, rawDocsByCollection } = await scanInventory();
       const validation = validateResetExecutionRequest({
         isSuperAdmin,
         confirmationPhrase: String(body.confirmationPhrase || ""),
+        confirmProjectId:
+          body.confirmProjectId !== undefined ? String(body.confirmProjectId || "") : undefined,
         providedPreviewSignature: String(body.previewSignature || ""),
         freshPreviewSignature: inventory.previewSignature,
+        previewGeneratedAt:
+          typeof body.previewGeneratedAt === "string" ? body.previewGeneratedAt : undefined,
         guard: inventory.guard,
       });
 
@@ -350,8 +507,8 @@ export const handler: Handler = async (event) => {
       const operationId = `finreset_${Date.now()}_${decoded.uid.slice(0, 8)}`;
       const nowIso = new Date().toISOString();
 
-      // 1. Write recoverable backup BEFORE modifying any document
-      const backupInfo = await writeBackupChunks({
+      // 1. Export & verify private external backup file BEFORE modifying or deleting any Firestore record
+      const backupInfo = await writeAndVerifyExternalBackupFile({
         operationId,
         actorUid: decoded.uid,
         actorEmail: email,
@@ -359,7 +516,11 @@ export const handler: Handler = async (event) => {
         rawDocsByCollection,
       });
 
-      // 2. Delete target financial transaction collections in paginated batches
+      // 2. Delete legacy in-Firestore `financialResetBackups` subcollection chunks first
+      const legacyBackupDocs = rawDocsByCollection.financialResetBackups || [];
+      const deletedBackupChunks = await deleteLegacyFirestoreBackups(legacyBackupDocs);
+
+      // 3. Delete target financial transaction, attempt, webhook, & backup collections in paginated batches
       const deletedCounts: Record<string, number> = {};
       for (const colName of TARGET_FINANCIAL_COLLECTIONS) {
         const docs = rawDocsByCollection[colName] || [];
@@ -375,8 +536,25 @@ export const handler: Handler = async (event) => {
         }
         deletedCounts[colName] = deleted;
       }
+      if (deletedBackupChunks > 0) {
+        deletedCounts["financialResetBackups.chunks"] = deletedBackupChunks;
+      }
 
-      // 3. Zero derived staff wallet balances while keeping bank payout profiles intact
+      // 3b. Delete payment-related test notifications
+      const paymentNotifDocs = rawDocsByCollection["notifications:payment_only"] || [];
+      let deletedPaymentNotifs = 0;
+      for (let i = 0; i < paymentNotifDocs.length; i += BATCH_LIMIT) {
+        const batch = adminDb.batch();
+        const slice = paymentNotifDocs.slice(i, i + BATCH_LIMIT);
+        for (const item of slice) {
+          batch.delete(adminDb.collection("notifications").doc(item.id));
+        }
+        await batch.commit();
+        deletedPaymentNotifs += slice.length;
+      }
+      deletedCounts["notifications:payment_only"] = deletedPaymentNotifs;
+
+      // 4. Zero derived staff wallet balances while keeping bank payout profiles intact
       let zeroedWallets = 0;
       const walletDocs = rawDocsByCollection.staffWallets || [];
       for (let i = 0; i < walletDocs.length; i += BATCH_LIMIT) {
@@ -389,6 +567,8 @@ export const handler: Handler = async (event) => {
               availableBalance: 0,
               reservedBalance: 0,
               lifetimeEarned: 0,
+              pendingPayoutBalance: 0,
+              totalWithdrawn: 0,
               lastResetOperationId: operationId,
               updatedAt: nowIso,
             },
@@ -399,10 +579,46 @@ export const handler: Handler = async (event) => {
         zeroedWallets += slice.length;
       }
 
-      // 4. Clean embedded test payment fields WITHOUT deleting operational docs or pricing config
+      // 5. Clean embedded test payment fields WITHOUT deleting operational docs or pricing config
+      // CRITICAL (Part F8): Never set non-exempt payment-required accounts or subscriptions to ACTIVE!
       const cleanedEmbeddedCounts: Record<string, number> = {};
 
-      for (const colName of ["schools", "users"] as const) {
+      const schoolDocs = rawDocsByCollection["embedded:schools"] || [];
+      for (let i = 0; i < schoolDocs.length; i += BATCH_LIMIT) {
+        const batch = adminDb.batch();
+        for (const item of schoolDocs.slice(i, i + BATCH_LIMIT)) {
+          const cleanedBilling = stripTestPaymentFieldsFromBillingObject(item.data.billing);
+          const isExempt = Boolean(item.data.billing?.exempt === true);
+          const currentOnboarding = String(item.data.onboardingStatus || "").toUpperCase();
+          const preservedNonFinancialStatuses = new Set([
+            "PENDING_APPROVAL",
+            "UNDER_REVIEW",
+            "MORE_INFO_REQUIRED",
+            "REJECTED",
+            "SUSPENDED",
+          ]);
+          const nextOnboardingStatus = isExempt
+            ? currentOnboarding || "ACTIVE"
+            : preservedNonFinancialStatuses.has(currentOnboarding)
+            ? currentOnboarding
+            : "APPROVED_AWAITING_PAYMENT";
+
+          batch.set(
+            adminDb.collection("schools").doc(item.id),
+            {
+              ...(cleanedBilling ? { billing: cleanedBilling } : {}),
+              paymentStatus: isExempt ? "EXEMPT" : "UNPAID",
+              onboardingStatus: nextOnboardingStatus,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+      }
+      cleanedEmbeddedCounts.schools = schoolDocs.length;
+
+      for (const colName of ["users", "parents"] as const) {
         const docs = rawDocsByCollection[`embedded:${colName}`] || [];
         for (let i = 0; i < docs.length; i += BATCH_LIMIT) {
           const batch = adminDb.batch();
@@ -431,6 +647,7 @@ export const handler: Handler = async (event) => {
               {
                 amountPaid: 0,
                 remainingBalance: Number(item.data.tuitionFee ?? item.data.fee ?? 0),
+                paymentStatus: "UNPAID",
                 lastPaidAt: null,
                 lastPaymentReference: null,
                 paidThrough: null,
@@ -484,17 +701,10 @@ export const handler: Handler = async (event) => {
       for (let i = 0; i < subDocs.length; i += BATCH_LIMIT) {
         const batch = adminDb.batch();
         for (const item of subDocs.slice(i, i + BATCH_LIMIT)) {
-          const amt = Number(item.data.amount || 0);
           batch.set(
             adminDb.collection("billingSubscriptions").doc(item.id),
             {
-              amountPaid: 0,
-              remainingBalance: amt,
-              lastSuccessfulPaymentAt: null,
-              lastPaymentReference: null,
-              lastReminderSentAt: null,
-              lockdownActivatedAt: null,
-              status: item.data.exemption?.exempt ? "EXEMPT" : "ACTIVE",
+              ...stripTestPaymentFieldsFromSubscription(item.data),
               updatedAt: nowIso,
             },
             { merge: true }
@@ -504,25 +714,46 @@ export const handler: Handler = async (event) => {
       }
       cleanedEmbeddedCounts.billingSubscriptions = subDocs.length;
 
-      // 5. Post-reset verification scan
+      // 6. Post-reset verification scan
       const verification: Record<string, number> = {};
       for (const colName of TARGET_FINANCIAL_COLLECTIONS) {
         const afterSnap = await adminDb.collection(colName).limit(5).get();
         verification[colName] = afterSnap.size;
       }
 
-      // 6. Write permanent audit log (never cleared)
+      // 7. Record single-execution cutover lock & lightweight permanent audit log (no raw deleted transaction payloads in Firestore)
+      const executedByName = String(
+        (adminUser as any)?.fullName || (adminUser as any)?.name || email
+      );
+
+      await adminDb.doc(CUTOVER_LOCK_DOC_PATH).set(
+        {
+          executed: true,
+          operationId,
+          activeProjectId: inventory.activeProjectId,
+          executedByUid: decoded.uid,
+          executedByEmail: email,
+          backupFilePath: backupInfo.backupFilePath,
+          backupSha256: backupInfo.backupSha256,
+          executedAt: nowIso,
+        },
+        { merge: true }
+      );
+
       const auditRecord = {
         operationId,
         action: "CONTROLLED_TEST_FINANCIAL_DATA_RESET",
         activeProjectId: inventory.activeProjectId,
+        paystackKeyEnvironment: inventory.paystackKeyEnvironment,
         environmentLabel: inventory.environmentLabel,
         executedByUid: decoded.uid,
         executedByEmail: email,
-        executedByName: String((adminUser as any)?.fullName || (adminUser as any)?.name || email),
+        executedByName,
         previewSignature: inventory.previewSignature,
-        backupDocId: backupInfo.backupDocId,
-        backupChunkCount: backupInfo.chunkCount,
+        backupDocId: backupInfo.backupFilePath,
+        backupFilePath: backupInfo.backupFilePath,
+        backupByteSize: backupInfo.backupByteSize,
+        backupSha256: backupInfo.backupSha256,
         deletedCounts,
         zeroedWallets,
         cleanedEmbeddedCounts,
@@ -537,14 +768,15 @@ export const handler: Handler = async (event) => {
         action: "CONTROLLED_TEST_FINANCIAL_DATA_RESET",
         actorUid: decoded.uid,
         actorEmail: email,
-        actorName: auditRecord.executedByName,
+        actorName: executedByName,
         targetType: "FINANCIAL_TEST_DATA",
         targetId: operationId,
         metadata: {
           activeProjectId: inventory.activeProjectId,
           deletedCounts,
           zeroedWallets,
-          backupDocId: backupInfo.backupDocId,
+          backupFilePath: backupInfo.backupFilePath,
+          backupSha256: backupInfo.backupSha256,
         },
         createdAt: nowIso,
       });
@@ -552,7 +784,10 @@ export const handler: Handler = async (event) => {
       return json(200, {
         stage: "EXECUTED",
         operationId,
-        backupDocId: backupInfo.backupDocId,
+        backupDocId: backupInfo.backupFilePath,
+        backupFilePath: backupInfo.backupFilePath,
+        backupByteSize: backupInfo.backupByteSize,
+        backupSha256: backupInfo.backupSha256,
         deletedCounts,
         zeroedWallets,
         cleanedEmbeddedCounts,
@@ -566,7 +801,9 @@ export const handler: Handler = async (event) => {
       const snap = await adminDb.collection("financialResetAuditLogs").limit(25).get();
       const logs = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() || {}) }))
-        .sort((a: any, b: any) => String(b.executedAt || "").localeCompare(String(a.executedAt || "")));
+        .sort((a: any, b: any) =>
+          String(b.executedAt || "").localeCompare(String(a.executedAt || ""))
+        );
       return json(200, { logs });
     }
 

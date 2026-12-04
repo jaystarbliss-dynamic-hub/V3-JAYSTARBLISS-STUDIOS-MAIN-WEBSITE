@@ -832,37 +832,45 @@ export const handler: Handler = async event => {
           transaction.create(paymentRef, computed.paymentRecord);
           transaction.set(
             subRef,
-            buildCanonicalSubscriptionWritePayload({
-              id: subId,
-              accountType: "SCHOOL",
-              accountId: targetId,
-              accountName: schoolName,
-              recipientEmail: schoolEmail || null,
-              schoolId: targetId,
-              billingResponsibility: "SCHOOL",
-              status: computed.subscriptionPatch.status,
-              planId: String(existingSub?.planId || existingBilling.planId || "school_subscription"),
-              planName: String(body.planName || existingSub?.planName || existingBilling.planName || "School Institutional Subscription"),
-              amount: computed.subscriptionPatch.amount,
-              amountPaid: computed.subscriptionPatch.amountPaid,
-              remainingBalance: computed.subscriptionPatch.remainingBalance,
-              currency: "NGN",
-              billingCycle: durationWeeks >= 12 ? "termly" : "monthly",
-              durationWeeks,
-              currentPeriodStartAt: computed.subscriptionPatch.currentPeriodStartAt,
-              currentPeriodEndAt: computed.subscriptionPatch.currentPeriodEndAt,
-              nextDueAt: computed.subscriptionPatch.nextDueAt,
-              graceEndsAt: computed.subscriptionPatch.graceEndsAt,
-              lastSuccessfulPaymentAt: computed.subscriptionPatch.lastSuccessfulPaymentAt,
-              lastPaymentReference: reference,
-            }),
+            {
+              ...buildCanonicalSubscriptionWritePayload({
+                id: subId,
+                accountType: "SCHOOL",
+                accountId: targetId,
+                accountName: schoolName,
+                recipientEmail: schoolEmail || null,
+                schoolId: targetId,
+                billingResponsibility: "SCHOOL",
+                status: computed.subscriptionPatch.status,
+                planId: String(existingSub?.planId || existingBilling.planId || "school_subscription"),
+                planName: String(body.planName || existingSub?.planName || existingBilling.planName || "School Institutional Subscription"),
+                amount: computed.subscriptionPatch.amount,
+                amountPaid: computed.subscriptionPatch.amountPaid,
+                remainingBalance: computed.subscriptionPatch.remainingBalance,
+                currency: "NGN",
+                billingCycle: durationWeeks >= 12 ? "termly" : "monthly",
+                durationWeeks,
+                currentPeriodStartAt: computed.subscriptionPatch.currentPeriodStartAt,
+                currentPeriodEndAt: computed.subscriptionPatch.currentPeriodEndAt,
+                nextDueAt: computed.subscriptionPatch.nextDueAt,
+                graceEndsAt: computed.subscriptionPatch.graceEndsAt,
+                lastSuccessfulPaymentAt: computed.subscriptionPatch.lastSuccessfulPaymentAt,
+                lastPaymentReference: reference,
+              }),
+              onboardingStatus: computed.accessUnlocked ? "ACTIVE" : "APPROVED_AWAITING_PAYMENT",
+              initialPaymentRequired: !computed.accessUnlocked,
+            },
             { merge: true }
           );
           transaction.set(
             schoolRef,
             {
+              status: computed.accessUnlocked ? "ACTIVE" : (sData.status || "APPROVED_AWAITING_PAYMENT"),
+              onboardingStatus: computed.accessUnlocked ? "ACTIVE" : "APPROVED_AWAITING_PAYMENT",
+              partnershipStatus: computed.accessUnlocked ? "ACTIVE" : "APPROVED_AWAITING_PAYMENT",
               billing: {
                 ...existingBilling,
+                initialPaymentRequired: !computed.accessUnlocked,
                 baseAmount: computed.subscriptionPatch.amount,
                 amountPaid: computed.subscriptionPatch.amountPaid,
                 remainingBalance: computed.subscriptionPatch.remainingBalance,
@@ -881,6 +889,32 @@ export const handler: Handler = async event => {
             },
             { merge: true }
           );
+          if (computed.accessUnlocked && sData.adminUid) {
+            const adminUidStr = String(sData.adminUid).trim();
+            if (adminUidStr) {
+              transaction.set(
+                adminDb.collection("users").doc(adminUidStr),
+                {
+                  onboardingStatus: "ACTIVE",
+                  applicationStatus: "ACTIVE",
+                  accountStatus: "ACTIVE",
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true }
+              );
+              transaction.set(
+                adminDb.collection("schoolPartnershipApplications").doc(adminUidStr),
+                {
+                  onboardingStatus: "ACTIVE",
+                  applicationStatus: "ACTIVE",
+                  activatedAt: paymentDateIso,
+                  lastPaymentReference: reference,
+                  updatedAt: new Date().toISOString(),
+                },
+                { merge: true }
+              );
+            }
+          }
 
           notifyUid = String(sData.adminUid || sData.userId || targetId);
           notifyEmail = schoolEmail;

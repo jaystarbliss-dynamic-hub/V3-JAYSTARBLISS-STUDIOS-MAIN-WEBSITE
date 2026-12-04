@@ -1,48 +1,474 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
-import { createPortalNotification } from '../../api/_lib/email';
-import crypto from 'node:crypto';
+import { FieldValue } from 'firebase-admin/firestore';
+import { randomBytes } from 'node:crypto';
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
+import { sendActionableNotificationEmail, createPortalNotification } from '../../api/_lib/email';
+import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
+import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
+import { buildCanonicalSubscriptionWritePayload } from '../../api/_lib/subscription-service';
 
-const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
-const getBearer = (event: any) => { const value = event.headers?.authorization || event.headers?.Authorization || ''; return value.startsWith('Bearer ') ? value.slice(7) : ''; };
-const clean = (value: unknown, max = 1000) => String(value ?? '').trim().slice(0, max);
-const roles = new Set(['ADMIN', 'SUPER_ADMIN', 'EDUCATION_ADMIN']);
-const makeCode = (name: string) => `${name.replace(/[^a-z0-9]/gi, '').slice(0, 8).toUpperCase() || 'SCHOOL'}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+const getToken = (event: any) => {
+  const h = event.headers?.authorization || event.headers?.Authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+};
 
-export const handler: Handler = async event => {
+const json = (statusCode: number, body: Record<string, unknown>) => ({
+  statusCode,
+  headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  body: JSON.stringify(body),
+});
+
+export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
-  let createdUid = '';
+
+  if (!hasAdminAuth() || !hasAdminDb()) {
+    return json(503, {
+      error: 'Firebase Admin SDK is not configured on this server.',
+      fallbackAllowed: true,
+    });
+  }
+
   try {
-    const bearer = getBearer(event); if (!bearer) return json(401, { error: 'Authentication required.' });
-    const decoded = await adminAuth.verifyIdToken(bearer); const actorSnap = await adminDb.collection('users').doc(decoded.uid).get(); const actor = actorSnap.data() || {};
-    if (!roles.has(String(actor.role || '').toUpperCase())) return json(403, { error: 'Only authorized education administrators can approve school partnerships.' });
-    const body = JSON.parse(event.body || '{}'); const inquiryId = clean(body.inquiryId, 160); if (!inquiryId) return json(400, { error: 'inquiryId is required.' });
-    const inquiryRef = adminDb.collection('inquiries').doc(inquiryId); const inquirySnap = await inquiryRef.get(); if (!inquirySnap.exists) return json(404, { error: 'School partnership inquiry not found.' }); const inquiry = inquirySnap.data() || {};
-    if (String(inquiry.type || '').toUpperCase() !== 'SCHOOL_PARTNERSHIP_PROPOSAL') return json(400, { error: 'This inquiry is not a school partnership proposal.' }); if (String(inquiry.schoolId || '').trim()) return json(409, { error: 'This partnership inquiry has already been onboarded.' });
-    const schoolName = clean(inquiry.schoolName || inquiry.name, 160); const contactName = clean(inquiry.name || inquiry.contactName, 120); const email = clean(inquiry.email, 160).toLowerCase(); const phone = clean(inquiry.phone, 40); const address = clean(inquiry.addressCity || inquiry.address, 300);
-    if (!schoolName || !contactName || !email) return json(400, { error: 'The inquiry is missing school name, contact name, or email.' }); if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'The partnership contact email is invalid.' });
-    const duplicate = await adminDb.collection('schools').where('name', '==', schoolName).limit(1).get(); if (!duplicate.empty) return json(409, { error: 'A school with this name already exists. Review the existing school before approving this inquiry.' });
-    const authUser = await adminAuth.createUser({ email, displayName: contactName, emailVerified: false }); createdUid = authUser.uid; const passwordSetupLink = await adminAuth.generatePasswordResetLink(email).catch(() => null); const schoolRef = adminDb.collection('schools').doc(); const code = makeCode(schoolName); const now = new Date();
-    try {
-      await adminDb.runTransaction(async transaction => {
-        transaction.set(schoolRef, { id: schoolRef.id, schoolId: schoolRef.id, name: schoolName, schoolCode: code, contactName, contactEmail: email, phone: phone || null, address: address || null, role: clean(inquiry.role, 100) || null, state: clean(inquiry.state, 80) || null, deliveryTier: clean(inquiry.deliveryTier, 80) || null, estimatedStudents: clean(inquiry.estimatedStudents, 80) || null, preferredDays: clean(inquiry.preferredDays, 120) || null, programsOfInterest: Array.isArray(inquiry.programsOfInterest) ? inquiry.programsOfInterest : [], partnershipMessage: clean(inquiry.message, 1500) || null, status: 'ACTIVE', onboardingStatus: 'APPROVED', sourceInquiryId: inquiryId, createdBy: decoded.uid, createdAt: now, updatedAt: now });
-        transaction.set(adminDb.collection('users').doc(authUser.uid), { uid: authUser.uid, name: contactName, fullName: contactName, email, role: 'SCHOOL', schoolId: schoolRef.id, schoolCode: code, accountStatus: 'ACTIVE', forcePasswordReset: true, onboardingStatus: 'APPROVED', createdBy: decoded.uid, createdAt: now, updatedAt: now });
-        transaction.set(adminDb.collection('schoolOnboarding').doc(schoolRef.id), { schoolId: schoolRef.id, schoolName, administratorId: authUser.uid, administratorEmail: email, sourceInquiryId: inquiryId, status: 'APPROVED', approvedBy: decoded.uid, createdBy: decoded.uid, createdAt: now, updatedAt: now });
-        transaction.update(inquiryRef, { status: 'CONVERTED', schoolId: schoolRef.id, onboardingStatus: 'APPROVED', approvedBy: decoded.uid, approvedAt: now, updatedBy: decoded.uid, updatedAt: now });
-        transaction.set(adminDb.collection('activityLogs').doc(), { type: 'school_partnership_approved', action: 'SCHOOL_PARTNERSHIP_APPROVED_AND_ONBOARDED', actorId: decoded.uid, inquiryId, schoolId: schoolRef.id, schoolName, userId: authUser.uid, userEmail: email, userType: 'SCHOOL', message: `School partnership ${schoolName} was approved and onboarded.`, timestamp: now, details: { schoolCode: code, deliveryTier: inquiry.deliveryTier || null, programsOfInterest: inquiry.programsOfInterest || [] } });
+    const token = getToken(event);
+    if (!token) return json(401, { error: 'Authentication required.' });
+
+    const decoded = await adminAuth.verifyIdToken(token);
+    const adminEmail = String(decoded.email || '').toLowerCase();
+    const adminUser = await getUserRecord(decoded.uid, adminEmail);
+    const adminRole = normaliseRole(adminUser.role);
+    const isSuperAdmin = adminEmail === 'johnrufai242@gmail.com' || adminRole === 'superadmin';
+    if (!isSuperAdmin && (!isPrivilegedRole(adminRole) || !isActiveRecord(adminUser))) {
+      return json(403, { error: 'Administrator privileges are required.' });
+    }
+
+    const body = JSON.parse(event.body || '{}');
+    const inquiryId = String(body.inquiryId || '').trim();
+    const action = String(body.action || 'approve').trim().toLowerCase();
+
+    if (!inquiryId) return json(400, { error: 'Inquiry ID is required.' });
+
+    const inquiryRef = adminDb.collection('inquiries').doc(inquiryId);
+    const inquirySnap = await inquiryRef.get();
+    if (!inquirySnap.exists) return json(404, { error: 'Partnership application not found.' });
+
+    const inquiry = inquirySnap.data() || {};
+    const email = String(inquiry.email || '').trim().toLowerCase();
+    const schoolName = String(body.schoolName || inquiry.schoolName || 'Partner School').trim();
+    const contactName = String(body.contactName || inquiry.name || 'School Coordinator').trim();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    // Handle Rejection Action
+    if (action === 'reject') {
+      const rejectionReason = String(body.rejectionReason || 'Your application was not approved at this time.').trim();
+      const applicantUid = String(inquiry.applicantUid || '').trim();
+
+      const rejectBatch = adminDb.batch();
+      rejectBatch.set(
+        inquiryRef,
+        {
+          status: 'ARCHIVED',
+          applicationStatus: 'REJECTED',
+          onboardingStatus: 'REJECTED',
+          rejectionReason,
+          rejectedBy: decoded.uid,
+          rejectedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      if (applicantUid) {
+        rejectBatch.set(
+          adminDb.collection('users').doc(applicantUid),
+          {
+            onboardingStatus: 'REJECTED',
+            applicationStatus: 'REJECTED',
+            accountStatus: 'REJECTED',
+            rejectionReason,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+        rejectBatch.set(
+          adminDb.collection('schoolPartnershipApplications').doc(applicantUid),
+          {
+            applicationStatus: 'REJECTED',
+            onboardingStatus: 'REJECTED',
+            rejectionReason,
+            rejectedBy: decoded.uid,
+            rejectedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+
+      await rejectBatch.commit();
+
+      if (applicantUid || email) {
+        await createPortalNotification({
+          recipientId: applicantUid || inquiryId,
+          email: email || undefined,
+          title: `School Partnership Application Update — ${schoolName}`,
+          message: `Thank you for applying to the Jaystarbliss School Partnership Programme. Status: Rejected. Note: ${rejectionReason}`,
+          type: 'SCHOOL_PARTNERSHIP_REJECTED',
+          data: { inquiryId, schoolName, status: 'REJECTED' },
+        }).catch(() => undefined);
+      }
+
+      return json(200, {
+        ok: true,
+        status: 'REJECTED',
+        inquiryId,
       });
-    } catch (error) { await adminAuth.deleteUser(createdUid).catch(() => undefined); createdUid = ''; throw error; }
-    const notificationMessage = `Your institutional partnership for ${schoolName} has been approved. Your official school code is ${code}. You can now complete your administrator password setup and access your institutional workspace.`;
-    await createPortalNotification({ 
-      recipientId: authUser.uid, 
-      email, 
-      title: 'Your Jaystarbliss School Portal is Ready', 
-      message: notificationMessage, 
-      type: 'SCHOOL_ONBOARDING_APPROVED', 
-      actionUrl: passwordSetupLink || undefined,
-      actionText: passwordSetupLink ? 'Set Up Administrator Password' : 'Open School Portal',
-      data: { schoolId: schoolRef.id, schoolCode: code, setupLinkCreated: Boolean(passwordSetupLink) } 
-    }).catch(error => console.warn('School notification delivery failed:', error));
-    return json(200, { success: true, school: { id: schoolRef.id, name: schoolName, schoolCode: code, status: 'ACTIVE' }, administrator: { uid: authUser.uid, name: contactName, email }, passwordSetupLink, notificationCreated: true });
-  } catch (error: any) { console.error('School partnership approval error:', error); if (createdUid) await adminAuth.deleteUser(createdUid).catch(() => undefined); return json(500, { error: error?.message || 'Unable to approve this school partnership right now.' }); }
+    }
+
+    // Validate Approved Programmes
+    const rawApprovedPrograms = Array.isArray(body.approvedPrograms) ? body.approvedPrograms : [];
+    if (rawApprovedPrograms.length === 0) {
+      return json(400, {
+        error: 'At least one approved programme must be configured before approving a school partnership.',
+      });
+    }
+
+    const estimatedLearnersCount = Math.max(
+      1,
+      Number(String(body.estimatedLearnersCount || inquiry.estimatedStudents || '50').replace(/[^0-9]/g, '')) || 50
+    );
+
+    const approvedPrograms = rawApprovedPrograms.map((rawProg: any, idx: number) => {
+      const normalized = normalizeSchoolProgrammeRecord(
+        {
+          ...rawProg,
+          // CRITICAL: Coding Lab is strictly opt-in; default false unless explicitly enabled
+          hasCodingLab: Boolean(rawProg?.hasCodingLab === true),
+        },
+        idx
+      );
+      return normalized;
+    });
+
+    // Compute total institutional invoice fee across approved programmes
+    const totalApprovedFee = approvedPrograms.reduce((sum: number, prog) => {
+      if (prog.billingModel === 'per_head') {
+        return sum + Math.max(0, Number(prog.amountPerHead || 0)) * estimatedLearnersCount;
+      }
+      return sum + Math.max(0, Number(prog.baseFee || 0));
+    }, 0);
+
+    const billingCycle = String(
+      body.billingCycle || approvedPrograms[0]?.billingFrequency || 'termly'
+    ).toLowerCase();
+    const durationWeeks = billingCycle === 'monthly' ? 4 : billingCycle === 'annual' ? 48 : 12;
+    const paymentMode = String(
+      body.paymentMode || approvedPrograms[0]?.defaultPaymentMode || 'advance_termly'
+    );
+
+    if (!email) {
+      return json(400, { error: 'Inquiry does not contain a valid administrator email address.' });
+    }
+
+    // Step 1: Resolve existing applicant Firebase UID (never duplicate if account exists)
+    let userUid = String(inquiry.applicantUid || '').trim();
+    let reusedExistingAccount = false;
+    let passwordSetupLink = '';
+
+    if (userUid) {
+      try {
+        await adminAuth.getUser(userUid);
+        reusedExistingAccount = true;
+      } catch {
+        userUid = '';
+      }
+    }
+
+    if (!userUid) {
+      try {
+        const existingUser = await adminAuth.getUserByEmail(email);
+        userUid = existingUser.uid;
+        reusedExistingAccount = true;
+      } catch (err: any) {
+        if (err?.code === 'auth/user-not-found') {
+          // Legacy inquiry fallback: create account only if applicant had not registered an account
+          const tempPassword = `Jsb!${randomBytes(12).toString('base64url')}`;
+          const created = await adminAuth.createUser({
+            email,
+            password: tempPassword,
+            displayName: contactName,
+            emailVerified: true,
+          });
+          userUid = created.uid;
+          reusedExistingAccount = false;
+          passwordSetupLink = await adminAuth
+            .generatePasswordResetLink(email)
+            .catch(() => 'https://jaystarbliss.com/portal/login');
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const schoolId = String(
+      inquiry.schoolId ||
+        body.schoolId ||
+        `sch_${schoolName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}_${Date.now().toString().slice(-4)}`
+    ).trim();
+    const schoolCode = `JSB-${schoolName
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 4)
+      .padEnd(4, 'X')}-${Math.floor(1000 + Math.random() * 9000)}`;
+
+    const planSummaryName =
+      approvedPrograms.map((p) => p.name).join(' + ') || 'School Learning Partnership';
+
+    // School starts in APPROVED_AWAITING_PAYMENT and LOCKED billing state until initial payment is verified
+    const initialBillingPayload = {
+      planId: 'school_partnership_plan',
+      planName: planSummaryName,
+      baseAmount: totalApprovedFee,
+      amountPaid: 0,
+      remainingBalance: totalApprovedFee,
+      cycle: billingCycle,
+      durationWeeks,
+      mode: paymentMode,
+      allowedModes: ['advance_termly', 'advance_monthly', 'post_termly', 'post_monthly'],
+      status: 'LOCKED',
+      initialPaymentRequired: true,
+      nextDueDate: nowIso,
+      notes: String(body.billingNotes || 'Initial programme payment required to activate school operations.').trim(),
+      updatedAt: nowIso,
+      updatedBy: decoded.uid,
+    };
+
+    const schoolData: Record<string, any> = {
+      id: schoolId,
+      schoolId,
+      schoolCode,
+      code: schoolCode,
+      name: schoolName,
+      schoolName,
+      coordinator: contactName,
+      contactName,
+      contactRole: inquiry.role || 'Principal',
+      email,
+      contactEmail: email,
+      phone: inquiry.phone || '',
+      address: inquiry.address || '',
+      addressCity: inquiry.addressCity || '',
+      state: inquiry.state || '',
+      deliveryTier: inquiry.deliveryTier || 'Standard Partnership',
+      plan: planSummaryName,
+      estimatedStudents: inquiry.estimatedStudents || String(estimatedLearnersCount),
+      labDays: inquiry.preferredDays || 'Mon - Fri',
+      targetClasses: Array.isArray(inquiry.targetClasses) ? inquiry.targetClasses : [],
+      programsOfInterest: approvedPrograms.map((p) => p.name),
+      programIds: approvedPrograms.map((p) => p.id),
+      programs: approvedPrograms,
+      billing: initialBillingPayload,
+      status: 'APPROVED_AWAITING_PAYMENT',
+      onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+      partnershipStatus: 'APPROVED_AWAITING_PAYMENT',
+      paymentStatus: 'UNPAID',
+      adminUid: userUid,
+      inquiryId,
+      approvedBy: decoded.uid,
+      approvedAt: nowIso,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    const subId = `school_${schoolId}`;
+    const pastGraceIso = new Date(now.getTime() - 60 * 1000).toISOString();
+    const canonicalSubPayload = {
+      ...buildCanonicalSubscriptionWritePayload({
+        id: subId,
+        accountType: 'SCHOOL',
+        accountId: schoolId,
+        accountName: schoolName,
+        recipientEmail: email,
+        schoolId,
+        billingResponsibility: 'SCHOOL',
+        status: 'LOCKED',
+        planId: 'school_partnership_plan',
+        planName: planSummaryName,
+        amount: totalApprovedFee,
+        amountPaid: 0,
+        remainingBalance: totalApprovedFee,
+        currency: 'NGN',
+        billingCycle,
+        durationWeeks,
+        currentPeriodStartAt: nowIso,
+        currentPeriodEndAt: nowIso,
+        nextDueAt: nowIso,
+        gracePeriodDays: 0,
+        graceEndsAt: pastGraceIso,
+        lockdownActivatedAt: nowIso,
+      }),
+      onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+      initialPaymentRequired: true,
+    };
+
+    const restrictionId = `initial_payment_school_${schoolId}`;
+    const paymentRestrictionRecord = {
+      restrictionId,
+      targetAccountId: schoolId,
+      targetAccountType: 'SCHOOL',
+      accountName: schoolName,
+      schoolId,
+      relatedSubscriptionId: subId,
+      restrictionType: 'AUTOMATED_PAYMENT_LOCKDOWN',
+      status: 'ACTIVE',
+      isActive: true,
+      reasonCode: 'INSTITUTIONAL_SUBSCRIPTION_OVERDUE',
+      reasonLabel: 'Initial Programme Payment Required',
+      customReason: 'Initial programme payment is required to activate approved school partnership operations.',
+      userFacingMessage: `Your school partnership for ${schoolName} has been approved and your programmes (${planSummaryName}) are configured. Please complete your initial programme payment of ₦${totalApprovedFee.toLocaleString()} in the Billing Center to unlock learner onboarding, resources, assessments, and Coding Lab.`,
+      internalAdminNote: 'Automatically applied on partnership approval awaiting initial payment settlement.',
+      effectiveAt: nowIso,
+      expiresAt: null,
+      cascadesToLinkedLearners: true,
+      appliedByUid: decoded.uid,
+      appliedByEmail: adminEmail,
+      appliedByName: String((adminUser as any)?.fullName || (adminUser as any)?.name || adminEmail),
+      appliedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const batch = adminDb.batch();
+    batch.set(adminDb.collection('schools').doc(schoolId), schoolData, { merge: true });
+    batch.set(
+      adminDb.collection('users').doc(userUid),
+      {
+        uid: userUid,
+        name: contactName,
+        fullName: contactName,
+        email,
+        phone: inquiry.phone || '',
+        role: 'SCHOOL',
+        schoolId,
+        schoolCode,
+        schoolName,
+        accountStatus: 'ACTIVE',
+        onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+        applicationStatus: 'APPROVED_AWAITING_PAYMENT',
+        billing: initialBillingPayload,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    batch.set(
+      adminDb.collection('schoolPartnershipApplications').doc(userUid),
+      {
+        id: userUid,
+        applicantUid: userUid,
+        inquiryId,
+        schoolId,
+        schoolCode,
+        schoolName,
+        applicationStatus: 'APPROVED_AWAITING_PAYMENT',
+        onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+        approvedPrograms,
+        totalApprovedFee,
+        approvedBy: decoded.uid,
+        approvedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    batch.set(adminDb.collection('billingSubscriptions').doc(subId), canonicalSubPayload, {
+      merge: true,
+    });
+    batch.set(
+      adminDb.collection('accountRestrictions').doc(restrictionId),
+      paymentRestrictionRecord,
+      { merge: true }
+    );
+    batch.set(
+      inquiryRef,
+      {
+        status: 'CONVERTED',
+        applicationStatus: 'APPROVED_AWAITING_PAYMENT',
+        onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+        schoolId,
+        schoolCode,
+        applicantUid: userUid,
+        approvedPrograms,
+        totalApprovedFee,
+        approvedBy: decoded.uid,
+        approvedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    const auditRef = adminDb.collection('activityLogs').doc();
+    batch.set(auditRef, {
+      action: 'SCHOOL_PARTNERSHIP_APPROVED',
+      actorUid: decoded.uid,
+      actorEmail: adminEmail,
+      schoolId,
+      schoolName,
+      applicantUid: userUid,
+      inquiryId,
+      reusedExistingAccount,
+      approvedProgramCount: approvedPrograms.length,
+      approvedProgramNames: approvedPrograms.map((p) => p.name),
+      codingLabEnabledPrograms: approvedPrograms.filter((p) => p.hasCodingLab).map((p) => p.name),
+      totalApprovedFee,
+      onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+      createdAt: nowIso,
+    });
+
+    await batch.commit();
+
+    // Send in-app notification & email to school administrator
+    const notifTitle = `School Partnership Approved — ${schoolName}`;
+    const notifBody = `Congratulations ${contactName}! Your school partnership application for ${schoolName} has been approved.\n\nApproved Programmes: ${planSummaryName}\nSchool Code: ${schoolCode}\nInitial Programme Fee: ₦${totalApprovedFee.toLocaleString()} (${billingCycle})\n\nYour School Billing Center is now open. Please sign in to your School Portal and complete your initial programme payment in the Billing Center to activate learner onboarding, curriculum resources, assessments, and lab access.${
+      passwordSetupLink ? `\n\nSet your password here: ${passwordSetupLink}` : ''
+    }`;
+
+    await createPortalNotification({
+      recipientId: userUid,
+      email,
+      title: notifTitle,
+      message: notifBody,
+      type: 'SCHOOL_PARTNERSHIP_APPROVED',
+      data: {
+        schoolId,
+        schoolCode,
+        inquiryId,
+        onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+        totalApprovedFee,
+        actionUrl: '/portal/school/payments',
+      },
+    }).catch(() => undefined);
+
+    await sendActionableNotificationEmail({
+      to: email,
+      subject: `School Partnership Approved — ${schoolName} (Payment Activation Required)`,
+      title: 'Your School Partnership Has Been Approved!',
+      body: notifBody,
+      actionText: 'Open School Billing Center',
+      actionUrl: passwordSetupLink || 'https://jaystarbliss.com/portal/school/payments',
+    }).catch((e) => console.warn('Welcome email send failed:', e));
+
+    return json(200, {
+      ok: true,
+      schoolId,
+      schoolCode,
+      userUid,
+      reusedExistingAccount,
+      onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+      approvedPrograms,
+      totalApprovedFee,
+      passwordSetupLink: passwordSetupLink || null,
+    });
+  } catch (err) {
+    console.error('Approve school partnership error:', err);
+    return json(500, {
+      error: err instanceof Error ? err.message : 'Approval failed.',
+    });
+  }
 };

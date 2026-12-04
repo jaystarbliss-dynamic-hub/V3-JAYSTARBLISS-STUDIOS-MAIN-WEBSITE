@@ -107,7 +107,18 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
   // Resilient Paystack return verification state machine
   const [paystackVerification, setPaystackVerification] = useState<{
-    status: 'idle' | 'awaiting_auth' | 'verifying' | 'verified' | 'pending' | 'cancelled' | 'failed';
+    status:
+      | 'idle'
+      | 'awaiting_auth'
+      | 'verifying'
+      | 'verified'
+      | 'pending'
+      | 'abandoned'
+      | 'cancelled'
+      | 'failed'
+      | 'reversed'
+      | 'unknown'
+      | 'verification_unavailable';
     reference: string;
     message?: string;
     alreadyRecorded?: boolean;
@@ -399,9 +410,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       const authedUser = await waitForAuthenticatedUser(6000);
       if (!authedUser) {
         setPaystackVerification({
-          status: 'failed',
+          status: 'verification_unavailable',
           reference: cleanRef,
-          message: 'Your session needs to be restored before we can confirm this transaction. Sign in again or retry below without paying again.',
+          message:
+            'Your session needs to be restored before we can confirm this transaction. Sign in again or click Retry Verification below — do not pay again.',
         });
         return;
       }
@@ -413,21 +425,83 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       });
 
       const result = await billingPost<any>('paystack-verify', { reference: cleanRef });
+      const rawPortalStatus = String(result?.status || '').toLowerCase();
+      const rawAppStatus = String(result?.applicationStatus || '').toUpperCase();
 
-      if (result?.status === 'pending') {
+      if (rawPortalStatus === 'pending' || rawAppStatus === 'PENDING') {
         setPaystackVerification({
           status: 'pending',
           reference: cleanRef,
-          message: result?.message || 'Paystack is still finalizing this transaction. Click Retry Verification shortly — you will not be charged again.',
+          message:
+            result?.message ||
+            'Payment is still processing with Paystack or your bank. Please wait a moment and click Retry Verification — do not pay again.',
+        });
+        return;
+      }
+
+      if (
+        rawPortalStatus === 'verification_unavailable' ||
+        rawAppStatus === 'VERIFICATION_UNAVAILABLE'
+      ) {
+        setPaystackVerification({
+          status: 'verification_unavailable',
+          reference: cleanRef,
+          message:
+            result?.message ||
+            result?.error ||
+            'Payment could not be verified at this moment. Click Retry Verification — do not pay again.',
+        });
+        return;
+      }
+
+      if (rawPortalStatus === 'unknown' || rawAppStatus === 'UNKNOWN') {
+        setPaystackVerification({
+          status: 'unknown',
+          reference: cleanRef,
+          message:
+            result?.message ||
+            result?.error ||
+            'Paystack returned an unrecognized transaction status. Click Retry Verification or contact support — do not pay again.',
+        });
+        return;
+      }
+
+      if (
+        rawPortalStatus === 'abandoned' ||
+        rawPortalStatus === 'cancelled' ||
+        rawAppStatus === 'ABANDONED'
+      ) {
+        setPaystackVerification({
+          status: 'abandoned',
+          reference: cleanRef,
+          message:
+            result?.message ||
+            result?.error ||
+            'This Paystack checkout was abandoned before payment was completed. You may start a new checkout when ready.',
+        });
+        return;
+      }
+
+      if (rawPortalStatus === 'reversed' || rawAppStatus === 'REVERSED') {
+        setPaystackVerification({
+          status: 'reversed',
+          reference: cleanRef,
+          message:
+            result?.message ||
+            result?.error ||
+            'This transaction was reversed or refunded by the payment processor and has been flagged for financial review.',
         });
         return;
       }
 
       if (!result?.verified) {
         setPaystackVerification({
-          status: result?.status === 'cancelled' ? 'cancelled' : 'failed',
+          status: 'failed',
           reference: cleanRef,
-          message: result?.error || 'We could not confirm this transaction yet. You can retry verification safely without paying again.',
+          message:
+            result?.message ||
+            result?.error ||
+            'Paystack reported that this payment attempt failed or was declined. No portal access was activated.',
         });
         return;
       }
@@ -454,12 +528,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       await load();
     } catch (error: any) {
       const errMsg = error instanceof Error ? error.message : 'Unable to verify payment right now.';
-      const lower = errMsg.toLowerCase();
-      const isCancelled = lower.includes('cancel') || lower.includes('abandoned');
       setPaystackVerification({
-        status: isCancelled ? 'cancelled' : 'failed',
+        status: 'verification_unavailable',
         reference: cleanRef,
-        message: errMsg,
+        message: `${errMsg} Click Retry Verification — do not pay again.`,
       });
       toast.error(errMsg);
     } finally {
@@ -477,9 +549,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       void verifyPaystackReference(reference, false);
     } else if (cancelled) {
       setPaystackVerification({
-        status: 'cancelled',
+        status: 'abandoned',
         reference: '',
-        message: 'Paystack checkout was cancelled. No charge was completed.',
+        message: 'Paystack checkout was abandoned before payment completed. No charge was recorded.',
       });
     }
   }, [verifyPaystackReference]);
@@ -493,7 +565,11 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/90 dark:bg-emerald-950/30 text-emerald-950 dark:text-emerald-100'
           : paystackVerification.status === 'awaiting_auth' || paystackVerification.status === 'verifying'
           ? 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100'
-          : paystackVerification.status === 'pending' || paystackVerification.status === 'cancelled'
+          : paystackVerification.status === 'pending' ||
+            paystackVerification.status === 'abandoned' ||
+            paystackVerification.status === 'cancelled' ||
+            paystackVerification.status === 'verification_unavailable' ||
+            paystackVerification.status === 'unknown'
           ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/30 text-amber-950 dark:text-amber-100'
           : 'border-red-200 dark:border-red-900/60 bg-red-50/90 dark:bg-red-950/30 text-red-950 dark:text-red-100'
       }`}
@@ -504,7 +580,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             <CheckCircle2 size={18} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
           ) : paystackVerification.status === 'awaiting_auth' || paystackVerification.status === 'verifying' ? (
             <Loader2 size={18} className="shrink-0 mt-0.5 animate-spin text-brand-red" />
-          ) : paystackVerification.status === 'pending' ? (
+          ) : paystackVerification.status === 'pending' ||
+            paystackVerification.status === 'verification_unavailable' ||
+            paystackVerification.status === 'unknown' ? (
             <Clock size={18} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
           ) : (
             <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
@@ -518,10 +596,16 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                 : paystackVerification.status === 'verifying'
                 ? 'Verifying Paystack Transaction…'
                 : paystackVerification.status === 'pending'
-                ? 'Transaction Pending Confirmation'
-                : paystackVerification.status === 'cancelled'
-                ? 'Checkout Cancelled'
-                : 'Transaction Verification Needs Retry'}
+                ? 'Payment Still Processing'
+                : paystackVerification.status === 'abandoned' || paystackVerification.status === 'cancelled'
+                ? 'Checkout Abandoned'
+                : paystackVerification.status === 'reversed'
+                ? 'Payment Reversed / Refunded'
+                : paystackVerification.status === 'verification_unavailable'
+                ? 'Payment Could Not Be Verified Right Now'
+                : paystackVerification.status === 'unknown'
+                ? 'Transaction Status Pending Review'
+                : 'Payment Failed'}
             </p>
             {paystackVerification.message && (
               <p className="text-xs opacity-90 mt-0.5 leading-relaxed">{paystackVerification.message}</p>
@@ -552,7 +636,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {(paystackVerification.status === 'failed' || paystackVerification.status === 'pending') &&
+          {(paystackVerification.status === 'pending' ||
+            paystackVerification.status === 'verification_unavailable' ||
+            paystackVerification.status === 'unknown' ||
+            paystackVerification.status === 'failed') &&
             paystackVerification.reference && (
               <button
                 type="button"

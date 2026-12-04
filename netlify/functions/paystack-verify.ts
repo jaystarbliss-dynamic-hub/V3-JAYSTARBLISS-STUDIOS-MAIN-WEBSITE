@@ -1,57 +1,302 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth } from "../../api/_lib/firebase-admin";
-import { reconcileSuccessfulCharge } from "../../api/_lib/payment-reconciliation";
+import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import {
+  recordPaymentAttemptVerificationState,
+  reconcileReversedCharge,
+  reconcileSuccessfulCharge,
+} from "../../api/_lib/payment-reconciliation";
+import {
+  classifyPaystackVerifyApiResult,
+  detectPaystackKeyEnvironment,
+  isValidPaystackReferenceFormat,
+  mapPaystackTransactionStatus,
+  validatePaystackEnvironmentMatch,
+} from "../../api/_lib/paystack-policy";
 
-const getToken = (event: any) => { const header = event.headers?.authorization || event.headers?.Authorization || ""; return header.startsWith("Bearer ") ? header.slice(7) : ""; };
-const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }, body: JSON.stringify(body) });
+const getToken = (event: any) => {
+  const header = event.headers?.authorization || event.headers?.Authorization || "";
+  return header.startsWith("Bearer ") ? header.slice(7) : "";
+};
+
+const json = (statusCode: number, body: Record<string, unknown>) => ({
+  statusCode,
+  headers: {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  },
+  body: JSON.stringify(body),
+});
 
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
   try {
-    const token = getToken(event); if (!token) return json(401, { error: "Authentication required." });
+    const token = getToken(event);
+    if (!token) return json(401, { error: "Authentication required." });
     const decoded = await adminAuth.verifyIdToken(token);
-    const { reference } = JSON.parse(event.body || "{}");
-    if (!reference || typeof reference !== "string" || reference.length > 200) return json(400, { error: "Payment reference is required." });
-    if (!process.env.PAYSTACK_SECRET_KEY) return json(503, { error: "Payment gateway is not configured." });
-    const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } });
-    const data = await response.json();
-    const gatewayStatus = String(data.data?.status || "").toLowerCase();
-    if (!response.ok || !data.status) {
-      return json(402, {
+
+    const parsedBody = JSON.parse(event.body || "{}");
+    const reference = String(parsedBody.reference || "").trim();
+    if (!reference || reference.length > 200 || !isValidPaystackReferenceFormat(reference)) {
+      return json(400, {
         verified: false,
         status: "failed",
-        reference,
-        error: data?.message || "Payment could not be verified with Paystack.",
+        applicationStatus: "FAILED",
+        retryable: false,
+        error: "A valid payment reference is required.",
       });
     }
-    if (gatewayStatus === "pending" || gatewayStatus === "ongoing" || gatewayStatus === "queued") {
+
+    const secretKey = process.env.PAYSTACK_SECRET_KEY;
+    const keyEnv = detectPaystackKeyEnvironment(secretKey);
+    if (keyEnv === "unconfigured" || keyEnv === "invalid") {
+      return json(503, {
+        verified: false,
+        status: "verification_unavailable",
+        applicationStatus: "VERIFICATION_UNAVAILABLE",
+        retryable: true,
+        reference,
+        message:
+          "Payment could not be verified right now because the gateway verification service is not configured. Please click Retry Verification or wait for webhook confirmation — do not pay again.",
+        error: "Payment verification service is temporarily unavailable.",
+      });
+    }
+
+    // Check if already reconciled in `payments/{reference}` for fast idempotent return
+    const existingPaymentSnap = await adminDb
+      .collection("payments")
+      .doc(reference)
+      .get()
+      .catch(() => null);
+    if (existingPaymentSnap?.exists) {
+      const existingPayment = existingPaymentSnap.data() || {};
+      const ownerUid = String(existingPayment.userId || "").trim();
+      if (ownerUid && ownerUid !== decoded.uid) {
+        return json(403, {
+          verified: false,
+          status: "failed",
+          applicationStatus: "FAILED",
+          retryable: false,
+          code: "PAYMENT_OWNER_MISMATCH",
+          error: "This transaction does not belong to the authenticated user.",
+        });
+      }
+      const existingStatus = String(existingPayment.status || "").toUpperCase();
+      if (existingStatus === "REVERSED") {
+        return json(402, {
+          verified: false,
+          status: "reversed",
+          applicationStatus: "REVERSED",
+          retryable: false,
+          reference,
+          message:
+            "This transaction was reversed or refunded by the payment processor and is flagged for financial review.",
+          error: "This transaction was reversed or refunded.",
+        });
+      }
+      if (existingStatus === "PAID" || existingStatus === "SUCCESSFUL") {
+        return json(200, {
+          verified: true,
+          status: "verified",
+          applicationStatus: "SUCCESSFUL",
+          retryable: false,
+          reference,
+          alreadyRecorded: true,
+          payment: {
+            baseAmount: existingPayment.baseAmount,
+            transactionFee: existingPayment.transactionFee,
+            customerTotal: existingPayment.customerTotal,
+            paymentMethod: existingPayment.paymentMethod,
+            paidAt: existingPayment.paidAt || new Date().toISOString(),
+            planName: existingPayment.plan || "Tuition Settlement",
+            studentName: existingPayment.studentName || null,
+          },
+        });
+      }
+    }
+
+    // Call Paystack authoritative verification endpoint: GET https://api.paystack.co/transaction/verify/{reference}
+    let httpStatus: number | undefined;
+    let networkError = false;
+    let data: any = null;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const response = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+          },
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timeoutId);
+      httpStatus = response.status;
+      data = await response.json().catch(() => null);
+    } catch {
+      networkError = true;
+    }
+
+    const classification = classifyPaystackVerifyApiResult({
+      httpStatus,
+      networkError,
+      responseBody: data,
+    });
+
+    if (!classification.serviceAvailable) {
+      // CRITICAL: Never mark the payment attempt as FAILED on a verification service error!
+      return json(503, {
+        verified: false,
+        status: "verification_unavailable",
+        applicationStatus: "VERIFICATION_UNAVAILABLE",
+        retryable: true,
+        reference,
+        message: `${classification.reason} Please wait a moment and click Retry Verification — do not pay again.`,
+        error: classification.reason,
+      });
+    }
+
+    const txData = data.data || {};
+    const verifiedReference = String(txData.reference || "").trim();
+    if (!verifiedReference || verifiedReference !== reference) {
+      return json(400, {
+        verified: false,
+        status: "failed",
+        applicationStatus: "FAILED",
+        retryable: false,
+        reference,
+        code: "PAYMENT_REFERENCE_MISMATCH",
+        error: "Paystack transaction reference does not match the requested reference.",
+      });
+    }
+
+    const envMatch = validatePaystackEnvironmentMatch({
+      secretKey,
+      transactionDomain: txData.domain,
+    });
+    if (!envMatch.matches) {
+      return json(400, {
+        verified: false,
+        status: "failed",
+        applicationStatus: "FAILED",
+        retryable: false,
+        reference,
+        code: "PAYMENT_ENVIRONMENT_MISMATCH",
+        error: envMatch.reason || "Paystack transaction environment does not match server mode.",
+      });
+    }
+
+    // Verify ownership against metadata or pre-reserved attempt record before mutating attempt state
+    const metaUserId = String(txData.metadata?.userId || "").trim();
+    if (metaUserId && metaUserId !== decoded.uid) {
+      return json(403, {
+        verified: false,
+        status: "failed",
+        applicationStatus: "FAILED",
+        retryable: false,
+        reference,
+        code: "PAYMENT_OWNER_MISMATCH",
+        error: "Payment ownership could not be verified for this account.",
+      });
+    }
+
+    const mappedStatus = mapPaystackTransactionStatus(txData.status);
+
+    if (mappedStatus.applicationStatus === "PENDING") {
+      await recordPaymentAttemptVerificationState({
+        reference,
+        txData,
+        source: "portal_return",
+        userId: decoded.uid,
+      });
       return json(202, {
         verified: false,
         status: "pending",
+        applicationStatus: "PENDING",
+        retryable: true,
         reference,
-        message: "Paystack is still processing this transaction. You can retry verification shortly without paying again.",
+        message: mappedStatus.userMessage,
       });
     }
-    if (gatewayStatus === "abandoned") {
+
+    if (mappedStatus.applicationStatus === "ABANDONED") {
+      await recordPaymentAttemptVerificationState({
+        reference,
+        txData,
+        source: "portal_return",
+        userId: decoded.uid,
+      });
       return json(402, {
         verified: false,
-        status: "cancelled",
+        status: "abandoned",
+        applicationStatus: "ABANDONED",
+        retryable: false,
         reference,
-        error: "Checkout was closed or cancelled before payment completed.",
+        message: mappedStatus.userMessage,
+        error: mappedStatus.userMessage,
       });
     }
-    if (gatewayStatus !== "success") {
+
+    if (mappedStatus.applicationStatus === "FAILED") {
+      await recordPaymentAttemptVerificationState({
+        reference,
+        txData,
+        source: "portal_return",
+        userId: decoded.uid,
+      });
       return json(402, {
         verified: false,
         status: "failed",
+        applicationStatus: "FAILED",
+        retryable: false,
         reference,
-        error: data.data?.gateway_response || "Payment was not completed successfully.",
+        message: txData.gateway_response
+          ? `Paystack reported that this transaction failed (${txData.gateway_response}).`
+          : mappedStatus.userMessage,
+        error: txData.gateway_response || mappedStatus.userMessage,
       });
     }
-    const result = await reconcileSuccessfulCharge(data.data, decoded.uid);
+
+    if (mappedStatus.applicationStatus === "REVERSED") {
+      await reconcileReversedCharge(txData, "portal_return");
+      return json(402, {
+        verified: false,
+        status: "reversed",
+        applicationStatus: "REVERSED",
+        retryable: false,
+        reference,
+        message: mappedStatus.userMessage,
+        error: mappedStatus.userMessage,
+      });
+    }
+
+    if (mappedStatus.applicationStatus === "UNKNOWN") {
+      await recordPaymentAttemptVerificationState({
+        reference,
+        txData,
+        source: "portal_return",
+        userId: decoded.uid,
+      });
+      return json(202, {
+        verified: false,
+        status: "unknown",
+        applicationStatus: "UNKNOWN",
+        retryable: true,
+        reference,
+        message: mappedStatus.userMessage,
+        error: mappedStatus.userMessage,
+      });
+    }
+
+    // mappedStatus.applicationStatus === "SUCCESSFUL"
+    const result = await reconcileSuccessfulCharge(txData, decoded.uid);
     return json(200, {
       verified: true,
-      status: "success",
+      status: "verified",
+      applicationStatus: "SUCCESSFUL",
+      retryable: false,
       reference,
       alreadyRecorded: !result.created,
       payment: result.payment
@@ -60,9 +305,9 @@ export const handler: Handler = async (event) => {
             transactionFee: result.payment.transactionFee,
             customerTotal: result.payment.customerTotal,
             paymentMethod: result.payment.paymentMethod,
-            paidAt: result.payment.paidAt || data.data?.paid_at || new Date().toISOString(),
-            planName: result.payment.planName || data.data?.metadata?.planName || "Tuition Settlement",
-            studentName: result.payment.studentName || data.data?.metadata?.studentName || null,
+            paidAt: result.payment.paidAt || txData.paid_at || new Date().toISOString(),
+            planName: result.payment.plan || txData.metadata?.planName || "Tuition Settlement",
+            studentName: result.payment.studentName || txData.metadata?.studentName || null,
           }
         : null,
     });
@@ -70,11 +315,15 @@ export const handler: Handler = async (event) => {
     const code = error instanceof Error ? error.message : "";
     const errors: Record<string, [number, string]> = {
       PAYMENT_METADATA_INVALID: [400, "Payment metadata could not be verified."],
+      PAYMENT_REFERENCE_MISMATCH: [400, "Paystack transaction reference does not match the requested reference."],
+      PAYMENT_ENVIRONMENT_MISMATCH: [400, "Paystack transaction environment does not match configured server environment."],
       PAYMENT_OWNER_MISMATCH: [403, "Payment ownership could not be verified."],
       PAYMENT_USER_NOT_FOUND: [403, "The paying portal account could not be verified."],
       PAYMENT_ROLE_MISMATCH: [403, "Payment role does not match the portal account."],
       PAYMENT_ROLE_INVALID: [403, "This portal account cannot complete this payment."],
       PAYMENT_PLAN_INVALID: [400, "The payment plan is no longer active."],
+      PAYMENT_PLAN_MISMATCH: [400, "The verified payment plan does not match the expected plan."],
+      PAYMENT_CONTEXT_MISMATCH: [400, "The verified payment context does not match the expected target."],
       PAYMENT_PLAN_ROLE_MISMATCH: [400, "The selected payment plan is not valid for this portal."],
       PAYMENT_NOT_SUCCESSFUL: [402, "Payment transaction was not completed successfully."],
       PAYMENT_CURRENCY_MISMATCH: [400, "Payment currency must be NGN to reconcile this tuition charge."],
@@ -89,9 +338,27 @@ export const handler: Handler = async (event) => {
       ENROLLMENT_NOT_FOUND: [404, "Linked enrollment request could not be found."],
       ENROLLMENT_OWNER_MISMATCH: [403, "Payment is not authorized for this enrollment request."],
       ENROLLMENT_PLAN_MISMATCH: [400, "Payment plan does not match the linked enrollment request."],
-      ENROLLMENT_ALREADY_PAID: [409, "This enrollment request has already been paid."]
+      ENROLLMENT_ALREADY_PAID: [409, "This enrollment request has already been paid."],
     };
-    if (errors[code]) return json(errors[code][0], { error: errors[code][1], code });
-    console.error("Payment verification error:", error); return json(500, { error: "Unable to verify payment." });
+    if (errors[code]) {
+      return json(errors[code][0], {
+        verified: false,
+        status: "failed",
+        applicationStatus: "FAILED",
+        retryable: false,
+        error: errors[code][1],
+        code,
+      });
+    }
+    console.error("Payment verification error:", error);
+    return json(503, {
+      verified: false,
+      status: "verification_unavailable",
+      applicationStatus: "VERIFICATION_UNAVAILABLE",
+      retryable: true,
+      message:
+        "Payment could not be verified right now due to a temporary server error. Please click Retry Verification — do not pay again.",
+      error: "Unable to verify payment right now.",
+    });
   }
 };

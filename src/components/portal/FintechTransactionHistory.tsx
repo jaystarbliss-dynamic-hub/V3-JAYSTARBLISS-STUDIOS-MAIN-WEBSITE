@@ -123,6 +123,7 @@ export const FintechTransactionHistory: React.FC<FintechTransactionHistoryProps>
     { key: 'successful', label: 'Successful' },
     { key: 'partially_paid', label: 'Partially Paid' },
     { key: 'pending', label: 'Pending' },
+    { key: 'abandoned', label: 'Abandoned' },
     { key: 'failed', label: 'Failed' },
     { key: 'reversed', label: 'Reversed / Cancelled' },
   ];
@@ -144,7 +145,8 @@ export const FintechTransactionHistory: React.FC<FintechTransactionHistoryProps>
         const stLower = rawStatus.toLowerCase();
         if (selectedStatus === 'successful' && (!isSuccessfulPaymentStatus(rawStatus) || isPartiallyPaidStatus(rawStatus))) return false;
         if (selectedStatus === 'partially_paid' && !isPartiallyPaidStatus(rawStatus)) return false;
-        if (selectedStatus === 'pending' && !['pending', 'processing', 'awaiting', 'initialized', 'abandoned'].includes(stLower)) return false;
+        if (selectedStatus === 'pending' && !['pending', 'processing', 'ongoing', 'queued', 'awaiting', 'initialized', 'initiated'].includes(stLower)) return false;
+        if (selectedStatus === 'abandoned' && stLower !== 'abandoned') return false;
         if (selectedStatus === 'failed' && !['failed', 'declined', 'error'].includes(stLower)) return false;
         if (selectedStatus === 'reversed' && !['reversed', 'refunded', 'cancelled', 'canceled'].includes(stLower)) return false;
       }

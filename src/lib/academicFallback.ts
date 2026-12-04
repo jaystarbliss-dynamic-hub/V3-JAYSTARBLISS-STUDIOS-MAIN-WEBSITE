@@ -20,6 +20,10 @@ import {
   resolvePartnerSchoolName,
 } from './classes';
 import { getEffectiveAuth } from '../utils/impersonation';
+import {
+  isSchoolBillingEntitledForOperations,
+  normalizeSchoolProgrammeRecord,
+} from './schoolProgrammeEntitlement';
 
 const assignmentFields = [
   'tutorId',
@@ -69,6 +73,28 @@ export interface AcademicStudentRecord {
   studentType?: 'school' | 'parent' | 'personal';
 }
 
+export interface TutorAssignedSchoolMeta {
+  id: string;
+  name: string;
+  code: string;
+  status?: string;
+  onboardingStatus?: string | null;
+  isPaidEntitled?: boolean;
+  programs?: Array<{
+    id: string;
+    name: string;
+    status: string;
+    startDate: string;
+    endDate: string;
+    durationMode: string;
+    classRange: string;
+    targetClasses: string[];
+    hasCodingLab: boolean;
+    hasAssessments: boolean;
+    hasResources: boolean;
+  }>;
+}
+
 export interface TutorAssignedContext {
   uid: string;
   email: string;
@@ -76,10 +102,48 @@ export interface TutorAssignedContext {
   role: string;
   isAdmin: boolean;
   aliasTutorIds: Set<string>;
-  assignedSchools: Array<{ id: string; name: string; code: string }>;
+  assignedSchools: TutorAssignedSchoolMeta[];
   assignedSchoolIds: Set<string>;
   schoolNameMap: Map<string, string>;
 }
+
+const buildSafeTutorSchoolMeta = (
+  sId: string,
+  sName: string,
+  sCode: string,
+  s: Record<string, any>
+): TutorAssignedSchoolMeta => {
+  const rawPrograms = Array.isArray(s.programs)
+    ? s.programs
+    : Array.isArray(s.approvedPrograms)
+    ? s.approvedPrograms
+    : [];
+  const safePrograms = rawPrograms.map((prog: any, idx: number) => {
+    const norm = normalizeSchoolProgrammeRecord(prog, idx);
+    return {
+      id: norm.id,
+      name: norm.name,
+      status: norm.status,
+      startDate: norm.startDate,
+      endDate: norm.endDate,
+      durationMode: norm.durationMode,
+      classRange: norm.classRange,
+      targetClasses: norm.targetClasses,
+      hasCodingLab: norm.hasCodingLab === true,
+      hasAssessments: norm.hasAssessments !== false,
+      hasResources: norm.hasResources !== false,
+    };
+  });
+  return {
+    id: sId,
+    name: sName,
+    code: sCode,
+    status: s.status || 'Active',
+    onboardingStatus: s.onboardingStatus || null,
+    isPaidEntitled: isSchoolBillingEntitledForOperations({ schoolDoc: s }),
+    programs: safePrograms,
+  };
+};
 
 /**
  * Resolves the effective tutor/staff identity (including Admin "Log In As" impersonation),
@@ -229,7 +293,7 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     }
   });
 
-  const assignedSchools: Array<{ id: string; name: string; code: string }> = [];
+  const assignedSchools: TutorAssignedSchoolMeta[] = [];
   const assignedSchoolIds = new Set<string>();
   const schoolNameMap = new Map<string, string>();
 
@@ -323,7 +387,7 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     if (isAdmin) {
       assignedSchoolIds.add(sId);
       if (sCode) assignedSchoolIds.add(sCode);
-      assignedSchools.push({ id: sId, name: sName, code: sCode });
+      assignedSchools.push(buildSafeTutorSchoolMeta(sId, sName, sCode, s));
       return;
     }
 
@@ -341,7 +405,7 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     if (matchedOnSchoolDoc || matchedViaStaffAccess || matchedViaLegacyProfile) {
       assignedSchoolIds.add(sId);
       if (sCode) assignedSchoolIds.add(sCode);
-      assignedSchools.push({ id: sId, name: sName, code: sCode });
+      assignedSchools.push(buildSafeTutorSchoolMeta(sId, sName, sCode, s));
     }
   });
 
@@ -698,11 +762,14 @@ export async function fetchAcademicSchoolsFallback() {
   }
 
   return Array.from(schools.values())
-    .map((s) => ({
-      id: s.id,
-      name: resolvePartnerSchoolName(s.name, s.schoolName, s.institutionName) || 'School',
-      code: s.code || s.schoolCode || '',
-    }))
+    .map((s) =>
+      buildSafeTutorSchoolMeta(
+        s.id,
+        resolvePartnerSchoolName(s.name, s.schoolName, s.institutionName) || 'School',
+        String(s.code || s.schoolCode || '').trim(),
+        s
+      )
+    )
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

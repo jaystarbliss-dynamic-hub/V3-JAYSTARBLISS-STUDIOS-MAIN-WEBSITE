@@ -38,6 +38,7 @@ import {
 import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificationHelpers';
 import PortalOnboardingTour from './PortalOnboardingTour';
 import type { PortalTourRole } from '../../lib/portalTour';
+import { resolveSchoolCodingLabEligibility } from '../../lib/schoolProgrammeEntitlement';
 import './portal-polish.css';
 
 type NavItem = {
@@ -57,6 +58,7 @@ type NavGroup = {
 type StudentPortalFeatures = {
   assessments?: boolean;
   edClub?: boolean;
+  codingLab?: boolean;
   deliveryMode?: string;
   registrationSource?: string;
 };
@@ -461,11 +463,22 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               const sData = schoolSnap.data() as any;
               const schoolImg = String(sData.logoUrl || sData.photoURL || sData.avatarUrl || '').trim();
               setPhotoURL(schoolImg || null);
+              const codingLabCheck = resolveSchoolCodingLabEligibility({
+                schoolDoc: { id: schoolSnap.id, ...sData },
+                isLocked: Boolean(entitlement?.isLocked),
+                studentDoc: studentData || userData,
+              });
+              setStudentFeatures((prev) => ({
+                ...prev,
+                codingLab: codingLabCheck.eligible,
+              }));
             } else {
               setPhotoURL(null);
+              setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
             }
           } else {
             setPhotoURL(null);
+            setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
           }
         } else {
           // Individual / Parent-onboarded student can use their own photo if set, else name initial
@@ -478,6 +491,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               ''
           ).trim();
           setPhotoURL(personalImg || null);
+          setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
         }
 
         setStudentBillingUnlocked(
@@ -547,7 +561,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       active = false;
       unsubEnrollments?.();
     };
-  }, [role]);
+  }, [role, entitlement?.isLocked]);
 
   // Live actionable sidebar counters & expired-assessment summary check for Tutor, School Admin, and Parent portals
   useEffect(() => {
@@ -740,7 +754,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       if (studentFeatures.edClub) {
         academicItems.push({ name: 'Ed Club', path: '/portal/student/edge-club', icon: <Keyboard size={19} />, desc: 'Keyboarding & speed typing portal', tourId: 'nav-edge-club' });
       }
-      if (CODING_LAB_CONFIG.enabled) {
+      if (CODING_LAB_CONFIG.enabled && studentFeatures.codingLab === true) {
         academicItems.push({ name: 'Coding Lab', path: '/coding-lab', icon: <Code2 size={19} />, desc: 'Visual block coding sandbox', tourId: 'nav-coding-lab' });
       }
 

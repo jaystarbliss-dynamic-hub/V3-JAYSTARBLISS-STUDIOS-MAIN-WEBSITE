@@ -122,6 +122,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
   const [resetLoading, setResetLoading] = useState(false);
   const [dryRunInventory, setDryRunInventory] = useState<any | null>(null);
   const [resetLogs, setResetLogs] = useState<any[]>([]);
+  const [confirmProjectId, setConfirmProjectId] = useState('');
   const [confirmationPhrase, setConfirmationPhrase] = useState('');
   const [executingReset, setExecutingReset] = useState(false);
   const [resetResult, setResetResult] = useState<any | null>(null);
@@ -417,12 +418,15 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
     try {
       const res = await billingPost<any>('admin-financial-reset', {
         action: 'execute',
-        confirmationPhrase,
+        confirmProjectId: confirmProjectId.trim(),
+        confirmationPhrase: confirmationPhrase.trim(),
         previewSignature: dryRunInventory.previewSignature,
+        previewGeneratedAt: dryRunInventory.generatedAt,
       });
       setResetResult(res);
+      setConfirmProjectId('');
       setConfirmationPhrase('');
-      toast.success(`Controlled reset completed (Operation ${res.operationId}). Backup saved.`);
+      toast.success(`Controlled reset completed (Operation ${res.operationId}). External backup verified.`);
       await handleRunDryRun();
       await loadData();
       onRefreshParent?.();
@@ -1268,22 +1272,33 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                 {/* Stage B Execution Section */}
                 <div className="p-6 space-y-3 bg-slate-50/60 dark:bg-[#14284B]/40">
                   <p className="text-xs font-bold text-[#14284B] dark:text-white">
-                    Stage B: Execute Controlled Test Financial Reset (Backup Created Automatically Before Deletion)
+                    Stage B: Execute Controlled Test Financial Reset (External Private Backup Verified Before Deletion)
                   </p>
-                  <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={confirmProjectId}
+                      onChange={(e) => setConfirmProjectId(e.target.value)}
+                      placeholder={`Type active project ID "${dryRunInventory.activeProjectId}"`}
+                      disabled={!dryRunInventory.guard?.allowed}
+                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-50"
+                    />
                     <input
                       type="text"
                       value={confirmationPhrase}
                       onChange={(e) => setConfirmationPhrase(e.target.value)}
                       placeholder={`Type "${RESET_CONFIRMATION_PHRASE}" exactly`}
                       disabled={!dryRunInventory.guard?.allowed}
-                      className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-50"
+                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-50"
                     />
+                  </div>
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       disabled={
                         executingReset ||
                         !dryRunInventory.guard?.allowed ||
+                        confirmProjectId.trim() !== String(dryRunInventory.activeProjectId || '').trim() ||
                         confirmationPhrase.trim() !== RESET_CONFIRMATION_PHRASE
                       }
                       onClick={() => void handleExecuteReset()}
@@ -1299,7 +1314,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                   <div className="px-6 py-4 bg-[#14284B] text-white text-xs">
                     <p className="font-bold">Reset Executed Successfully — Operation ID: {resetResult.operationId}</p>
                     <p className="mt-1 text-slate-200">
-                      Backup Snapshot Document: {resetResult.backupDocId} • Zeroed Wallets: {resetResult.zeroedWallets}
+                      External Backup File: {resetResult.backupFilePath || resetResult.backupDocId} • SHA-256: {String(resetResult.backupSha256 || '').slice(0, 16)}… • Zeroed Wallets: {resetResult.zeroedWallets}
                     </p>
                   </div>
                 )}

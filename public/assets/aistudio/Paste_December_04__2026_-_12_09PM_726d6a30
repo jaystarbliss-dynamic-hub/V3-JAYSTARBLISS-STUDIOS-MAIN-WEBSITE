@@ -1,0 +1,920 @@
+# MASTER IMPLEMENTATION PROMPT — Paystack Production Readiness, Payment Verification Hardening & Test Financial Data Reset
+
+## Project
+
+**Jaystarbliss Dynamic Hub**
+
+Repository: `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+Branch: `main`
+
+Stack: React, TypeScript, Firebase Authentication, Firestore, Netlify Functions and Paystack.
+
+## Primary objective
+
+Prepare the existing payment infrastructure for production using Paystack Live Mode.
+
+This task has three major parts:
+
+1. Harden the existing Paystack integration so our server reliably determines whether payments are successful, pending, failed, abandoned or reversed.
+2. Introduce application-generated, permanently unique transaction references and reliable reconciliation.
+3. Safely clear all test financial records from the application's Firestore database before the production launch, without deleting accounts, schools, students, enrolments, programme configurations or other operational data.
+
+**Important:** This is an existing application. Do not replace its billing architecture or rebuild the payment system from scratch. Inspect the current implementation, improve it and preserve existing functionality.
+
+---
+
+# PART A — AUDIT THE EXISTING PAYMENT INFRASTRUCTURE
+
+Before modifying anything, inspect the following files:
+
+- `api/_lib/paystack-policy.ts`
+- `api/_lib/payment-reconciliation.ts`
+- `netlify/functions/paystack-initialize.ts`
+- `netlify/functions/paystack-verify.ts`
+- `netlify/functions/paystack-webhook.ts`
+- `netlify/functions/billing-data.ts`
+- `netlify/functions/billing-admin.ts`
+- `netlify/functions/wallet-withdraw.ts`
+- `api/_lib/billing.ts`
+- `api/_lib/subscription-service.ts`
+- `api/_lib/subscription-core.ts`
+- `src/lib/billingFirestoreFallback.ts`
+- `api/_lib/financial-reset-core.ts`
+- `src/components/portal/FintechTransactionHistory.tsx`
+- `src/pages/admin/AdminBilling.tsx`
+- `src/pages/portal/BillingCenter.tsx`
+- `docs/PAYSTACK-OPERATIONS.md`
+
+Trace the complete payment journey:
+
+1. Customer initiates checkout.
+2. Server calculates the authoritative payment amount.
+3. Server initializes the Paystack transaction.
+4. Customer completes, abandons or leaves checkout.
+5. Customer returns to the application.
+6. Server verifies the transaction with Paystack.
+7. Paystack sends a webhook where applicable.
+8. Server reconciles the transaction.
+9. Firestore is updated.
+10. The correct billing entitlement is activated or remains locked.
+11. Payment history and admin financial reports are updated.
+
+Do not assume the existing implementation is correct simply because the relevant functions exist.
+
+---
+
+# PART B — AUTHORITATIVE SERVER-SIDE PAYMENT VERIFICATION
+
+## B1. Preserve the individual-reference verification approach
+
+Continue using Paystack's server-side endpoint:
+
+`GET https://api.paystack.co/transaction/verify/{reference}`
+
+The secret key must only be accessed from the server environment.
+
+Never perform authoritative transaction verification from the browser.
+
+The application must not mark a payment successful because:
+
+- The customer reached the callback URL.
+- The customer clicked a successful-payment button.
+- The browser received an authorization response.
+- The frontend says payment is complete.
+- A client supplied `status: "success"`.
+- A reference exists in Firestore.
+
+Only a valid Paystack verification response or a properly authenticated Paystack webhook, followed by the application's reconciliation checks, can establish a successful payment.
+
+## B2. Implement complete transaction status handling
+
+Paystack distinguishes between the API request status and the actual transaction status.
+
+The application must inspect `data.status`, not merely the top-level API response `status`.
+
+Implement this status mapping:
+
+| Paystack transaction status | Application status | Required behaviour |
+|---|---|---|
+| `success` | SUCCESSFUL | Reconcile payment and activate the appropriate entitlement after all checks pass |
+| `pending` | PENDING | Keep payment pending; do not grant paid access |
+| `processing` | PENDING | Keep checking for final status |
+| `ongoing` | PENDING | Customer may still need to complete an action |
+| `queued` | PENDING | Wait for final processing |
+| `failed` | FAILED | Record failure; do not grant access |
+| `abandoned` | ABANDONED | Record abandoned checkout; do not grant access |
+| `reversed` | REVERSED | Record reversal and trigger the appropriate financial review/reconciliation |
+| Unknown status | UNKNOWN | Do not guess or grant access |
+
+A pending payment must never be treated as failed simply because it has not completed yet.
+
+A failed payment must never be treated as successful.
+
+A reversed payment must not continue to appear as an ordinary successful settlement without an appropriate reversal indicator.
+
+## B3. Correct the existing verification error handling
+
+Inspect `netlify/functions/paystack-verify.ts`.
+
+Currently, a non-successful HTTP/API response from Paystack can be returned as a failed transaction.
+
+Correct this.
+
+Distinguish between:
+
+**A. A genuine transaction failure**
+
+Paystack successfully responds with transaction data indicating `failed`.
+
+This should be recorded as FAILED.
+
+**B. Verification service failure**
+
+Examples:
+
+- Paystack API timeout.
+- Network connection failure.
+- Paystack API temporarily unavailable.
+- Invalid or missing server secret key.
+- Rate limit or server error.
+- Malformed response.
+- Unrecognized API response.
+
+These must be returned as `VERIFICATION_UNAVAILABLE` or an equivalent non-final status.
+
+Do not overwrite the actual transaction state with FAILED.
+
+Do not create a successful payment record.
+
+Do not unlock a subscription.
+
+Allow the customer or administrator to retry verification using the same transaction reference.
+
+The frontend must clearly distinguish:
+
+- Payment failed.
+- Payment still processing.
+- Payment could not be verified at this moment.
+
+Never instruct a customer to pay again merely because verification temporarily failed. They should be able to retry verification first.
+
+## B4. Validate every successful verification
+
+Before reconciling a payment, validate:
+
+1. Paystack API response is valid.
+2. `data.status === "success"`.
+3. Returned `data.reference` exactly matches the requested reference.
+4. Currency matches the expected currency.
+5. Amount matches the authoritative server-side expected amount in kobo.
+6. The transaction belongs to the expected customer/account.
+7. Payment metadata matches the expected billing context.
+8. Role and plan are valid.
+9. The reference has not already been reconciled.
+10. The transaction environment matches the configured environment.
+
+For production, ensure the server uses a Live Mode key and that the returned Paystack transaction belongs to the live environment.
+
+Do not trust amount, role, plan, school ID, student ID or payment ownership supplied only by the browser.
+
+Continue using the existing authoritative reconciliation logic in `api/_lib/payment-reconciliation.ts`.
+
+Do not bypass existing payment amount, ownership, enrolment and billing validation.
+
+---
+
+# PART C — TRANSACTION REFERENCE GENERATION
+
+## C1. Stop depending on Paystack to generate references
+
+Currently, `buildPaystackInitializePayload()` does not supply an application-generated transaction reference.
+
+Change this.
+
+Every checkout must receive a reference generated by our own backend before the transaction is initialized.
+
+Use a cryptographically secure random UUID or equivalent high-entropy identifier.
+
+Example format:
+
+`JDH-20261204-<RANDOM-UNIQUE-IDENTIFIER>`
+
+Use only Paystack-supported characters:
+
+- Letters
+- Numbers
+- Hyphens
+- Periods
+- Equals signs
+
+Keep the reference within Paystack's supported length.
+
+The reference must not contain customer-sensitive information.
+
+## C2. Reserve references in Firestore
+
+Before calling Paystack:
+
+1. Generate the reference on the server.
+2. Create a corresponding reference/attempt record in Firestore.
+3. Use a Firestore transaction or an equivalent atomic creation mechanism.
+4. Refuse a duplicate reference.
+5. Store the reference and associated payment intent.
+6. Only then initialize the Paystack transaction.
+
+The application's own reference registry must remain the long-term uniqueness authority.
+
+Do not rely on Paystack to identify references across an unlimited historical period.
+
+A new collection such as `paystackPaymentAttempts` or an existing suitable collection can be used. Choose the approach that best fits the current architecture.
+
+## C3. Store the payment attempt lifecycle
+
+Maintain a clear record for each payment attempt, including:
+
+- Reference.
+- Account/customer ID.
+- Billing role.
+- Billing context.
+- Related student, school or enrolment ID where applicable.
+- Plan/programme identifier.
+- Expected amount in naira.
+- Expected amount in kobo.
+- Currency.
+- Payment environment.
+- Initialization timestamp.
+- Last verification timestamp.
+- Current transaction status.
+- Paystack transaction ID where available.
+- Relevant error information without exposing secrets.
+- Final successful payment timestamp, where applicable.
+
+Do not place unverified or failed transactions in the successful revenue totals.
+
+Keep payment attempts separate from the canonical successful `payments/{reference}` ledger so an earlier pending attempt cannot accidentally cause reconciliation to think a successful payment has already been recorded.
+
+When a transaction becomes successful, update its attempt record and create the canonical payment record through the existing idempotent reconciliation system.
+
+## C4. Prevent duplicate checkout creation
+
+Protect against:
+
+- Double-clicking the payment button.
+- Multiple requests caused by slow internet.
+- Repeated checkout initialization.
+- Browser refreshes.
+- A customer retrying after a timeout.
+
+Use an idempotency mechanism tied to the logical checkout request where appropriate.
+
+Do not generate a new charge simply because the browser did not receive the previous initialization response.
+
+Where an existing valid attempt is found, return its current state or authorization URL instead of creating an unintended duplicate charge.
+
+---
+
+# PART D — WEBHOOK HARDENING
+
+Inspect `netlify/functions/paystack-webhook.ts`.
+
+Preserve the existing webhook URL and transfer-event functionality.
+
+## D1. Upgrade webhook signature verification
+
+The current implementation uses `X-Paystack-Signature` with the Paystack secret key.
+
+Paystack now documents a dedicated webhook signing secret and the newer `Paystack-Signature` header.
+
+Update the implementation to:
+
+1. Prefer the new `Paystack-Signature` signing-secret verification mechanism.
+2. Use the configured webhook signing secret.
+3. Maintain legacy signature compatibility during migration where necessary.
+4. Verify the exact raw request body as required by Paystack's signature specification.
+5. Use timing-safe comparison.
+6. Reject invalid signatures.
+7. Never log signing secrets or payment secret keys.
+
+Use a separate production webhook signing secret configured on the server.
+
+Do not assume the API secret key and webhook signing secret are interchangeable.
+
+## D2. Preserve idempotency
+
+A webhook may be delivered more than once.
+
+The same successful transaction must never:
+
+- Create duplicate payment records.
+- Credit tutor wallets twice.
+- Activate a subscription twice.
+- Add duplicate payment history entries.
+- Generate duplicate enrolment activations.
+- Produce duplicate financial notifications.
+
+Use the transaction reference and/or Paystack event identifier to ensure idempotent processing.
+
+## D3. Handle webhook processing failures correctly
+
+The existing webhook catches reconciliation errors and returns HTTP 200.
+
+Review and correct this behaviour.
+
+Do not acknowledge a critical event as successfully processed when the server has failed to persist or reconcile it.
+
+Use a reliable delivery strategy:
+
+- Persist received webhook events or a processing job.
+- Track processing state and attempts.
+- Acknowledge only after durable acceptance or successful processing, following Paystack's webhook requirements.
+- Allow retryable failures to be retried.
+- Prevent repeated successful delivery from causing duplicate financial operations.
+- Log irrecoverable reconciliation failures for administrator review.
+
+Ensure the implementation responds within the hosting platform's execution limits.
+
+Do not introduce a background-processing approach that Netlify cannot reliably execute.
+
+## D4. Preserve existing webhook event handling
+
+Keep support for relevant existing transfer events:
+
+- `transfer.success`
+- `transfer.failed`
+- `transfer.reversed`
+
+Ensure wallet withdrawal reconciliation continues to work.
+
+---
+
+# PART E — PAYMENT HISTORY AND BILLING CONSISTENCY
+
+Update the relevant history interfaces and data retrieval logic without changing the established design unnecessarily.
+
+The system should correctly distinguish:
+
+- Successful payments.
+- Partially paid settlements.
+- Pending payment attempts.
+- Failed payment attempts.
+- Abandoned attempts.
+- Reversed payments.
+- Manual/admin-recorded payments.
+- Offline bank transfers.
+- Paystack payments.
+
+Ensure the following rules remain true:
+
+1. Only verified successful settlements contribute to collected revenue.
+2. Failed and abandoned attempts do not increase revenue.
+3. Pending attempts do not unlock paid access.
+4. Reversed transactions are not displayed as ordinary successful settlements.
+5. Paystack gateway fees are not included in tutor earnings unless existing business logic explicitly requires otherwise.
+6. Manual payments remain distinguishable from Paystack payments.
+7. Payment records are not duplicated between callback verification and webhook reconciliation.
+
+The transaction history should show meaningful statuses without falsely describing an unavailable verification service as a failed payment.
+
+Preserve existing admin financial summaries, billing screens, receipts and school/parent/student billing interfaces.
+
+---
+
+# PART F — CONTROLLED TEST FINANCIAL DATA RESET
+
+This is a critical part of the production cutover.
+
+All existing payment and transaction records in the current application database are test data. The objective is to start production with a clean financial ledger.
+
+**The requested cleanup concerns our application's Firestore records. It does not mean deleting transaction records from Paystack itself. Do not attempt to delete transactions from Paystack's Dashboard or API.**
+
+## F1. Inspect the existing reset implementation first
+
+The repository already contains:
+
+- `api/_lib/financial-reset-core.ts`
+- `src/lib/billingFirestoreFallback.ts`
+
+There is an existing controlled financial reset system.
+
+Do not simply execute it as currently written.
+
+Important problems to resolve:
+
+1. Its client-side fallback passes the active Firebase project ID as the expected project ID.
+2. It supplies hard-coded development environment values to the environment guard.
+3. This can undermine the intended production safety checks.
+4. It resets some billing/subscription records to `ACTIVE` even though their test payments have been cleared.
+5. It must be reviewed for complete clearing of embedded payment references and payment-history arrays.
+6. Its existing backups are stored in the same Firestore project, which means test financial data can remain inside the database even after the visible transaction records are removed.
+
+Disable or remove the unsafe client-side destructive fallback.
+
+All destructive reset operations must execute on the server using Firebase Admin SDK.
+
+## F2. Mandatory dry-run before deletion
+
+Implement a complete financial inventory and dry-run process.
+
+Before deleting anything, show the Superadmin:
+
+- Firebase project ID.
+- Environment name.
+- Number of payment documents.
+- Number of withdrawal records.
+- Number of settlement records.
+- Number of financial log records.
+- Number of subscription reminder records.
+- Number of payment attempts.
+- Number of wallet documents requiring balance reset.
+- Number of embedded billing records requiring cleanup.
+- Aggregate amount represented by the financial records.
+- Number of historical backup records containing test financial data.
+- Any unresolved or ambiguous financial records.
+
+The preview must identify exactly what will be deleted, what will be reset and what will be preserved.
+
+Use complete pagination. Do not rely on the existing `limit()` values if they can leave records behind.
+
+Generate a deterministic preview signature tied to the actual inventory, project ID and record identities/versions.
+
+If the data changes after the preview, invalidate the preview and require a fresh inventory.
+
+The dry-run must not modify Firestore.
+
+## F3. Backup before executing the reset
+
+Before deletion:
+
+1. Export the records selected for deletion and their embedded financial fields.
+2. Preserve the export in a secure location outside the live Firestore database.
+3. Ensure the backup is private and not publicly accessible.
+4. Verify that the backup was actually created and is readable.
+5. Include collection names, document IDs and timestamps in the backup.
+6. Do not expose sensitive data in logs or the browser.
+7. Do not retain another copy of the full transaction records inside the production Firestore database.
+
+If a complete backup cannot be generated and verified, abort the destructive operation.
+
+The purpose is recoverability without leaving the old financial transaction history inside the active application database.
+
+## F4. Collections to inspect and clear
+
+The existing `financial-reset-core.ts` identifies these target financial collections:
+
+- `payments`
+- `walletWithdrawals`
+- `withdrawals`
+- `tutorSettlements`
+- `treasuryLogs`
+- `subscriptionReminders`
+
+Also inspect for any new test-only payment attempt, reference reservation, webhook event or reconciliation collections introduced during this implementation.
+
+Delete all identified test records from the relevant financial collections.
+
+The `payments` collection includes more than Paystack payments. It can contain manual payments, offline payments, test bank-transfer entries and tutor payout records. Include all test financial records, not only records where `checkoutProvider === "paystack"`.
+
+Do not delete unrelated operational data.
+
+## F5. Reset derived wallet balances
+
+Inspect `staffWallets`.
+
+For each affected staff wallet:
+
+- Set `availableBalance` to zero.
+- Set `reservedBalance` to zero.
+- Set `lifetimeEarned` to zero.
+
+Preserve:
+
+- Staff identity.
+- Bank details.
+- Verified bank information.
+- Account names.
+- Withdrawal configuration.
+- Other necessary wallet profile fields.
+
+Do not delete the wallet document if it contains information required for future withdrawals.
+
+Ensure no test withdrawal remains reserved against a wallet.
+
+## F6. Clear embedded payment data
+
+Inspect and selectively clean embedded financial information in:
+
+- `schools`
+- `users`
+- `parents`
+- `individualStudents`
+- `students`
+- `programme_enrollments`
+- `enrollment_requests`
+- `billingSubscriptions`
+
+Clear applicable test-only fields, including:
+
+- `lastPaymentReference`
+- `paymentReference`
+- `lastSuccessfulPaymentAt`
+- `lastPaidAt`
+- `paidAt`
+- `paidThrough`
+- `lastPaidThrough`
+- `amountPaid`
+- Test transaction timestamps.
+- Test transaction fees.
+- Payment history arrays.
+- Embedded transaction/payment arrays.
+- Previous test payment references.
+- Other verified test-only financial references.
+
+Where applicable, clear arrays such as:
+
+- `paymentHistory`
+- `payments`
+- Embedded payment records in school or user billing objects.
+
+Inspect actual schemas before modifying these records.
+
+Do not blindly replace entire documents.
+
+Do not remove unrelated fields.
+
+## F7. Preserve critical application data
+
+These records must remain intact:
+
+- User accounts and Firebase Authentication identities.
+- Schools and their profiles.
+- Students and individual student profiles.
+- Parent profiles.
+- Tutor and staff profiles.
+- Programme enrolments.
+- School partnership applications and approved school programmes.
+- Approved programme fees and contract configurations.
+- Academic records.
+- Assessments, examinations and attempts.
+- Attendance records.
+- Learning resources.
+- Class schedules.
+- Programme assignments.
+- Payment plan configuration.
+- Payment fee configuration.
+- Manual administrative restrictions.
+- Other unrelated administrative records.
+
+Preserve `payment_config/settings`.
+
+Do not delete pricing plans, approved fees, billing cycles, payment fee policies or withdrawal configuration.
+
+Preserve all non-financial operational data.
+
+## F8. Correct subscription state after clearing test payments
+
+This is especially important.
+
+Do not clear payment records and leave accounts with paid access simply because their previous test subscription status was ACTIVE.
+
+After removing test settlements:
+
+For payment-required accounts:
+
+- Set amount paid to zero.
+- Recalculate remaining balance from the approved contract amount.
+- Clear test payment references and settlement dates.
+- Clear test payment-history arrays.
+- Set the subscription to the appropriate unpaid/locked state using the existing canonical subscription model.
+- Ensure paid features remain locked until a real production payment is verified.
+
+For exempt, complimentary or legitimately free accounts:
+
+- Preserve the existing exemption.
+- Do not force them into an unpaid or locked state.
+
+For rejected, cancelled or pending enrolments:
+
+- Preserve their actual enrolment status.
+- Only reset their test financial fields.
+
+For approved enrolments whose fees were paid only through testing:
+
+- Preserve the approval and approved fee.
+- Reset payment status to unpaid.
+- Clear test settlement references.
+- Set the correct awaiting-payment state.
+
+For student and school profiles:
+
+- Preserve account activation and academic enrolment status.
+- Reset only financial entitlements and payment-related fields.
+- Do not confuse account status with subscription status.
+
+**Never set an unpaid, payment-required subscription to ACTIVE merely because its old payment record was removed.**
+
+Keep the existing Billing Center accessible so customers can make their real payments.
+
+## F9. Historical backups and audit records
+
+Inspect:
+
+- `financialResetBackups`
+- `financialResetAuditLogs`
+- `adminAuditLogs`
+- Payment-related notification records.
+
+Previous backup documents may themselves contain copies of the test payment records.
+
+Include those records in the inventory.
+
+After successfully exporting any necessary backups outside the live Firestore project, remove the old test financial backup payloads from the production database as part of the approved cleanup.
+
+Preserve meaningful administrative audit history.
+
+Do not indiscriminately delete all `adminAuditLogs`, because they contain unrelated administrative activities.
+
+Where audit records contain test-only transaction information, clean or remove the relevant test financial entries while preserving unrelated audit events.
+
+Remove test payment notifications selectively if they would otherwise leave misleading test transaction history visible in user portals.
+
+## F10. Strict execution authorization
+
+The reset must be executable only by the authorized Superadmin.
+
+Use an explicit server-side environment guard.
+
+Require:
+
+- A known active Firebase project ID.
+- An independently configured expected production project ID.
+- Exact equality between the actual and expected project IDs.
+- An explicit one-time production cutover reset flag.
+- Superadmin authentication verified on the server.
+- A valid, unexpired dry-run preview signature.
+- A fresh inventory immediately before execution.
+- A separate exact confirmation phrase.
+
+Use this confirmation phrase:
+
+`CLEAR TEST FINANCIAL DATA IN PRODUCTION`
+
+Require the Superadmin to enter the exact Firebase project ID as an additional confirmation.
+
+Never derive the expected project ID from the active project ID.
+
+Never hard-code environment values to make the guard pass.
+
+Never permit a client-side fallback to execute destructive operations.
+
+Never allow the reset to be triggered by an ordinary deployment, build or application startup.
+
+After a successful reset:
+
+- Disable the one-time reset flag.
+- Disable or remove the destructive endpoint.
+- Ensure the reset cannot be repeated accidentally.
+- Record the operation ID, executing Superadmin, project ID, timestamps, counts and verification outcome.
+- Do not store the full deleted transaction payload in the audit record.
+
+## F11. Execution and verification
+
+Use safe batching and pagination.
+
+Respect Firestore batch operation limits.
+
+The operation must be recoverable and must report partial failures rather than claiming success prematurely.
+
+After completion, run a fresh inventory.
+
+Verify that:
+
+- Financial transaction collections contain no remaining test records.
+- Payment attempts and test reference reservations are cleared.
+- Embedded test references are cleared.
+- Payment history arrays are empty where applicable.
+- Wallet balances are zero.
+- Non-exempt accounts have the correct unpaid/locked subscription state.
+- Exempt accounts remain exempt.
+- Schools, users, students and parents still exist.
+- Programme enrolments and approved programme fees remain intact.
+- Payment configuration remains intact.
+- Academic and operational collections remain intact.
+- The admin financial dashboard no longer displays test collections or test revenue.
+
+Display a detailed reset report showing deleted counts, updated counts, preserved records and any remaining exceptions.
+
+Do not report a clean database unless the post-reset verification confirms it.
+
+---
+
+# PART G — PRODUCTION KEY AND ENVIRONMENT CONFIGURATION
+
+The Superadmin will provide and configure the new Paystack production key separately after the code and reset process are ready.
+
+Do not ask for the secret key to be pasted into the repository or source code.
+
+Do not commit any secret key.
+
+Use server-side environment variables:
+
+- `PAYSTACK_SECRET_KEY`
+- `PAYSTACK_WEBHOOK_SECRET`
+- `PUBLIC_APP_URL`
+
+Add any additional environment guards required by the reset process, and document them.
+
+The live secret must be configured in the production hosting environment, such as Netlify environment variables.
+
+Never expose it through:
+
+- `VITE_*` variables.
+- Browser JavaScript.
+- React components.
+- Public configuration files.
+- GitHub commits.
+- Client-side Firestore documents.
+
+Verify that no test Paystack secret is hard-coded anywhere in production source code.
+
+The application must use the same Paystack API base URL, with the environment determined by the correct key.
+
+Add a clear production configuration check that detects an invalid or mismatched key configuration without revealing the key.
+
+Update `docs/PAYSTACK-OPERATIONS.md` with:
+
+- Test versus live configuration.
+- Required environment variables.
+- Webhook URL.
+- Webhook signing secret setup.
+- Transaction reference format.
+- Verification flow.
+- Status mapping.
+- Reset procedure and safeguards.
+- Production troubleshooting.
+
+---
+
+# PART H — PRODUCTION TEST PLAN
+
+After implementation, run automated tests and report their results.
+
+Do not make a real charge during automated tests.
+
+Use mocked Paystack responses or the Paystack test environment for status-specific testing.
+
+## H1. Verification tests
+
+Test all of the following:
+
+1. Successful transaction.
+2. Pending transaction.
+3. Processing transaction.
+4. Ongoing transaction.
+5. Queued transaction.
+6. Failed transaction.
+7. Abandoned transaction.
+8. Reversed transaction.
+9. Invalid reference.
+10. Paystack timeout.
+11. Invalid API credentials.
+12. Malformed Paystack response.
+13. Amount mismatch.
+14. Currency mismatch.
+15. Metadata mismatch.
+16. Customer ownership mismatch.
+17. Duplicate callback.
+18. Duplicate webhook.
+19. Callback and webhook arriving almost simultaneously.
+
+Expected outcome:
+
+- Only a verified successful transaction can create a successful settlement and activate paid entitlements.
+- Pending payments remain pending.
+- Failed payments remain failed.
+- Verification service failures remain inconclusive, not failed.
+- Reversed payments are identified as reversed.
+- No duplicate financial credit or activation occurs.
+
+## H2. Reference tests
+
+Confirm that:
+
+- References are generated by the server.
+- Two simultaneous requests cannot reserve the same reference.
+- References are unique across payment types.
+- A retry cannot accidentally create a duplicate charge.
+- Paystack receives the exact reference generated by our server.
+- Firestore uses the same reference for reconciliation.
+
+## H3. Webhook tests
+
+Confirm that:
+
+- Valid signatures are accepted.
+- Invalid signatures are rejected.
+- The new signing-secret mechanism works.
+- Legacy signature support behaves as intended during migration.
+- Duplicate events do not cause duplicate payments.
+- Reconciliation failures are logged and retried appropriately.
+- Transfer webhook processing still works.
+
+## H4. Billing entitlement tests
+
+Confirm that:
+
+- Successful verified payments activate the correct account.
+- Pending payments do not unlock access.
+- Failed payments do not unlock access.
+- Reversed payments trigger the appropriate review and access handling.
+- Partial payments respect the configured deposit and outstanding-balance policy.
+- School, parent and individual student billing remain separate.
+- Existing subscription and access restrictions are preserved.
+
+## H5. Production smoke test
+
+Only after the Superadmin has independently configured the live Paystack key:
+
+1. Confirm the backend detects the Live Mode key.
+2. Confirm the live webhook endpoint is registered in the correct Paystack environment.
+3. Initiate one deliberately small, real payment using an authorized test customer.
+4. Confirm the customer reaches the return URL.
+5. Confirm the server verifies the exact transaction reference with Paystack.
+6. Confirm the amount and currency match.
+7. Confirm the payment is recorded once in Firestore.
+8. Confirm the webhook is authenticated and reconciled.
+9. Confirm the applicable billing entitlement changes correctly.
+10. Confirm the admin financial dashboard reflects the real payment.
+
+Remember that a live payment involves real money. Do not initiate unnecessary live charges or assume that a live test payment can be refunded.
+
+Use the test environment to simulate pending and failed payment scenarios.
+
+---
+
+# PART I — FINAL ACCEPTANCE CRITERIA
+
+This implementation is complete only when all the following are true:
+
+- [ ] Existing billing architecture is preserved.
+- [ ] Server-side Paystack verification is authoritative.
+- [ ] All relevant transaction statuses are handled correctly.
+- [ ] Verification outages cannot be mistaken for failed payments.
+- [ ] Successful payments are reconciled exactly once.
+- [ ] Application-generated references are unique and persisted.
+- [ ] Webhook signature verification is hardened.
+- [ ] Duplicate webhook events cannot double-credit accounts.
+- [ ] Pending and failed attempts never unlock paid access.
+- [ ] Existing manual and offline payment workflows still work.
+- [ ] Admin revenue calculations exclude unsuccessful transactions.
+- [ ] Test financial reset has a genuine production environment guard.
+- [ ] No client-side fallback can delete production records.
+- [ ] A complete dry-run inventory is available.
+- [ ] A verified external backup is created before deletion.
+- [ ] All approved test financial records are cleared.
+- [ ] Wallet balances are reset without deleting wallet profiles.
+- [ ] Unpaid payment-required subscriptions remain locked.
+- [ ] Exempt and complimentary accounts remain unaffected.
+- [ ] School, parent, tutor, student and academic records are preserved.
+- [ ] Payment configuration and approved programme fees remain intact.
+- [ ] The production configuration documentation is updated.
+- [ ] Build and automated tests pass.
+- [ ] The application is ready for the Superadmin to configure the live Paystack key.
+
+---
+
+# PART J — IMPLEMENTATION RULES
+
+1. Work directly in the existing repository.
+2. Inspect relevant code before editing.
+3. Reuse existing helpers and subscription logic wherever appropriate.
+4. Do not introduce duplicate payment or billing systems.
+5. Do not break school, parent, student or tutor portals.
+6. Do not change unrelated UI or application functionality.
+7. Do not hard-code secrets.
+8. Do not remove existing manual payment support.
+9. Do not bypass server-side reconciliation.
+10. Do not silently swallow critical financial-processing errors.
+11. Add tests for the new status and reset behaviour.
+12. Update the operations documentation.
+13. Do not execute the destructive Firestore reset automatically during deployment or testing.
+14. Perform the dry run first, show the complete inventory and backup verification, and require the explicit production-reset confirmation before deleting records.
+
+## Final report required
+
+At the end, provide:
+
+- Summary of code changes.
+- Files modified.
+- Payment verification improvements.
+- Reference-generation implementation.
+- Webhook improvements.
+- Financial reset safeguards.
+- Dry-run inventory results.
+- Backup verification result.
+- Reset execution result, if explicitly authorized and executed.
+- Test and build results.
+- Any unresolved issues.
+- Exact production environment variables still required.
+
+**Final instruction:** Prioritize payment integrity and data safety over speed. The objective is to launch Jaystarbliss Dynamic Hub with a clean financial ledger, reliable payment confirmation, correct subscription entitlements and a production-ready Paystack integration.

@@ -595,11 +595,38 @@ export default function TutorExaminations() {
           const sCode = String(s.schoolId || s.code || s.schoolCode || "").trim();
           const sName =
             resolvePartnerSchoolName(s.name, s.schoolName) || `Partner School (${sId})`;
+          const rawPrograms = Array.isArray(s.programs)
+            ? s.programs
+            : Array.isArray(s.approvedPrograms)
+            ? s.approvedPrograms
+            : [];
+          const safePrograms = rawPrograms.map((prog: any) => {
+            if (!prog || typeof prog !== "object") return prog;
+            const {
+              feeAmount: _feeAmount,
+              packageFee: _packageFee,
+              pricePerHead: _pricePerHead,
+              paymentHistory: _paymentHistory,
+              ...restProg
+            } = prog;
+            return {
+              ...restProg,
+              hasCodingLab: prog.hasCodingLab === true,
+            };
+          });
+          const {
+            feeAmount: _sFee,
+            packageFee: _sPkg,
+            pricePerHead: _sHead,
+            paymentHistory: _sPayHist,
+            ...safeSchoolRest
+          } = s;
           const schoolEntry = {
-            ...s,
+            ...safeSchoolRest,
             id: sId,
             name: sName,
             code: sCode,
+            programs: safePrograms,
           };
 
           if (

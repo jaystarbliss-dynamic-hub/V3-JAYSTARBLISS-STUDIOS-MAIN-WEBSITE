@@ -1,15 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, onSnapshot, updateDoc, serverTimestamp, addDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, updateDoc, setDoc, serverTimestamp, addDoc } from 'firebase/firestore';
 import { 
   Download, X, Search, Filter, Save, Database, 
   Copy, CheckCircle2, Building2, Loader2,
   GraduationCap, Briefcase, MessageSquare, ChevronDown, 
   ChevronRight, Check, Lightbulb, ExternalLink,
-  Mail, Send
+  Mail, Send, Plus, Trash2, Code2, ShieldAlert, CreditCard
 } from 'lucide-react';
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
+import {
+  CANONICAL_CLASSES,
+  normalizeSchoolProgrammeRecord,
+  type NormalizedSchoolProgramme,
+} from '../../lib/schoolProgrammeEntitlement';
 
 export type LeadStage = 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'CONVERTED' | 'LOST' | 'CLOSED';
 
@@ -63,6 +68,15 @@ const AdminInquiries: React.FC = () => {
   const [saving, setSaving] = useState(false); 
   const [approvingId, setApprovingId] = useState<string | null>(null); 
   const [copied, setCopied] = useState(false);
+  const [showApprovalModal, setShowApprovalModal] = useState(false);
+  const [approvedProgramsDraft, setApprovedProgramsDraft] = useState<NormalizedSchoolProgramme[]>([]);
+  const [estimatedLearnersDraft, setEstimatedLearnersDraft] = useState<number>(50);
+  const [billingCycleDraft, setBillingCycleDraft] = useState<'termly' | 'monthly' | 'annual'>('termly');
+  const [billingNotesDraft, setBillingNotesDraft] = useState<string>(
+    'Initial programme payment required to activate school operations.'
+  );
+  const [rejectionReasonDraft, setRejectionReasonDraft] = useState<string>('');
+  const [showRejectConfirm, setShowRejectConfirm] = useState(false);
   
   // Accordion state inside lead drawer
   const [openSection, setOpenSection] = useState<'details' | 'crm' | 'email' | 'raw'>('details');
@@ -229,33 +243,381 @@ const AdminInquiries: React.FC = () => {
     } 
   };
 
-  const approveSchool = async (item: any) => { 
-    if (String(item.type || '').toUpperCase() !== 'SCHOOL_PARTNERSHIP_PROPOSAL') return; 
-    if (!window.confirm(`Approve ${item.schoolName || item.name || 'this institution'} and create its official school portal account?`)) return; 
-    
-    setApprovingId(item.id); 
-    try { 
-      const token = await auth.currentUser?.getIdToken(); 
-      if (!token) throw new Error('Your admin session has expired. Please sign in again.'); 
-      
-      const response = await fetch('/.netlify/functions/admin-approve-school-partnership', { 
-        method: 'POST', 
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ inquiryId: item.id }) 
-      }); 
-      const payload = await response.json().catch(() => ({})); 
-      if (!response.ok) throw new Error(payload.error || 'School onboarding failed.'); 
-      
-      if (payload.passwordSetupLink) {
-        await navigator.clipboard?.writeText(payload.passwordSetupLink).catch(() => undefined); 
+  const openPartnershipApprovalModal = (item: any) => {
+    if (String(item.type || '').toUpperCase() !== 'SCHOOL_PARTNERSHIP_PROPOSAL') return;
+    setSelected(item);
+
+    const parsedEstimate = Math.max(
+      1,
+      Number(String(item.estimatedStudents || '50').replace(/[^0-9]/g, '')) || 50
+    );
+    setEstimatedLearnersDraft(parsedEstimate);
+    setBillingCycleDraft('termly');
+    setBillingNotesDraft('Initial programme payment required to activate school operations.');
+    setRejectionReasonDraft('');
+    setShowRejectConfirm(false);
+
+    const existingApproved = Array.isArray(item.approvedPrograms) && item.approvedPrograms.length > 0
+      ? item.approvedPrograms
+      : null;
+
+    if (existingApproved) {
+      setApprovedProgramsDraft(
+        existingApproved.map((p: any, idx: number) => normalizeSchoolProgrammeRecord(p, idx))
+      );
+    } else {
+      const requestedTitles: string[] =
+        Array.isArray(item.programsOfInterest) && item.programsOfInterest.length > 0
+          ? item.programsOfInterest
+          : Array.isArray(item.programIds) && item.programIds.length > 0
+          ? item.programIds
+          : ['School Technology & Innovation Track'];
+
+      const targetClasses: string[] =
+        Array.isArray(item.targetClasses) && item.targetClasses.length > 0
+          ? item.targetClasses
+          : [...CANONICAL_CLASSES];
+
+      const defaultClassRange =
+        targetClasses.length > 0
+          ? `${targetClasses[0]} - ${targetClasses[targetClasses.length - 1]}`
+          : 'Grade 1 - Grade 12';
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const endDateStr = new Date(Date.now() + 84 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+      setApprovedProgramsDraft(
+        requestedTitles.map((title, idx) =>
+          normalizeSchoolProgrammeRecord(
+            {
+              id: (Array.isArray(item.programIds) && item.programIds[idx]) || `prog_${idx + 1}_${Date.now()}`,
+              name: title,
+              description: `${title} delivered under ${item.deliveryTier || 'School Partnership Programme'}`,
+              level: defaultClassRange,
+              classRange: defaultClassRange,
+              targetClasses,
+              status: 'ACTIVE',
+              durationMode: 'fixed_date',
+              startDate: todayStr,
+              endDate: endDateStr,
+              billingModel: 'package',
+              baseFee: 250000,
+              amountPerHead: 5000,
+              billingFrequency: 'termly',
+              defaultPaymentMode: 'advance_termly',
+              hasEdclub: false,
+              hasResources: true,
+              hasAssessments: true,
+              hasLiveClasses: true,
+              // Explicitly false by default per Section 4 & Section 7
+              hasCodingLab: false,
+            },
+            idx
+          )
+        )
+      );
+    }
+
+    setShowApprovalModal(true);
+  };
+
+  const approveSchool = (item: any) => {
+    openPartnershipApprovalModal(item);
+  };
+
+  const totalDraftInstitutionalFee = useMemo(() => {
+    return approvedProgramsDraft.reduce((sum, p) => {
+      if (p.billingModel === 'per_head') {
+        return sum + Math.max(0, Number(p.amountPerHead || 0)) * Math.max(1, estimatedLearnersDraft);
       }
-      toast.success(`${payload.school?.name || 'School'} approved and onboarded. Setup credentials ready.`); 
-      setSelected(null); 
-    } catch (error: any) { 
-      toast.error(error?.message || 'Could not approve school partnership.'); 
-    } finally { 
-      setApprovingId(null); 
-    } 
+      return sum + Math.max(0, Number(p.baseFee || 0));
+    }, 0);
+  }, [approvedProgramsDraft, estimatedLearnersDraft]);
+
+  const handleConfirmPartnershipApproval = async () => {
+    if (!selected) return;
+    if (approvedProgramsDraft.length === 0) {
+      toast.error('Please configure at least one approved programme before approving.');
+      return;
+    }
+
+    for (const prog of approvedProgramsDraft) {
+      if (!prog.name.trim()) {
+        toast.error('Each approved programme must have a programme name.');
+        return;
+      }
+      const fee = prog.billingModel === 'per_head' ? Number(prog.amountPerHead || 0) : Number(prog.baseFee || 0);
+      if (fee < 0) {
+        toast.error(`Fee for "${prog.name}" cannot be negative.`);
+        return;
+      }
+    }
+
+    setApprovingId(selected.id);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Your admin session has expired. Please sign in again.');
+
+      const normalizedApproved = approvedProgramsDraft.map((p, idx) =>
+        normalizeSchoolProgrammeRecord(
+          {
+            ...p,
+            hasCodingLab: Boolean(p.hasCodingLab === true),
+          },
+          idx
+        )
+      );
+
+      const response = await fetch('/.netlify/functions/admin-approve-school-partnership', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inquiryId: selected.id,
+          action: 'approve',
+          approvedPrograms: normalizedApproved,
+          estimatedLearnersCount: estimatedLearnersDraft,
+          billingCycle: billingCycleDraft,
+          billingNotes: billingNotesDraft,
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({}));
+
+      // Client Firestore fallback when Admin SDK is unconfigured in local preview
+      if (!response.ok && (response.status === 503 || payload?.fallbackAllowed)) {
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const schoolName = String(selected.schoolName || selected.name || 'Partner School').trim();
+        const contactName = String(selected.name || 'School Coordinator').trim();
+        const email = String(selected.email || '').trim().toLowerCase();
+        const userUid = String(selected.applicantUid || `sch_user_${selected.id}`).trim();
+        const schoolId = String(
+          selected.schoolId ||
+            `sch_${schoolName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12)}_${Date.now().toString().slice(-4)}`
+        ).trim();
+        const schoolCode = `JSB-${schoolName
+          .toUpperCase()
+          .replace(/[^A-Z0-9]/g, '')
+          .slice(0, 4)
+          .padEnd(4, 'X')}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const planSummaryName =
+          normalizedApproved.map((p) => p.name).join(' + ') || 'School Learning Partnership';
+        const durationWeeks =
+          billingCycleDraft === 'monthly' ? 4 : billingCycleDraft === 'annual' ? 48 : 12;
+
+        const initialBillingPayload = {
+          planId: 'school_partnership_plan',
+          planName: planSummaryName,
+          baseAmount: totalDraftInstitutionalFee,
+          amountPaid: 0,
+          remainingBalance: totalDraftInstitutionalFee,
+          cycle: billingCycleDraft,
+          durationWeeks,
+          mode: 'advance_termly',
+          status: 'LOCKED',
+          initialPaymentRequired: true,
+          nextDueDate: nowIso,
+          notes: billingNotesDraft,
+          updatedAt: nowIso,
+        };
+
+        await Promise.all([
+          setDoc(
+            doc(db, 'schools', schoolId),
+            {
+              id: schoolId,
+              schoolId,
+              schoolCode,
+              code: schoolCode,
+              name: schoolName,
+              schoolName,
+              coordinator: contactName,
+              contactName,
+              email,
+              contactEmail: email,
+              phone: selected.phone || '',
+              address: selected.address || '',
+              addressCity: selected.addressCity || '',
+              state: selected.state || '',
+              deliveryTier: selected.deliveryTier || 'Standard Partnership',
+              plan: planSummaryName,
+              estimatedStudents: selected.estimatedStudents || String(estimatedLearnersDraft),
+              labDays: selected.preferredDays || 'Mon - Fri',
+              targetClasses: Array.isArray(selected.targetClasses) ? selected.targetClasses : [],
+              programs: normalizedApproved,
+              billing: initialBillingPayload,
+              status: 'APPROVED_AWAITING_PAYMENT',
+              onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+              partnershipStatus: 'APPROVED_AWAITING_PAYMENT',
+              paymentStatus: 'UNPAID',
+              adminUid: userUid,
+              inquiryId: selected.id,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, 'users', userUid),
+            {
+              uid: userUid,
+              name: contactName,
+              fullName: contactName,
+              email,
+              role: 'SCHOOL',
+              schoolId,
+              schoolCode,
+              schoolName,
+              accountStatus: 'ACTIVE',
+              onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+              applicationStatus: 'APPROVED_AWAITING_PAYMENT',
+              billing: initialBillingPayload,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, 'billingSubscriptions', `school_${schoolId}`),
+            {
+              id: `school_${schoolId}`,
+              accountType: 'SCHOOL',
+              accountId: schoolId,
+              accountName: schoolName,
+              recipientEmail: email,
+              schoolId,
+              billingResponsibility: 'SCHOOL',
+              status: 'LOCKED',
+              onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+              initialPaymentRequired: true,
+              planId: 'school_partnership_plan',
+              planName: planSummaryName,
+              amount: totalDraftInstitutionalFee,
+              amountPaid: 0,
+              remainingBalance: totalDraftInstitutionalFee,
+              currency: 'NGN',
+              billingCycle: billingCycleDraft,
+              durationWeeks,
+              nextDueAt: nowIso,
+              gracePeriodDays: 0,
+              graceEndsAt: new Date(now.getTime() - 60000).toISOString(),
+              lockdownActivatedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ),
+          setDoc(
+            doc(db, 'accountRestrictions', `initial_payment_school_${schoolId}`),
+            {
+              restrictionId: `initial_payment_school_${schoolId}`,
+              targetAccountId: schoolId,
+              targetAccountType: 'SCHOOL',
+              accountName: schoolName,
+              schoolId,
+              relatedSubscriptionId: `school_${schoolId}`,
+              restrictionType: 'AUTOMATED_PAYMENT_LOCKDOWN',
+              status: 'ACTIVE',
+              isActive: true,
+              reasonCode: 'INSTITUTIONAL_SUBSCRIPTION_OVERDUE',
+              reasonLabel: 'Initial Programme Payment Required',
+              userFacingMessage: `Your school partnership for ${schoolName} has been approved and your programmes (${planSummaryName}) are configured. Please complete your initial programme payment of ₦${totalDraftInstitutionalFee.toLocaleString()} in the Billing Center to unlock learner onboarding, resources, assessments, and Coding Lab.`,
+              effectiveAt: nowIso,
+              expiresAt: null,
+              cascadesToLinkedLearners: true,
+              appliedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ),
+          updateDoc(doc(db, 'inquiries', selected.id), {
+            status: 'CONVERTED',
+            applicationStatus: 'APPROVED_AWAITING_PAYMENT',
+            onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+            schoolId,
+            schoolCode,
+            applicantUid: userUid,
+            approvedPrograms: normalizedApproved,
+            totalApprovedFee: totalDraftInstitutionalFee,
+            updatedAt: serverTimestamp(),
+          }),
+        ]);
+
+        toast.success(
+          `${schoolName} partnership approved! Programmes configured and Billing Center invoice (₦${totalDraftInstitutionalFee.toLocaleString()}) initialized.`
+        );
+        setShowApprovalModal(false);
+        setSelected(null);
+        return;
+      }
+
+      if (!response.ok) throw new Error(payload.error || 'School partnership approval failed.');
+
+      if (payload.passwordSetupLink) {
+        await navigator.clipboard?.writeText(payload.passwordSetupLink).catch(() => undefined);
+      }
+      toast.success(
+        `${selected.schoolName || 'School'} approved (${normalizedApproved.length} programme(s) configured). Status: Awaiting Initial Payment in Billing Center.`
+      );
+      setShowApprovalModal(false);
+      setSelected(null);
+    } catch (error: any) {
+      toast.error(error?.message || 'Could not approve school partnership.');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleRejectPartnership = async () => {
+    if (!selected) return;
+    setApprovingId(selected.id);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const response = await fetch('/.netlify/functions/admin-approve-school-partnership', {
+        method: 'POST',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          inquiryId: selected.id,
+          action: 'reject',
+          rejectionReason:
+            rejectionReasonDraft.trim() || 'Application was not approved for the current academic term.',
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok && (response.status === 503 || payload?.fallbackAllowed)) {
+        const applicantUid = String(selected.applicantUid || '').trim();
+        await updateDoc(doc(db, 'inquiries', selected.id), {
+          status: 'CLOSED',
+          applicationStatus: 'REJECTED',
+          onboardingStatus: 'REJECTED',
+          rejectionReason:
+            rejectionReasonDraft.trim() || 'Application was not approved for the current academic term.',
+          updatedAt: serverTimestamp(),
+        });
+        if (applicantUid) {
+          await setDoc(
+            doc(db, 'users', applicantUid),
+            {
+              onboardingStatus: 'REJECTED',
+              applicationStatus: 'REJECTED',
+              accountStatus: 'REJECTED',
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          ).catch(() => undefined);
+        }
+      } else if (!response.ok) {
+        throw new Error(payload.error || 'Unable to reject partnership application.');
+      }
+
+      toast.success('Partnership application marked as Rejected.');
+      setShowApprovalModal(false);
+      setSelected(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to reject application.');
+    } finally {
+      setApprovingId(null);
+    }
   };
 
   const saveDrawerDraft = async () => { 
@@ -651,26 +1013,74 @@ const AdminInquiries: React.FC = () => {
                 </div>
               </div>
 
-              {/* School Proposal 1-Click Action if relevant */}
-              {String(selected.type || '').toUpperCase() === 'SCHOOL_PARTNERSHIP_PROPOSAL' && !selected.schoolId && (
-                <div className="p-4 rounded-2xl bg-gradient-to-r from-red-50 to-orange-50 dark:from-red-950/30 dark:to-orange-950/20 border border-red-200 dark:border-red-900/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div>
-                    <h3 className="font-black text-slate-900 dark:text-white text-xs">
-                      Partner School Onboarding Ready
-                    </h3>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                      Create school record and generate access credentials.
-                    </p>
+              {/* School Partnership Proposal Action & Application Summary */}
+              {String(selected.type || '').toUpperCase() === 'SCHOOL_PARTNERSHIP_PROPOSAL' && (
+                <div className="p-4 rounded-2xl bg-gradient-to-r from-red-50 to-orange-50 dark:from-red-950/30 dark:to-orange-950/20 border border-red-200 dark:border-red-900/50 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-red-600 text-white">
+                          {selected.onboardingStatus || selected.applicationStatus || (selected.schoolId ? 'APPROVED_AWAITING_PAYMENT' : 'PENDING_APPROVAL')}
+                        </span>
+                        {selected.applicantUid && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                            Account Registered
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-black text-slate-900 dark:text-white text-xs mt-1.5">
+                        {selected.schoolId
+                          ? `Approved School Record: ${selected.schoolCode || selected.schoolId}`
+                          : 'School Partnership Programme Review & Approval'}
+                      </h3>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                        Configure approved programmes, class cohorts, term billing, and module entitlements (including Coding Lab opt-in).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={approvingId === selected.id}
+                      onClick={() => openPartnershipApprovalModal(selected)}
+                      className="min-h-9 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-all flex-shrink-0 cursor-pointer"
+                    >
+                      {approvingId === selected.id ? <Loader2 className="animate-spin" size={13} /> : <Building2 size={13} />}
+                      {selected.schoolId ? 'Reconfigure Programmes' : 'Configure & Approve Partnership'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    disabled={approvingId === selected.id}
-                    onClick={() => void approveSchool(selected)}
-                    className="min-h-9 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white font-black text-xs inline-flex items-center justify-center gap-1.5 shadow-sm transition-all flex-shrink-0"
-                  >
-                    {approvingId === selected.id ? <Loader2 className="animate-spin" size={13} /> : <Building2 size={13} />}
-                    Approve & Onboard School
-                  </button>
+
+                  {/* Quick Application Breakdown */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] pt-2 border-t border-red-200/60 dark:border-red-900/40">
+                    <div>
+                      <span className="text-slate-500 block text-[10px] uppercase font-bold">Requested Programmes:</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {Array.isArray(selected.programsOfInterest) && selected.programsOfInterest.length > 0
+                          ? selected.programsOfInterest.join(', ')
+                          : Array.isArray(selected.programIds) && selected.programIds.length > 0
+                          ? selected.programIds.join(', ')
+                          : 'Not specified'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[10px] uppercase font-bold">Target Learner Classes:</span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {Array.isArray(selected.targetClasses) && selected.targetClasses.length > 0
+                          ? selected.targetClasses.join(', ')
+                          : 'All Classes'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[10px] uppercase font-bold">Delivery Model &amp; Schedule:</span>
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {selected.deliveryTier || 'Standard'} {selected.preferredDays ? `• ${selected.preferredDays}` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[10px] uppercase font-bold">Estimated Learners &amp; Location:</span>
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {selected.estimatedStudents || '—'} • {[selected.address, selected.addressCity, selected.state].filter(Boolean).join(', ') || '—'}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -703,7 +1113,7 @@ const AdminInquiries: React.FC = () => {
                   <div className="rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
                     {selected.message && (
                       <div className="p-3.5 bg-slate-50/50 dark:bg-slate-950/30">
-                        <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-1">Message / Request</span>
+                        <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-1">Message / Additional Requirements</span>
                         <p className="text-xs leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
                           {selected.message}
                         </p>
@@ -714,6 +1124,13 @@ const AdminInquiries: React.FC = () => {
                       <div className="p-3 flex justify-between">
                         <span className="text-slate-400">Institution Name:</span>
                         <span className="font-bold text-slate-900 dark:text-white">{selected.schoolName}</span>
+                      </div>
+                    )}
+
+                    {selected.role && (
+                      <div className="p-3 flex justify-between">
+                        <span className="text-slate-400">Administrator Role:</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{selected.role}</span>
                       </div>
                     )}
 
@@ -906,6 +1323,529 @@ const AdminInquiries: React.FC = () => {
                 </div>
               )}
 
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SCHOOL PARTNERSHIP APPROVAL & PROGRAMME CONFIGURATION MODAL */}
+      {showApprovalModal && selected && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto">
+          <div className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 bg-slate-50/70 dark:bg-slate-950/60">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-red text-white">
+                    School Partnership Approval
+                  </span>
+                  {selected.applicantUid && (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                      Linked Applicant UID: {String(selected.applicantUid).slice(0, 10)}…
+                    </span>
+                  )}
+                </div>
+                <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mt-1.5">
+                  Configure Approved Programmes — {selected.schoolName || selected.name}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Admin: <strong>{selected.name}</strong> ({selected.role || 'School Admin'}) •{' '}
+                  <strong>{selected.email}</strong> • {selected.phone}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowApprovalModal(false)}
+                className="min-h-9 min-w-9 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-6 text-xs">
+              {/* Applicant Request Summary Banner */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Requested Programmes</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {Array.isArray(selected.programsOfInterest) && selected.programsOfInterest.length > 0
+                      ? selected.programsOfInterest.join(', ')
+                      : Array.isArray(selected.programIds) && selected.programIds.length > 0
+                      ? selected.programIds.join(', ')
+                      : 'General School Track'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Requested Classes &amp; Learners</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {Array.isArray(selected.targetClasses) && selected.targetClasses.length > 0
+                      ? selected.targetClasses.join(', ')
+                      : 'All Classes'}{' '}
+                    ({selected.estimatedStudents || `${estimatedLearnersDraft} learners`})
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-black uppercase text-slate-400 block">Delivery &amp; Schedule</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {selected.deliveryTier || 'Standard'} {selected.preferredDays ? `• ${selected.preferredDays}` : ''}
+                  </span>
+                </div>
+              </div>
+
+              {/* Approved Programmes Editor */}
+              <div className="space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                      Approved School Programmes ({approvedProgramsDraft.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Only the programmes listed below will be activated for this school. Coding Lab is disabled by default unless explicitly checked.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayStr = new Date().toISOString().slice(0, 10);
+                      const endDateStr = new Date(Date.now() + 84 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+                      setApprovedProgramsDraft((prev) => [
+                        ...prev,
+                        normalizeSchoolProgrammeRecord(
+                          {
+                            id: `prog_${prev.length + 1}_${Date.now()}`,
+                            name: `Approved Programme ${prev.length + 1}`,
+                            description: 'Approved school partnership track',
+                            classRange: 'Grade 1 - Grade 12',
+                            targetClasses: [...CANONICAL_CLASSES],
+                            status: 'ACTIVE',
+                            durationMode: 'fixed_date',
+                            startDate: todayStr,
+                            endDate: endDateStr,
+                            billingModel: 'package',
+                            baseFee: 200000,
+                            amountPerHead: 5000,
+                            billingFrequency: 'termly',
+                            hasEdclub: false,
+                            hasResources: true,
+                            hasAssessments: true,
+                            hasLiveClasses: true,
+                            hasCodingLab: false,
+                          },
+                          prev.length
+                        ),
+                      ]);
+                    }}
+                    className="min-h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-black dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-black text-xs inline-flex items-center gap-1.5 self-start"
+                  >
+                    <Plus size={14} /> Add Approved Programme
+                  </button>
+                </div>
+
+                {approvedProgramsDraft.map((prog, idx) => (
+                  <div
+                    key={prog.id || idx}
+                    className="p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-lg bg-red-500/10 text-brand-red font-black text-xs flex items-center justify-center">
+                          {idx + 1}
+                        </span>
+                        <span className="font-black text-slate-900 dark:text-white text-xs">
+                          {prog.name || `Programme ${idx + 1}`}
+                        </span>
+                        {prog.hasCodingLab && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1">
+                            <Code2 size={11} /> Coding Lab Enabled
+                          </span>
+                        )}
+                      </div>
+                      {approvedProgramsDraft.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setApprovedProgramsDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 px-2.5 py-1 rounded-lg font-bold text-[11px] inline-flex items-center gap-1"
+                        >
+                          <Trash2 size={12} /> Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          Programme Name *
+                        </label>
+                        <input
+                          required
+                          value={prog.name}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, name: val } : p))
+                            );
+                          }}
+                          placeholder="e.g. Coding for Kids & Scratch Lab"
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          Target Class Range *
+                        </label>
+                        <input
+                          value={prog.classRange}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) =>
+                                i === idx ? { ...p, classRange: val, level: val } : p
+                              )
+                            );
+                          }}
+                          placeholder="e.g. Grade 4 - Grade 9"
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          Programme Status
+                        </label>
+                        <select
+                          value={prog.status}
+                          onChange={(e) => {
+                            const val = e.target.value as NormalizedSchoolProgramme['status'];
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, status: val } : p))
+                            );
+                          }}
+                          className={inputClass}
+                        >
+                          <option value="ACTIVE">ACTIVE</option>
+                          <option value="UPCOMING">UPCOMING</option>
+                          <option value="PAUSED">PAUSED</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          Billing Model
+                        </label>
+                        <select
+                          value={prog.billingModel}
+                          onChange={(e) => {
+                            const val = e.target.value === 'per_head' ? 'per_head' : 'package';
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, billingModel: val } : p))
+                            );
+                          }}
+                          className={inputClass}
+                        >
+                          <option value="package">Fixed Package Fee</option>
+                          <option value="per_head">Per-Learner Rate</option>
+                        </select>
+                      </div>
+
+                      {prog.billingModel === 'per_head' ? (
+                        <div>
+                          <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                            Fee Per Learner (₦ NGN)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={500}
+                            value={prog.amountPerHead}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, amountPerHead: val } : p))
+                              );
+                            }}
+                            className={inputClass}
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                            Term Package Fee (₦ NGN)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={5000}
+                            value={prog.baseFee}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, baseFee: val } : p))
+                              );
+                            }}
+                            className={inputClass}
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          Start Date
+                        </label>
+                        <input
+                          type="date"
+                          value={prog.startDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, startDate: val } : p))
+                            );
+                          }}
+                          className={inputClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                          End Date
+                        </label>
+                        <input
+                          type="date"
+                          value={prog.endDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setApprovedProgramsDraft((prev) =>
+                              prev.map((p, i) => (i === idx ? { ...p, endDate: val } : p))
+                            );
+                          }}
+                          className={inputClass}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Feature Entitlements including explicit Coding Lab toggle */}
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                        Programme Module Entitlements
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prog.hasResources}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, hasResources: checked } : p))
+                              );
+                            }}
+                            className="rounded text-brand-red focus:ring-brand-red"
+                          />
+                          <span>📚 Resources</span>
+                        </label>
+
+                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prog.hasAssessments}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, hasAssessments: checked } : p))
+                              );
+                            }}
+                            className="rounded text-brand-red focus:ring-brand-red"
+                          />
+                          <span>📝 Assessments</span>
+                        </label>
+
+                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prog.hasLiveClasses}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, hasLiveClasses: checked } : p))
+                              );
+                            }}
+                            className="rounded text-brand-red focus:ring-brand-red"
+                          />
+                          <span>🎥 Live Classes</span>
+                        </label>
+
+                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={prog.hasEdclub}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, hasEdclub: checked } : p))
+                              );
+                            }}
+                            className="rounded text-brand-red focus:ring-brand-red"
+                          />
+                          <span>⌨️ EdClub</span>
+                        </label>
+
+                        <label className="flex items-center gap-2 text-xs font-black cursor-pointer text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-2.5 py-1.5 rounded-lg border border-indigo-500/30">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(prog.hasCodingLab === true)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setApprovedProgramsDraft((prev) =>
+                                prev.map((p, i) => (i === idx ? { ...p, hasCodingLab: checked } : p))
+                              );
+                            }}
+                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>🧩 Coding Lab</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Billing Summary & Cycle */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 text-white border border-slate-800 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 block">
+                      Initial School Billing Subscription Configuration
+                    </span>
+                    <h4 className="text-sm font-black mt-0.5 flex items-center gap-2">
+                      <CreditCard size={16} className="text-red-400" />
+                      Locked Until Initial Programme Payment Is Settled
+                    </h4>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">
+                      Total Initial Invoice
+                    </span>
+                    <span className="text-2xl font-black font-mono text-white">
+                      ₦{totalDraftInstitutionalFee.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Billing Cycle
+                    </label>
+                    <select
+                      value={billingCycleDraft}
+                      onChange={(e) => setBillingCycleDraft(e.target.value as any)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs font-bold"
+                    >
+                      <option value="termly">Termly (12 Weeks)</option>
+                      <option value="monthly">Monthly (4 Weeks)</option>
+                      <option value="annual">Annual (3 Terms)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Estimated Learners (for Per-Head)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={estimatedLearnersDraft}
+                      onChange={(e) => setEstimatedLearnersDraft(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Billing Invoice Note
+                    </label>
+                    <input
+                      value={billingNotesDraft}
+                      onChange={(e) => setBillingNotesDraft(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Reject Section */}
+              {showRejectConfirm && (
+                <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 space-y-3">
+                  <div className="font-black text-rose-700 dark:text-rose-300 text-xs flex items-center gap-1.5">
+                    <ShieldAlert size={15} /> Reject Partnership Application
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={rejectionReasonDraft}
+                    onChange={(e) => setRejectionReasonDraft(e.target.value)}
+                    placeholder="Provide reason or feedback for the school administrator..."
+                    className={inputClass}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRejectConfirm(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={approvingId === selected.id}
+                      onClick={() => void handleRejectPartnership()}
+                      className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black"
+                    >
+                      Confirm Rejection
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 sm:p-5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setShowRejectConfirm((v) => !v)}
+                className="min-h-10 px-4 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold"
+              >
+                Reject Application
+              </button>
+
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowApprovalModal(false)}
+                  className="min-h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={approvingId === selected.id}
+                  onClick={() => void handleConfirmPartnershipApproval()}
+                  className="min-h-10 px-5 rounded-xl bg-brand-red hover:bg-red-700 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-2 shadow-md cursor-pointer"
+                >
+                  {approvingId === selected.id ? (
+                    <Loader2 className="animate-spin" size={14} />
+                  ) : (
+                    <CheckCircle2 size={15} />
+                  )}
+                  <span>
+                    Approve Partnership &amp; Initialize Billing (₦{totalDraftInstitutionalFee.toLocaleString()})
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

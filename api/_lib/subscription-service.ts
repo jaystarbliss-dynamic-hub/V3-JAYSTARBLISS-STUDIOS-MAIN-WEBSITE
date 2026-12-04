@@ -687,6 +687,80 @@ export async function resolveEntitlementForUser(params: {
   if (normalized === "school") {
     const schoolDoc = await resolveSchoolRecord(params.uid, userRecord, email);
     const schoolId = asString(schoolDoc?.id || userRecord.schoolId || params.uid);
+    const rawLifecycle = asUpper(
+      schoolDoc?.onboardingStatus ||
+        schoolDoc?.partnershipStatus ||
+        userRecord.onboardingStatus ||
+        userRecord.applicationStatus ||
+        ""
+    );
+
+    if (!schoolDoc && (rawLifecycle === "PENDING_APPROVAL" || rawLifecycle === "REJECTED")) {
+      const isRejected = rawLifecycle === "REJECTED";
+      const schoolTitle = asString(userRecord.schoolName || displayName || "Partner School");
+      const headline = isRejected
+        ? "School Partnership Application Not Approved"
+        : "School Partnership Application Pending Approval";
+      const msg = isRejected
+        ? asString(
+            userRecord.rejectionReason ||
+              "Your school partnership application was not approved for the current term. Please contact our Partnerships Directorate for assistance."
+          )
+        : `Thank you for registering ${schoolTitle}. Your school partnership application is currently under review by our Academic & Partnerships Directorate. Operational dashboard features will unlock once your programmes are approved and initial programme payment is completed.`;
+
+      return {
+        role: "school",
+        accountType: "SCHOOL",
+        accountId: schoolId,
+        accountName: schoolTitle,
+        billingResponsibility: "SCHOOL",
+        status: "LOCKED",
+        isLocked: true,
+        isManuallyLocked: true,
+        manualLockReason: headline,
+        isManuallyUnlocked: false,
+        restrictionType: "MANUAL_ADMIN_LOCK",
+        lockReasonCode: "ONBOARDING_INCOMPLETE",
+        lockReasonLabel: headline,
+        effectiveAtIso: now.toISOString(),
+        effectiveAtFormatted: null,
+        expiresAtIso: null,
+        expiresAtFormatted: null,
+        activeRestrictions: [],
+        hasPaymentRestriction: false,
+        hasNonPaymentRestriction: true,
+        nextActionType: "CONTACT_SUPPORT",
+        inGracePeriod: false,
+        isDueSoon: false,
+        isExempt: false,
+        hasActiveOverride: false,
+        overrideExpiresAt: null,
+        billingConfigIncomplete: false,
+        canPay: false,
+        payNowPath: null,
+        amountDue: 0,
+        currency: "NGN",
+        dueDateIso: null,
+        dueDateFormatted: null,
+        graceEndsAtIso: null,
+        graceEndsAtFormatted: null,
+        daysUntilDue: null,
+        graceDaysRemaining: 0,
+        subscriptionId: `school_${schoolId}`,
+        schoolId,
+        schoolName: schoolTitle,
+        headline,
+        bannerText: msg,
+        message: msg,
+        restrictedClickMessage: msg,
+        affectedChildren: [],
+        allChildrenLocked: false,
+        lockedChildIds: [],
+        selfFundedProgrammes: [],
+        evaluatedAtIso: now.toISOString(),
+      };
+    }
+
     const subscription = await loadSchoolSubscription(schoolId, schoolDoc, userRecord);
     const activeRestrictions = await loadActiveRestrictionsForScope({
       targetAccountIds: [schoolId, params.uid],
@@ -695,6 +769,39 @@ export async function resolveEntitlementForUser(params: {
       includeCascadingFromSchool: true,
       now,
     });
+
+    const isAwaitingInitialPayment =
+      (rawLifecycle === "APPROVED_AWAITING_PAYMENT" ||
+        Boolean(schoolDoc?.billing?.initialPaymentRequired)) &&
+      Number(subscription.amountPaid || 0) <= 0 &&
+      asUpper(schoolDoc?.billing?.status) !== "PAID";
+
+    if (
+      isAwaitingInitialPayment &&
+      !activeRestrictions.some((r) => r.restrictionType === "AUTOMATED_PAYMENT_LOCKDOWN")
+    ) {
+      activeRestrictions.push({
+        restrictionId: `initial_payment_school_${schoolId}`,
+        targetAccountId: schoolId,
+        targetAccountType: "SCHOOL",
+        accountName: subscription.accountName || displayName,
+        schoolId,
+        relatedSubscriptionId: subscription.id,
+        restrictionType: "AUTOMATED_PAYMENT_LOCKDOWN",
+        status: "ACTIVE",
+        isActive: true,
+        reasonCode: "INSTITUTIONAL_SUBSCRIPTION_OVERDUE",
+        reasonLabel: "Initial Programme Payment Required",
+        userFacingMessage: `Your school partnership for ${
+          subscription.accountName || displayName
+        } has been approved and your programmes are configured. Please complete your initial programme payment in the Billing Center to unlock learner onboarding, resources, assessments, and Coding Lab.`,
+        effectiveAt: now.toISOString(),
+        expiresAt: null,
+        cascadesToLinkedLearners: true,
+        appliedAt: now.toISOString(),
+      } as AccountRestrictionRecord);
+    }
+
     const evaluated = evaluateSubscriptionState({ subscription, activeRestrictions, now });
     const publicRestrictions = evaluated.activeRestrictionRecords.map((r) =>
       sanitizeRestrictionForUser(r, "school")
