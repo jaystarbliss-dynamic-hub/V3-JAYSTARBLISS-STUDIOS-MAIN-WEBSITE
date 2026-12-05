@@ -23,6 +23,8 @@ import {
   shouldAutoReleaseAttemptResult,
   resolveAssessmentLayout,
   buildQuestionContextMap,
+  hasRichAssessmentLayout,
+  mergeExamRecordByPrecedence,
   canPauseAssessmentWorkType,
   type AssessmentLayout,
 } from "../../lib/classes";
@@ -111,6 +113,8 @@ type D = {
     pausedAt?: string | null;
     remainingSecondsAtPause?: number | null;
     assessmentLayoutSnapshot?: AssessmentLayout | null;
+    questionOrder?: string[];
+    questionOrderByGroup?: Record<string, string[]>;
     score?: number;
     maxScore?: number;
     percentage?: number;
@@ -338,27 +342,31 @@ export default function StudentExamAttempt() {
         if (!attemptSnap?.exists()) throw new Error("Assessment attempt record could not be found.");
         const attemptData: any = { id: attemptSnap.id, ...attemptSnap.data() };
 
-        // Load exam document across both client databases
-        let examSnap: any = null;
+        // Load exam document across all client databases and merge by precedence so rich assessmentLayout is preserved
+        let mergedExamData: any = null;
         for (const dbInst of allDbs) {
           const jdiCandidate = await getDoc(doc(dbInst, "jdiExams", attemptData.examId)).catch(
             () => null
           );
           if (jdiCandidate?.exists()) {
-            examSnap = jdiCandidate;
-            break;
+            mergedExamData = mergeExamRecordByPrecedence(
+              mergedExamData,
+              jdiCandidate.data(),
+              "jdiExams"
+            );
           }
           const schCandidate = await getDoc(doc(dbInst, "schoolExams", attemptData.examId)).catch(
             () => null
           );
           if (schCandidate?.exists()) {
-            examSnap = schCandidate;
-            break;
+            mergedExamData = mergeExamRecordByPrecedence(
+              mergedExamData,
+              schCandidate.data(),
+              "schoolExams"
+            );
           }
         }
-        const examData: any = examSnap?.exists()
-          ? examSnap.data()
-          : { title: "Assessment", subject: "General" };
+        const examData: any = mergedExamData || { title: "Assessment", subject: "General" };
 
         // Resolve authoritative partner school name
         const effectiveSchoolId = String(attemptData.schoolId || examData.schoolId || "").trim();
@@ -760,61 +768,90 @@ export default function StudentExamAttempt() {
               prev.attempt,
               prev.attempt.allocatedDurationMinutes || prev.exam.durationMinutes
             );
-            if (!timing.changed) return prev;
+            const nextLayout = remoteExam.assessmentLayout ?? prev.exam.assessmentLayout ?? null;
+            const layoutChanged =
+              JSON.stringify(nextLayout) !== JSON.stringify(prev.exam.assessmentLayout ?? null);
+            const nextInstructions =
+              typeof remoteExam.instructions === "string"
+                ? remoteExam.instructions
+                : typeof remoteExam.description === "string"
+                ? remoteExam.description
+                : prev.exam.instructions;
+            const nextDeliverables =
+              typeof remoteExam.deliverables === "string"
+                ? remoteExam.deliverables
+                : prev.exam.deliverables;
+            const contentChanged =
+              layoutChanged ||
+              nextInstructions !== prev.exam.instructions ||
+              nextDeliverables !== prev.exam.deliverables;
 
-            for (const dbInst of getAllClientDatabases()) {
-              setDoc(
-                doc(dbInst, "jdiExamAttempts", attemptId),
-                {
-                  deadlineAt: timing.deadlineAt,
-                  allocatedDurationMinutes: timing.allocatedDurationMinutes,
-                  ...(typeof timing.remainingSecondsAtPause === "number"
-                    ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
-                    : {}),
-                  updatedAt: serverTimestamp(),
-                },
-                { merge: true }
-              ).catch(() => undefined);
-            }
+            if (!timing.changed && !contentChanged) return prev;
 
-            if (prev.attempt.isPaused && typeof timing.remainingSecondsAtPause === "number") {
-              setSeconds(Math.max(0, Math.floor(timing.remainingSecondsAtPause)));
-            } else if (timing.deadlineAt) {
-              const nextSec = Math.max(
-                0,
-                Math.ceil((new Date(timing.deadlineAt).getTime() - Date.now()) / 1000)
-              );
-              setSeconds(nextSec);
-              setTimerInitialized(true);
-              if (nextSec > 0) setAutoExpiredBanner(false);
-            }
+            if (timing.changed) {
+              for (const dbInst of getAllClientDatabases()) {
+                setDoc(
+                  doc(dbInst, "jdiExamAttempts", attemptId),
+                  {
+                    deadlineAt: timing.deadlineAt,
+                    allocatedDurationMinutes: timing.allocatedDurationMinutes,
+                    ...(typeof timing.remainingSecondsAtPause === "number"
+                      ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
+                      : {}),
+                    updatedAt: serverTimestamp(),
+                  },
+                  { merge: true }
+                ).catch(() => undefined);
+              }
 
-            const delta = Number(timing.durationDeltaMinutes || 0);
-            if (delta !== 0) {
-              setNotice(
-                `Your tutor updated the assessment duration (${
-                  delta > 0 ? `+${delta}` : delta
-                } minute${Math.abs(delta) === 1 ? "" : "s"} ${
-                  delta > 0 ? "added to" : "adjusted on"
-                } your timer).`
-              );
+              if (prev.attempt.isPaused && typeof timing.remainingSecondsAtPause === "number") {
+                setSeconds(Math.max(0, Math.floor(timing.remainingSecondsAtPause)));
+              } else if (timing.deadlineAt) {
+                const nextSec = Math.max(
+                  0,
+                  Math.ceil((new Date(timing.deadlineAt).getTime() - Date.now()) / 1000)
+                );
+                setSeconds(nextSec);
+                setTimerInitialized(true);
+                if (nextSec > 0) setAutoExpiredBanner(false);
+              }
+
+              const delta = Number(timing.durationDeltaMinutes || 0);
+              if (delta !== 0) {
+                setNotice(
+                  `Your tutor updated the assessment duration (${
+                    delta > 0 ? `+${delta}` : delta
+                  } minute${Math.abs(delta) === 1 ? "" : "s"} ${
+                    delta > 0 ? "added to" : "adjusted on"
+                  } your timer).`
+                );
+              }
             }
 
             return {
               ...prev,
-              attempt: {
-                ...prev.attempt,
-                deadlineAt: timing.deadlineAt ?? prev.attempt.deadlineAt,
-                allocatedDurationMinutes:
-                  timing.allocatedDurationMinutes ?? prev.attempt.allocatedDurationMinutes,
-                ...(typeof timing.remainingSecondsAtPause === "number"
-                  ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
-                  : {}),
-              },
+              attempt: timing.changed
+                ? {
+                    ...prev.attempt,
+                    deadlineAt: timing.deadlineAt ?? prev.attempt.deadlineAt,
+                    allocatedDurationMinutes:
+                      timing.allocatedDurationMinutes ?? prev.attempt.allocatedDurationMinutes,
+                    ...(typeof timing.remainingSecondsAtPause === "number"
+                      ? { remainingSecondsAtPause: timing.remainingSecondsAtPause }
+                      : {}),
+                  }
+                : prev.attempt,
               exam: {
                 ...prev.exam,
-                durationMinutes:
-                  timing.allocatedDurationMinutes ?? prev.exam.durationMinutes,
+                ...(timing.changed
+                  ? {
+                      durationMinutes:
+                        timing.allocatedDurationMinutes ?? prev.exam.durationMinutes,
+                    }
+                  : {}),
+                ...(layoutChanged ? { assessmentLayout: nextLayout } : {}),
+                instructions: nextInstructions,
+                deliverables: nextDeliverables,
               },
             };
           });
@@ -1864,10 +1901,14 @@ export default function StudentExamAttempt() {
     {
       assessmentLayoutSnapshot: data.attempt.assessmentLayoutSnapshot,
       assessmentLayout: data.exam.assessmentLayout,
+      questionOrder: data.attempt.questionOrder,
+      questionOrderByGroup: data.attempt.questionOrderByGroup,
     },
     data.questions
   );
   const questionContextMap = buildQuestionContextMap(resolvedLayout);
+  const showViewModeToggle =
+    data.questions.length > 1 || hasRichAssessmentLayout(resolvedLayout);
 
   // Detect if this is a single Practical Task / Deliverable without conventional Q&A list
   const isSingleDeliverableTask =
@@ -1987,7 +2028,7 @@ export default function StudentExamAttempt() {
                 </button>
               )}
 
-              {!closed && !isPausedAttempt && data.questions.length > 1 && !isSingleDeliverableTask && (
+              {!closed && !isPausedAttempt && showViewModeToggle && !isSingleDeliverableTask && (
                 <div
                   role="group"
                   aria-label="Assessment viewing mode"
@@ -2646,21 +2687,38 @@ export default function StudentExamAttempt() {
                     </div>
                   </div>
 
-                  {/* SECTION & LINKED COMPREHENSION PASSAGE CONTEXT */}
-                  {currentSection && (
-                    <SectionBanner
-                      section={currentSection}
-                      sectionIndex={currentCtx?.sectionIndex ?? 0}
-                      totalSections={resolvedLayout.sections.length}
-                      compact
-                    />
-                  )}
-                  {currentCtx?.comprehension && (
-                    <ComprehensionPassagePanel
-                      comprehension={currentCtx.comprehension}
-                      questionRangeLabel={currentPassageRangeLabel}
-                    />
-                  )}
+                  {/* SECTION, CONTENT BLOCKS & LINKED COMPREHENSION PASSAGE CONTEXT */}
+                  {(() => {
+                    const trailingBlocks = currentCtx?.trailingContentBlocks || [];
+                    const trailingIds = new Set(trailingBlocks.map((b) => b.id));
+                    const leadingBlocks = (
+                      currentCtx?.activeContentBlocks ||
+                      currentCtx?.precedingContentBlocks ||
+                      []
+                    ).filter((b) => !trailingIds.has(b.id));
+
+                    return (
+                      <>
+                        {currentSection && (
+                          <SectionBanner
+                            section={currentSection}
+                            sectionIndex={currentCtx?.sectionIndex ?? 0}
+                            totalSections={resolvedLayout.sections.length}
+                            compact
+                          />
+                        )}
+                        {leadingBlocks.map((blk) => (
+                          <ContentBlockCard key={blk.id} block={blk} compact />
+                        ))}
+                        {currentCtx?.comprehension && (
+                          <ComprehensionPassagePanel
+                            comprehension={currentCtx.comprehension}
+                            questionRangeLabel={currentPassageRangeLabel}
+                          />
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {/* FOCUSED QUESTION CARD (Full Light & Dark Mode Support) */}
                   <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 sm:p-7 shadow-2xs space-y-6">
@@ -2987,6 +3045,11 @@ export default function StudentExamAttempt() {
                       </div>
                     )}
                   </article>
+
+                  {/* TRAILING SECTION INSTRUCTIONS / TEXT BLOCKS (if placed after this question) */}
+                  {(currentCtx?.trailingContentBlocks || []).map((blk) => (
+                    <ContentBlockCard key={blk.id} block={blk} compact />
+                  ))}
 
                   {/* NAVIGATION CONTROLS */}
                   <div className="flex items-center justify-between pt-1">

@@ -21,6 +21,10 @@ import {
   validatePaymentPolicyAcceptance,
   type PaystackAttemptRecord,
 } from "../../api/_lib/paystack-policy";
+import {
+  checkIndividualStudentPaymentGates,
+  isSelfRegisteredIndividualStudentRecord,
+} from "../../api/_lib/individual-onboarding";
 
 const tokenFromEvent = (event: any) => {
   const h = event.headers?.authorization || event.headers?.Authorization || "";
@@ -271,6 +275,28 @@ export const handler: Handler = async (event) => {
         });
       }
 
+      // Enforce approval + signed agreement + issued invoice + unpaid gates for self-registered individual students
+      const studentDocIdForGate = String((user as any).studentDocId || decoded.uid).trim();
+      const studentRequestIdForGate = String((user as any).studentRequestId || "").trim();
+      const [indSnapForGate, reqSnapForGate] = await Promise.all([
+        adminDb.collection("individualStudents").doc(studentDocIdForGate).get().catch(() => null),
+        studentRequestIdForGate
+          ? adminDb.collection("student_requests").doc(studentRequestIdForGate).get().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const gateResult = checkIndividualStudentPaymentGates({
+        userDoc: user as Record<string, any>,
+        studentDoc: indSnapForGate?.exists ? (indSnapForGate.data() as Record<string, any>) : null,
+        requestDoc: reqSnapForGate?.exists ? (reqSnapForGate.data() as Record<string, any>) : null,
+        enrollmentDoc: enrollment,
+      });
+      if (!gateResult.allowed) {
+        return json(403, {
+          error: gateResult.message,
+          code: gateResult.code,
+        });
+      }
+
       const enrollmentStatus = String(enrollment.enrollmentStatus || "").toUpperCase();
       if (
         !PAYABLE_PROGRAMME_ENROLLMENT_STATUSES.includes(
@@ -361,7 +387,7 @@ export const handler: Handler = async (event) => {
         });
       }
 
-      const callbackUrl = `${origin}/portal/student/billing?enrollmentId=${encodeURIComponent(
+      const callbackUrl = `${origin}/portal/student/payments?enrollmentId=${encodeURIComponent(
         programmeEnrollmentId
       )}`;
 
@@ -517,6 +543,18 @@ export const handler: Handler = async (event) => {
     // =========================================================================
     // GENERAL SCHOOL / PARENT / INDIVIDUAL STUDENT CHECKOUT BRANCH
     // =========================================================================
+    // Block self-registered individual students in onboarding from bypassing approval/agreement gates via generic plans
+    if (
+      actualRole === "student" &&
+      isSelfRegisteredIndividualStudentRecord(user as Record<string, any>)
+    ) {
+      return json(403, {
+        error:
+          "Individual student accounts must settle their approved programme invoice after admissions approval and agreement signature.",
+        code: "INDIVIDUAL_STUDENT_INVOICE_REQUIRED",
+      });
+    }
+
     const planId = String(body.planId || "custom_billing").trim();
     const enrollmentRequestId = String(body.enrollmentRequestId || "").trim();
 

@@ -186,6 +186,19 @@ service cloud.firestore {
     function isOwnLearner(studentId) { return isAuth() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.userId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.userId == request.auth.uid))); }
     function isAssignedStaffToStudent(studentId) { return isStaffOrTutor() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.instructorId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.instructorId == request.auth.uid))); }
 
+    function isValidInitialIndividualStudentOnboarding(data) {
+      return data.get('onboardingManaged', false) == true &&
+        data.get('registrationType', '') == 'individual' &&
+        data.get('applicationStatus', '') == 'submitted' &&
+        data.get('agreementStatus', '') == 'not_sent' &&
+        data.get('paymentStatus', '') == 'not_ready' &&
+        data.get('portalAccessStatus', '') == 'restricted' &&
+        data.get('invoiceIssued', false) == false &&
+        data.get('approvedFee', 0) == 0 &&
+        data.get('amountPaid', 0) == 0 &&
+        data.get('remainingBalance', 0) == 0;
+    }
+
     match /users/{userId} {
       allow read: if isAuth() || true;
       allow create: if isSuperAdmin() ||
@@ -194,9 +207,17 @@ service cloud.firestore {
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
           !request.resource.data.keys().hasAny([
             'isAdmin', 'admin', 'permissions', 'billing', 'subscriptionStatus', 'isExempt',
-            'paymentStatus', 'paidThrough', 'nextDueDate', 'lockdownAt', 'remainingBalance',
-            'selfFundedProgramIds'
-          ]));
+            'paidThrough', 'nextDueDate', 'lockdownAt', 'selfFundedProgramIds',
+            'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
+            'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt'
+          ]) &&
+          (
+            !request.resource.data.keys().hasAny([
+              'paymentStatus', 'remainingBalance', 'applicationStatus', 'agreementStatus',
+              'portalAccessStatus', 'onboardingManaged', 'invoiceIssued', 'approvedFee', 'amountPaid'
+            ]) ||
+            (isAuth() && request.auth.uid == userId && isValidInitialIndividualStudentOnboarding(request.resource.data))
+          ));
       allow update: if isSuperAdmin() ||
         (isAnyAdmin() &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -206,7 +227,9 @@ service cloud.firestore {
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
             'isAdmin','admin','permissions','billing','subscriptionStatus','isExempt',
-            'paymentStatus','paidThrough','nextDueDate','lockdownAt','remainingBalance'
+            'paymentStatus','paidThrough','nextDueDate','lockdownAt','remainingBalance',
+            'applicationStatus','agreementStatus','portalAccessStatus','onboardingManaged',
+            'approvedFee','invoiceIssued','approvedProgramId','approvedProgramTitle'
           ])) ||
         (isAuth() && request.auth.uid == userId &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -217,9 +240,15 @@ service cloud.firestore {
             'schoolId','school_id','schoolDocId','parentId','parentUid','studentDocId',
             'paidThrough','nextDueDate','lockdownAt','paymentStatus','remainingBalance',
             'billingResponsibility','selfFundedProgramIds','assignedProgramIds',
-            'selectedProgramIds','enrolledPrograms'
+            'selectedProgramIds','enrolledPrograms',
+            'applicationStatus','agreementStatus','portalAccessStatus','onboardingManaged',
+            'approvedProgramId','approvedProgramTitle','approvedProgramDescription',
+            'approvedFee','amountPaid','paymentTerms','invoiceIssued','invoiceReference',
+            'invoiceDueDate','approvedEnrollmentId','signedAgreementId','agreementSignedAt',
+            'onboardingActivatedAt','adminNotes','changesRequestedNote','rejectionReason',
+            'accountStatus','status'
           ]));
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || (isAuth() && request.auth.uid == userId && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /admins/{userId} {
       allow read: if isAnyAdmin() || (isAuth() && request.auth.uid == userId);
@@ -233,9 +262,18 @@ service cloud.firestore {
       allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
-          'billing', 'subscriptionStatus', 'isExempt', 'paymentStatus', 'paidThrough',
-          'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions'
-        ])
+          'billing', 'subscriptionStatus', 'isExempt', 'paidThrough',
+          'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions',
+          'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
+          'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt'
+        ]) &&
+        (
+          !request.resource.data.keys().hasAny([
+            'paymentStatus', 'remainingBalance', 'applicationStatus', 'agreementStatus',
+            'portalAccessStatus', 'onboardingManaged', 'invoiceIssued', 'approvedFee', 'amountPaid'
+          ]) ||
+          (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
+        )
       );
       allow update: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() ||
         (isAuth() && (
@@ -249,9 +287,16 @@ service cloud.firestore {
           'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance', 'billing',
           'tuitionFee', 'fee', 'amount', 'price', 'subscriptionStatus', 'isExempt', 'lockdownAt',
           'billingResponsibility', 'selfFundedProgramIds', 'assignedProgramIds',
-          'selectedProgramIds', 'enrolledPrograms', 'role', 'isAdmin', 'admin', 'permissions'
+          'selectedProgramIds', 'enrolledPrograms', 'role', 'isAdmin', 'admin', 'permissions',
+          'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
+          'approvedProgramId', 'approvedProgramTitle', 'approvedProgramDescription',
+          'approvedFee', 'amountPaid', 'paymentTerms', 'invoiceIssued', 'invoiceReference',
+          'invoiceDueDate', 'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt',
+          'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
+          'accountStatus', 'status'
         ])) ||
         (isAuth() &&
+          resource.data.get('onboardingManaged', false) != true &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'firebaseUid', 'userId', 'authEmail', 'portalAccessEnabled', 'lastLoginAt', 'updatedAt',
             'passwordHash', 'customPasswordHash', 'accessCodeHash', 'customPassword', 'accessCode', 'passcode', 'code',
@@ -259,16 +304,27 @@ service cloud.firestore {
             'username', 'credentialIssuedAt', 'credentialIssuedBy', 'accountStatus', 'status',
             'class', 'grade', 'fullName', 'studentName', 'name'
           ]));
-      allow delete: if isAnyAdmin() || (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)));
+      allow delete: if isAnyAdmin() ||
+        (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null))) ||
+        (isAuth() && studentId == request.auth.uid && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /students/{studentId} {
       allow read: if true;
       allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
-          'billing', 'subscriptionStatus', 'isExempt', 'paymentStatus', 'paidThrough',
-          'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions'
-        ])
+          'billing', 'subscriptionStatus', 'isExempt', 'paidThrough',
+          'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions',
+          'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
+          'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt'
+        ]) &&
+        (
+          !request.resource.data.keys().hasAny([
+            'paymentStatus', 'remainingBalance', 'applicationStatus', 'agreementStatus',
+            'portalAccessStatus', 'onboardingManaged', 'invoiceIssued', 'approvedFee', 'amountPaid'
+          ]) ||
+          (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
+        )
       );
       allow update: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() ||
         (isAuth() && (
@@ -282,9 +338,16 @@ service cloud.firestore {
           'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance', 'billing',
           'tuitionFee', 'fee', 'amount', 'price', 'subscriptionStatus', 'isExempt', 'lockdownAt',
           'billingResponsibility', 'selfFundedProgramIds', 'assignedProgramIds',
-          'selectedProgramIds', 'enrolledPrograms', 'role', 'isAdmin', 'admin', 'permissions'
+          'selectedProgramIds', 'enrolledPrograms', 'role', 'isAdmin', 'admin', 'permissions',
+          'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
+          'approvedProgramId', 'approvedProgramTitle', 'approvedProgramDescription',
+          'approvedFee', 'amountPaid', 'paymentTerms', 'invoiceIssued', 'invoiceReference',
+          'invoiceDueDate', 'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt',
+          'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
+          'accountStatus', 'status'
         ])) ||
         (isAuth() &&
+          resource.data.get('onboardingManaged', false) != true &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'firebaseUid', 'userId', 'authEmail', 'portalAccessEnabled', 'lastLoginAt', 'updatedAt',
             'passwordHash', 'customPasswordHash', 'accessCodeHash', 'customPassword', 'accessCode', 'passcode', 'code',
@@ -292,7 +355,9 @@ service cloud.firestore {
             'username', 'credentialIssuedAt', 'credentialIssuedBy', 'accountStatus', 'status',
             'class', 'grade', 'fullName', 'studentName', 'name'
           ]));
-      allow delete: if isAnyAdmin() || (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)));
+      allow delete: if isAnyAdmin() ||
+        (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null))) ||
+        (isAuth() && studentId == request.auth.uid && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /studentModules/{docId} { 
       allow read: if true; 
@@ -543,9 +608,23 @@ service cloud.firestore {
       allow update, delete: if isAnyAdmin() || isSchoolUser();
     }
     match /student_requests/{requestId} { 
-      allow create: if isAuth() || true; 
-      allow read: if isAnyAdmin() || (isAuth() && (resource.data.parentId == request.auth.uid || resource.data.parentEmail == request.auth.token.email || resource.data.email == request.auth.token.email)); 
-      allow update, delete: if isAnyAdmin(); 
+      allow create: if isAnyAdmin() ||
+        (isAuth() &&
+          request.resource.data.get('onboardingManaged', false) == true &&
+          request.resource.data.get('firebaseUid', '') == request.auth.uid &&
+          request.resource.data.get('status', '') == 'pending' &&
+          isValidInitialIndividualStudentOnboarding(request.resource.data)) ||
+        (request.resource.data.get('onboardingManaged', false) != true &&
+          !request.resource.data.keys().hasAny(['applicationStatus', 'agreementStatus', 'paymentStatus', 'portalAccessStatus', 'approvedFee', 'invoiceIssued']));
+      allow read: if isAnyAdmin() || (isAuth() && (
+        resource.data.get('firebaseUid', '') == request.auth.uid ||
+        resource.data.get('studentId', '') == request.auth.uid ||
+        resource.data.get('parentId', '') == request.auth.uid ||
+        resource.data.get('parentEmail', '') == request.auth.token.email ||
+        resource.data.get('email', '') == request.auth.token.email
+      )); 
+      allow update: if isAnyAdmin();
+      allow delete: if isAnyAdmin() || (isAuth() && resource.data.get('firebaseUid', '') == request.auth.uid && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /studentRequests/{requestId} { 
       allow create: if isAuth() || true; 
@@ -751,14 +830,17 @@ service cloud.firestore {
       allow read: if isAnyAdmin() || (
         isAuth() &&
         resource.data.get('status', 'DRAFT') != 'DRAFT' &&
+        resource.data.get('status', '') != 'ARCHIVED' &&
         (
           resource.data.get('recipientId', '') == request.auth.uid ||
           (isSchoolUser() && isSameSchool(resource.data.get('recipientSchoolId', '')))
         )
       );
       allow create, delete: if isAnyAdmin();
+      // Student agreement signing/declining is strictly server-authoritative via /.netlify/functions/agreements (Admin SDK)
       allow update: if isAnyAdmin() || (
         isAuth() &&
+        resource.data.get('recipientType', '') != 'STUDENT' &&
         (
           resource.data.get('recipientId', '') == request.auth.uid ||
           (isSchoolUser() && isSameSchool(resource.data.get('recipientSchoolId', '')))
@@ -773,6 +855,18 @@ service cloud.firestore {
           'auditLog'
         ])
       );
+
+      // Immutable electronic signature audit records — created strictly server-side
+      match /signatures/{signatureId} {
+        allow read: if isAnyAdmin() || (
+          isAuth() &&
+          (
+            resource.data.get('signerUid', '') == request.auth.uid ||
+            resource.data.get('studentFirebaseUid', '') == request.auth.uid
+          )
+        );
+        allow create, update, delete: if false;
+      }
     }
     match /inquiries/{inquiryId} { allow create: if request.resource.data.keys().hasOnly(['name','email','phone','schoolName','type','role','programsOfInterest','message','source','createdAt']) && request.resource.data.name is string && request.resource.data.name.size() <= 120 && request.resource.data.email is string && request.resource.data.email.size() <= 254 && (!request.resource.data.keys().hasAny(['phone']) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 40)) && (!request.resource.data.keys().hasAny(['schoolName']) || (request.resource.data.schoolName is string && request.resource.data.schoolName.size() <= 160)) && (!request.resource.data.keys().hasAny(['type']) || (request.resource.data.type is string && request.resource.data.type.size() <= 80)) && (!request.resource.data.keys().hasAny(['role']) || (request.resource.data.role is string && request.resource.data.role.size() <= 80)) && (!request.resource.data.keys().hasAny(['source']) || (request.resource.data.source is string && request.resource.data.source.size() <= 80)) && request.resource.data.message is string && request.resource.data.message.size() <= 5000; allow read, update, delete: if isAnyAdmin(); }
     match /programProposals/{proposalId} {

@@ -35,6 +35,7 @@ import {
   recalculateAttemptForUpdatedExam,
   resolveCanonicalExamStatus,
   isExamPastEffectiveDeadline,
+  normalizeAssessmentLayout,
 } from "../../api/_lib/jdi-assessment.js";
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -831,6 +832,7 @@ export const handler: Handler = async event => {
             maxScore,
             deliveryMode: e.deliveryMode || "NATIVE",
             ...(e.codingLabConfig ? { codingLabConfig: e.codingLabConfig } : {}),
+            ...(e.assessmentLayout ? { assessmentLayout: e.assessmentLayout } : {}),
             questionCount: Array.isArray(e.questions) ? e.questions.length : Number(e.questionCount || 0),
             passcode: e.passcode || undefined, // Authorised school admin, owning tutor, and admin can see passcode to distribute to students
             createdBy: e.createdBy || e.tutorId || "",
@@ -1061,6 +1063,29 @@ export const handler: Handler = async event => {
           patch.questionCount = normalized.questions.length;
           patch.maxScore = normalized.maxScore;
         }
+        if (String(exam.deliveryMode || "NATIVE") !== "CODING_LAB") {
+          const effectiveQuestions = Array.isArray(patch.questions)
+            ? patch.questions
+            : Array.isArray(exam.questions)
+            ? exam.questions
+            : [];
+          if (updates.assessmentLayout !== undefined) {
+            const layoutResult = normalizeAssessmentLayout(
+              updates.assessmentLayout,
+              effectiveQuestions
+            );
+            if (layoutResult.error) return json(400, { error: layoutResult.error });
+            patch.assessmentLayout = layoutResult.layout;
+          } else if (updates.questions !== undefined && exam.assessmentLayout) {
+            const layoutResult = normalizeAssessmentLayout(
+              exam.assessmentLayout,
+              effectiveQuestions
+            );
+            if (!layoutResult.error && layoutResult.layout) {
+              patch.assessmentLayout = layoutResult.layout;
+            }
+          }
+        }
 
         await ref.update(patch);
 
@@ -1074,6 +1099,7 @@ export const handler: Handler = async event => {
               ...(patch.subject !== undefined ? { subject: patch.subject } : {}),
               ...(patch.status !== undefined ? { status: patch.status } : {}),
               ...(patch.questions !== undefined ? { questions: patch.questions, questionCount: patch.questionCount } : {}),
+              ...(patch.assessmentLayout !== undefined ? { assessmentLayout: patch.assessmentLayout } : {}),
               ...(patch.maxScore !== undefined ? { maxScore: patch.maxScore } : {}),
               updatedAt: FieldValue.serverTimestamp(),
             },
@@ -1086,6 +1112,7 @@ export const handler: Handler = async event => {
         if (
           !attemptsSnap.empty &&
           (updates.questions !== undefined ||
+            updates.assessmentLayout !== undefined ||
             updates.gradingMode !== undefined ||
             updates.codingLabConfig !== undefined ||
             updates.maxScore !== undefined ||
@@ -1119,6 +1146,9 @@ export const handler: Handler = async event => {
                 data: {
                   maxScore: recalc.maxScore,
                   ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                  ...(recalc.assessmentLayoutSnapshot
+                    ? { assessmentLayoutSnapshot: recalc.assessmentLayoutSnapshot }
+                    : {}),
                   ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
                   ...(recalc.allocatedDurationMinutes !== undefined
                     ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }

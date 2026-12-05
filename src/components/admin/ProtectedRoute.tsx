@@ -531,6 +531,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
 
           if (
             !isAuthenticatedAdmin &&
+            userSnap.data()?.onboardingManaged !== true &&
             (!userSnap.exists() || !userSnap.data()?.role || (isStudentContext && !userSnap.data()?.studentDocId))
           ) {
             try {
@@ -669,7 +670,11 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
                   console.warn('Student user profile self-heal write warning:', userHealErr);
                 }
 
-                if (matchedStudentDoc && matchedStudentDoc.data.firebaseUid !== currentUser.uid) {
+                if (
+                  matchedStudentDoc &&
+                  matchedStudentDoc.data.firebaseUid !== currentUser.uid &&
+                  matchedStudentDoc.data.onboardingManaged !== true
+                ) {
                   try {
                     await setDoc(
                       doc(db, matchedStudentDoc.collectionName, matchedStudentDoc.id),

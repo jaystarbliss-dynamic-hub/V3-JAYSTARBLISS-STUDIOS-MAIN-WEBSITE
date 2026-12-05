@@ -39,6 +39,8 @@ import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificati
 import PortalOnboardingTour from './PortalOnboardingTour';
 import type { PortalTourRole } from '../../lib/portalTour';
 import { resolveSchoolCodingLabEligibility } from '../../lib/schoolProgrammeEntitlement';
+import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
+import { isRouteAllowedForRestrictedIndividualStudent } from '../../lib/individualOnboarding';
 import './portal-polish.css';
 
 type NavItem = {
@@ -195,6 +197,20 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   const [tourReplayToken, setTourReplayToken] = useState(0);
   const [sidebarBadgeCounts, setSidebarBadgeCounts] = useState<Record<string, number>>({});
   const profileRef = useRef<HTMLDivElement>(null);
+  const { loading: onboardingLoading, state: individualOnboarding } = useIndividualStudentOnboarding(
+    role === 'student'
+  );
+  const isRestrictedIndividualStudent =
+    role === 'student' && !onboardingLoading && individualOnboarding.isRestricted;
+
+  useEffect(() => {
+    if (
+      isRestrictedIndividualStudent &&
+      !isRouteAllowedForRestrictedIndividualStudent(location.pathname)
+    ) {
+      navigate('/portal/student', { replace: true });
+    }
+  }, [isRestrictedIndividualStudent, location.pathname, navigate]);
 
   useEdgeSwipeDrawer(mobileMenuOpen, setMobileMenuOpen, 768);
 
@@ -747,6 +763,38 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     }
 
     if (role === 'student') {
+      // Restricted self-registered individual students ONLY see Dashboard, Agreements & Documents, and Billing Center
+      if (isRestrictedIndividualStudent) {
+        return [
+          {
+            label: 'Onboarding Portal',
+            items: [
+              {
+                name: 'Dashboard',
+                path: '/portal/student',
+                icon: <LayoutDashboard size={19} />,
+                desc: 'Application & onboarding overview',
+                tourId: 'nav-dashboard',
+              },
+              {
+                name: 'Agreements & Documents',
+                path: '/portal/student/agreements',
+                icon: <FileCheck2 size={19} />,
+                desc: 'Proposals, contracts & electronic signature',
+                tourId: 'nav-agreements',
+              },
+              {
+                name: 'Billing Center',
+                path: '/portal/student/payments',
+                icon: <CreditCard size={19} />,
+                desc: 'Approved programme fees & payments',
+                tourId: 'nav-payments',
+              },
+            ],
+          },
+        ];
+      }
+
       const academicItems: NavItem[] = [
         { name: 'Learning & Tracks', path: '/portal/student/courses', icon: <GraduationCap size={19} />, desc: 'Curriculum, tracks & discovery', tourId: 'nav-courses' },
         { name: 'Assessments & Work', path: '/portal/student/assessments', icon: <ClipboardCheck size={19} />, desc: 'Assignments, activities, tests & exams', tourId: 'nav-assessments' }
@@ -789,10 +837,13 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         ]
       });
 
-      if (studentBillingUnlocked && !parentEnrolledStudent) {
+      if ((studentBillingUnlocked || individualOnboarding.isIndividualSelfRegistered) && !parentEnrolledStudent) {
         groups.push({
-          label: 'Finance',
-          items: [{ name: 'Payments & Fees', path: '/portal/student/payments', icon: <CreditCard size={19} />, desc: 'Personal billing & self-funded programmes', tourId: 'nav-payments' }]
+          label: 'Finance & Agreements',
+          items: [
+            { name: 'Agreements & Documents', path: '/portal/student/agreements', icon: <FileCheck2 size={19} />, desc: 'Programme contracts & signed documents', tourId: 'nav-agreements' },
+            { name: 'Billing Center', path: '/portal/student/payments', icon: <CreditCard size={19} />, desc: 'Personal billing & programme fees', tourId: 'nav-payments' }
+          ]
         });
       }
 

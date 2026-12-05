@@ -430,6 +430,21 @@ export const handler: Handler = async (event) => {
         return { statusCode: 401, body: JSON.stringify({ error: "This student account is currently disabled." }) };
       }
 
+      if (
+        profile.authMethod === "email_password" ||
+        profile.onboardingManaged === true ||
+        (existingUser.exists &&
+          (existingUser.data.authMethod === "email_password" ||
+            existingUser.data.onboardingManaged === true))
+      ) {
+        return {
+          statusCode: 401,
+          body: JSON.stringify({
+            error: "Please sign in with your registered email address and password.",
+          }),
+        };
+      }
+
       const authUser = await adminAuth.getUser(uid);
       if (isAuthDisabled(authUser)) {
         return { statusCode: 401, body: JSON.stringify({ error: "This student account is disabled in authentication." }) };

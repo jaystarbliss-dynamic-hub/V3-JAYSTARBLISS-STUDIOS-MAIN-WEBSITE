@@ -50,6 +50,7 @@ import {
   resolveAssessmentLayout as sharedResolveAssessmentLayout,
   generateAttemptOrdering as sharedGenerateAttemptOrdering,
   buildQuestionContextMap as sharedBuildQuestionContextMap,
+  hasRichAssessmentLayout as sharedHasRichAssessmentLayout,
   canPauseAssessmentWorkType as sharedCanPauseAssessmentWorkType,
   type WorkTypeLabels as SharedWorkTypeLabels,
   type StudentEnrolmentClassification as SharedStudentEnrolmentClassification,
@@ -207,6 +208,7 @@ export type AgreementStatus =
   | 'REVISION_REQUESTED'
   | 'AGREED'
   | 'SIGNED'
+  | 'DECLINED'
   | 'ACTIVE'
   | 'EXPIRED'
   | 'SUPERSEDED'
@@ -469,6 +471,10 @@ export function buildQuestionContextMap(
   layout?: AssessmentLayout | null
 ): Record<string, QuestionContextEntry> {
   return sharedBuildQuestionContextMap(layout);
+}
+
+export function hasRichAssessmentLayout(layout?: unknown): boolean {
+  return sharedHasRichAssessmentLayout(layout);
 }
 
 export function canPauseAssessmentWorkType(workType?: unknown): boolean {

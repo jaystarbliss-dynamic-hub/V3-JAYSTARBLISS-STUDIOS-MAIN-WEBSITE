@@ -35,6 +35,7 @@ import {
   resolveProgramCategoryLabel,
   type RegistrationProgramCategoryId,
 } from '../lib/registrationCatalog';
+import { buildInitialIndividualStudentOnboardingFields } from '../lib/individualOnboarding';
 import './Portal.css';
 import './SecurePortalTheme.css';
 
@@ -114,6 +115,7 @@ const Register: React.FC = () => {
   
   // Student & Programme Fields
   const [studentClass, setStudentClass] = useState<string>(INDEPENDENT_STUDENT_EDUCATION_LEVELS[0]);
+  const [parentPhone, setParentPhone] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<RegistrationProgramCategoryId[]>([]);
   const [selectedSubjects, setSelectedSubjects] = useState<string[]>([]);
   const [studentGoals, setStudentGoals] = useState('');
@@ -484,93 +486,96 @@ const Register: React.FC = () => {
         setLoading(false);
       }
     } else if (mode === 'student') {
+      let createdUser: import('firebase/auth').User | null = null;
+      const reqRef = doc(collection(db, 'student_requests'));
       try {
-        // Create direct auth account for independent student
-        const cred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+        const cleanEmail = email.trim().toLowerCase();
+        const cleanFullName = fullName.trim();
+        // Create Firebase Authentication email/password account immediately
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        createdUser = cred.user;
+        await updateProfile(cred.user, { displayName: cleanFullName }).catch(() => undefined);
         await sendEmailVerification(cred.user).catch(() => undefined);
 
         const resolvedStudentStage = resolveStudentEducationStage(studentClass, {
           isIndependent: true,
           fallback: INDEPENDENT_STUDENT_EDUCATION_LEVELS[0],
         });
-        const data = {
+
+        const baseOnboarding = buildInitialIndividualStudentOnboardingFields({
           uid: cred.user.uid,
-          studentDocId: cred.user.uid,
-          name: fullName.trim(),
-          fullName: fullName.trim(),
+          studentRequestId: reqRef.id,
+          fullName: cleanFullName,
           username: unameCheck.cleanUsername,
-          email: email.trim().toLowerCase(),
+          email: cleanEmail,
           phone: phone.trim(),
+          parentPhone: parentPhone.trim(),
           dateOfBirth,
           age: calculateAge(dateOfBirth),
-          role: 'student',
-          class: resolvedStudentStage,
-          grade: resolvedStudentStage,
-          educationLevel: resolvedStudentStage,
-          isIndependent: true,
-          registrationType: 'individual',
-          studentType: 'personal',
+          academicLevel: resolvedStudentStage,
           programCategories: selectedCategories,
           subjects: resolvedSelectedProgramSubjects,
-          ...(preselectedProgram
-            ? {
-                interestedProgramId: preselectedProgram.id,
-                interestedProgramSlug: resolveProgramSlug(preselectedProgram),
-                interestedProgramTitle: preselectedProgram.title,
-              }
-            : {}),
-          goals: studentGoals.trim(),
-          status: 'ACTIVE',
-          accountStatus: 'ACTIVE',
-          emailVerified: false,
-          onboardingTourEligible: true,
-          createdAt: serverTimestamp()
+          additionalInfo: studentGoals.trim(),
+          interestedProgramId: preselectedProgram?.id || null,
+          interestedProgramSlug: preselectedProgram ? resolveProgramSlug(preselectedProgram) : null,
+          interestedProgramTitle: preselectedProgram?.title || null,
+        });
+
+        const accountDocData = {
+          ...baseOnboarding,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         };
 
-        await setDoc(doc(db, 'students', cred.user.uid), data);
-        await setDoc(doc(db, 'individualStudents', cred.user.uid), data);
-        await setDoc(doc(db, 'users', cred.user.uid), data);
+        await setDoc(doc(db, 'users', cred.user.uid), accountDocData);
+        await setDoc(doc(db, 'individualStudents', cred.user.uid), accountDocData);
+        await setDoc(doc(db, 'students', cred.user.uid), accountDocData);
+        await setDoc(reqRef, {
+          ...baseOnboarding,
+          studentId: cred.user.uid,
+          // Keep status='pending' so the request immediately surfaces in Admin Approvals -> Student Requests
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
         await claimGlobalUsername(unameCheck.cleanUsername, {
           ownerId: cred.user.uid,
           role: 'STUDENT',
-          fullName: fullName.trim(),
-          email: email.trim().toLowerCase(),
+          fullName: cleanFullName,
+          email: cleanEmail,
         });
-        await notifyAdminsOfRegistration(cred.user);
+        await notifyAdminsOfRegistration(cred.user).catch(() => undefined);
 
-        // Also add reference request for admin audit
-        const reqRef = await addDoc(collection(db, 'student_requests'), {
-          studentId: cred.user.uid,
-          ...data
-        });
         void dispatchActionableAlert({
           category: 'student_request',
-          categoryLabel: 'New Student Registration Request',
+          categoryLabel: 'New Individual Student Application',
           notificationType: 'registration',
           priority: 'high',
-          title: `New Student Request: ${fullName.trim()}`,
-          message: `${fullName.trim()} (${email.trim().toLowerCase()}) registered for a student portal account and is waiting in Student Requests.`,
+          title: `New Individual Student Application: ${cleanFullName}`,
+          message: `${cleanFullName} (${cleanEmail}) created an individual student account and submitted an onboarding application awaiting admissions review.`,
           actionPath: '/admin/approvals?tab=students',
-          actionText: 'Review Student Request',
+          actionText: 'Review Student Application',
           notifyPlatformAdmins: true,
           details: [
-            { label: 'Student', value: fullName.trim() },
-            { label: 'Email', value: email.trim().toLowerCase() },
+            { label: 'Student', value: cleanFullName },
+            { label: 'Email', value: cleanEmail },
+            { label: 'Academic Level', value: resolvedStudentStage },
             { label: 'Username', value: unameCheck.cleanUsername },
           ],
-          senderName: fullName.trim(),
-          senderRole: 'Student Registration',
-          replyTo: email.trim().toLowerCase(),
+          senderName: cleanFullName,
+          senderRole: 'Individual Student Registration',
+          replyTo: cleanEmail,
           dedupeKey: `stu_req_${reqRef.id}`,
         });
 
-        // If user registered from a programme share/details link, create a PENDING_ADMIN_REVIEW application (never auto-admitted or paid)
+        // If user registered from a programme share/details link, record their programme interest cleanly
         if (preselectedProgram) {
           await submitStudentProgrammeApplication({
             studentUid: cred.user.uid,
             studentDocId: cred.user.uid,
-            studentName: fullName.trim(),
-            studentEmail: email.trim().toLowerCase(),
+            studentName: cleanFullName,
+            studentEmail: cleanEmail,
             studentRegistrationType: 'individual',
             programId: preselectedProgram.id,
             programSlug: preselectedProgram.slug || preselectedProgram.id,
@@ -586,29 +591,29 @@ const Register: React.FC = () => {
         sessionStorage.setItem('userRole', 'student');
         sessionStorage.setItem('studentRegistrationType', 'individual');
         sessionStorage.setItem('studentDocId', cred.user.uid);
-        sessionStorage.setItem('userEmail', email.trim().toLowerCase());
-        sessionStorage.setItem('userName', fullName.trim());
+        sessionStorage.setItem('userEmail', cleanEmail);
+        sessionStorage.setItem('userName', cleanFullName);
         sessionStorage.setItem('studentUsername', unameCheck.cleanUsername);
 
         setSuccess(
-          preselectedProgram
-            ? `Student account created and your application for ${preselectedProgram.title} is now pending admin review!`
-            : 'Student account created successfully! Welcome to your learning portal.'
+          'Your student account has been created and your application has been submitted! You now have access to your onboarding portal while our admissions team reviews your application.'
         );
-        toast.success('Student account created! Redirecting to student hub...');
-        
-        const studentNextPath = preselectedProgram
-          ? buildPortalProgramExplorePath({
-              role: 'student',
-              programId: preselectedProgram.id,
-              programSlug: resolveProgramSlug(preselectedProgram),
-            })
-          : '/portal/student';
+        toast.success('Account created! Opening your student onboarding dashboard...');
+
         setTimeout(() => {
-          navigate(studentNextPath);
-        }, 1200);
+          navigate('/portal/student');
+        }, 1100);
       } catch (err: any) {
-        let msg = 'Registration failed. Please try again.';
+        // Roll back newly created Auth user if Firestore persistence failed so no orphaned/broken account remains
+        if (createdUser) {
+          const rollbackUid = createdUser.uid;
+          await deleteDoc(reqRef).catch(() => undefined);
+          await deleteDoc(doc(db, 'students', rollbackUid)).catch(() => undefined);
+          await deleteDoc(doc(db, 'individualStudents', rollbackUid)).catch(() => undefined);
+          await deleteDoc(doc(db, 'users', rollbackUid)).catch(() => undefined);
+          await createdUser.delete().catch(() => undefined);
+        }
+        let msg = 'Registration failed. Please check your details and try again.';
         if (err.code === 'auth/email-already-in-use') msg = 'This email is already registered. Try logging in instead.';
         if (err.code === 'auth/weak-password') msg = 'Password is too weak — use at least 8 characters.';
         if (err.code === 'auth/invalid-email') msg = 'Please enter a valid email address.';
@@ -1021,20 +1026,37 @@ const Register: React.FC = () => {
               </div>
 
               {mode === 'student' && (
-                <div className="field">
-                  <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                    Date of Birth
-                  </label>
-                  <div className="input-wrap relative flex items-center">
-                    <span className="input-icon absolute left-3 text-slate-400"><Calendar size={15} /></span>
-                    <input 
-                      type="date" 
-                      required 
-                      value={dateOfBirth} 
-                      max={new Date().toISOString().split('T')[0]}
-                      onChange={e => setDateOfBirth(e.target.value)} 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red dark:[color-scheme:dark]"
-                    />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="field">
+                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
+                      Date of Birth
+                    </label>
+                    <div className="input-wrap relative flex items-center">
+                      <span className="input-icon absolute left-3 text-slate-400"><Calendar size={15} /></span>
+                      <input 
+                        type="date" 
+                        required 
+                        value={dateOfBirth} 
+                        max={new Date().toISOString().split('T')[0]}
+                        onChange={e => setDateOfBirth(e.target.value)} 
+                        className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red dark:[color-scheme:dark]"
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
+                      Parent / Guardian Phone (Optional)
+                    </label>
+                    <div className="input-wrap relative flex items-center">
+                      <span className="input-icon absolute left-3 text-slate-400"><Phone size={15} /></span>
+                      <input 
+                        type="tel" 
+                        value={parentPhone} 
+                        onChange={e => setParentPhone(e.target.value)} 
+                        placeholder="+234 800 000 0000" 
+                        className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
+                      />
+                    </div>
                   </div>
                 </div>
               )}

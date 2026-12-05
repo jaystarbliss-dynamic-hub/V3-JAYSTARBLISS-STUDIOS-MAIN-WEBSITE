@@ -49,6 +49,7 @@ import {
   shuffleArrayWithRng,
   generateAttemptOrdering,
   buildQuestionContextMap,
+  hasRichAssessmentLayout,
   canPauseAssessmentWorkType,
 } from "../api/_lib/jdi-assessment.js";
 
@@ -2194,3 +2195,170 @@ test("canManageExamRecord enforces strict multi-tenant school isolation for tuto
     true
   );
 });
+
+test("hasRichAssessmentLayout, mergeExamRecordByPrecedence, and resolveAssessmentLayout preserve tutor instructions, sections, and comprehension passages even over bare attempt snapshots", () => {
+  const questions = [
+    objective({ id: "q1", prompt: "First" }),
+    objective({ id: "q2", prompt: "Second" }),
+    objective({ id: "q3", prompt: "Third" }),
+  ];
+
+  const bareLayout = buildDefaultAssessmentLayout(questions);
+  assert.equal(hasRichAssessmentLayout(bareLayout), false);
+
+  const richLayout = {
+    version: 1,
+    sections: [
+      {
+        id: "sec_1",
+        title: "Section A — Reading",
+        description: "Answer carefully",
+        items: [
+          {
+            id: "inst_1",
+            kind: "content",
+            blockType: "instruction",
+            title: "Section Instructions",
+            body: "Read every question carefully before answering.",
+          },
+          { id: "qref_1", kind: "question", questionId: "q1" },
+          {
+            id: "comp_1",
+            kind: "comprehension",
+            title: "Solar Energy",
+            body: "Sunlight powers photovoltaic panels.",
+            questionIds: ["q2", "q3"],
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(hasRichAssessmentLayout(richLayout), true);
+
+  // mergeExamRecordByPrecedence preserves rich assessmentLayout even when a lower-precedence or bare record lacks it
+  const merged = mergeExamRecordByPrecedence(
+    { id: "exam_rich", title: "Science Test", status: "active", questions, assessmentLayout: richLayout },
+    { id: "exam_rich", title: "Science Test", status: "active", questions },
+    "schoolExams"
+  );
+  assert.equal(hasRichAssessmentLayout(merged.assessmentLayout), true);
+  assert.equal(merged.assessmentLayout.sections[0].items[0].kind, "content");
+
+  // resolveAssessmentLayout upgrades a bare attempt snapshot with rich live layout while keeping shuffled questionOrderByGroup
+  const upgraded = resolveAssessmentLayout(
+    {
+      assessmentLayoutSnapshot: bareLayout,
+      assessmentLayout: richLayout,
+      questionOrder: ["q1", "q3", "q2"],
+      questionOrderByGroup: { comp_1: ["q3", "q2"] },
+    },
+    questions
+  );
+  assert.equal(hasRichAssessmentLayout(upgraded), true);
+  assert.equal(upgraded.sections[0].items[0].kind, "content");
+  assert.equal(upgraded.sections[0].items[0].body, "Read every question carefully before answering.");
+  assert.equal(upgraded.sections[0].items[2].kind, "comprehension");
+  assert.deepEqual(upgraded.sections[0].items[2].questionIds, ["q3", "q2"]);
+});
+
+test("buildQuestionContextMap surfaces section instructions across focused questions, captures trailing instruction blocks, and attaches unlinked comprehension passages", () => {
+  const layout = {
+    version: 1,
+    sections: [
+      {
+        id: "sec_1",
+        title: "Section 1",
+        items: [
+          {
+            id: "blk_lead",
+            kind: "content",
+            blockType: "instruction",
+            title: "General Directions",
+            body: "Choose the single best answer for all questions below.",
+          },
+          {
+            id: "comp_unlinked",
+            kind: "comprehension",
+            title: "Passage Without Nested Questions",
+            body: "Use this passage to answer the following questions.",
+            questionIds: [],
+          },
+          { id: "qref_1", kind: "question", questionId: "q1" },
+          { id: "qref_2", kind: "question", questionId: "q2" },
+          {
+            id: "blk_trail",
+            kind: "content",
+            blockType: "text",
+            title: "Closing Reminder",
+            body: "Double-check your answers before finishing.",
+          },
+        ],
+      },
+    ],
+  };
+
+  const ctxMap = buildQuestionContextMap(layout);
+  // Both Q1 and Q2 see the section-leading instruction in activeContentBlocks
+  assert.equal(ctxMap.q1.activeContentBlocks.some((b) => b.id === "blk_lead"), true);
+  assert.equal(ctxMap.q2.activeContentBlocks.some((b) => b.id === "blk_lead"), true);
+  // Unlinked comprehension passage attaches to standalone questions in the section
+  assert.equal(ctxMap.q1.comprehension?.id, "comp_unlinked");
+  assert.equal(ctxMap.q2.comprehension?.id, "comp_unlinked");
+  // Trailing instruction block placed after the last question attaches to trailingContentBlocks of Q2
+  assert.equal(ctxMap.q2.trailingContentBlocks.length, 1);
+  assert.equal(ctxMap.q2.trailingContentBlocks[0].id, "blk_trail");
+  assert.equal(ctxMap.q1.trailingContentBlocks.length, 0);
+});
+
+test("recalculateAttemptForUpdatedExam syncs updated assessmentLayoutSnapshot onto in-progress attempts", () => {
+  const questions = [
+    objective({ id: "q1", prompt: "Q1" }),
+    objective({ id: "q2", prompt: "Q2" }),
+  ];
+  const bareSnapshot = buildDefaultAssessmentLayout(questions);
+  const updatedRichLayout = {
+    version: 1,
+    sections: [
+      {
+        id: "sec_1",
+        title: "Part A",
+        items: [
+          {
+            id: "blk_new",
+            kind: "content",
+            blockType: "instruction",
+            title: "Updated Instructions",
+            body: "Show all working clearly.",
+          },
+          { id: "i_q1", kind: "question", questionId: "q1" },
+          { id: "i_q2", kind: "question", questionId: "q2" },
+        ],
+      },
+    ],
+  };
+
+  const recalc = recalculateAttemptForUpdatedExam(
+    { id: "exam_layout_sync", questions, assessmentLayout: updatedRichLayout },
+    {
+      id: "att_ip_1",
+      status: "in_progress",
+      maxScore: 4,
+      questionsSnapshot: questions,
+      assessmentLayoutSnapshot: bareSnapshot,
+      questionOrder: ["q2", "q1"],
+    }
+  );
+
+  assert.equal(recalc.isSubmitted, false);
+  assert.equal(recalc.changed, true);
+  assert.equal(hasRichAssessmentLayout(recalc.assessmentLayoutSnapshot), true);
+  assert.equal(recalc.assessmentLayoutSnapshot.sections[0].items[0].id, "blk_new");
+  // Preserves the attempt's existing question ordering while syncing the new instruction block
+  assert.deepEqual(
+    recalc.assessmentLayoutSnapshot.sections[0].items
+      .filter((it) => it.kind === "question")
+      .map((it) => it.questionId),
+    ["q2", "q1"]
+  );
+});
+

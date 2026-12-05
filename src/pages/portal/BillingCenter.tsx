@@ -6,7 +6,7 @@ import {
   School, Check, Bell, UserCheck,
   ChevronDown, ChevronRight, ChevronUp,
   CheckSquare, Square, MinusSquare, User, Users,
-  Filter, Layers, ArrowRight, Clock, AlertCircle
+  Filter, Layers, ArrowRight, Clock, AlertCircle, FileCheck2, Lock
 } from 'lucide-react';
 import {
   billingGet,
@@ -34,13 +34,19 @@ import {
 } from '../../components/portal/BillingEditorialShell';
 import { auth, db } from '../../lib/firebase';
 import { collection, getDocs, getDoc, doc, query, where, limit } from 'firebase/firestore';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { getEffectiveAuth, isMasqueradingActive } from '../../utils/impersonation';
 import { resolveParentLinkedChildren } from '../../lib/academicSyncEngine';
 import {
   fetchStudentProgrammeEnrollments,
   type ProgrammeEnrollmentRecord,
 } from '../../lib/programmeEnrollments';
+import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
+import {
+  getAgreementStatusLabel,
+  getApplicationStatusLabel,
+  getPaymentStatusLabel,
+} from '../../lib/individualOnboarding';
 
 export type BillingCenterRole = 'student' | 'parent' | 'staff' | 'school';
 type PaymentRecord = Record<string, any> & { id: string };
@@ -63,6 +69,9 @@ const dueDateFor = (payment?: PaymentRecord) => {
 
 const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const { toast } = useToast();
+  const { state: individualOnboarding } = useIndividualStudentOnboarding(role === 'student');
+  const isManagedIndividualStudent =
+    role === 'student' && individualOnboarding.isIndividualSelfRegistered;
   const [data, setData] = useState<any>({ 
     payments: [], 
     students: [], 
@@ -1689,28 +1698,47 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ? Math.max(0, parentTotalTuition - parentBalanceDue)
       : verifiedPaidSum;
 
-  const studentApprovedTotal = programmeEnrollments.reduce(
-    (acc, e) => acc + Math.max(0, Number(e.approvedFee || 0)),
-    0
-  );
-  const studentPaidTotal =
-    programmeEnrollments.length > 0
-      ? programmeEnrollments.reduce((acc, e) => acc + Math.max(0, Number(e.amountPaid || 0)), 0)
-      : verifiedPaidSum;
-  const studentBalanceDue =
-    programmeEnrollments.length > 0
-      ? programmeEnrollments.reduce(
-          (acc, e) =>
-            acc +
-            Math.max(
-              0,
-              Number(e.remainingBalance ?? Math.max(0, Number(e.approvedFee || 0) - Number(e.amountPaid || 0)))
-            ),
-          0
+  const studentApprovedTotal = isManagedIndividualStudent
+    ? individualOnboarding.applicationStatus === 'approved'
+      ? Math.max(
+          individualOnboarding.approvedFee,
+          programmeEnrollments.reduce((acc, e) => acc + Math.max(0, Number(e.approvedFee || 0)), 0)
         )
-      : Math.max(0, Number(standardPlans[0]?.baseAmount || 0) - verifiedPaidSum);
+      : 0
+    : programmeEnrollments.reduce(
+        (acc, e) => acc + Math.max(0, Number(e.approvedFee || 0)),
+        0
+      );
+  const studentPaidTotal = isManagedIndividualStudent
+    ? individualOnboarding.applicationStatus === 'approved'
+      ? Math.max(
+          individualOnboarding.amountPaid,
+          programmeEnrollments.reduce((acc, e) => acc + Math.max(0, Number(e.amountPaid || 0)), 0),
+          verifiedPaidSum
+        )
+      : 0
+    : programmeEnrollments.length > 0
+    ? programmeEnrollments.reduce((acc, e) => acc + Math.max(0, Number(e.amountPaid || 0)), 0)
+    : verifiedPaidSum;
+  const studentBalanceDue = isManagedIndividualStudent
+    ? individualOnboarding.applicationStatus === 'approved'
+      ? Math.max(0, studentApprovedTotal - studentPaidTotal)
+      : 0
+    : programmeEnrollments.length > 0
+    ? programmeEnrollments.reduce(
+        (acc, e) =>
+          acc +
+          Math.max(
+            0,
+            Number(e.remainingBalance ?? Math.max(0, Number(e.approvedFee || 0) - Number(e.amountPaid || 0)))
+          ),
+        0
+      )
+    : Math.max(0, Number(standardPlans[0]?.baseAmount || 0) - verifiedPaidSum);
 
-  const studentNextDueIso = programmeEnrollments.find((e) => e.nextDueDate)?.nextDueDate;
+  const studentNextDueIso =
+    (isManagedIndividualStudent ? individualOnboarding.invoiceDueDate : null) ||
+    programmeEnrollments.find((e) => e.nextDueDate)?.nextDueDate;
   const roleTotalFees =
     role === 'parent'
       ? Math.max(parentTotalTuition, parentAmountPaid + parentBalanceDue)
@@ -1718,7 +1746,13 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const roleAmountPaid = role === 'parent' ? parentAmountPaid : studentPaidTotal;
   const roleBalanceDue = role === 'parent' ? parentBalanceDue : studentBalanceDue;
   const roleDueDateLabel =
-    role === 'student' && studentNextDueIso
+    isManagedIndividualStudent && individualOnboarding.applicationStatus !== 'approved'
+      ? 'Awaiting Approval'
+      : isManagedIndividualStudent && !individualOnboarding.paymentEligibility.canPay && individualOnboarding.paymentStatus !== 'paid'
+      ? individualOnboarding.agreementStatus !== 'signed'
+        ? 'Agreement Pending'
+        : 'Pending Invoice'
+      : role === 'student' && studentNextDueIso
       ? dateLabel(studentNextDueIso)
       : dueDate
       ? dueDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -1752,6 +1786,11 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       return;
     }
     if (role === 'student') {
+      if (isManagedIndividualStudent && !individualOnboarding.paymentEligibility.canPay) {
+        toast.info(individualOnboarding.paymentEligibility.message);
+        setBillingSubTab('structure');
+        return;
+      }
       const payableEnr = programmeEnrollments.find((enr) => {
         const st = String(enr.enrollmentStatus || '').toUpperCase();
         const fee = Number(enr.approvedFee || 0);
@@ -2267,8 +2306,116 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ) : role === 'student' ? (
         /* Independent & Self-Funded School Student Billing View */
         <div className="space-y-6">
+          {/* Individual Student Approval-Based Billing Gate */}
+          {isManagedIndividualStudent && (
+            <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-zinc-800 pb-4">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-[#B91C1C]">
+                    Individual Student Approval-Based Billing
+                  </span>
+                  <h3 className="text-base sm:text-lg font-bold text-[#14284B] dark:text-white mt-0.5">
+                    {individualOnboarding.applicationStatus === 'approved'
+                      ? individualOnboarding.approvedProgramTitle || 'Approved Programme Billing'
+                      : 'Awaiting Admissions Approval'}
+                  </h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                    Application: {getApplicationStatusLabel(individualOnboarding.applicationStatus)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                    Agreement: {getAgreementStatusLabel(individualOnboarding.agreementStatus)}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                    Payment: {getPaymentStatusLabel(individualOnboarding.paymentStatus)}
+                  </span>
+                </div>
+              </div>
+
+              {individualOnboarding.applicationStatus !== 'approved' ? (
+                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-5 flex items-start gap-3">
+                  <Clock size={20} className="text-brand-red shrink-0 mt-0.5" />
+                  <div className="space-y-1.5 text-xs text-slate-600 dark:text-zinc-300">
+                    <p className="font-bold text-slate-900 dark:text-white text-sm">
+                      No programme fees have been assigned yet
+                    </p>
+                    <p className="leading-relaxed">
+                      Your application is currently <strong>{getApplicationStatusLabel(individualOnboarding.applicationStatus)}</strong>. Jaystarbliss Studios only issues programme fees after reviewing your application and confirming your learning programme. Once approved, your official fee, payment terms, and invoice will appear here.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/50 p-4 space-y-3">
+                    {individualOnboarding.approvedProgramDescription && (
+                      <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+                        {individualOnboarding.approvedProgramDescription}
+                      </p>
+                    )}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">Approved Fee</span>
+                        <strong className="font-mono text-sm text-[#14284B] dark:text-white">
+                          {individualOnboarding.approvedFee > 0 ? formatNaira(individualOnboarding.approvedFee) : 'Pending'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">Payment Terms</span>
+                        <strong className="text-slate-900 dark:text-white">
+                          {individualOnboarding.paymentTerms || individualOnboarding.billingCycle || 'Standard Schedule'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">Invoice Ref</span>
+                        <strong className="font-mono text-slate-900 dark:text-white">
+                          {individualOnboarding.invoiceReference || 'Pending'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-400">Due Date</span>
+                        <strong className="text-slate-900 dark:text-white">
+                          {individualOnboarding.invoiceDueDate ? dateLabel(individualOnboarding.invoiceDueDate) : 'Upon activation'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  {!individualOnboarding.paymentEligibility.canPay && individualOnboarding.paymentStatus !== 'paid' && (
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                        <Lock size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                        <div>
+                          <p className="font-bold">Payment Locked Until Prerequisite Is Completed</p>
+                          <p className="mt-0.5">{individualOnboarding.paymentEligibility.message}</p>
+                        </div>
+                      </div>
+                      {individualOnboarding.agreementStatus !== 'signed' && (
+                        <Link
+                          to="/portal/student/agreements"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-brand-red text-white text-xs font-bold hover:bg-red-700 shrink-0"
+                        >
+                          <FileCheck2 size={14} /> Open Agreements &amp; Sign <ArrowRight size={13} />
+                        </Link>
+                      )}
+                    </div>
+                  )}
+
+                  {individualOnboarding.paymentStatus === 'paid' && (
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 flex items-center gap-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                      <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+                      <span>
+                        <strong>Payment Verified:</strong> Your approved programme fee has been settled and your full student learning portal is active.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Approved & Self-Funded Programme Enrolments */}
-          {programmeEnrollments.length > 0 && (
+          {programmeEnrollments.length > 0 && (!isManagedIndividualStudent || individualOnboarding.applicationStatus === 'approved') && (
             <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-2xs space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -2450,7 +2597,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                         )}
                       </div>
 
-                      {canPay && (
+                      {canPay && (!isManagedIndividualStudent || individualOnboarding.paymentEligibility.canPay) && (
                         <div className="mt-5 flex flex-col sm:flex-row gap-2">
                           <button
                             type="button"
@@ -2484,8 +2631,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             </div>
           )}
 
-          {/* Legacy Independent Student Standard Plans (only for individual students, never school students) */}
-          {sessionStorage.getItem('studentRegistrationType') === 'individual' && standardPlans.length > 0 && (
+          {/* Legacy Independent Student Standard Plans (NEVER shown for approval-based onboarding individual students) */}
+          {!isManagedIndividualStudent && sessionStorage.getItem('studentRegistrationType') === 'individual' && standardPlans.length > 0 && (
             <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-2xs">
               <div className="mb-5">
                 <h3 className="text-base sm:text-lg font-bold text-[#14284B] dark:text-white">
@@ -2617,6 +2764,35 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                 : 'due',
           };
         })
+      : isManagedIndividualStudent
+      ? individualOnboarding.applicationStatus === 'approved' && individualOnboarding.approvedFee > 0
+        ? [
+            {
+              id: individualOnboarding.approvedEnrollmentId || 'approved-onboarding-fee',
+              title: individualOnboarding.approvedProgramTitle || 'Approved Learning Programme',
+              subtitle:
+                individualOnboarding.paymentTerms ||
+                individualOnboarding.billingCycle ||
+                'Approved Individual Programme',
+              amount: individualOnboarding.approvedFee,
+              paidAmount: individualOnboarding.amountPaid,
+              remainingAmount: individualOnboarding.remainingBalance,
+              durationLabel: individualOnboarding.billingCycle || 'Approved Term',
+              statusLabel:
+                individualOnboarding.paymentStatus === 'paid'
+                  ? 'Paid'
+                  : individualOnboarding.agreementStatus !== 'signed'
+                  ? 'Sign Agreement First'
+                  : 'Payment Due',
+              statusTone:
+                individualOnboarding.paymentStatus === 'paid'
+                  ? 'active'
+                  : individualOnboarding.agreementStatus !== 'signed'
+                  ? 'pending'
+                  : 'due',
+            },
+          ]
+        : []
       : standardPlans.slice(0, 4).map((p) => ({
           id: p.id,
           title: p.name,
@@ -2632,6 +2808,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ? selectedBaseTotal > 0
         ? selectedBaseTotal
         : roleBalanceDue
+      : isManagedIndividualStudent && !individualOnboarding.paymentEligibility.canPay
+      ? 0
       : roleBalanceDue;
 
   return (
@@ -2643,6 +2821,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         subtitle={
           role === 'parent'
             ? 'View family tuition details, track verified payments, and settle programme fees in one place.'
+            : isManagedIndividualStudent
+            ? 'Review your approved programme fees, invoice details, and verified Paystack receipts.'
             : 'View your payment details, explore programmes, and manage your fees in one place.'
         }
         sessionLabel="Current Session"
@@ -2655,7 +2835,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         onTabChange={setBillingSubTab}
         onRefresh={() => void load()}
         onMakePayment={handleEditorialMakePayment}
-        paymentDisabled={isMasqueradingActive()}
+        paymentDisabled={
+          isMasqueradingActive() ||
+          (isManagedIndividualStudent && !individualOnboarding.paymentEligibility.canPay)
+        }
         feeSummaryItems={roleFeeSummaryItems}
         banners={
           <>

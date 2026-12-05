@@ -5,11 +5,33 @@ import StudentDashboard from './StudentDashboard';
 import SchoolDashboard from './SchoolDashboard';
 import ParentLearningTracks from '../../components/portal/ParentLearningTracks';
 import EdClubLaunchBanner from '../../components/portal/EdClubLaunchBanner';
+import BrandLoader from '../../components/ui/BrandLoader';
+import RestrictedStudentOnboardingDashboard from '../../components/portal/RestrictedStudentOnboardingDashboard';
 import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import { PortalLockdownView } from '../../components/portal/PortalLockdownView';
+import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 
 const PortalHomeWithBilling: React.FC<{ role: 'student' | 'parent' | 'staff' | 'school' }> = ({ role }) => {
   const { entitlement } = useSubscriptionEntitlement();
+  const {
+    loading: onboardingLoading,
+    state: onboardingState,
+    notifications: onboardingNotifications,
+  } = useIndividualStudentOnboarding(role === 'student');
+
+  // Authoritative Firestore check for self-registered individual students in restricted onboarding mode
+  if (role === 'student' && onboardingLoading) {
+    return <BrandLoader />;
+  }
+
+  if (role === 'student' && onboardingState.isRestricted) {
+    return (
+      <RestrictedStudentOnboardingDashboard
+        state={onboardingState}
+        notifications={onboardingNotifications}
+      />
+    );
+  }
 
   // Locked students see the full-screen lockdown view without mounting academic widgets or Ed Club
   if (role === 'student' && entitlement?.isLocked) {

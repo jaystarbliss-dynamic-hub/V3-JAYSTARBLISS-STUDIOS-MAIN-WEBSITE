@@ -497,6 +497,8 @@ export const handler: Handler = async event => {
         {
           assessmentLayoutSnapshot: a.assessmentLayoutSnapshot,
           assessmentLayout: exam.assessmentLayout,
+          questionOrder: a.questionOrder,
+          questionOrderByGroup: a.questionOrderByGroup,
         },
         released ? resultQuestions : displayedQuestions
       );
@@ -529,6 +531,10 @@ export const handler: Handler = async event => {
           feedback: released ? String(a.feedback || "") : undefined,
           questionResults: released && Array.isArray(a.questionResults) ? a.questionResults : undefined,
           manualMarks: released && Array.isArray(a.manualMarks) ? a.manualMarks : undefined,
+          ...(Array.isArray(a.questionOrder) ? { questionOrder: a.questionOrder } : {}),
+          ...(a.questionOrderByGroup && typeof a.questionOrderByGroup === "object"
+            ? { questionOrderByGroup: a.questionOrderByGroup }
+            : {}),
         },
         exam: {
           id: a.examId,

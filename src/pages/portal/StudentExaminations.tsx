@@ -58,6 +58,7 @@ import {
   gradeAnswers,
   resolveAttemptQuestions,
   generateAttemptOrdering,
+  type AssessmentLayout,
   type WorkType,
 } from "../../lib/classes";
 import { ExamListSkeleton } from "../../components/ui/Skeleton";
@@ -121,6 +122,11 @@ type ExamCard = {
   passcode?: string;
   passcodeHash?: string;
   questions?: any[];
+  assessmentLayout?: AssessmentLayout | null;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  deliverables?: string;
+  learningResources?: any[];
 };
 
 function toTimestampMs(val: unknown): number {
@@ -1317,6 +1323,11 @@ export default function StudentExaminations() {
               : undefined,
           passcodeHash: exam.passcodeHash,
           questions: exam.questions,
+          assessmentLayout: exam.assessmentLayout || null,
+          shuffleQuestions: Boolean(exam.shuffleQuestions),
+          shuffleOptions: Boolean(exam.shuffleOptions),
+          deliverables: exam.deliverables || "",
+          learningResources: Array.isArray(exam.learningResources) ? exam.learningResources : [],
           ...att,
           completedSortMs,
           examSortMs,
@@ -1600,13 +1611,16 @@ export default function StudentExaminations() {
       if (!attemptId && !unlockedExternalUrl) {
         if (!targetExam) throw new Error("Assessment details could not be found.");
 
-        // Re-check latest Firestore assessment status before creating an attempt
+        // Re-check latest Firestore assessment status & rich layout before creating an attempt
         let latestExamData: any = targetExam;
         for (const dbInst of getAllClientDatabases()) {
-          const snap = await getDoc(doc(dbInst, "jdiExams", examId)).catch(() => null);
-          if (snap?.exists()) {
-            latestExamData = { ...targetExam, ...snap.data() };
-            break;
+          const jdiSnap = await getDoc(doc(dbInst, "jdiExams", examId)).catch(() => null);
+          if (jdiSnap?.exists()) {
+            latestExamData = mergeExamRecordByPrecedence(latestExamData, jdiSnap.data(), "jdiExams");
+          }
+          const schSnap = await getDoc(doc(dbInst, "schoolExams", examId)).catch(() => null);
+          if (schSnap?.exists()) {
+            latestExamData = mergeExamRecordByPrecedence(latestExamData, schSnap.data(), "schoolExams");
           }
         }
         const latestStatus = String(latestExamData.status || latestExamData.rawStatus || "active").toLowerCase();
@@ -1621,8 +1635,8 @@ export default function StudentExaminations() {
           const cleanInput = inputPasscode.trim().toUpperCase();
           const inputHash = await computeHash(inputPasscode.trim());
 
-          const storedPlain = String(targetExam.passcode || "").trim().toUpperCase();
-          const storedHash = String(targetExam.passcodeHash || "").trim().toLowerCase();
+          const storedPlain = String(latestExamData.passcode || targetExam.passcode || "").trim().toUpperCase();
+          const storedHash = String(latestExamData.passcodeHash || targetExam.passcodeHash || "").trim().toLowerCase();
 
           const isValid =
             (storedPlain && storedPlain === cleanInput) || (storedHash && storedHash === inputHash);
@@ -1634,7 +1648,7 @@ export default function StudentExaminations() {
         }
 
         if (isExternalExam) {
-          unlockedExternalUrl = String(targetExam.externalUrl || "").trim();
+          unlockedExternalUrl = String(latestExamData.externalUrl || targetExam.externalUrl || "").trim();
           if (!unlockedExternalUrl) {
             throw new Error("The external assessment link has not been configured by the tutor.");
           }
@@ -1643,25 +1657,31 @@ export default function StudentExaminations() {
             .toString(36)
             .slice(2, 6)}`;
           const hasTimeLimit =
-            (targetExam as any).hasTimeLimit !== undefined
-              ? Boolean((targetExam as any).hasTimeLimit)
-              : Number(targetExam.durationMinutes) > 0;
+            latestExamData.hasTimeLimit !== undefined
+              ? Boolean(latestExamData.hasTimeLimit)
+              : Number(latestExamData.durationMinutes) > 0;
           const durationMin = hasTimeLimit
-            ? Math.max(1, Number(targetExam.durationMinutes) || 30)
+            ? Math.max(1, Number(latestExamData.durationMinutes) || 30)
             : 0;
           const deadlineAt =
             durationMin > 0
               ? new Date(Date.now() + durationMin * 60 * 1000).toISOString()
               : null;
-          const maxScore = computeExamMaxScore(targetExam);
+          const maxScore = computeExamMaxScore(latestExamData);
           const schoolName = resolvePartnerSchoolName(
+            latestExamData.schoolName,
             targetExam.schoolName,
             studentInfo.schoolName,
             sessionStorage.getItem("schoolName") || ""
           );
 
-          const examQuestions = Array.isArray(targetExam.questions) ? targetExam.questions : [];
-          const ordering = generateAttemptOrdering(targetExam, examQuestions);
+          const examQuestions =
+            Array.isArray(latestExamData.questions) && latestExamData.questions.length > 0
+              ? latestExamData.questions
+              : Array.isArray(targetExam.questions)
+              ? targetExam.questions
+              : [];
+          const ordering = generateAttemptOrdering(latestExamData, examQuestions);
           const effectiveUnlock = getEffectiveAuth();
           const isUnlockMasquerading = Boolean(
             effectiveUnlock.isMasquerading && getActiveImpersonation()?.targetUser

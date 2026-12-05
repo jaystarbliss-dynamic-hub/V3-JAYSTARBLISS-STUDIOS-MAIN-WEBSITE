@@ -8,6 +8,7 @@ import {
   canAccessAgreement,
   isPlatformAdminRole,
 } from '../../api/_lib/jdi-assessment.js';
+import { syncIndividualStudentOnboardingAcrossDocs } from '../../api/_lib/individual-onboarding';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -33,6 +34,7 @@ async function resolveCaller(event: any) {
   if (blocked(user.accountStatus || user.status)) throw new Error('INACTIVE');
   return {
     uid: decoded.uid,
+    email: String(decoded.email || user.email || '').trim().toLowerCase(),
     role: String(user.role || '').trim().toUpperCase(),
     schoolId: String(user.schoolId || '').trim(),
     name: String(user.fullName || user.name || user.displayName || decoded.email || 'User').trim(),
@@ -60,6 +62,172 @@ export const handler: Handler = async event => {
       const body = JSON.parse(event.body || '{}');
       const action = String(body.action || 'SAVE').toUpperCase();
 
+      // Formal electronic signature (immutable snapshot + subcollection audit record + onboarding sync)
+      if (action === 'SIGN_AGREEMENT') {
+        const agreementId = String(body.id || '').trim();
+        const signerName = String(body.signerName || '').trim();
+        const termsAccepted = body.termsAccepted === true;
+        if (!agreementId) return json(400, { error: 'Agreement ID is required.' });
+        if (!termsAccepted) {
+          return json(400, { error: 'You must confirm that you have read and agreed to the terms before signing.' });
+        }
+        if (signerName.length < 2) {
+          return json(400, { error: 'Please type your full legal name to sign this agreement.' });
+        }
+
+        const ref = adminDb.collection('agreements').doc(agreementId);
+        const existingSnap = await ref.get();
+        if (!existingSnap.exists) return json(404, { error: 'Agreement not found.' });
+        const existing = existingSnap.data() || {};
+
+        if (!canAccessAgreement(existing, actor)) {
+          return json(403, { error: 'You are not authorised to sign this agreement.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const versions = Array.isArray(existing.versions) ? existing.versions : [];
+        const latestVersion = versions.length > 0 ? versions[versions.length - 1] : null;
+        const versionNumber = Number(latestVersion?.versionNumber || existing.currentVersion || 1);
+        const documentTitle = String(latestVersion?.title || existing.title || 'Agreement').trim();
+        const signedContentHtmlSnapshot = String(
+          latestVersion?.contentHtml || existing.contentHtml || ''
+        ).trim();
+
+        const signatureRef = ref.collection('signatures').doc();
+        const immutableSignatureRecord = {
+          signatureId: signatureRef.id,
+          agreementId: ref.id,
+          studentFirebaseUid: actor.uid,
+          signerUid: actor.uid,
+          signerName,
+          signerEmail: actor.email,
+          signerRole: actor.role,
+          versionNumber,
+          documentTitle,
+          signedContentHtmlSnapshot,
+          termsAccepted: true,
+          signedAtIso: nowIso,
+          immutable: true,
+        };
+
+        await signatureRef.set({
+          ...immutableSignatureRecord,
+          signedAt: FieldValue.serverTimestamp(),
+        });
+
+        const auditEntry = {
+          action: 'ELECTRONICALLY_SIGNED',
+          actorId: actor.uid,
+          actorName: signerName,
+          actorRole: actor.role,
+          note: `Electronically signed version ${versionNumber} as "${signerName}"`,
+          timestamp: nowIso,
+        };
+
+        const existingSnapshots = Array.isArray(existing.signedSnapshots) ? existing.signedSnapshots : [];
+        const updatePayload: Record<string, any> = {
+          status: 'SIGNED',
+          acknowledgedAt: nowIso,
+          acknowledgedBy: actor.uid,
+          acknowledgedByName: signerName,
+          signatureRecord: immutableSignatureRecord,
+          signedSnapshots: [...existingSnapshots, immutableSignatureRecord],
+          updatedAt: nowIso,
+          auditLog: [...(Array.isArray(existing.auditLog) ? existing.auditLog : []), auditEntry],
+        };
+
+        await ref.set(updatePayload, { merge: true });
+
+        // Synchronise individual student onboarding agreementStatus -> 'signed'
+        if (String(existing.recipientType || '').toUpperCase() === 'STUDENT') {
+          await syncIndividualStudentOnboardingAcrossDocs({
+            firebaseUid: actor.uid,
+            patch: {
+              agreementStatus: 'signed',
+              signedAgreementId: ref.id,
+              signedAgreementVersion: versionNumber,
+              agreementSignedAt: nowIso,
+              agreementSignedByName: signerName,
+            },
+          });
+
+          // Notify platform admins of completed student signature
+          const adminsSnap = await adminDb.collection('users').limit(500).get().catch(() => null);
+          if (adminsSnap) {
+            const adminRoles = new Set(['SUPER_ADMIN', 'SUPERADMIN', 'ADMIN']);
+            await Promise.all(
+              adminsSnap.docs
+                .filter(d => adminRoles.has(String(d.data()?.role || '').trim().toUpperCase()))
+                .map(d =>
+                  adminDb.collection('notifications').add({
+                    recipientId: d.id,
+                    type: 'agreement_signed',
+                    title: `Student Agreement Signed: ${signerName}`,
+                    message: `${signerName} (${actor.email}) electronically signed "${documentTitle}" (Version ${versionNumber}).`,
+                    actionPath: '/admin/approvals?tab=students',
+                    timestamp: FieldValue.serverTimestamp(),
+                    createdAt: FieldValue.serverTimestamp(),
+                    read: false,
+                  })
+                )
+            );
+          }
+        }
+
+        return json(200, {
+          agreement: { id: ref.id, ...existing, ...updatePayload },
+          signatureRecord: immutableSignatureRecord,
+        });
+      }
+
+      // Formal decline action (records audit trail and sets student agreementStatus -> 'declined')
+      if (action === 'DECLINE_AGREEMENT') {
+        const agreementId = String(body.id || '').trim();
+        const reason = String(body.note || body.reason || '').trim().slice(0, 2000);
+        if (!agreementId) return json(400, { error: 'Agreement ID is required.' });
+
+        const ref = adminDb.collection('agreements').doc(agreementId);
+        const existingSnap = await ref.get();
+        if (!existingSnap.exists) return json(404, { error: 'Agreement not found.' });
+        const existing = existingSnap.data() || {};
+
+        if (!canAccessAgreement(existing, actor)) {
+          return json(403, { error: 'You are not authorised to respond to this agreement.' });
+        }
+
+        const nowIso = new Date().toISOString();
+        const auditEntry = {
+          action: 'RECIPIENT_DECLINED',
+          actorId: actor.uid,
+          actorName: actor.name,
+          actorRole: actor.role,
+          note: reason || 'Recipient declined agreement',
+          timestamp: nowIso,
+        };
+
+        const updatePayload: Record<string, any> = {
+          status: 'DECLINED',
+          recipientNotes: reason || existing.recipientNotes || '',
+          declinedAt: nowIso,
+          declinedBy: actor.uid,
+          updatedAt: nowIso,
+          auditLog: [...(Array.isArray(existing.auditLog) ? existing.auditLog : []), auditEntry],
+        };
+
+        await ref.set(updatePayload, { merge: true });
+
+        if (String(existing.recipientType || '').toUpperCase() === 'STUDENT') {
+          await syncIndividualStudentOnboardingAcrossDocs({
+            firebaseUid: actor.uid,
+            patch: {
+              agreementStatus: 'declined',
+            },
+          });
+        }
+
+        return json(200, { agreement: { id: ref.id, ...existing, ...updatePayload } });
+      }
+
       // Recipient acknowledgement or discussion note
       if (action === 'RECIPIENT_RESPONSE') {
         const agreementId = String(body.id || '').trim();
@@ -74,7 +242,7 @@ export const handler: Handler = async event => {
         }
 
         const requestedStatus = String(body.status || '').toUpperCase();
-        const allowedRecipientStatuses = ['UNDER_DISCUSSION', 'REVISION_REQUESTED', 'AGREED', 'SIGNED'];
+        const allowedRecipientStatuses = ['UNDER_DISCUSSION', 'REVISION_REQUESTED', 'AGREED', 'SIGNED', 'DECLINED'];
         const nextStatus = allowedRecipientStatuses.includes(requestedStatus)
           ? requestedStatus
           : existing.status;
@@ -104,6 +272,21 @@ export const handler: Handler = async event => {
         }
 
         await ref.set(updatePayload, { merge: true });
+
+        if (String(existing.recipientType || '').toUpperCase() === 'STUDENT') {
+          if (nextStatus === 'DECLINED') {
+            await syncIndividualStudentOnboardingAcrossDocs({
+              firebaseUid: actor.uid,
+              patch: { agreementStatus: 'declined' },
+            });
+          } else if (nextStatus === 'SIGNED' || nextStatus === 'AGREED') {
+            await syncIndividualStudentOnboardingAcrossDocs({
+              firebaseUid: actor.uid,
+              patch: { agreementStatus: 'signed' },
+            });
+          }
+        }
+
         return json(200, { agreement: { id: ref.id, ...existing, ...updatePayload } });
       }
 
@@ -123,7 +306,9 @@ export const handler: Handler = async event => {
         ? String(body.status).toUpperCase()
         : 'DRAFT';
 
-      const recipientType = ['SCHOOL', 'TUTOR', 'PARENT'].includes(String(body.recipientType || '').toUpperCase())
+      const recipientType = ['SCHOOL', 'TUTOR', 'PARENT', 'STUDENT'].includes(
+        String(body.recipientType || '').toUpperCase()
+      )
         ? String(body.recipientType).toUpperCase()
         : 'SCHOOL';
 
@@ -132,7 +317,7 @@ export const handler: Handler = async event => {
       const recipientName = String(body.recipientName || '').trim();
 
       if (!recipientId && !recipientSchoolId) {
-        return json(400, { error: 'Select a valid agreement recipient (school, tutor, or parent).' });
+        return json(400, { error: 'Select a valid agreement recipient (school, tutor, parent, or student).' });
       }
 
       const ref = body.id
@@ -179,6 +364,7 @@ export const handler: Handler = async event => {
         timestamp: nowIso,
       };
 
+      // Preserve prior immutable signedSnapshots whenever a new version is published
       const payload = {
         title,
         category,
@@ -193,6 +379,7 @@ export const handler: Handler = async event => {
         attachmentUrl: draftCandidate.attachmentUrl,
         versions: nextVersions,
         currentVersion: nextVersions.length,
+        signedSnapshots: Array.isArray(existing.signedSnapshots) ? existing.signedSnapshots : [],
         auditLog: [...(Array.isArray(existing.auditLog) ? existing.auditLog : []), auditEntry],
         createdBy: existing.createdBy || actor.uid,
         createdByName: existing.createdByName || actor.name,
@@ -210,15 +397,33 @@ export const handler: Handler = async event => {
             ? '/portal/school/agreements'
             : recipientType === 'PARENT'
             ? '/portal/parent/agreements'
+            : recipientType === 'STUDENT'
+            ? '/portal/student/agreements'
             : '/portal/staff/agreements';
+
+        if (recipientType === 'STUDENT') {
+          // If a fresh/revised non-signed document is sent to a student, update agreementStatus -> 'sent'
+          if (status !== 'SIGNED' && status !== 'AGREED' && status !== 'ACTIVE') {
+            await syncIndividualStudentOnboardingAcrossDocs({
+              firebaseUid: recipientId,
+              patch: {
+                agreementStatus: 'sent',
+                latestAgreementId: ref.id,
+                latestAgreementTitle: title,
+              },
+            });
+          }
+        }
 
         await adminDb.collection('notifications').add({
           recipientId,
           type: 'agreement_published',
           title: `New ${category.toLowerCase()}: ${title}`,
-          message: `An official ${category.toLowerCase()} has been shared with you in the Agreements Centre.`,
+          message: `An official ${category.toLowerCase()} has been shared with you in Agreements & Documents.`,
           link: linkPath,
+          actionPath: linkPath,
           timestamp: FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
           read: false,
         });
       }
@@ -231,7 +436,7 @@ export const handler: Handler = async event => {
     if (e instanceof Error && e.message === 'AUTH') return json(401, { error: 'Authentication required.' });
     if (e instanceof Error && e.message === 'PROFILE') return json(403, { error: 'Portal profile not found.' });
     if (e instanceof Error && e.message === 'INACTIVE') return json(403, { error: 'Your account is not active.' });
-    console.warn('Agreements endpoint fallback notice:', e);
-    return json(200, { records: [], fallback: true });
+    console.warn('Agreements endpoint error:', e);
+    return json(500, { error: 'Unable to process agreement request.' });
   }
 };

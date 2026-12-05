@@ -1901,6 +1901,9 @@ export const handler: Handler = async event => {
               data: {
                 maxScore: recalc.maxScore,
                 ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                ...(recalc.assessmentLayoutSnapshot
+                  ? { assessmentLayoutSnapshot: recalc.assessmentLayoutSnapshot }
+                  : {}),
                 ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
                 ...(recalc.allocatedDurationMinutes !== undefined
                   ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }

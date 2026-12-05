@@ -196,12 +196,17 @@ const SecurePortalLogin: React.FC = () => {
     }
     if (role === 'STUDENT') {
       const type = data.isIndependent === true || (!data.schoolId && !data.parentId) ? 'individual' : data.parentId ? 'parent' : 'school';
-      storeSession('student', user.uid, data.name || user.displayName || 'Student', { 
-        studentDocId: data.studentDocId || '', 
+      const isRestrictedIndividual =
+        type === 'individual' &&
+        (String(data.portalAccessStatus || '').toLowerCase() === 'restricted' ||
+          (data.onboardingManaged === true && String(data.portalAccessStatus || '').toLowerCase() !== 'active'));
+      storeSession('student', user.uid, data.name || data.fullName || user.displayName || 'Student', { 
+        userEmail: user.email || data.email || '',
+        studentDocId: data.studentDocId || user.uid, 
         schoolId: data.schoolId || '', 
         studentRegistrationType: type 
       }); 
-      navigate(resolvePostLoginRoute('student', type)); 
+      navigate(isRestrictedIndividual ? '/portal/student' : resolvePostLoginRoute('student', type)); 
       return; 
     }
     storeSession('parent', user.uid, data.name || data.schoolName || user.displayName || 'Parent', { 
@@ -215,10 +220,91 @@ const SecurePortalLogin: React.FC = () => {
     const rawInput = identifier.trim();
     const inputCode = password.trim();
     if (!rawInput || !inputCode) {
-      throw new Error('Enter your Student Username / Email and Access Code.');
+      throw new Error('Enter your Student Username / Email and Password or Access Code.');
     }
 
-    // 1. Try server function first
+    const looksLikeRealEmail = rawInput.includes('@') && !rawInput.toLowerCase().endsWith('.local');
+
+    // 0. For real email addresses (self-registered individual students), authenticate directly with Firebase Auth first.
+    // Never convert self-created passwords into access codes or create rotated/duplicate accounts on wrong password.
+    if (looksLikeRealEmail) {
+      const cleanEmail = rawInput.toLowerCase();
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        const userSnap = await getDoc(doc(db, 'users', cred.user.uid)).catch(() => null);
+        const indSnap = await getDoc(doc(db, 'individualStudents', cred.user.uid)).catch(() => null);
+        const userData = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : {};
+        const indData = indSnap?.exists() ? (indSnap.data() as Record<string, any>) : {};
+        const mergedProfile = { ...indData, ...userData };
+
+        if (blocked(mergedProfile)) {
+          await signOut(auth).catch(() => undefined);
+          throw new Error('This student account is currently disabled. Please contact an administrator.');
+        }
+
+        const resolvedRole = String(mergedProfile.role || '').trim().toUpperCase();
+        if (!resolvedRole || resolvedRole === 'STUDENT' || resolvedRole === 'INDIVIDUAL_STUDENT' || resolvedRole === 'INDIVIDUALSTUDENT') {
+          const type =
+            mergedProfile.isIndependent === true || (!mergedProfile.schoolId && !mergedProfile.parentId)
+              ? 'individual'
+              : mergedProfile.parentId
+              ? 'parent'
+              : 'school';
+          const isRestrictedIndividual =
+            type === 'individual' &&
+            (String(mergedProfile.portalAccessStatus || '').toLowerCase() === 'restricted' ||
+              (mergedProfile.onboardingManaged === true &&
+                String(mergedProfile.portalAccessStatus || '').toLowerCase() !== 'active'));
+          const displayName =
+            mergedProfile.fullName || mergedProfile.name || cred.user.displayName || cleanEmail.split('@')[0];
+
+          storeSession('student', cred.user.uid, displayName, {
+            userEmail: cred.user.email || cleanEmail,
+            studentDocId: mergedProfile.studentDocId || cred.user.uid,
+            studentUsername: mergedProfile.username || '',
+            studentClass: mergedProfile.class || mergedProfile.grade || '',
+            schoolId: mergedProfile.schoolId || '',
+            schoolName: mergedProfile.schoolName || '',
+            studentRegistrationType: type,
+          });
+          toast.success(`Welcome ${String(displayName).split(' ')[0]}! Logged in successfully.`);
+          navigate(isRestrictedIndividual ? '/portal/student' : resolvePostLoginRoute('student', type));
+          return;
+        }
+
+        // Valid account belonging to another managed role (e.g. parent/school/staff)
+        routeManagedAccount(mergedProfile, cred.user);
+        return;
+      } catch (emailAuthErr: any) {
+        const errCode = String(emailAuthErr?.code || '');
+        if (errCode === 'auth/too-many-requests') {
+          throw new Error('Too many failed sign-in attempts. Please wait a moment or reset your password.');
+        }
+        if (errCode === 'auth/user-disabled') {
+          throw new Error('This account has been disabled. Please contact an administrator.');
+        }
+        if (errCode === 'auth/wrong-password' || errCode === 'auth/invalid-credential') {
+          // Check if this email belongs to a password-based self-registered student; if so, do NOT fall back to access-code synthesis
+          const existingEmailUser = await getDocs(
+            query(collection(db, 'individualStudents'), where('email', '==', cleanEmail), limit(1))
+          ).catch(() => null);
+          const existingDoc = existingEmailUser && !existingEmailUser.empty ? existingEmailUser.docs[0].data() : null;
+          if (
+            existingDoc &&
+            (existingDoc.authMethod === 'email_password' ||
+              existingDoc.onboardingManaged === true ||
+              (!existingDoc.accessCode && !existingDoc.accessCodeHash))
+          ) {
+            throw new Error('Invalid email or password. Please try again or click Forgot Password.');
+          }
+          // Otherwise allow legacy access-code lookup below (for older students who have an email + access code)
+        } else if (emailAuthErr?.message && !errCode.startsWith('auth/')) {
+          throw emailAuthErr;
+        }
+      }
+    }
+
+    // 1. Try server access-code function for school/parent/legacy students
     try {
       const result = await serverAccess();
       if (result) {
@@ -240,7 +326,7 @@ const SecurePortalLogin: React.FC = () => {
         return;
       }
     } catch {
-      // Proceed directly to client resolver
+      // Proceed directly to client resolver for legacy access-code students
     }
 
     // 2. Direct client Firestore lookup & authentication fallback
@@ -1055,7 +1141,7 @@ const SecurePortalLogin: React.FC = () => {
           portalMode === 'client' 
             ? 'Enter your Client Email Address and Password.' 
             : instituteTab === 'student' 
-            ? 'Enter your Student Username / Email and Access Code.' 
+            ? 'Enter your Student Username / Email and Password or Access Code.' 
             : instituteTab === 'school' 
             ? 'Enter your School Administrator Email and Password.' 
             : 'Enter your Faculty / Staff Email and Password.'
@@ -1468,9 +1554,9 @@ const SecurePortalLogin: React.FC = () => {
           <div className="field mb-2.5">
             <div className="flex items-center justify-between mb-1">
               <label className="text-[11px] font-bold text-white uppercase tracking-wider">
-                {portalMode === 'institute' && instituteTab === 'student' ? 'Access Code' : 'Password'}
+                {portalMode === 'institute' && instituteTab === 'student' ? 'Password or Access Code' : 'Password'}
               </label>
-              {(portalMode === 'client' || instituteTab === 'school' || instituteTab === 'staff') && (
+              {(portalMode === 'client' || instituteTab === 'school' || instituteTab === 'staff' || instituteTab === 'student') && (
                 <button 
                   type="button" 
                   onClick={handlePasswordReset} 
@@ -1488,7 +1574,7 @@ const SecurePortalLogin: React.FC = () => {
                 required 
                 value={password} 
                 onChange={e => setPassword(e.target.value)} 
-                placeholder={portalMode === 'institute' && instituteTab === 'student' ? 'e.g. JBS-XXXX-XXXX' : '••••••••••••'} 
+                placeholder={portalMode === 'institute' && instituteTab === 'student' ? 'Password or Access Code (e.g. JBS-XXXX)' : '••••••••••••'} 
                 className="glass-input has-eye" 
               />
               <button 

@@ -41,6 +41,7 @@ import {
   mergeExamRecordByPrecedence,
   gradeAnswers,
   recalculateAttemptForUpdatedExam,
+  type AssessmentLayout,
 } from "../../lib/classes";
 import { sortAssessments } from "../../lib/assessmentOrdering";
 import {
@@ -140,6 +141,7 @@ type ExistingExamItem = {
   availableUntil?: string | null;
   questions?: any[];
   questionCount?: number;
+  assessmentLayout?: AssessmentLayout | null;
   maxScore?: number;
   description?: string;
   instructions?: string;
@@ -1092,6 +1094,7 @@ export default function TutorExaminations() {
           targetStudentIds: Array.isArray(data.targetStudentIds) ? data.targetStudentIds : [],
           status: effectiveStatus,
           deliveryMode: resolvedMode,
+          codingLabConfig: data.codingLabConfig || null,
           externalUrl: String(data.externalUrl || data.url || data.link || "").trim(),
           schoolId: sId,
           schoolName: resolvedSchoolName,
@@ -1118,6 +1121,7 @@ export default function TutorExaminations() {
           availableUntil: data.availableUntil || null,
           questions: qList,
           questionCount: resolvedMode === "EXTERNAL_LINK" ? 0 : qList.length,
+          assessmentLayout: data.assessmentLayout || null,
           maxScore,
           description: data.description || data.instructions || "",
           instructions: data.instructions || data.description || "",
@@ -1836,6 +1840,9 @@ ANSWER KEY
             : {
                 maxScore: recalc.maxScore,
                 ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+                ...(recalc.assessmentLayoutSnapshot
+                  ? { assessmentLayoutSnapshot: recalc.assessmentLayoutSnapshot }
+                  : {}),
                 ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
                 ...(recalc.allocatedDurationMinutes !== undefined
                   ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
@@ -1868,6 +1875,9 @@ ANSWER KEY
             localPatchedById.set(aDoc.id, {
               maxScore: recalc.maxScore,
               ...(recalc.questionsSnapshot ? { questionsSnapshot: recalc.questionsSnapshot } : {}),
+              ...(recalc.assessmentLayoutSnapshot
+                ? { assessmentLayoutSnapshot: recalc.assessmentLayoutSnapshot }
+                : {}),
               ...(recalc.deadlineAt !== undefined ? { deadlineAt: recalc.deadlineAt } : {}),
               ...(recalc.allocatedDurationMinutes !== undefined
                 ? { allocatedDurationMinutes: recalc.allocatedDurationMinutes }
@@ -2580,15 +2590,57 @@ ANSWER KEY
         .toString(36)
         .slice(2, 6)}`;
 
+      const oldToNewQuestionId = new Map<string, string>();
       const clonedQuestions = Array.isArray(exam.questions)
-        ? exam.questions.map((q: any) => ({
-            ...q,
-            id: makeId(),
-            options: Array.isArray(q.options) ? q.options.map((o: any) => ({ ...o })) : [],
-            correctOptionIds: Array.isArray(q.correctOptionIds) ? [...q.correctOptionIds] : [],
-            acceptedAnswers: Array.isArray(q.acceptedAnswers) ? [...q.acceptedAnswers] : [],
-          }))
+        ? exam.questions.map((q: any) => {
+            const newQId = makeId();
+            if (q?.id) oldToNewQuestionId.set(String(q.id), newQId);
+            return {
+              ...q,
+              id: newQId,
+              options: Array.isArray(q.options) ? q.options.map((o: any) => ({ ...o })) : [],
+              correctOptionIds: Array.isArray(q.correctOptionIds) ? [...q.correctOptionIds] : [],
+              acceptedAnswers: Array.isArray(q.acceptedAnswers) ? [...q.acceptedAnswers] : [],
+            };
+          })
         : [];
+
+      const clonedAssessmentLayout: AssessmentLayout | null =
+        resolvedMode === "NATIVE" &&
+        exam.assessmentLayout &&
+        Array.isArray(exam.assessmentLayout.sections)
+          ? {
+              version: exam.assessmentLayout.version || 1,
+              sections: exam.assessmentLayout.sections.map((sec) => ({
+                ...sec,
+                id: makeId(),
+                items: Array.isArray(sec.items)
+                  ? sec.items.map((item: any) => {
+                      if (item?.kind === "question") {
+                        const mappedId = oldToNewQuestionId.get(String(item.questionId));
+                        return {
+                          ...item,
+                          id: makeId(),
+                          questionId: mappedId || item.questionId,
+                        };
+                      }
+                      if (item?.kind === "comprehension") {
+                        return {
+                          ...item,
+                          id: makeId(),
+                          questionIds: Array.isArray(item.questionIds)
+                            ? item.questionIds
+                                .map((qid: string) => oldToNewQuestionId.get(String(qid)) || qid)
+                                .filter(Boolean)
+                            : [],
+                        };
+                      }
+                      return { ...item, id: makeId() };
+                    })
+                  : [],
+              })),
+            }
+          : null;
 
       const clonedResources = Array.isArray(exam.learningResources)
         ? exam.learningResources.map((r: any, idx: number) => ({
@@ -2624,6 +2676,7 @@ ANSWER KEY
         ...( { closureReason: null, autoClosedAt: null, statusHistory: [] } as any ),
         questions: resolvedMode === "NATIVE" ? clonedQuestions : [],
         questionCount: resolvedMode === "NATIVE" ? clonedQuestions.length : 0,
+        assessmentLayout: clonedAssessmentLayout,
         learningResources: clonedResources,
         createdBy: currentUser.uid,
         tutorId: currentUser.uid,

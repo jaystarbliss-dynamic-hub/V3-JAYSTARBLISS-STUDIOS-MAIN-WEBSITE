@@ -10,6 +10,18 @@ import {
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
 import { StudentEnrollmentApprovalModal } from '../../components/admin/StudentEnrollmentApprovalModal';
+import { IndividualStudentOnboardingModal } from '../../components/admin/IndividualStudentOnboardingModal';
+import {
+  getAgreementStatusLabel,
+  getApplicationStatusLabel,
+  getPaymentStatusLabel,
+  getPortalAccessStatusLabel,
+  isSelfRegisteredIndividualStudent,
+  normalizeAgreementStatus,
+  normalizeApplicationStatus,
+  normalizePaymentStatus,
+  normalizePortalAccessStatus,
+} from '../../lib/individualOnboarding';
 import { resolveRealName } from '../../utils/userNames';
 import { formatNormalizedClassDisplay, normalizeClassName, resolveStudentEducationStage } from '../../lib/classes';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
@@ -51,6 +63,7 @@ const AdminApprovals: React.FC = () => {
   const [selectedTutorDetail, setSelectedTutorDetail] = useState<any | null>(null);
   const [selectedSubjectDetail, setSelectedSubjectDetail] = useState<any | null>(null);
   const [selectedRequestForModal, setSelectedRequestForModal] = useState<any | null>(null);
+  const [selectedIndividualOnboardingReq, setSelectedIndividualOnboardingReq] = useState<any | null>(null);
   const [approvalTargetApp, setApprovalTargetApp] = useState<ProgrammeEnrollmentRecord | null>(null);
   const [approveFeeAmount, setApproveFeeAmount] = useState<string>('35000');
   const [approveBillingCycle, setApproveBillingCycle] = useState<string>('Per Term / Cohort');
@@ -61,9 +74,21 @@ const AdminApprovals: React.FC = () => {
   const [approvingApp, setApprovingApp] = useState<boolean>(false);
 
   useEffect(() => {
-    const qStudents = query(collection(db, 'student_requests'), where('status', '==', 'pending'));
+    const qStudents = query(collection(db, 'student_requests'), limit(200));
     const unsubStudents = onSnapshot(qStudents, (snap) => {
-      setStudentReqs(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const all = snap.docs.map(d => ({ id: d.id, ...(d.data() as Record<string, any>) }));
+      // Surface all pending requests AND self-registered individual students still progressing through onboarding
+      const relevant = all.filter((r: Record<string, any>) => {
+        const rawStatus = String(r.status || '').toLowerCase();
+        if (rawStatus === 'pending') return true;
+        if (isSelfRegisteredIndividualStudent(r)) {
+          const appSt = normalizeApplicationStatus(r.applicationStatus);
+          const accessSt = normalizePortalAccessStatus(r.portalAccessStatus, 'restricted');
+          return appSt !== 'rejected' && accessSt !== 'active';
+        }
+        return false;
+      });
+      setStudentReqs(relevant);
     }, (err) => {
       console.warn('student_requests listener warning:', err);
     });
@@ -660,44 +685,96 @@ const AdminApprovals: React.FC = () => {
               })}
 
               {/* STUDENT REQUESTS */}
-              {activeTab === 'students' && filteredStudents.map(req => (
+              {activeTab === 'students' && filteredStudents.map(req => {
+                const isSelfRegIndividual =
+                  isSelfRegisteredIndividualStudent(req) && Boolean(req.firebaseUid || req.uid || req.studentId);
+                return (
                 <tr key={req.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-950/40 transition-colors">
                   <td className="py-3 px-3.5">
-                    <div className="font-bold text-slate-900 dark:text-white">{req.name}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-slate-900 dark:text-white">{req.fullName || req.name}</span>
+                      {isSelfRegIndividual && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-[9px] font-bold uppercase">
+                          Self-Registered
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-slate-400">{req.email}</div>
                     {req.phone && <div className="text-[10px] text-slate-400">Phone: {req.phone}</div>}
                     {req.parentPhone && <div className="text-[10px] text-slate-400">Parent: {req.parentPhone}</div>}
                   </td>
                   <td className="py-3 px-3.5">
-                    <div className="text-[11px] font-bold text-brand-red mb-0.5">Class: {formatNormalizedClassDisplay(req.class || req.grade, 'Grade 7')}</div>
-                    <div className="text-[11px] text-slate-700 dark:text-slate-300">{Array.isArray(req.subjects) ? req.subjects.join(', ') : req.subjects}</div>
-                    {req.notes && <div className="text-[10px] text-slate-400 mt-0.5 italic">"{req.notes}"</div>}
+                    <div className="text-[11px] font-bold text-brand-red mb-0.5">
+                      Level: {formatNormalizedClassDisplay(req.educationLevel || req.class || req.grade, 'Grade 7')}
+                    </div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
+                      {req.approvedProgramTitle
+                        ? `Approved: ${req.approvedProgramTitle}${req.approvedFee ? ` (₦${Number(req.approvedFee).toLocaleString('en-NG')})` : ''}`
+                        : Array.isArray(req.subjects)
+                        ? req.subjects.join(', ')
+                        : req.subjects}
+                    </div>
+                    {(req.additionalInfo || req.notes || req.goals) && (
+                      <div className="text-[10px] text-slate-400 mt-0.5 italic line-clamp-2">
+                        &ldquo;{req.additionalInfo || req.notes || req.goals}&rdquo;
+                      </div>
+                    )}
+                    {isSelfRegIndividual && (
+                      <div className="mt-1.5 flex flex-wrap gap-1 text-[9px] font-bold">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                          App: {getApplicationStatusLabel(normalizeApplicationStatus(req.applicationStatus))}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                          Agreement: {getAgreementStatusLabel(normalizeAgreementStatus(req.agreementStatus))}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                          Payment: {getPaymentStatusLabel(normalizePaymentStatus(req.paymentStatus))}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200">
+                          Access: {getPortalAccessStatusLabel(normalizePortalAccessStatus(req.portalAccessStatus, 'restricted'))}
+                        </span>
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3.5 whitespace-nowrap text-[11px] text-slate-400">
                     {req.createdAt?.toDate?.().toLocaleDateString() || 'Recently'}
                   </td>
                   <td className="py-3 px-3.5 text-right whitespace-nowrap">
                     <div className="flex items-center justify-end gap-1.5">
-                      <button 
-                        type="button" 
-                        onClick={() => setSelectedRequestForModal(req)} 
-                        disabled={loadingId === req.id} 
-                        className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1 shadow-sm cursor-pointer"
-                      >
-                        <UserCheck size={11} /> Approve &amp; Configure Access
-                      </button>
-                      <button 
-                        type="button" 
-                        onClick={() => void rejectRequest('student_requests', req.id)} 
-                        disabled={loadingId === req.id} 
-                        className="min-h-7 px-2 bg-red-50 text-red-600 hover:bg-red-100 rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1"
-                      >
-                        <XCircle size={11} /> Reject
-                      </button>
+                      {isSelfRegIndividual ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIndividualOnboardingReq(req)}
+                          disabled={loadingId === req.id}
+                          className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1 shadow-sm cursor-pointer"
+                        >
+                          <UserCheck size={11} /> Manage Onboarding &amp; Billing
+                        </button>
+                      ) : (
+                        <>
+                          <button 
+                            type="button" 
+                            onClick={() => setSelectedRequestForModal(req)} 
+                            disabled={loadingId === req.id} 
+                            className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1 shadow-sm cursor-pointer"
+                          >
+                            <UserCheck size={11} /> Approve &amp; Configure Access
+                          </button>
+                          <button 
+                            type="button" 
+                            onClick={() => void rejectRequest('student_requests', req.id)} 
+                            disabled={loadingId === req.id} 
+                            className="min-h-7 px-2 bg-red-50 text-red-600 hover:bg-red-100 rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1"
+                          >
+                            <XCircle size={11} /> Reject
+                          </button>
+                        </>
+                      )}
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
 
               {/* COURSE ENROLLMENTS */}
               {activeTab === 'enrollments' && filteredEnrollments.map(req => (
@@ -1049,7 +1126,7 @@ const AdminApprovals: React.FC = () => {
         </div>
       )}
 
-      {/* Student Enrollment & Access Approval Modal */}
+      {/* Student Enrollment & Access Approval Modal (Legacy Requests) */}
       {selectedRequestForModal && (
         <StudentEnrollmentApprovalModal
           request={selectedRequestForModal}
@@ -1057,6 +1134,18 @@ const AdminApprovals: React.FC = () => {
           onClose={() => setSelectedRequestForModal(null)}
           onSuccess={() => {
             setSelectedRequestForModal(null);
+          }}
+        />
+      )}
+
+      {/* Self-Registered Individual Student Onboarding, Agreement & Billing Modal */}
+      {selectedIndividualOnboardingReq && (
+        <IndividualStudentOnboardingModal
+          request={selectedIndividualOnboardingReq}
+          isOpen={Boolean(selectedIndividualOnboardingReq)}
+          onClose={() => setSelectedIndividualOnboardingReq(null)}
+          onSuccess={() => {
+            setSelectedIndividualOnboardingReq(null);
           }}
         />
       )}

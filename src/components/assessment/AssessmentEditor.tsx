@@ -49,6 +49,7 @@ import {
   CANONICAL_CLASSES,
   resolveAssessmentLayout,
   buildQuestionContextMap,
+  hasRichAssessmentLayout,
   getWorkTypeLabels,
   canPauseAssessmentWorkType,
 } from '../../lib/classes';
@@ -4591,7 +4592,8 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                             <span>Assessments</span>
                           </button>
 
-                          {!previewSubmitted && questions.length > 1 && (
+                          {!previewSubmitted &&
+                            (questions.length > 1 || hasRichAssessmentLayout(previewLayout)) && (
                             <div
                               role="group"
                               aria-label="Assessment viewing mode"
@@ -4856,20 +4858,37 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                     </div>
                                   </div>
 
-                                  {secObj && (
-                                    <SectionBanner
-                                      section={secObj}
-                                      sectionIndex={ctx?.sectionIndex ?? 0}
-                                      totalSections={previewLayout.sections.length}
-                                      compact
-                                    />
-                                  )}
-                                  {ctx?.comprehension && (
-                                    <ComprehensionPassagePanel
-                                      comprehension={ctx.comprehension}
-                                      questionRangeLabel={passageRangeLabel}
-                                    />
-                                  )}
+                                  {(() => {
+                                    const trailingBlocks = ctx?.trailingContentBlocks || [];
+                                    const trailingIds = new Set(trailingBlocks.map((b) => b.id));
+                                    const leadingBlocks = (
+                                      ctx?.activeContentBlocks ||
+                                      ctx?.precedingContentBlocks ||
+                                      []
+                                    ).filter((b) => !trailingIds.has(b.id));
+
+                                    return (
+                                      <>
+                                        {secObj && (
+                                          <SectionBanner
+                                            section={secObj}
+                                            sectionIndex={ctx?.sectionIndex ?? 0}
+                                            totalSections={previewLayout.sections.length}
+                                            compact
+                                          />
+                                        )}
+                                        {leadingBlocks.map((blk) => (
+                                          <ContentBlockCard key={blk.id} block={blk} compact />
+                                        ))}
+                                        {ctx?.comprehension && (
+                                          <ComprehensionPassagePanel
+                                            comprehension={ctx.comprehension}
+                                            questionRangeLabel={passageRangeLabel}
+                                          />
+                                        )}
+                                      </>
+                                    );
+                                  })()}
 
                                   {/* Focused Question Card */}
                                   <article className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] p-5 sm:p-7 shadow-2xs space-y-6">
@@ -4897,6 +4916,10 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
 
                                     {renderStudentQuestionInputs(currentQ, 'focused')}
                                   </article>
+
+                                  {(ctx?.trailingContentBlocks || []).map((blk) => (
+                                    <ContentBlockCard key={blk.id} block={blk} compact />
+                                  ))}
 
                                   {/* Navigation Controls */}
                                   <div className="flex items-center justify-between pt-1">

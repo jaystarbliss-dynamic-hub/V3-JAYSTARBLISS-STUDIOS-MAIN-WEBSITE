@@ -27,6 +27,8 @@ import {
   getDocs,
   setDoc,
   addDoc,
+  query,
+  where,
   serverTimestamp,
 } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
@@ -49,7 +51,7 @@ import { exportStudioDocumentAsPdf } from '../../lib/documents/documentExporter'
 import { DocumentStudio } from '../../components/documents/DocumentStudio';
 
 interface AgreementsCenterProps {
-  role?: 'admin' | 'staff' | 'parent' | 'school';
+  role?: 'admin' | 'staff' | 'parent' | 'school' | 'student';
 }
 
 interface AgreementVersion {
@@ -67,12 +69,28 @@ interface AgreementVersion {
   createdByName?: string;
 }
 
+interface AgreementSignatureRecord {
+  signatureId?: string;
+  agreementId: string;
+  studentFirebaseUid?: string;
+  signerUid: string;
+  signerName: string;
+  signerEmail: string;
+  signerRole?: string;
+  versionNumber: number;
+  documentTitle: string;
+  signedContentHtmlSnapshot?: string;
+  termsAccepted: boolean;
+  signedAtIso: string;
+  immutable?: boolean;
+}
+
 interface AgreementRecord {
   id: string;
   title: string;
   category: AgreementCategory;
   status: AgreementStatus;
-  recipientType: 'SCHOOL' | 'TUTOR' | 'PARENT';
+  recipientType: 'SCHOOL' | 'TUTOR' | 'PARENT' | 'STUDENT';
   recipientId: string;
   recipientSchoolId?: string;
   recipientName: string;
@@ -83,6 +101,8 @@ interface AgreementRecord {
   recipientNotes?: string;
   acknowledgedAt?: string;
   acknowledgedByName?: string;
+  signatureRecord?: AgreementSignatureRecord;
+  signedSnapshots?: AgreementSignatureRecord[];
   currentVersion?: number;
   versions?: AgreementVersion[];
   auditLog?: Array<{
@@ -100,7 +120,7 @@ interface RecipientOption {
   id: string;
   schoolId?: string;
   name: string;
-  type: 'SCHOOL' | 'TUTOR' | 'PARENT';
+  type: 'SCHOOL' | 'TUTOR' | 'PARENT' | 'STUDENT';
   subtitle: string;
 }
 
@@ -162,13 +182,19 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
   const [responseNote, setResponseNote] = useState('');
   const [responding, setResponding] = useState(false);
 
+  // Formal Electronic Signature state (for students & contract signing)
+  const [signConfirmed, setSignConfirmed] = useState(false);
+  const [signerFullName, setSignerFullName] = useState('');
+  const [declineReason, setDeclineReason] = useState('');
+  const [showDeclineBox, setShowDeclineBox] = useState(false);
+
   // Admin authoring state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<AgreementCategory>('PROPOSAL');
   const [status, setStatus] = useState<AgreementStatus>('SHARED');
-  const [recipientType, setRecipientType] = useState<'SCHOOL' | 'TUTOR' | 'PARENT'>('SCHOOL');
+  const [recipientType, setRecipientType] = useState<'SCHOOL' | 'TUTOR' | 'PARENT' | 'STUDENT'>('SCHOOL');
   const [recipientId, setRecipientId] = useState('');
   const [effectiveDate, setEffectiveDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
@@ -180,7 +206,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
   const [recipientOptions, setRecipientOptions] = useState<RecipientOption[]>([]);
 
   const actor = useMemo(() => {
-    const uid = sessionStorage.getItem('userId') || auth.currentUser?.uid || '';
+    const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
     const schoolId = sessionStorage.getItem('schoolId') || '';
     const name =
       sessionStorage.getItem('schoolName') ||
@@ -195,6 +221,8 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
         ? 'SCHOOL'
         : role === 'parent'
         ? 'PARENT'
+        : role === 'student'
+        ? 'STUDENT'
         : 'TUTOR';
     return { uid, schoolId, name, role: mappedRole };
   }, [role]);
@@ -217,11 +245,15 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
         }
       }
     } catch {
-      // Fallback to scoped Firestore query
+      // Fallback to strictly scoped Firestore query
     }
 
     try {
-      const snap = await getDocs(collection(db, 'agreements'));
+      const agreementsQuery =
+        !isAdmin && actor.uid && role !== 'school'
+          ? query(collection(db, 'agreements'), where('recipientId', '==', actor.uid))
+          : collection(db, 'agreements');
+      const snap = await getDocs(agreementsQuery);
       const list = snap.docs
         .map(d => ({ id: d.id, ...(d.data() as any) } as AgreementRecord))
         .filter(item => canAccessAgreement(item, actor))
@@ -281,6 +313,16 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
             name,
             type: 'PARENT',
             subtitle: `Parent • ${data.email || d.id}`,
+          });
+        } else if (
+          ['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT'].includes(uRole) &&
+          (data.registrationType === 'individual' || data.onboardingManaged === true || data.isIndependent === true)
+        ) {
+          options.push({
+            id: d.id,
+            name,
+            type: 'STUDENT',
+            subtitle: `Individual Student • ${data.email || d.id}`,
           });
         } else if (['SCHOOL', 'SCHOOL_ADMIN'].includes(uRole) && !seenIds.has(data.schoolId || d.id)) {
           const sName = resolvePartnerSchoolName(data.schoolName, data.institutionName, name) || name;
@@ -519,8 +561,19 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
                 ? '/portal/school/agreements'
                 : recipientType === 'PARENT'
                 ? '/portal/parent/agreements'
+                : recipientType === 'STUDENT'
+                ? '/portal/student/agreements'
+                : '/portal/staff/agreements',
+            actionPath:
+              recipientType === 'SCHOOL'
+                ? '/portal/school/agreements'
+                : recipientType === 'PARENT'
+                ? '/portal/parent/agreements'
+                : recipientType === 'STUDENT'
+                ? '/portal/student/agreements'
                 : '/portal/staff/agreements',
             timestamp: serverTimestamp(),
+            createdAt: serverTimestamp(),
             read: false,
           }).catch(() => undefined);
         }
@@ -599,6 +652,90 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
       await loadAgreements();
     } catch (err: any) {
       toast.error(err?.message || 'Unable to submit response.');
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  const handleElectronicSign = async (agreement: AgreementRecord) => {
+    if (!signConfirmed) {
+      toast.error('Please tick the confirmation box to confirm you have reviewed the agreement.');
+      return;
+    }
+    if (signerFullName.trim().length < 2) {
+      toast.error('Please enter your full legal name to electronically sign this agreement.');
+      return;
+    }
+
+    setResponding(true);
+    try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (!token) {
+        throw new Error('Your session expired. Please sign in again to sign this agreement.');
+      }
+      const res = await fetch('/.netlify/functions/agreements', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'SIGN_AGREEMENT',
+          id: agreement.id,
+          signerName: signerFullName.trim(),
+          termsAccepted: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to record your electronic signature.');
+      }
+      toast.success('Agreement signed electronically and archived.');
+      setSignConfirmed(false);
+      setSignerFullName('');
+      if (data.agreement) {
+        setSelectedAgreement(data.agreement);
+      }
+      await loadAgreements();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to sign agreement.');
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  const handleDeclineAgreement = async (agreement: AgreementRecord) => {
+    setResponding(true);
+    try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (!token) {
+        throw new Error('Your session expired. Please sign in again.');
+      }
+      const res = await fetch('/.netlify/functions/agreements', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'DECLINE_AGREEMENT',
+          id: agreement.id,
+          note: declineReason.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to decline agreement.');
+      }
+      toast.info('Your decision to decline this agreement has been recorded.');
+      setDeclineReason('');
+      setShowDeclineBox(false);
+      if (data.agreement) {
+        setSelectedAgreement(data.agreement);
+      }
+      await loadAgreements();
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to decline agreement.');
     } finally {
       setResponding(false);
     }
@@ -727,7 +864,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
                     <select
                       value={recipientType}
                       onChange={e => {
-                        setRecipientType(e.target.value as 'SCHOOL' | 'TUTOR' | 'PARENT');
+                        setRecipientType(e.target.value as 'SCHOOL' | 'TUTOR' | 'PARENT' | 'STUDENT');
                         setRecipientId('');
                       }}
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
@@ -735,6 +872,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
                       <option value="SCHOOL">Partner School</option>
                       <option value="TUTOR">Tutor / Staff</option>
                       <option value="PARENT">Parent / Family</option>
+                      <option value="STUDENT">Individual Student</option>
                     </select>
                   </div>
                 </div>
@@ -916,11 +1054,15 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
               <FileText className="w-8 h-8 text-slate-400 mx-auto mb-2" />
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                No agreements or proposals found
+                {role === 'student'
+                  ? 'No agreements or documents have been sent to you yet'
+                  : 'No agreements or proposals found'}
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
                 {isAdmin
                   ? 'Use "Create Communiqué, Proposal or Agreement" above to publish a communiqué, proposal, or contract.'
+                  : role === 'student'
+                  ? 'Once Jaystarbliss Studios reviews your application and sends your programme proposal, contract, or agreement, it will appear here for your review and electronic signature.'
                   : 'When Jaystarbliss shares a proposal, official communiqué, or contract with your account, it will appear here.'}
               </p>
             </div>
@@ -1106,8 +1248,142 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
               </div>
             )}
 
-            {/* Recipient Formal Acknowledgement & Discussion Box */}
-            {!isAdmin && (
+            {/* Immutable Signed Record Banner */}
+            {(selectedAgreement.signatureRecord || selectedAgreement.status === 'SIGNED') && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 space-y-1.5 text-xs">
+                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+                  <ShieldCheck size={16} />
+                  <span>Electronically Signed &amp; Archived</span>
+                </div>
+                <p className="text-emerald-900/90 dark:text-emerald-200">
+                  Signed by{' '}
+                  <strong>
+                    {selectedAgreement.signatureRecord?.signerName ||
+                      selectedAgreement.acknowledgedByName ||
+                      selectedAgreement.recipientName}
+                  </strong>
+                  {selectedAgreement.signatureRecord?.signerEmail
+                    ? ` (${selectedAgreement.signatureRecord.signerEmail})`
+                    : ''}{' '}
+                  on{' '}
+                  <strong>
+                    {new Date(
+                      selectedAgreement.signatureRecord?.signedAtIso ||
+                        selectedAgreement.acknowledgedAt ||
+                        selectedAgreement.updatedAt ||
+                        Date.now()
+                    ).toLocaleString()}
+                  </strong>
+                  {selectedAgreement.signatureRecord?.versionNumber
+                    ? ` · Version ${selectedAgreement.signatureRecord.versionNumber}`
+                    : ''}
+                  .
+                </p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  This signature record and the exact document version signed are permanently preserved for audit verification.
+                </p>
+              </div>
+            )}
+
+            {/* Formal Student Electronic Signature Box */}
+            {role === 'student' && selectedAgreement.status !== 'SIGNED' && (
+              <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3.5">
+                <div>
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <ShieldCheck size={14} className="text-brand-red" />
+                    Electronic Signature Required
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Review the full document above carefully. Opening or downloading this document does not automatically sign it. Complete the confirmation below to electronically sign.
+                  </p>
+                </div>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950/40 cursor-pointer text-xs text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={signConfirmed}
+                    onChange={(e) => setSignConfirmed(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-red focus:ring-brand-red"
+                  />
+                  <span>
+                    I confirm that I have read, understood, and agree to the terms of{' '}
+                    <strong>{activeVersion?.title || selectedAgreement.title}</strong> (Version{' '}
+                    {activeVersion?.versionNumber || selectedAgreement.currentVersion || 1}).
+                  </span>
+                </label>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
+                    Type Your Full Legal Name as Electronic Signature *
+                  </label>
+                  <input
+                    type="text"
+                    value={signerFullName}
+                    onChange={(e) => setSignerFullName(e.target.value)}
+                    placeholder={`e.g. ${selectedAgreement.recipientName || actor.name}`}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-brand-red"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={responding || !signConfirmed || signerFullName.trim().length < 2}
+                    onClick={() => void handleElectronicSign(selectedAgreement)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
+                  >
+                    <CheckCircle2 size={14} />
+                    {responding ? 'Recording Signature…' : 'Sign Agreement Electronically'}
+                  </button>
+
+                  {selectedAgreement.status !== 'DECLINED' && (
+                    <button
+                      type="button"
+                      disabled={responding}
+                      onClick={() => setShowDeclineBox((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Decline Agreement
+                    </button>
+                  )}
+                </div>
+
+                {showDeclineBox && (
+                  <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/40 dark:bg-red-950/20 space-y-2">
+                    <label className="block text-[11px] font-bold text-red-700 dark:text-red-300">
+                      Reason for declining (optional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={declineReason}
+                      onChange={(e) => setDeclineReason(e.target.value)}
+                      placeholder="Share any questions or requested changes with Jaystarbliss Studios..."
+                      className="w-full px-3 py-2 rounded-xl border border-red-200 dark:border-red-800 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={responding}
+                        onClick={() => void handleDeclineAgreement(selectedAgreement)}
+                        className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Confirm Decline
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowDeclineBox(false)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Recipient Formal Acknowledgement & Discussion Box (School / Parent / Staff) */}
+            {!isAdmin && role !== 'student' && (
               <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Recipient Acknowledgement & Discussion

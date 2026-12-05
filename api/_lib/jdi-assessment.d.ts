@@ -130,6 +130,11 @@ export interface RecalculatedAttemptResult {
   percentage?: number;
   questionResults?: Array<Record<string, any>>;
   questionsSnapshot?: Array<Record<string, any>>;
+  assessmentLayoutSnapshot?: AssessmentLayout;
+  deadlineAt?: string | null;
+  allocatedDurationMinutes?: number;
+  durationDeltaMinutes?: number;
+  remainingSecondsAtPause?: number;
 }
 
 export function recalculateAttemptForUpdatedExam(
@@ -259,6 +264,7 @@ export type AgreementStatus =
   | "REVISION_REQUESTED"
   | "AGREED"
   | "SIGNED"
+  | "DECLINED"
   | "ACTIVE"
   | "EXPIRED"
   | "SUPERSEDED"
@@ -398,7 +404,11 @@ export interface QuestionContextEntry {
   comprehensionQuestionIndex: number;
   comprehensionQuestionTotal: number;
   precedingContentBlocks: AssessmentContentBlockItem[];
+  trailingContentBlocks?: AssessmentContentBlockItem[];
+  activeContentBlocks?: AssessmentContentBlockItem[];
 }
+
+export function hasRichAssessmentLayout(layout?: unknown): boolean;
 
 export function buildDefaultAssessmentLayout(questions?: Array<Record<string, any>>): AssessmentLayout;
 

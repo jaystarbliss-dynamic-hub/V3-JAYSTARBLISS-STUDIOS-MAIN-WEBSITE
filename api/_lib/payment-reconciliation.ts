@@ -248,15 +248,23 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       const verifiedChannel = asString(tx.channel) || null;
       const policyAudit = extractPolicyAuditFromMetadata(metadata, userId, paidAt);
 
-      // Perform any student doc reads BEFORE writes (Firestore transaction requirement)
+      // Perform any student doc & request reads BEFORE writes (Firestore transaction requirement)
       let indSnap: FirebaseFirestore.DocumentSnapshot | null = null;
       let stdSnap: FirebaseFirestore.DocumentSnapshot | null = null;
+      let reqSnap: FirebaseFirestore.DocumentSnapshot | null = null;
       const indRef = studentDocId ? adminDb.collection("individualStudents").doc(studentDocId) : null;
       const stdRef = studentDocId ? adminDb.collection("students").doc(studentDocId) : null;
-      if (transition.accessUnlocked && programId && indRef && stdRef) {
-        [indSnap, stdSnap] = await Promise.all([
-          transaction.get(indRef),
-          transaction.get(stdRef),
+      const studentRequestId = asString(
+        latestEnroll.studentRequestId || userRecord.studentRequestId || ""
+      );
+      const reqRef = studentRequestId
+        ? adminDb.collection("student_requests").doc(studentRequestId)
+        : null;
+      if (transition.accessUnlocked) {
+        [indSnap, stdSnap, reqSnap] = await Promise.all([
+          indRef ? transaction.get(indRef) : Promise.resolve(null),
+          stdRef ? transaction.get(stdRef) : Promise.resolve(null),
+          reqRef ? transaction.get(reqRef) : Promise.resolve(null),
         ]);
       }
 
@@ -396,13 +404,28 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         { merge: true }
       );
 
-      // Activate the self-funded programme in student profile WITHOUT touching school-funded tracks or schools/{schoolId}
-      if (transition.accessUnlocked && programId) {
-        const activationFields = {
-          selectedProgramIds: FieldValue.arrayUnion(programId),
-          assignedProgramIds: FieldValue.arrayUnion(programId),
-          selfFundedProgramIds: FieldValue.arrayUnion(programId),
-          enrolledPrograms: FieldValue.arrayUnion(programTitle),
+      // Activate the self-funded programme & unlock full portal access for individual students WITHOUT duplicating accounts or touching school tracks
+      if (transition.accessUnlocked) {
+        const activationFields: Record<string, any> = {
+          ...(programId
+            ? {
+                selectedProgramIds: FieldValue.arrayUnion(programId),
+                assignedProgramIds: FieldValue.arrayUnion(programId),
+                selfFundedProgramIds: FieldValue.arrayUnion(programId),
+                enrolledPrograms: FieldValue.arrayUnion(programTitle),
+              }
+            : {}),
+          paymentStatus: "paid",
+          portalAccessStatus: "active",
+          status: "ACTIVE",
+          accountStatus: "ACTIVE",
+          amountPaid: transition.newAmountPaid,
+          remainingBalance: transition.newRemainingBalance,
+          lastPaymentReference: reference,
+          lastPaidAt: paidAt.toISOString(),
+          paidThrough: finalPaidThroughIso,
+          nextDueDate: finalNextDueIso,
+          onboardingActivatedAt: paidAt.toISOString(),
           updatedAt: new Date(),
         };
 
@@ -414,6 +437,22 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         }
         if (stdRef && stdSnap?.exists) {
           transaction.set(stdRef, activationFields, { merge: true });
+        }
+        if (reqRef && reqSnap?.exists) {
+          transaction.set(
+            reqRef,
+            {
+              paymentStatus: "paid",
+              portalAccessStatus: "active",
+              amountPaid: transition.newAmountPaid,
+              remainingBalance: transition.newRemainingBalance,
+              lastPaymentReference: reference,
+              lastPaidAt: paidAt.toISOString(),
+              onboardingActivatedAt: paidAt.toISOString(),
+              updatedAt: new Date(),
+            },
+            { merge: true }
+          );
         }
       }
 

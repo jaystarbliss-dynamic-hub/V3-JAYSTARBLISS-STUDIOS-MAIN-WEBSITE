@@ -115,6 +115,7 @@ const StudentEdgeClub = lazy(() => import("./pages/portal/StudentEdgeClub"));
 const AdminSupportCenter = lazy(() => import("./pages/admin/AdminSupportCenter"));
 const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReportingCenter"));
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
+import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
 
 const StudentBillingGate = () => {
   const [decision, setDecision] = useState<"checking" | "allow" | "deny">(() => {
@@ -144,6 +145,15 @@ const StudentBillingGate = () => {
         ]);
         const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : null;
         const studentDoc = studentSnap?.exists() ? (studentSnap.data() as Record<string, any>) : null;
+        if (
+          userDoc?.onboardingManaged === true ||
+          studentDoc?.onboardingManaged === true ||
+          userDoc?.registrationType === "individual" ||
+          studentDoc?.registrationType === "individual"
+        ) {
+          if (active) setDecision("allow");
+          return;
+        }
         const eligibility = resolveStudentPortalEligibility({
           registrationType:
             userDoc?.studentRegistrationType ||
@@ -239,7 +249,14 @@ function AnimatedRoutes() {
         <Route path="/portfolio" element={<PageTransition><Portfolio /></PageTransition>} />
         <Route path="/magic-particles" element={<MagicParticles />} />
         <Route path="/kids-zone/magic" element={<MagicParticles />} />
-        <Route path="/coding-lab" element={<CodingLabPlaygroundPage />} />
+        <Route
+          path="/coding-lab"
+          element={
+            <RestrictedStudentRouteGuard>
+              <CodingLabPlaygroundPage />
+            </RestrictedStudentRouteGuard>
+          }
+        />
         <Route
           path="/coding-lab/assessment/:attemptId"
           element={
@@ -247,7 +264,9 @@ function AnimatedRoutes() {
               allowedRoles={['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT']}
               redirectPath="/portal"
             >
-              <CodingLabAssessmentPage />
+              <RestrictedStudentRouteGuard>
+                <CodingLabAssessmentPage />
+              </RestrictedStudentRouteGuard>
             </ProtectedRoute>
           }
         />
@@ -272,29 +291,33 @@ function AnimatedRoutes() {
               allowedRoles={['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT']}
               redirectPath="/portal"
             >
-              <StudentExamAttempt />
+              <RestrictedStudentRouteGuard>
+                <StudentExamAttempt />
+              </RestrictedStudentRouteGuard>
             </ProtectedRoute>
           }
         />
 
         <Route path="/portal/student" element={<ProtectedRoute allowedRoles={['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="student" />} />
-          <Route path="resources" element={<ResourceLibrary role="student" />} />
-          <Route path="achievements" element={<StudentAchievements />} />
-          <Route path="live-classrooms" element={<StudentLiveClassrooms />} />
-          <Route path="live-classes" element={<StudentLiveClassrooms />} />
-          <Route path="calendar" element={<PortalCalendar />} />
-          <Route path="schedules" element={<PortalCalendar />} />
-          <Route path="courses" element={<PortalCourses />} />
-          <Route path="edge-club" element={<StudentEdgeClub />} />
-          <Route path="coding-lab" element={<Navigate to="/coding-lab" replace />} />
-          <Route path="assignments" element={<AssignmentCenter role="student" />} />
-          <Route path="milestones" element={<MilestoneCenter role="student" />} />
-          <Route path="assessments" element={<StudentExaminations />} />
-          <Route path="exams" element={<StudentExaminations />} />
+          <Route path="agreements" element={<AgreementsCenter role="student" />} />
           <Route path="payments" element={<StudentBillingGate />} />
-          <Route path="support" element={<PortalSupport />} />
-          <Route path="settings" element={<PortalSettings />} />
+          <Route path="billing" element={<StudentBillingGate />} />
+          <Route path="resources" element={<RestrictedStudentRouteGuard><ResourceLibrary role="student" /></RestrictedStudentRouteGuard>} />
+          <Route path="achievements" element={<RestrictedStudentRouteGuard><StudentAchievements /></RestrictedStudentRouteGuard>} />
+          <Route path="live-classrooms" element={<RestrictedStudentRouteGuard><StudentLiveClassrooms /></RestrictedStudentRouteGuard>} />
+          <Route path="live-classes" element={<RestrictedStudentRouteGuard><StudentLiveClassrooms /></RestrictedStudentRouteGuard>} />
+          <Route path="calendar" element={<RestrictedStudentRouteGuard><PortalCalendar /></RestrictedStudentRouteGuard>} />
+          <Route path="schedules" element={<RestrictedStudentRouteGuard><PortalCalendar /></RestrictedStudentRouteGuard>} />
+          <Route path="courses" element={<RestrictedStudentRouteGuard><PortalCourses /></RestrictedStudentRouteGuard>} />
+          <Route path="edge-club" element={<RestrictedStudentRouteGuard><StudentEdgeClub /></RestrictedStudentRouteGuard>} />
+          <Route path="coding-lab" element={<RestrictedStudentRouteGuard><Navigate to="/coding-lab" replace /></RestrictedStudentRouteGuard>} />
+          <Route path="assignments" element={<RestrictedStudentRouteGuard><AssignmentCenter role="student" /></RestrictedStudentRouteGuard>} />
+          <Route path="milestones" element={<RestrictedStudentRouteGuard><MilestoneCenter role="student" /></RestrictedStudentRouteGuard>} />
+          <Route path="assessments" element={<RestrictedStudentRouteGuard><StudentExaminations /></RestrictedStudentRouteGuard>} />
+          <Route path="exams" element={<RestrictedStudentRouteGuard><StudentExaminations /></RestrictedStudentRouteGuard>} />
+          <Route path="support" element={<RestrictedStudentRouteGuard><PortalSupport /></RestrictedStudentRouteGuard>} />
+          <Route path="settings" element={<RestrictedStudentRouteGuard><PortalSettings /></RestrictedStudentRouteGuard>} />
         </Route>
 
         <Route path="/portal/staff" element={<ProtectedRoute allowedRoles={['TUTOR', 'STAFF', 'INSTRUCTOR']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>

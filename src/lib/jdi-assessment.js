@@ -1417,13 +1417,36 @@ export function recalculateAttemptForUpdatedExam(exam, attempt, options = {}) {
       const prevMax = Number(attempt.maxScore ?? 0);
       const snapChanged = updatedQuestions.length > 0 && hasExistingSnapshot && questionsSnapshotDiffers(attempt.questionsSnapshot, syncedSnapshot);
       const maxChanged = updatedQuestions.length > 0 && nextMaxScore !== prevMax;
-      if (snapChanged || maxChanged || timingUpdate.changed) {
+      let syncedLayoutSnapshot = undefined;
+      let layoutChanged = false;
+      if (exam?.assessmentLayout && typeof exam.assessmentLayout === "object") {
+        const effectiveQuestions =
+          hasExistingSnapshot && syncedSnapshot ? syncedSnapshot : updatedQuestions;
+        const resolvedNextLayout = resolveAssessmentLayout(
+          {
+            ...attempt,
+            assessmentLayout: exam.assessmentLayout,
+          },
+          effectiveQuestions
+        );
+        if (
+          JSON.stringify(attempt.assessmentLayoutSnapshot || null) !==
+          JSON.stringify(resolvedNextLayout)
+        ) {
+          syncedLayoutSnapshot = resolvedNextLayout;
+          layoutChanged = true;
+        }
+      }
+      if (snapChanged || maxChanged || timingUpdate.changed || layoutChanged) {
         return {
           skipped: false,
           changed: true,
           isSubmitted: false,
           maxScore: nextMaxScore,
           ...(hasExistingSnapshot && syncedSnapshot ? { questionsSnapshot: syncedSnapshot } : {}),
+          ...(layoutChanged && syncedLayoutSnapshot
+            ? { assessmentLayoutSnapshot: syncedLayoutSnapshot }
+            : {}),
           ...(timingUpdate.changed
             ? {
                 deadlineAt: timingUpdate.deadlineAt,
@@ -2573,6 +2596,7 @@ export const AGREEMENT_STATUSES = [
   "REVISION_REQUESTED",
   "AGREED",
   "SIGNED",
+  "DECLINED",
   "ACTIVE",
   "EXPIRED",
   "SUPERSEDED",
@@ -2660,6 +2684,13 @@ export function canAccessAgreement(agreementOrOpts = {}, actorArg = {}) {
 
   if (role === "PARENT") {
     if (recipientType === "PARENT") {
+      return Boolean(recipientId && actorUid && recipientId === actorUid);
+    }
+    return false;
+  }
+
+  if (role === "STUDENT" || role === "INDIVIDUAL_STUDENT" || role === "INDIVIDUALSTUDENT") {
+    if (recipientType === "STUDENT") {
       return Boolean(recipientId && actorUid && recipientId === actorUid);
     }
     return false;
@@ -3302,6 +3333,16 @@ export function mergeExamRecordByPrecedence(
   const secondaryQuestions = Array.isArray(secondary.questions) ? secondary.questions : [];
   const questions = primaryQuestions.length > 0 ? primaryQuestions : secondaryQuestions;
 
+  // Preserve rich assessmentLayout from whichever record carries sections, instructions, or comprehension passages
+  const primaryLayout = primary.assessmentLayout && typeof primary.assessmentLayout === "object" ? primary.assessmentLayout : null;
+  const secondaryLayout = secondary.assessmentLayout && typeof secondary.assessmentLayout === "object" ? secondary.assessmentLayout : null;
+  const effectiveAssessmentLayout =
+    hasRichAssessmentLayout(primaryLayout)
+      ? primaryLayout
+      : hasRichAssessmentLayout(secondaryLayout)
+      ? secondaryLayout
+      : primaryLayout || secondaryLayout || null;
+
   // If either record explicitly marks the exam as draft or archived in jdiExams (or if primary has a status),
   // use primary's status; never let a missing status in one collection override an explicit status in another.
   const primaryRawStatus = String(primary.status || "").trim().toLowerCase();
@@ -3315,6 +3356,7 @@ export function mergeExamRecordByPrecedence(
     ...secondary,
     ...primary,
     ...(questions.length > 0 ? { questions } : {}),
+    ...(effectiveAssessmentLayout ? { assessmentLayout: effectiveAssessmentLayout } : {}),
     ...(effectiveRawStatus ? { status: effectiveRawStatus } : {}),
     _sourceCollection: winningSource,
   };
@@ -3333,6 +3375,134 @@ const MAX_LAYOUT_ITEMS_PER_SECTION = 250;
 const MAX_CONTENT_TITLE_LEN = 300;
 const MAX_CONTENT_BODY_LEN = 20000;
 const MAX_COMPREHENSION_BODY_LEN = 30000;
+
+export function hasRichAssessmentLayout(layout) {
+  if (!layout || typeof layout !== "object" || !Array.isArray(layout.sections)) {
+    return false;
+  }
+  if (layout.sections.length > 1) return true;
+  for (const sec of layout.sections) {
+    if (!sec || typeof sec !== "object") continue;
+    const secTitle = String(sec.title || "").trim();
+    const secDesc = String(sec.description || "").trim();
+    if ((secTitle && secTitle.toLowerCase() !== "section 1") || secDesc) {
+      return true;
+    }
+    const items = Array.isArray(sec.items) ? sec.items : [];
+    for (const item of items) {
+      if (item && (item.kind === "content" || item.kind === "comprehension")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractQuestionOrderFromLayout(layout) {
+  const ordered = [];
+  if (!layout || !Array.isArray(layout.sections)) return ordered;
+  for (const sec of layout.sections) {
+    for (const item of sec?.items || []) {
+      if (item?.kind === "question" && item.questionId) {
+        ordered.push(String(item.questionId));
+      } else if (item?.kind === "comprehension" && Array.isArray(item.questionIds)) {
+        for (const qId of item.questionIds) {
+          if (qId) ordered.push(String(qId));
+        }
+      }
+    }
+  }
+  return ordered;
+}
+
+function applyQuestionOrderingToLayout(baseLayout, orderedIds = [], questionOrderByGroup = null) {
+  if (!baseLayout || !Array.isArray(baseLayout.sections)) return baseLayout;
+  const orderIndexMap = new Map();
+  if (Array.isArray(orderedIds)) {
+    orderedIds.forEach((id, idx) => {
+      const k = String(id || "").trim();
+      if (k && !orderIndexMap.has(k)) orderIndexMap.set(k, idx);
+    });
+  }
+  if (orderIndexMap.size === 0 && (!questionOrderByGroup || typeof questionOrderByGroup !== "object")) {
+    return baseLayout;
+  }
+
+  const sortQuestionIdsByOrder = (ids) => {
+    if (orderIndexMap.size === 0) return [...ids];
+    return [...ids].sort((a, b) => {
+      const ia = orderIndexMap.has(String(a)) ? orderIndexMap.get(String(a)) : Number.MAX_SAFE_INTEGER;
+      const ib = orderIndexMap.has(String(b)) ? orderIndexMap.get(String(b)) : Number.MAX_SAFE_INTEGER;
+      return ia - ib;
+    });
+  };
+
+  return {
+    version: 1,
+    sections: baseLayout.sections.map((sec) => {
+      const outItems = [];
+      let standaloneRun = [];
+      const flushStandalone = () => {
+        if (standaloneRun.length === 0) return;
+        if (standaloneRun.length > 1 && orderIndexMap.size > 0) {
+          standaloneRun.sort((a, b) => {
+            const ia = orderIndexMap.has(String(a.questionId))
+              ? orderIndexMap.get(String(a.questionId))
+              : Number.MAX_SAFE_INTEGER;
+            const ib = orderIndexMap.has(String(b.questionId))
+              ? orderIndexMap.get(String(b.questionId))
+              : Number.MAX_SAFE_INTEGER;
+            return ia - ib;
+          });
+        }
+        for (const item of standaloneRun) {
+          outItems.push({ ...item });
+        }
+        standaloneRun = [];
+      };
+
+      for (const item of sec.items || []) {
+        if (item.kind === "question") {
+          standaloneRun.push(item);
+        } else {
+          flushStandalone();
+          if (item.kind === "comprehension") {
+            const groupOrder =
+              questionOrderByGroup &&
+              typeof questionOrderByGroup === "object" &&
+              Array.isArray(questionOrderByGroup[item.id])
+                ? questionOrderByGroup[item.id]
+                : null;
+            let nextChildIds = Array.isArray(item.questionIds) ? [...item.questionIds] : [];
+            if (groupOrder && groupOrder.length > 0) {
+              const groupMap = new Map();
+              groupOrder.forEach((id, idx) => groupMap.set(String(id), idx));
+              nextChildIds.sort((a, b) => {
+                const ia = groupMap.has(String(a)) ? groupMap.get(String(a)) : Number.MAX_SAFE_INTEGER;
+                const ib = groupMap.has(String(b)) ? groupMap.get(String(b)) : Number.MAX_SAFE_INTEGER;
+                return ia - ib;
+              });
+            } else {
+              nextChildIds = sortQuestionIdsByOrder(nextChildIds);
+            }
+            outItems.push({
+              ...item,
+              questionIds: nextChildIds,
+            });
+          } else {
+            outItems.push({ ...item });
+          }
+        }
+      }
+      flushStandalone();
+
+      return {
+        ...sec,
+        items: outItems,
+      };
+    }),
+  };
+}
 
 function sanitizeStableLayoutId(raw, fallbackPrefix, index) {
   const s = String(raw || "").trim().slice(0, 80);
@@ -3565,6 +3735,10 @@ export function normalizeAssessmentLayout(rawLayout, questions = [], options = {
 /**
  * Resolves the effective AssessmentLayout for any exam or attempt,
  * falling back cleanly to a single default section for legacy assessments.
+ * If both an attempt snapshot (`assessmentLayoutSnapshot`) and the live exam's
+ * `assessmentLayout` are provided, preserves the attempt's question order while
+ * ensuring any rich sections, instruction/text blocks, or comprehension passages
+ * authored on `assessmentLayout` are never lost behind a bare snapshot.
  */
 export function resolveAssessmentLayout(examOrAttempt, questions = []) {
   const qList = Array.isArray(questions)
@@ -3573,19 +3747,70 @@ export function resolveAssessmentLayout(examOrAttempt, questions = []) {
     ? examOrAttempt.questions
     : [];
 
-  const candidate =
-    examOrAttempt?.assessmentLayoutSnapshot ||
-    examOrAttempt?.assessmentLayout ||
-    null;
+  const rawSnapshot =
+    examOrAttempt?.assessmentLayoutSnapshot &&
+    typeof examOrAttempt.assessmentLayoutSnapshot === "object"
+      ? examOrAttempt.assessmentLayoutSnapshot
+      : null;
+  const rawLive =
+    examOrAttempt?.assessmentLayout &&
+    typeof examOrAttempt.assessmentLayout === "object"
+      ? examOrAttempt.assessmentLayout
+      : null;
 
-  if (candidate && typeof candidate === "object") {
-    const normalized = normalizeAssessmentLayout(candidate, qList, {
+  let snapshotLayout = null;
+  if (rawSnapshot) {
+    const normSnap = normalizeAssessmentLayout(rawSnapshot, qList, {
       dropUnknownQuestions: true,
     });
-    if (!normalized.error && normalized.layout) {
-      return normalized.layout;
+    if (!normSnap.error && normSnap.layout) {
+      snapshotLayout = normSnap.layout;
     }
   }
+
+  let liveLayout = null;
+  if (rawLive) {
+    const normLive = normalizeAssessmentLayout(rawLive, qList, {
+      dropUnknownQuestions: true,
+    });
+    if (!normLive.error && normLive.layout) {
+      liveLayout = normLive.layout;
+    }
+  }
+
+  if (liveLayout && snapshotLayout) {
+    if (hasRichAssessmentLayout(liveLayout)) {
+      const orderedIds =
+        Array.isArray(examOrAttempt?.questionOrder) && examOrAttempt.questionOrder.length > 0
+          ? examOrAttempt.questionOrder
+          : extractQuestionOrderFromLayout(snapshotLayout);
+      return applyQuestionOrderingToLayout(
+        liveLayout,
+        orderedIds,
+        examOrAttempt?.questionOrderByGroup || null
+      );
+    }
+    return snapshotLayout;
+  }
+
+  if (snapshotLayout) {
+    return snapshotLayout;
+  }
+
+  if (liveLayout) {
+    if (
+      Array.isArray(examOrAttempt?.questionOrder) &&
+      examOrAttempt.questionOrder.length > 0
+    ) {
+      return applyQuestionOrderingToLayout(
+        liveLayout,
+        examOrAttempt.questionOrder,
+        examOrAttempt?.questionOrderByGroup || null
+      );
+    }
+    return liveLayout;
+  }
+
   return buildDefaultAssessmentLayout(qList);
 }
 
@@ -3714,19 +3939,50 @@ export function generateAttemptOrdering(exam = {}, questions = [], rng = Math.ra
 
 /**
  * Builds a fast lookup mapping each questionId to its enclosing section,
- * linked comprehension passage (if any), and any immediately preceding content/instruction blocks.
- * Used by Focused ("One at a time") viewing mode so passages stay visible alongside linked questions.
+ * linked comprehension passage (if any), and any preceding/active/trailing content/instruction blocks.
+ * Used by Focused ("One at a time") viewing mode so passages and instruction blocks stay visible alongside questions.
  */
 export function buildQuestionContextMap(layout) {
   const map = {};
   if (!layout || !Array.isArray(layout.sections)) return map;
 
+  const dedupeBlocks = (blocks) => {
+    const seen = new Set();
+    const out = [];
+    for (const b of blocks) {
+      if (!b || typeof b !== "object") continue;
+      const key = String(b.id || "");
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      out.push(b);
+    }
+    return out;
+  };
+
   layout.sections.forEach((sec, sectionIndex) => {
     let pendingContent = [];
+    let sectionLeadingContent = [];
+    let currentRunContent = [];
+    let seenAnyQuestionInSection = false;
+    const sectionQuestionIds = [];
+    const unlinkedComprehensions = [];
+
     for (const item of sec.items || []) {
       if (item.kind === "content") {
         pendingContent.push(item);
+        if (!seenAnyQuestionInSection) {
+          sectionLeadingContent.push(item);
+        }
       } else if (item.kind === "question") {
+        seenAnyQuestionInSection = true;
+        if (pendingContent.length > 0) {
+          currentRunContent = [...pendingContent];
+        }
+        const activeBlocks = dedupeBlocks([
+          ...sectionLeadingContent,
+          ...currentRunContent,
+          ...pendingContent,
+        ]);
         map[item.questionId] = {
           section: sec,
           sectionIndex,
@@ -3734,11 +3990,30 @@ export function buildQuestionContextMap(layout) {
           comprehensionQuestionIndex: -1,
           comprehensionQuestionTotal: 0,
           precedingContentBlocks: pendingContent,
+          trailingContentBlocks: [],
+          activeContentBlocks: activeBlocks,
         };
+        sectionQuestionIds.push(item.questionId);
         pendingContent = [];
       } else if (item.kind === "comprehension") {
         const childIds = Array.isArray(item.questionIds) ? item.questionIds : [];
+        if (childIds.length === 0) {
+          if (String(item.title || "").trim() || String(item.body || "").trim()) {
+            unlinkedComprehensions.push(item);
+          }
+          continue;
+        }
+        seenAnyQuestionInSection = true;
+        if (pendingContent.length > 0) {
+          currentRunContent = [...pendingContent];
+        }
+        const groupContent = [...pendingContent];
         childIds.forEach((qId, idx) => {
+          const activeBlocks = dedupeBlocks([
+            ...sectionLeadingContent,
+            ...currentRunContent,
+            ...groupContent,
+          ]);
           map[qId] = {
             section: sec,
             sectionIndex,
@@ -3746,9 +4021,49 @@ export function buildQuestionContextMap(layout) {
             comprehensionQuestionIndex: idx,
             comprehensionQuestionTotal: childIds.length,
             precedingContentBlocks: idx === 0 ? pendingContent : [],
+            trailingContentBlocks: [],
+            activeContentBlocks: activeBlocks,
           };
+          sectionQuestionIds.push(qId);
         });
         pendingContent = [];
+      }
+    }
+
+    // If any content blocks were placed after the last question in this section
+    // (e.g., tutor clicked "+" on the last question to add instructions), attach them
+    // to the last question in the section (and include in activeContentBlocks for the section)
+    if (pendingContent.length > 0 && sectionQuestionIds.length > 0) {
+      const lastQId = sectionQuestionIds[sectionQuestionIds.length - 1];
+      if (map[lastQId]) {
+        map[lastQId].trailingContentBlocks = [...pendingContent];
+        map[lastQId].activeContentBlocks = dedupeBlocks([
+          ...(map[lastQId].activeContentBlocks || []),
+          ...pendingContent,
+        ]);
+      }
+      if (sectionLeadingContent.length === 0) {
+        for (const qId of sectionQuestionIds) {
+          if (map[qId]) {
+            map[qId].activeContentBlocks = dedupeBlocks([
+              ...(map[qId].activeContentBlocks || []),
+              ...pendingContent,
+            ]);
+          }
+        }
+      }
+    }
+
+    // If the tutor added a comprehension passage in this section without nested child questions
+    // (leaving the questions as standalone items in the section), attach the passage to standalone questions
+    if (unlinkedComprehensions.length > 0 && sectionQuestionIds.length > 0) {
+      const primaryPassage = unlinkedComprehensions[0];
+      for (const qId of sectionQuestionIds) {
+        if (map[qId] && !map[qId].comprehension) {
+          map[qId].comprehension = primaryPassage;
+          map[qId].comprehensionQuestionIndex = 0;
+          map[qId].comprehensionQuestionTotal = sectionQuestionIds.length;
+        }
       }
     }
   });
