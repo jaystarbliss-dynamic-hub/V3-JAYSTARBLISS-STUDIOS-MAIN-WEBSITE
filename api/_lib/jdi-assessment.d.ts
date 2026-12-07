@@ -139,7 +139,8 @@ export interface RecalculatedAttemptResult {
 
 export function recalculateAttemptForUpdatedExam(
   exam: Record<string, any>,
-  attempt: Record<string, any>
+  attempt: Record<string, any>,
+  options?: { previousDurationMinutes?: number | null }
 ): RecalculatedAttemptResult;
 
 export function schoolSafeQuestion(question: Record<string, any>): {

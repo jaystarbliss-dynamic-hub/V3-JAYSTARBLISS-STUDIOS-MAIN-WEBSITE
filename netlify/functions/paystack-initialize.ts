@@ -25,6 +25,11 @@ import {
   checkIndividualStudentPaymentGates,
   isSelfRegisteredIndividualStudentRecord,
 } from "../../api/_lib/individual-onboarding";
+import {
+  computeSchoolProgrammeCheckoutSelection,
+  loadSchoolRosterCountAndProgrammeSubs,
+  type SchoolProgrammeAllocationItem,
+} from "../../api/_lib/school-programme-entitlement";
 
 const tokenFromEvent = (event: any) => {
   const h = event.headers?.authorization || event.headers?.Authorization || "";
@@ -423,7 +428,7 @@ export const handler: Handler = async (event) => {
                 : {}),
             }),
           });
-          const planCreateJson = await planCreateRes.json().catch(() => ({}));
+          const planCreateJson = (await planCreateRes.json().catch(() => ({}))) as any;
           if (!planCreateRes.ok || !planCreateJson?.status || !planCreateJson?.data?.plan_code) {
             return json(502, {
               error:
@@ -599,7 +604,7 @@ export const handler: Handler = async (event) => {
         },
         body: JSON.stringify(initializePayload),
       });
-      const psData = await psRes.json().catch(() => ({}));
+      const psData = (await psRes.json().catch(() => ({}))) as any;
       if (!psRes.ok || !psData.status || !psData.data?.authorization_url) {
         await adminDb
           .collection("paystackPaymentAttempts")
@@ -711,6 +716,8 @@ export const handler: Handler = async (event) => {
       tutorName: string;
       amount: number;
     }> = [];
+    let verifiedSchoolAllocations: SchoolProgrammeAllocationItem[] = [];
+    let verifiedSchoolProgramIds: string[] = [];
     let resolvedStudentId = String(body.studentId || "").trim();
     let resolvedStudentName = "";
     let fullSchoolContractAmount = 0;
@@ -886,63 +893,118 @@ export const handler: Handler = async (event) => {
       }
     }
 
-    // 3. Authoritative School Billing Checkout (supports valid 100%, 70%, 50% installments)
+    // 3. Authoritative School Billing Checkout (supports selective per-programme checkout + legacy single-contract fallback)
     if (actualRole === "school") {
-      let schoolBase = Number(assignedBilling?.baseAmount || 0);
-      let schoolPlanName = String(
-        assignedBilling?.planName || body.planName || "School Learning Partnership"
-      );
-      if (schoolBase <= 0 && schoolDocData && Array.isArray(schoolDocData.programs)) {
-        const matchedProg =
-          schoolDocData.programs.find(
-            (p: any) =>
-              p && typeof p === "object" && (p.id === planId || p.programId === planId)
-          ) || schoolDocData.programs[0];
-        if (matchedProg && typeof matchedProg === "object") {
-          schoolBase = Number(
-            matchedProg.price ??
-              matchedProg.tuitionFee ??
-              matchedProg.fee ??
-              matchedProg.amount ??
-              0
-          );
-          schoolPlanName = String(matchedProg.title || matchedProg.name || schoolPlanName);
+      const requestedSchoolProgramIds: string[] = Array.isArray(body.selectedProgramIds)
+        ? body.selectedProgramIds.map((id: unknown) => String(id || "").trim()).filter(Boolean)
+        : body.programId
+        ? [String(body.programId).trim()].filter(Boolean)
+        : [];
+      const hasRawSchoolPrograms =
+        Array.isArray(schoolDocData?.programs) && schoolDocData!.programs.length > 0;
+
+      let handledSelectiveSchool = false;
+      if (hasRawSchoolPrograms && resolvedSchoolId) {
+        const { rosterStudentCount, subscriptionDocsByProgramId } =
+          await loadSchoolRosterCountAndProgrammeSubs(adminDb, resolvedSchoolId);
+
+        const checkoutEval = computeSchoolProgrammeCheckoutSelection({
+          rawPrograms: schoolDocData!.programs,
+          schoolId: resolvedSchoolId,
+          rosterStudentCount,
+          subscriptionDocsByProgramId,
+          selectedProgramIds: requestedSchoolProgramIds,
+          requestedPercentage: Number(body.paymentPercentage || 100),
+          requireExplicitSelection: true,
+        });
+
+        if (!checkoutEval.isLegacyGlobalMode || requestedSchoolProgramIds.length > 0) {
+          handledSelectiveSchool = true;
+          if (!checkoutEval.valid || checkoutEval.allocations.length === 0) {
+            return json(400, {
+              error:
+                checkoutEval.error?.message ||
+                "Please select at least one valid outstanding school programme.",
+              code: checkoutEval.error?.code || "SCHOOL_PROGRAMME_SELECTION_REQUIRED",
+            });
+          }
+
+          verifiedSchoolAllocations = checkoutEval.allocations;
+          verifiedSchoolProgramIds = checkoutEval.allocations.map((a) => a.programId);
+          appliedPercentage = checkoutEval.validPercentage;
+          fullSchoolContractAmount = checkoutEval.totalStandardSelected;
+          remainingSchoolBalance = checkoutEval.totalRemainingAfterPayment;
+
+          const firstAlloc = verifiedSchoolAllocations[0];
+          const durWeeks =
+            verifiedSchoolAllocations.length === 1
+              ? firstAlloc.durationWeeks
+              : firstAlloc.billingFrequency === "monthly"
+              ? 4
+              : 12;
+
+          const planTitle =
+            verifiedSchoolAllocations.length === 1
+              ? `${firstAlloc.programName}${appliedPercentage < 100 ? ` (${appliedPercentage}% Upfront)` : ""}`
+              : `School Programmes (${verifiedSchoolAllocations.length} Selected${appliedPercentage < 100 ? ` · ${appliedPercentage}%` : ""})`;
+
+          plan = {
+            id:
+              verifiedSchoolAllocations.length === 1
+                ? `school_prog_${firstAlloc.programId}`
+                : "school_selective_programmes",
+            name: planTitle,
+            role: "school",
+            baseAmount: checkoutEval.totalPayableNow,
+            durationWeeks: durWeeks,
+            teachingModes: ["Standard Delivery", "Hybrid / Physical"],
+            description: "Database-verified selective school programme invoice",
+            active: true,
+          };
         }
       }
-      if (schoolBase <= 0 && config.plans[planId]?.role === "school") {
-        schoolBase = Number(config.plans[planId].baseAmount);
-        schoolPlanName = config.plans[planId].name;
-      }
 
-      if (schoolBase > 0) {
-        fullSchoolContractAmount = schoolBase;
-        const isPartial = isPartiallyPaidStatus(assignedBilling?.status);
-        const existingRemaining = Number(assignedBilling?.remainingBalance || 0);
-        const requestedPct = Number(body.paymentPercentage || 100);
-        appliedPercentage = [100, 70, 50].includes(requestedPct) ? requestedPct : 100;
-
-        let expectedPayable = schoolBase;
-        if (isPartial && existingRemaining > 0 && appliedPercentage === 100) {
-          expectedPayable = existingRemaining;
-          remainingSchoolBalance = 0;
-        } else if (appliedPercentage < 100) {
-          expectedPayable = Number(((schoolBase * appliedPercentage) / 100).toFixed(2));
-          remainingSchoolBalance = Number(
-            Math.max(0, schoolBase - expectedPayable).toFixed(2)
-          );
+      // Legacy single-contract school billing fallback (when no per-programme fee config exists)
+      if (!handledSelectiveSchool) {
+        let schoolBase = Number(assignedBilling?.baseAmount || 0);
+        let schoolPlanName = String(
+          assignedBilling?.planName || body.planName || "School Learning Partnership"
+        );
+        if (schoolBase <= 0 && config.plans[planId]?.role === "school") {
+          schoolBase = Number(config.plans[planId].baseAmount);
+          schoolPlanName = config.plans[planId].name;
         }
 
-        const cycle = String(assignedBilling?.cycle || "termly").toLowerCase();
-        plan = {
-          id: String(assignedBilling?.planId || planId || "school_assigned_plan"),
-          name: schoolPlanName,
-          role: "school",
-          baseAmount: expectedPayable,
-          durationWeeks: cycle === "termly" ? 12 : 4,
-          teachingModes: ["Standard Delivery", "Hybrid / Physical"],
-          description: "Admin-assigned school billing plan",
-          active: true,
-        };
+        if (schoolBase > 0) {
+          fullSchoolContractAmount = schoolBase;
+          const isPartial = isPartiallyPaidStatus(assignedBilling?.status);
+          const existingRemaining = Number(assignedBilling?.remainingBalance || 0);
+          const requestedPct = Number(body.paymentPercentage || 100);
+          appliedPercentage = [100, 70, 50].includes(requestedPct) ? requestedPct : 100;
+
+          let expectedPayable = schoolBase;
+          if (isPartial && existingRemaining > 0 && appliedPercentage === 100) {
+            expectedPayable = existingRemaining;
+            remainingSchoolBalance = 0;
+          } else if (appliedPercentage < 100) {
+            expectedPayable = Number(((schoolBase * appliedPercentage) / 100).toFixed(2));
+            remainingSchoolBalance = Number(
+              Math.max(0, schoolBase - expectedPayable).toFixed(2)
+            );
+          }
+
+          const cycle = String(assignedBilling?.cycle || "termly").toLowerCase();
+          plan = {
+            id: String(assignedBilling?.planId || planId || "school_assigned_plan"),
+            name: schoolPlanName,
+            role: "school",
+            baseAmount: expectedPayable,
+            durationWeeks: cycle === "termly" ? 12 : 4,
+            teachingModes: ["Standard Delivery", "Hybrid / Physical"],
+            description: "Admin-assigned school billing plan",
+            active: true,
+          };
+        }
       }
     }
 
@@ -1028,7 +1090,12 @@ export const handler: Handler = async (event) => {
       targetId,
       planId: plan.id,
       expectedAmountKobo,
-      selectedItemIds: verifiedSelectedItems.map((i) => i.id),
+      selectedItemIds:
+        verifiedSelectedItems.length > 0
+          ? verifiedSelectedItems.map((i) => i.id)
+          : verifiedSchoolProgramIds.length > 0
+          ? verifiedSchoolProgramIds.map((pid) => `school_prog:${pid}:${appliedPercentage}`)
+          : [],
       clientIdempotencyKey: String(body.idempotencyKey || ""),
     });
 
@@ -1051,6 +1118,10 @@ export const handler: Handler = async (event) => {
           paystackBaseAmount: existingAttempt.expectedBaseAmountNaira,
           planName: existingAttempt.planName,
           durationWeeks: plan.durationWeeks,
+          selectedProgramIds:
+            verifiedSchoolProgramIds.length > 0 ? verifiedSchoolProgramIds : undefined,
+          schoolProgrammeAllocations:
+            verifiedSchoolAllocations.length > 0 ? verifiedSchoolAllocations : undefined,
         },
       });
     }
@@ -1075,6 +1146,9 @@ export const handler: Handler = async (event) => {
       studentId: resolvedStudentId,
       studentName: resolvedStudentName,
       selectedItems: verifiedSelectedItems.length > 0 ? verifiedSelectedItems : undefined,
+      selectedProgramIds: verifiedSchoolProgramIds.length > 0 ? verifiedSchoolProgramIds : undefined,
+      schoolProgrammeAllocations:
+        verifiedSchoolAllocations.length > 0 ? verifiedSchoolAllocations : undefined,
       schoolId: resolvedSchoolId,
       paymentPolicyAccepted: true,
       paymentPolicyVersion: policyValidation.policyVersion,
@@ -1135,7 +1209,7 @@ export const handler: Handler = async (event) => {
       },
       body: JSON.stringify(initializePayload),
     });
-    const data = await response.json().catch(() => ({}));
+    const data = (await response.json().catch(() => ({}))) as any;
     if (!response.ok || !data.status || !data.data?.authorization_url) {
       await adminDb
         .collection("paystackPaymentAttempts")

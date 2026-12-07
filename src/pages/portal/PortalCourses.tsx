@@ -12,6 +12,7 @@ import { db, auth } from '../../lib/firebase';
 import SEO from '../../components/ui/SEO';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { useToast } from '../../contexts/ToastContext';
+import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import {
   type ProgramRecord,
   fetchAllProgramsMap,
@@ -29,9 +30,11 @@ import PortalProgramExplorer from '../../components/portal/PortalProgramExplorer
 import {
   type ComputedProgramNodeProgress,
   type StudentPathwayProgressSummary,
+  type StudentProgressionHistoryEntry,
   type PriorLearningRecognitionType,
   calculateStudentPathwayProgress,
   fetchStudentAttendanceRecords,
+  fetchStudentProgressionHistory,
   fetchStudentProgressRecords,
   fetchStudentPriorLearningRecognitions,
   submitPriorLearningRecognition,
@@ -110,6 +113,7 @@ const toModule = (id: string, data: Record<string, any>, index: number): CourseM
 
 export const PortalCourses: React.FC = () => {
   const { toast } = useToast();
+  const { entitlement } = useSubscriptionEntitlement();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'tracks' | 'applications' | 'explore'>(() => {
     const tabParam = searchParams.get('tab');
@@ -172,6 +176,7 @@ export const PortalCourses: React.FC = () => {
   // Phase 5 Recursive Pathway State
   const [programsMap, setProgramsMap] = useState<Map<string, ProgramRecord>>(new Map());
   const [pathwaySummary, setPathwaySummary] = useState<StudentPathwayProgressSummary | null>(null);
+  const [progressionHistory, setProgressionHistory] = useState<StudentProgressionHistoryEntry[]>([]);
   const [resolvedStudentId, setResolvedStudentId] = useState<string>('');
   const [resolvedStudentName, setResolvedStudentName] = useState<string>('Student');
   const [expandedBranchIds, setExpandedBranchIds] = useState<Set<string>>(new Set());
@@ -342,7 +347,8 @@ export const PortalCourses: React.FC = () => {
       const studentIdKeys = Array.from(
         new Set([effectiveStudentId, currentUid, studentRecord?.studentId].filter(Boolean) as string[])
       );
-      const [allProgramsMap, progressRecs, priorRecs, attendanceRecs, selfEnrollments] = await Promise.all([
+      const authToken = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
+      const [allProgramsMap, progressRecs, priorRecs, attendanceRecs, selfEnrollments, historyRecs] = await Promise.all([
         fetchAllProgramsMap(),
         effectiveStudentId ? fetchStudentProgressRecords(effectiveStudentId) : Promise.resolve([]),
         effectiveStudentId
@@ -354,10 +360,14 @@ export const PortalCourses: React.FC = () => {
         currentUid && eligibility.canSelfDiscoverAndEnroll
           ? fetchStudentProgrammeEnrollments(currentUid).catch(() => [])
           : Promise.resolve([]),
+        effectiveStudentId
+          ? fetchStudentProgressionHistory(effectiveStudentId, authToken).catch(() => [])
+          : Promise.resolve([]),
       ]);
 
       setProgramsMap(allProgramsMap);
       setSelfFundedEnrollments(selfEnrollments);
+      setProgressionHistory(historyRecs);
 
       // Expand all visible nodes by default
       const allIds = new Set<string>();
@@ -1102,6 +1112,28 @@ export const PortalCourses: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-5 sm:space-y-6">
+          {entitlement?.basicHistoricalOnlyMode && (
+            <div className="rounded-xl bg-[#14284B]/[0.06] dark:bg-[#111827] border border-[#14284B]/20 dark:border-zinc-800 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                  Completed &amp; Historical Programme Access
+                </p>
+                <p className="text-xs text-slate-700 dark:text-zinc-300 mt-0.5 leading-relaxed">
+                  Your completed curriculum tracks, stage milestones, and progression timeline remain preserved and readable here even after your previous programme ended.
+                </p>
+              </div>
+              {studentEligibility.canSelfDiscoverAndEnroll && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('explore')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  <Compass size={13} />
+                  <span>Explore New Programmes</span>
+                </button>
+              )}
+            </div>
+          )}
           {/* MASTER-DETAIL 2-COLUMN TRACKS WORKSPACE */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT COLUMN: Your Learning Tracks Selector */}
@@ -1546,6 +1578,75 @@ export const PortalCourses: React.FC = () => {
                   })()}
                 </div>
               )}
+            </section>
+          )}
+
+          {/* Read-Only Milestone & Tutor Progression Timeline (internal tutor/admin notes omitted) */}
+          {progressionHistory.length > 0 && (
+            <section className="bg-white dark:bg-[#111114] rounded-2xl border border-slate-200 dark:border-zinc-800 overflow-hidden shadow-2xs">
+              <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-[#14284B] dark:text-white flex items-center gap-2">
+                    <Flag size={16} className="text-[#B91C1C]" />
+                    <span>Milestone &amp; Stage Progression Timeline</span>
+                  </h2>
+                  <p className="text-[11px] sm:text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                    Verified stage completions and academic advancements recorded by your tutor.
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-[#14284B] dark:text-zinc-300 tabular-nums">
+                  {progressionHistory.length} Milestone{progressionHistory.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                {progressionHistory.slice(0, 12).map((entry) => {
+                  const actionLabel =
+                    entry.actionType === 'MARK_STAGE_COMPLETED'
+                      ? 'Stage Completed'
+                      : entry.actionType === 'ADVANCE_TO_NEXT_STAGE'
+                        ? 'Stage Advanced'
+                        : entry.actionType === 'ADMIN_CORRECTION'
+                          ? 'Stage Updated'
+                          : 'Milestone Recorded';
+                  const rawDate = entry.completionDate || entry.createdAt;
+                  const formatted = rawDate
+                    ? new Date(rawDate).toLocaleDateString('en-GB', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })
+                    : '';
+                  return (
+                    <div
+                      key={entry.id}
+                      className="px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold text-[#14284B] dark:text-white">
+                            {entry.newStageName || entry.rootProgramName}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-[#14284B] dark:text-zinc-200">
+                            {actionLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          {entry.rootProgramName}
+                          {entry.previousStageName && entry.previousStageName !== entry.newStageName
+                            ? ` · From ${entry.previousStageName}`
+                            : ''}
+                          {entry.tutorName ? ` · Verified by ${entry.tutorName}` : ''}
+                        </p>
+                      </div>
+                      {formatted && (
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-zinc-400 shrink-0">
+                          {formatted}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </section>
           )}
         </div>

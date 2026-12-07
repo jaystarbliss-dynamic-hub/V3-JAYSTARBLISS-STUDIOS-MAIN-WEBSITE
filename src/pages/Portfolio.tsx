@@ -1,557 +1,1395 @@
-import React, { useState, useEffect } from 'react';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  collection,
+  query,
+  getDocs,
+  doc,
+  updateDoc,
+  increment,
+} from 'firebase/firestore';
 import { getAllClientDatabases } from '../lib/firebase';
 import MainLayout from '../components/layout/MainLayout';
 import SEO from '../components/ui/SEO';
-import { motion } from 'motion/react';
 import {
   ExternalLink,
   X,
   Search,
-  ArrowRight,
-  Loader2,
+  Play,
+  ChevronLeft,
+  ChevronRight,
+  Heart,
+  GitBranch,
+  Globe,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Share2,
+  Gamepad2,
+  Briefcase,
+  GraduationCap,
+  ArrowLeft,
+  Eye,
+  Code2,
 } from 'lucide-react';
 import DOMPurify from 'dompurify';
-import Badge from '../components/ui/Badge';
 import { CardSkeleton } from '../components/ui/Skeleton';
-import EmptyState from '../components/ui/EmptyState';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import KidsGallery from '../components/kids/KidsGallery';
 import { CODING_LAB_CONFIG } from '../config/codingLabConfig';
-import { pageHeaderImages, stockImages } from '../lib/stockImages';
+import { useToast } from '../contexts/ToastContext';
 
-type ShowcaseTabId = 'KIDS_CORNER' | 'CODING_LAB' | 'ORGANISATION' | 'MAGIC_PARTICLES';
-
-interface ShowcaseCardItem {
-  id: ShowcaseTabId;
-  kicker: string;
+export interface ShowcaseProjectItem {
+  id: string;
+  _collection: 'portfolio' | 'kidsProjects';
   title: string;
+  slug?: string;
+  creatorType: 'STUDENT' | 'ORGANISATION';
+  creatorName: string;
+  studentAge?: string;
+  studentType?: 'PRIVATE_STUDENT' | 'SCHOOL_STUDENT' | '';
+  schoolName?: string;
+  client?: string;
+  category: string;
+  techStack?: string;
   description: string;
-  ctaLabel: string;
-  image: string;
+  featuredImage: string;
+  heroImage: string;
+  embedUrl?: string;
+  liveUrl?: string;
+  githubUrl?: string;
+  status: string;
+  isFeatured: boolean;
+  featuredInHero: boolean;
+  heroOrder: number;
+  likes: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
-const SHOWCASE_CARDS: ShowcaseCardItem[] = [
-  {
-    id: 'KIDS_CORNER',
-    kicker: 'Featured',
-    title: 'Kids Corner & Arcade',
-    description:
-      'Play real interactive games and web creations engineered by our young tech students with full arcade controls.',
-    ctaLabel: 'Explore',
-    image: stockImages.create,
-  },
-  ...(CODING_LAB_CONFIG.enabled
-    ? [
-        {
-          id: 'CODING_LAB' as ShowcaseTabId,
-          kicker: '3D Game Coding Centre',
-          title: 'Coding Lab',
-          description:
-            'Play. Think. Build. Code. Solve 3D visual block-programming missions across 10 progressive worlds.',
-          ctaLabel: 'Enter Coding Lab',
-          image: stockImages.build,
-        },
-      ]
-    : []),
-  {
-    id: 'ORGANISATION',
-    kicker: 'Client Platforms',
-    title: 'Organisation Solutions',
-    description:
-      'Custom digital platforms, institutional school systems, and enterprise web engineering built for growth.',
-    ctaLabel: 'Explore',
-    image: stockImages.businesses,
-  },
-  {
-    id: 'MAGIC_PARTICLES',
-    kicker: 'WebGL Lab',
-    title: 'Magic 3D Particles',
-    description:
-      'Experience real-time 3D particle physics and gesture-driven mathematical formations in the browser.',
-    ctaLabel: 'Explore',
-    image: stockImages.tech,
-  },
-];
+const LIKED_STORAGE_KEY = 'jdi_liked_showcase_projects_v1';
+
+function getLikedProjectIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(LIKED_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveLikedProjectIds(set: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LIKED_STORAGE_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normalizeShowcaseProject(
+  id: string,
+  raw: Record<string, any>,
+  sourceCollection: 'portfolio' | 'kidsProjects'
+): ShowcaseProjectItem {
+  const isStudent =
+    sourceCollection === 'kidsProjects' ||
+    raw.portfolioType === 'STUDENT_WORK' ||
+    raw.portfolioType === 'KIDS_CORNER' ||
+    raw.creatorType === 'STUDENT';
+
+  const rawCreator = String(
+    raw.studentName || raw.creatorName || raw.creator || raw.client || ''
+  ).trim();
+
+  // Extract embedded "(Age 11)" if stored inside creator string
+  let parsedAge = String(raw.studentAge || raw.creatorAge || '').trim();
+  let cleanCreator = rawCreator;
+  const ageMatch = rawCreator.match(/\(Age\s*([^)]+)\)/i);
+  if (ageMatch) {
+    if (!parsedAge) parsedAge = ageMatch[1].trim();
+    cleanCreator = rawCreator.replace(/\(Age\s*[^)]+\)/i, '').trim();
+  }
+
+  const coverImg = String(raw.featuredImage || raw.imageUrl || raw.heroImage || '').trim();
+  const bannerImg = String(raw.heroImage || raw.featuredImage || raw.imageUrl || '').trim();
+
+  let studentType: 'PRIVATE_STUDENT' | 'SCHOOL_STUDENT' | '' = '';
+  const rawStType = String(raw.studentType || '').toUpperCase();
+  if (rawStType.includes('PRIVATE')) studentType = 'PRIVATE_STUDENT';
+  else if (rawStType.includes('SCHOOL')) studentType = 'SCHOOL_STUDENT';
+  else if (raw.schoolName) studentType = 'SCHOOL_STUDENT';
+
+  return {
+    id,
+    _collection: sourceCollection,
+    title: String(raw.title || 'Untitled Project').trim(),
+    slug: raw.slug ? String(raw.slug) : undefined,
+    creatorType: isStudent ? 'STUDENT' : 'ORGANISATION',
+    creatorName:
+      cleanCreator || (isStudent ? 'Jaystarbliss Student' : 'Jaystarbliss Studios'),
+    studentAge: parsedAge || undefined,
+    studentType,
+    schoolName: raw.schoolName ? String(raw.schoolName).trim() : undefined,
+    client: raw.client ? String(raw.client).trim() : undefined,
+    category: String(
+      raw.category || (isStudent ? 'Interactive Project' : 'Digital Platform')
+    ).trim(),
+    techStack: raw.techStack ? String(raw.techStack).trim() : undefined,
+    description: String(raw.description || '').trim(),
+    featuredImage: coverImg,
+    heroImage: bannerImg,
+    embedUrl: raw.embedUrl ? String(raw.embedUrl).trim() : undefined,
+    liveUrl: raw.liveUrl ? String(raw.liveUrl).trim() : undefined,
+    githubUrl: raw.githubUrl ? String(raw.githubUrl).trim() : undefined,
+    status: String(raw.status || 'PUBLISHED').toUpperCase(),
+    isFeatured: Boolean(raw.isFeatured || raw.featured || raw.featuredInHero),
+    featuredInHero: Boolean(raw.featuredInHero || raw.isFeatured || raw.featured),
+    heroOrder: Number.isFinite(Number(raw.heroOrder)) ? Number(raw.heroOrder) : 99,
+    likes: Math.max(0, Number(raw.likes || 0)),
+    createdAt: raw.createdAt ? String(raw.createdAt) : undefined,
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : undefined,
+  };
+}
+
+function formatCreatorSubtitle(project: ShowcaseProjectItem): string {
+  const parts: string[] = [];
+  if (project.creatorType === 'STUDENT') {
+    parts.push(`By ${project.creatorName}`);
+    if (project.studentAge) {
+      const ageLabel = /^\d+$/.test(project.studentAge)
+        ? `${project.studentAge} yrs`
+        : project.studentAge;
+      parts.push(ageLabel);
+    }
+    if (project.studentType === 'PRIVATE_STUDENT') {
+      parts.push('Private Student');
+    } else if (project.studentType === 'SCHOOL_STUDENT') {
+      parts.push(project.schoolName ? project.schoolName : 'School Student');
+    } else if (project.schoolName) {
+      parts.push(project.schoolName);
+    }
+  } else {
+    parts.push(project.client ? `Client: ${project.client}` : `By ${project.creatorName}`);
+    parts.push('Organisation Solution');
+  }
+  return parts.join(' • ');
+}
 
 const Portfolio: React.FC = () => {
   const navigate = useNavigate();
+  const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTabParam = (searchParams.get('tab') || '').toUpperCase();
-  const resolveInitialTab = (): ShowcaseTabId => {
-    if (initialTabParam === 'ORGANISATION') return 'ORGANISATION';
-    if (initialTabParam === 'MAGIC_PARTICLES') return 'MAGIC_PARTICLES';
-    return 'KIDS_CORNER';
-  };
-  const [activeTab, setActiveTabState] = useState<ShowcaseTabId>(resolveInitialTab);
-  const [orgProjects, setOrgProjects] = useState<any[]>([]);
+
+  const [projects, setProjects] = useState<ShowcaseProjectItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [orgSearchQuery, setOrgSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState<
+    'ALL' | 'FEATURED' | 'STUDENT' | 'ORGANISATION'
+  >(() => {
+    const f = (searchParams.get('filter') || searchParams.get('tab') || '').toUpperCase();
+    if (f.includes('STUDENT') || f.includes('KIDS')) return 'STUDENT';
+    if (f.includes('ORG') || f.includes('CLIENT')) return 'ORGANISATION';
+    if (f.includes('FEATURED')) return 'FEATURED';
+    return 'ALL';
+  });
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
 
-  // Open Coding Lab immediately in full-viewport mode if accessed via ?tab=coding_lab
+  // Hero carousel index
+  const [heroIndex, setHeroIndex] = useState(0);
+  const [heroPaused, setHeroPaused] = useState(false);
+
+  // Selected project for TwinTales-style detail view
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
+    searchParams.get('project')
+  );
+  const [showEmbeddedPreview, setShowEmbeddedPreview] = useState(true);
+  const [isFullscreenPreview, setIsFullscreenPreview] = useState(false);
+  const [iframeKey, setIframeKey] = useState(0);
+
+  // Liked project IDs persisted in localStorage + synced to Firestore
+  const [likedIds, setLikedIds] = useState<Set<string>>(() => getLikedProjectIds());
+
+  // Sync URL ?filter= and ?project= parameters
   useEffect(() => {
-    if ((initialTabParam === 'CODING_LAB' || initialTabParam === 'CODING-LAB') && CODING_LAB_CONFIG.enabled) {
-      navigate('/coding-lab', { replace: true });
-    }
-  }, [initialTabParam, navigate]);
-
-  const setActiveTab = (tab: ShowcaseTabId, shouldScroll = false) => {
-    if (tab === 'CODING_LAB' && CODING_LAB_CONFIG.enabled) {
-      navigate('/coding-lab');
+    const tabParam = (searchParams.get('tab') || '').toUpperCase();
+    if (
+      (tabParam === 'CODING_LAB' ||
+        tabParam === 'CODING-LAB' ||
+        tabParam === 'CODING_GAME' ||
+        tabParam === 'CODING-GAME') &&
+      CODING_LAB_CONFIG.enabled
+    ) {
+      navigate('/coding-game', { replace: true });
       return;
     }
-    setActiveTabState(tab);
-    const next = new URLSearchParams(searchParams);
-    if (tab === 'KIDS_CORNER') {
-      next.delete('tab');
-    } else {
-      next.set('tab', tab.toLowerCase());
-    }
-    setSearchParams(next, { replace: true });
+    const projectParam = searchParams.get('project');
+    setSelectedProjectId(projectParam || null);
 
-    if (shouldScroll) {
-      window.requestAnimationFrame(() => {
-        const el = document.getElementById('portfolio-showcase-content');
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-      });
-    }
-  };
+    const filterParam = (searchParams.get('filter') || '').toUpperCase();
+    if (filterParam === 'STUDENT') setActiveFilter('STUDENT');
+    else if (filterParam === 'ORGANISATION') setActiveFilter('ORGANISATION');
+    else if (filterParam === 'FEATURED') setActiveFilter('FEATURED');
+  }, [searchParams, navigate]);
 
+  // Fetch all real projects uploaded by Admin from `portfolio` and `kidsProjects` (NO DEMO DATA)
   useEffect(() => {
-    const fetchOrgProjects = async () => {
+    let mounted = true;
+    const fetchAllShowcaseProjects = async () => {
       try {
+        setLoading(true);
         const dbs = getAllClientDatabases();
-        const snaps = await Promise.all(
-          dbs.map((clientDb) =>
-            getDocs(
-              query(collection(clientDb, 'portfolio'), where('status', '==', 'PUBLISHED'))
-            ).catch(() => null)
-          )
-        );
-        const byId = new Map<string, any>();
-        snaps.forEach((snap) => {
-          if (!snap) return;
-          snap.docs.forEach((docSnap) => {
-            if (!byId.has(docSnap.id)) {
-              byId.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-            }
-          });
-        });
-        const docs = Array.from(byId.values());
+        const byId = new Map<string, ShowcaseProjectItem>();
 
-        const orgList = docs.filter(
-          (p: any) =>
-            p.portfolioType === 'CLIENT_WORK' ||
-            p.portfolioType === 'ORGANISATION' ||
-            !p.portfolioType
+        await Promise.all(
+          dbs.map(async (clientDb) => {
+            try {
+              const pSnap = await getDocs(query(collection(clientDb, 'portfolio')));
+              pSnap.docs.forEach((d) => {
+                if (!byId.has(d.id)) {
+                  const item = normalizeShowcaseProject(d.id, d.data(), 'portfolio');
+                  if (item.status === 'PUBLISHED') {
+                    byId.set(d.id, item);
+                  }
+                }
+              });
+            } catch {
+              // ignore secondary db error
+            }
+
+            try {
+              const kSnap = await getDocs(query(collection(clientDb, 'kidsProjects')));
+              kSnap.docs.forEach((d) => {
+                if (!byId.has(d.id)) {
+                  const item = normalizeShowcaseProject(d.id, d.data(), 'kidsProjects');
+                  if (item.status === 'PUBLISHED') {
+                    byId.set(d.id, item);
+                  }
+                }
+              });
+            } catch {
+              // ignore secondary db error
+            }
+          })
         );
-        setOrgProjects(orgList);
-      } catch (error) {
-        console.error('Error fetching organisation portfolio:', error);
-        setOrgProjects([]);
+
+        if (!mounted) return;
+        const list = Array.from(byId.values()).sort((a, b) => {
+          const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return dateB - dateA;
+        });
+        setProjects(list);
+      } catch (err) {
+        console.error('Error loading projects showcase:', err);
+        if (mounted) setProjects([]);
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     };
-    fetchOrgProjects();
+
+    void fetchAllShowcaseProjects();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const filteredOrgProjects = orgProjects.filter((p) => {
-    const matchesSearch =
-      !orgSearchQuery ||
-      p.title?.toLowerCase().includes(orgSearchQuery.toLowerCase()) ||
-      p.client?.toLowerCase().includes(orgSearchQuery.toLowerCase()) ||
-      p.description?.toLowerCase().includes(orgSearchQuery.toLowerCase());
-    return matchesSearch;
-  });
+  // Top 5–10 Hero Slideshow projects (admin-configured featuredInHero first, ordered by heroOrder, then latest projects with images)
+  const heroSlides = useMemo(() => {
+    const withImages = projects.filter((p) => Boolean(p.heroImage || p.featuredImage));
+    const pool = withImages.length > 0 ? withImages : projects;
+    const explicitHero = pool
+      .filter((p) => p.featuredInHero || p.isFeatured)
+      .sort((a, b) => a.heroOrder - b.heroOrder);
+
+    if (explicitHero.length >= 5) {
+      return explicitHero.slice(0, 10);
+    }
+
+    const usedIds = new Set(explicitHero.map((p) => p.id));
+    const remainder = pool.filter((p) => !usedIds.has(p.id));
+    return [...explicitHero, ...remainder].slice(0, 10);
+  }, [projects]);
+
+  // Auto-advance TwinTales hero slideshow (2.5s)
+  useEffect(() => {
+    if (heroSlides.length <= 1 || heroPaused || selectedProjectId) return;
+    const timer = window.setInterval(() => {
+      setHeroIndex((prev) => (prev + 1) % heroSlides.length);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [heroSlides.length, heroPaused, selectedProjectId]);
+
+  const safeHeroIndex = heroSlides.length > 0 ? heroIndex % heroSlides.length : 0;
+  const activeHeroProject = heroSlides[safeHeroIndex] || null;
+
+  const openProjectDetail = useCallback(
+    (project: ShowcaseProjectItem) => {
+      setSelectedProjectId(project.id);
+      setShowEmbeddedPreview(Boolean(project.embedUrl || project.liveUrl));
+      setIsFullscreenPreview(false);
+      const next = new URLSearchParams(searchParams);
+      next.set('project', project.id);
+      setSearchParams(next);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const closeProjectDetail = useCallback(() => {
+    setSelectedProjectId(null);
+    setIsFullscreenPreview(false);
+    const next = new URLSearchParams(searchParams);
+    next.delete('project');
+    setSearchParams(next);
+  }, [searchParams, setSearchParams]);
+
+  const handleToggleLike = useCallback(
+    async (project: ShowcaseProjectItem, e?: React.MouseEvent) => {
+      if (e) {
+        e.stopPropagation();
+      }
+      const alreadyLiked = likedIds.has(project.id);
+      const delta = alreadyLiked ? -1 : 1;
+
+      const nextLiked = new Set(likedIds);
+      if (alreadyLiked) nextLiked.delete(project.id);
+      else nextLiked.add(project.id);
+      setLikedIds(nextLiked);
+      saveLikedProjectIds(nextLiked);
+
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === project.id ? { ...p, likes: Math.max(0, p.likes + delta) } : p
+        )
+      );
+
+      try {
+        const dbs = getAllClientDatabases();
+        await Promise.all(
+          dbs.map((clientDb) =>
+            updateDoc(doc(clientDb, project._collection, project.id), {
+              likes: increment(delta),
+              updatedAt: new Date().toISOString(),
+            }).catch(() => null)
+          )
+        );
+      } catch {
+        // local state remains responsive
+      }
+    },
+    [likedIds]
+  );
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    projects.forEach((p) => {
+      if (p.category) set.add(p.category);
+    });
+    return Array.from(set).sort();
+  }, [projects]);
+
+  const filteredProjects = useMemo(() => {
+    return projects.filter((p) => {
+      if (activeFilter === 'STUDENT' && p.creatorType !== 'STUDENT') return false;
+      if (activeFilter === 'ORGANISATION' && p.creatorType !== 'ORGANISATION') return false;
+      if (activeFilter === 'FEATURED' && !p.isFeatured && !p.featuredInHero) return false;
+
+      if (
+        selectedCategory !== 'ALL' &&
+        p.category.toLowerCase() !== selectedCategory.toLowerCase()
+      ) {
+        return false;
+      }
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = [
+          p.title,
+          p.creatorName,
+          p.category,
+          p.schoolName,
+          p.client,
+          p.techStack,
+          p.description,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [projects, activeFilter, selectedCategory, searchQuery]);
+
+  const featuredSectionProjects = useMemo(
+    () => projects.filter((p) => p.isFeatured || p.featuredInHero),
+    [projects]
+  );
+  const studentSectionProjects = useMemo(
+    () => projects.filter((p) => p.creatorType === 'STUDENT'),
+    [projects]
+  );
+  const orgSectionProjects = useMemo(
+    () => projects.filter((p) => p.creatorType === 'ORGANISATION'),
+    [projects]
+  );
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) || null,
+    [projects, selectedProjectId]
+  );
+
+  // Reusable TwinTales-style Poster Card
+  const renderPosterCard = (project: ShowcaseProjectItem) => {
+    const isLiked = likedIds.has(project.id);
+    const hasPreview = Boolean(project.embedUrl || project.liveUrl);
+
+    return (
+      <div
+        key={project.id}
+        onClick={() => openProjectDetail(project)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openProjectDetail(project);
+          }
+        }}
+        className="group flex flex-col cursor-pointer select-none focus-visible:outline-none"
+      >
+        {/* Poster Thumbnail Box */}
+        <div className="relative aspect-[3/4] w-full rounded-2xl overflow-hidden bg-[#111827] border border-slate-200/80 dark:border-white/10 shadow-md group-hover:shadow-xl group-hover:border-[#e11d48]/60 transition-all duration-300">
+          {project.featuredImage ? (
+            <img
+              src={project.featuredImage}
+              alt={project.title}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+            />
+          ) : (
+            <div className="w-full h-full bg-gradient-to-br from-[#0f172a] via-[#1e293b] to-[#090d16] flex flex-col items-center justify-center p-5 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#e11d48]/15 border border-[#e11d48]/30 text-[#e11d48] flex items-center justify-center mb-3">
+                {project.creatorType === 'STUDENT' ? (
+                  <Gamepad2 size={24} />
+                ) : (
+                  <Briefcase size={24} />
+                )}
+              </div>
+              <span className="text-[11px] sm:text-sm font-extrabold text-white line-clamp-2">
+                {project.title}
+              </span>
+              <span className="text-[8px] sm:text-[10px] font-bold uppercase tracking-wider text-slate-400 mt-1">
+                {project.category}
+              </span>
+            </div>
+          )}
+
+          {/* Subtle Bottom Gradient Scrim on Poster */}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent opacity-75 group-hover:opacity-90 transition-opacity" />
+
+          {/* Top-Left TwinTales Badges (e.g. FEATURED / STUDENT / ORG) */}
+          <div className="absolute top-2 left-2 sm:top-2.5 sm:left-2.5 flex flex-wrap items-center gap-1 sm:gap-1.5 z-10">
+            {project.isFeatured && (
+              <span className="px-1.5 sm:px-2 py-0.5 rounded bg-[#e11d48] text-white text-[8px] sm:text-[10px] font-black uppercase tracking-wider shadow-sm">
+                Featured
+              </span>
+            )}
+            <span className="px-1.5 sm:px-2 py-0.5 rounded bg-black/75 backdrop-blur-md text-white text-[8px] sm:text-[10px] font-bold uppercase tracking-wider border border-white/15">
+              {project.creatorType === 'STUDENT' ? 'Student' : 'Organisation'}
+            </span>
+          </div>
+
+          {/* Top-Right Like Button */}
+          <button
+            type="button"
+            onClick={(e) => handleToggleLike(project, e)}
+            aria-label={`Like ${project.title}`}
+            className={`absolute top-2 right-2 sm:top-2.5 sm:right-2.5 z-10 inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full text-[9px] sm:text-[11px] font-bold backdrop-blur-md transition-all cursor-pointer ${
+              isLiked
+                ? 'bg-[#e11d48] text-white shadow-sm'
+                : 'bg-black/65 text-white/90 hover:bg-black/85 border border-white/15'
+            }`}
+          >
+            <Heart size={10} className={isLiked ? 'fill-current' : ''} />
+            {project.likes > 0 && <span className="tabular-nums">{project.likes}</span>}
+          </button>
+
+          {/* Center Hover Play / Explore Button */}
+          <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-10">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-[#e11d48] text-white flex items-center justify-center shadow-xl shadow-black/50 transform scale-90 group-hover:scale-100 transition-transform">
+              {hasPreview ? <Play size={18} className="fill-current ml-0.5" /> : <Eye size={18} />}
+            </div>
+          </div>
+
+          {/* Bottom-Left Category Tag inside Poster */}
+          <div className="absolute bottom-2 left-2 right-2 sm:bottom-2.5 sm:left-2.5 sm:right-2.5 flex items-center justify-between gap-1.5 sm:gap-2 text-[9px] sm:text-[11px] text-slate-200 font-semibold z-10">
+            <span className="truncate">{project.category}</span>
+            {project.githubUrl && (
+              <span title="GitHub Source Available" className="inline-flex shrink-0">
+                <GitBranch size={12} className="text-white/80" />
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* TwinTales-Style Unboxed Title & Metadata Below Poster */}
+        <div className="pt-2 sm:pt-2.5 px-0.5">
+          <h4 className="text-[11px] sm:text-[15px] font-extrabold text-slate-900 dark:text-white truncate group-hover:text-[#e11d48] transition-colors">
+            {project.title}
+          </h4>
+          <p className="text-[9px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+            {formatCreatorSubtitle(project)}
+          </p>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <MainLayout>
       <SEO
-        title="Portfolio & Kids Corner"
-        description="Explore client platforms, enterprise solutions, our Coding Lab sandbox, and our Kids Game Zone showcasing young coders' interactive projects."
+        title={
+          selectedProject
+            ? `${selectedProject.title} — Our Projects | Jaystarbliss Studios`
+            : 'Our Projects & Coding Game | Jaystarbliss Studios'
+        }
+        description="Explore real interactive student creations, enterprise organisation solutions, and play 20 free 3D levels in our Coding Game."
       />
 
-      {/* Editorial Brand Hero & Expandable Showcase Cards — Strict Jaystarbliss Brand Palette (Deep Slate + Brand Red) */}
-      <section className="relative overflow-hidden bg-[#0B1120] text-white pt-24 pb-10 border-b border-slate-800/80">
-        {/* Subtle Architectural Background Photo & Neutral Dot Grid */}
-        <div className="absolute inset-0 pointer-events-none">
-          <img
-            src={pageHeaderImages.portfolio}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-[0.14] grayscale"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#0B1120]/90 via-[#0B1120]/85 to-[#0B1120]" />
-          <div
-            className="absolute inset-0 opacity-[0.18]"
-            style={{
-              backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
-              backgroundSize: '26px 26px',
-            }}
-          />
-        </div>
-
-        <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl">
-          {/* Editorial Eyebrow + Headline */}
-          <div className="max-w-3xl mb-8">
-            <div className="flex items-center gap-3 mb-3">
-              <span className="w-7 h-[2px] bg-[#DC2626]" aria-hidden="true" />
-              <span className="text-[11px] font-bold uppercase tracking-[0.22em] text-red-400">
-                Showcase &amp; Interactive Works
-              </span>
+      {/* ===================================================================== */}
+      {/* VIEW A: TWINTALES-STYLE PROJECT DETAIL VIEW (SCREENSHOT 4 STYLE)      */}
+      {/* ===================================================================== */}
+      {selectedProject ? (
+        <div className="min-h-screen bg-[#090d16] text-white pb-20">
+          {/* Top Cinematic Backdrop Banner */}
+          <div className="relative pt-24 pb-12 md:pt-28 md:pb-16 overflow-hidden border-b border-white/10">
+            {/* Backdrop Image + TwinTales Gradient Scrim */}
+            <div className="absolute inset-0 pointer-events-none">
+              {(selectedProject.heroImage || selectedProject.featuredImage) && (
+                <img
+                  src={selectedProject.heroImage || selectedProject.featuredImage}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover opacity-35 scale-105 blur-[2px]"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#090d16] via-[#090d16]/85 to-[#090d16]/50" />
+              <div className="absolute inset-0 bg-gradient-to-r from-[#090d16] via-[#090d16]/75 to-transparent" />
             </div>
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.08] mb-3.5 text-balance">
-              Our Work &amp; <span className="text-[#DC2626]">Showcase</span>
-            </h1>
-            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-              Explore custom digital platforms built for organizations alongside interactive arcade games and our browser-based Coding Lab engineered for young coders.
-            </p>
-          </div>
 
-          {/* Expandable Horizontal Showcase Cards */}
-          <div
-            className="flex flex-col lg:flex-row gap-4"
-            role="tablist"
-            aria-label="Portfolio showcase categories"
-          >
-            {SHOWCASE_CARDS.map((card) => {
-              const isActive = activeTab === card.id;
-              return (
+            <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl">
+              {/* Top Back Bar */}
+              <div className="flex items-center justify-between gap-2 sm:gap-4 mb-5 sm:mb-8">
                 <button
-                  key={card.id}
                   type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setActiveTab(card.id, true)}
-                  className={`group relative text-left rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B1120] ${
-                    isActive
-                      ? 'lg:flex-[2.2] min-h-[220px] sm:min-h-[250px] bg-[#111827] border border-[#DC2626]/80 shadow-xl shadow-black/40'
-                      : 'lg:flex-1 min-h-[140px] sm:min-h-[250px] bg-[#111827]/90 border border-slate-800 hover:border-slate-600'
-                  }`}
+                  onClick={closeProjectDetail}
+                  className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/15 text-white text-[10px] sm:text-xs font-bold backdrop-blur-md border border-white/10 transition-colors cursor-pointer"
                 >
-                  {/* Right-Side Photography with Measured Contrast Scrim */}
-                  <div className="absolute inset-0 overflow-hidden">
+                  <ArrowLeft size={13} />
+                  <span>Back to Showcase</span>
+                </button>
+
+                {CODING_LAB_CONFIG.enabled && (
+                  <Link
+                    to="/coding-game"
+                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl bg-white/10 hover:bg-[#e11d48] text-white text-[10px] sm:text-xs font-bold backdrop-blur-md border border-white/10 transition-colors"
+                  >
+                    <Gamepad2 size={13} />
+                    <span>Coding Game (20 Free Levels)</span>
+                  </Link>
+                )}
+              </div>
+
+              {/* TwinTales One-Piece-Style Poster + Details Split */}
+              <div className="flex flex-col md:flex-row items-start gap-5 sm:gap-8 lg:gap-10">
+                {/* Left Poster Card */}
+                <div className="w-36 sm:w-56 md:w-64 shrink-0 aspect-[3/4] rounded-2xl overflow-hidden bg-slate-900 border border-white/15 shadow-2xl">
+                  {selectedProject.featuredImage ? (
                     <img
-                      src={card.image}
-                      alt={card.title}
+                      src={selectedProject.featuredImage}
+                      alt={selectedProject.title}
                       referrerPolicy="no-referrer"
-                      className={`w-full h-full object-cover transition-transform duration-500 ${
-                        isActive
-                          ? 'opacity-45 scale-105'
-                          : 'opacity-25 grayscale group-hover:opacity-35 group-hover:scale-105'
-                      }`}
+                      className="w-full h-full object-cover"
                     />
-                    <div
-                      className={`absolute inset-0 ${
-                        isActive
-                          ? 'bg-gradient-to-r from-[#0B1120] via-[#0B1120]/90 to-[#0B1120]/25'
-                          : 'bg-gradient-to-r from-[#0B1120]/95 via-[#0B1120]/80 to-[#0B1120]/45'
-                      }`}
-                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center p-4 sm:p-6 text-center bg-gradient-to-br from-slate-900 to-slate-950">
+                      <Code2 size={36} className="text-[#e11d48] mb-2 sm:mb-3" />
+                      <span className="text-xs sm:text-base font-extrabold text-white">
+                        {selectedProject.title}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Details Column */}
+                <div className="flex-1 min-w-0 space-y-3 sm:space-y-5">
+                  <div>
+                    <div className="text-[9px] sm:text-xs font-extrabold uppercase tracking-[0.16em] text-[#e11d48] mb-1">
+                      {selectedProject.creatorType === 'STUDENT'
+                        ? `STUDENT SHOWCASE · ${selectedProject.category}`
+                        : `ORGANISATION SOLUTION · ${selectedProject.category}`}
+                    </div>
+                    <h1 className="text-lg sm:text-5xl font-black tracking-tight text-white leading-tight">
+                      {selectedProject.title}
+                    </h1>
                   </div>
 
-                  {/* Card Content */}
-                  <div className="relative z-10 h-full p-6 sm:p-7 flex flex-col justify-between">
+                  {/* Metadata Strip with Dot Separators */}
+                  <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-1.5 text-[10px] sm:text-sm font-semibold text-slate-300">
+                    <span className="inline-flex items-center gap-1 text-[#e11d48] font-extrabold">
+                      <Heart
+                        size={12}
+                        className={likedIds.has(selectedProject.id) ? 'fill-current' : ''}
+                      />
+                      <span className="tabular-nums">{selectedProject.likes} Likes</span>
+                    </span>
+                    <span className="text-slate-600">•</span>
+                    <span className="text-white font-bold">
+                      {selectedProject.creatorType === 'STUDENT'
+                        ? `Created by ${selectedProject.creatorName}`
+                        : selectedProject.client
+                          ? `Client: ${selectedProject.client}`
+                          : `Engineered by ${selectedProject.creatorName}`}
+                    </span>
+                    {selectedProject.studentAge && (
+                      <>
+                        <span className="text-slate-600">•</span>
+                        <span className="px-2 py-0.5 rounded bg-white/10 text-white text-[9px] sm:text-xs font-bold">
+                          {/^\d+$/.test(selectedProject.studentAge)
+                            ? `${selectedProject.studentAge} Years Old`
+                            : selectedProject.studentAge}
+                        </span>
+                      </>
+                    )}
+                    {selectedProject.studentType === 'PRIVATE_STUDENT' && (
+                      <>
+                        <span className="text-slate-600">•</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] sm:text-xs font-bold">
+                          Private Student
+                        </span>
+                      </>
+                    )}
+                    {selectedProject.studentType === 'SCHOOL_STUDENT' && (
+                      <>
+                        <span className="text-slate-600">•</span>
+                        <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[9px] sm:text-xs font-bold">
+                          School Student
+                          {selectedProject.schoolName ? ` · ${selectedProject.schoolName}` : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Full Description */}
+                  {selectedProject.description ? (
+                    <div
+                      className="text-slate-300 text-[11px] sm:text-base leading-relaxed max-w-3xl quill-content"
+                      dangerouslySetInnerHTML={{
+                        __html: DOMPurify.sanitize(selectedProject.description),
+                      }}
+                    />
+                  ) : (
+                    <p className="text-slate-400 text-[11px] sm:text-sm">
+                      Interactive project published on the Jaystarbliss Studios showcase. Use the controls below to preview the project directly on this page or open the live website.
+                    </p>
+                  )}
+
+                  {/* 3-Column Structured Metadata (TwinTales Genres / Studio / Director style) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-6 pt-2.5 sm:pt-3 pb-1.5 sm:pb-2 border-t border-white/10 max-w-3xl">
                     <div>
-                      <div className="flex items-center gap-2 mb-3">
-                        <span
-                          className={`h-[1.5px] transition-all ${
-                            isActive ? 'w-5 bg-[#DC2626]' : 'w-4 bg-slate-500 group-hover:bg-slate-300'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <span
-                          className={`text-[10px] font-bold uppercase tracking-[0.2em] ${
-                            isActive ? 'text-red-400' : 'text-slate-400'
-                          }`}
-                        >
-                          {card.kicker}
+                      <div className="text-[9px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 sm:mb-1">
+                        Category &amp; Stack
+                      </div>
+                      <div className="text-[11px] sm:text-sm font-bold text-white">
+                        {selectedProject.category}
+                        {selectedProject.techStack ? ` · ${selectedProject.techStack}` : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 sm:mb-1">
+                        Creator
+                      </div>
+                      <div className="text-[11px] sm:text-sm font-bold text-white">
+                        {selectedProject.creatorName}
+                        {selectedProject.studentAge
+                          ? ` (${/^\d+$/.test(selectedProject.studentAge) ? `Age ${selectedProject.studentAge}` : selectedProject.studentAge})`
+                          : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 sm:mb-1">
+                        Track / Affiliation
+                      </div>
+                      <div className="text-[11px] sm:text-sm font-bold text-white">
+                        {selectedProject.creatorType === 'STUDENT'
+                          ? selectedProject.studentType === 'PRIVATE_STUDENT'
+                            ? 'Private Student Programme'
+                            : selectedProject.schoolName || 'Partner School Programme'
+                          : selectedProject.client || 'Jaystarbliss Enterprise Studio'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive Action Buttons Row */}
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3 pt-1 sm:pt-2">
+                    {(selectedProject.embedUrl || selectedProject.liveUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEmbeddedPreview(true);
+                          const el = document.getElementById('project-live-preview-stage');
+                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-3 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-sm font-extrabold shadow-lg shadow-[#e11d48]/25 transition-all cursor-pointer"
+                      >
+                        <Play size={13} className="fill-current" />
+                        <span>Preview on Page</span>
+                      </button>
+                    )}
+
+                    {(selectedProject.liveUrl || selectedProject.embedUrl) && (
+                      <a
+                        href={selectedProject.liveUrl || selectedProject.embedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-3 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10px] sm:text-sm font-bold border border-white/15 transition-colors"
+                      >
+                        <Globe size={13} />
+                        <span>Visit Live Website</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+
+                    {selectedProject.githubUrl && (
+                      <a
+                        href={selectedProject.githubUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-3 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10px] sm:text-sm font-bold border border-white/15 transition-colors"
+                      >
+                        <GitBranch size={13} />
+                        <span>Source Code</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleLike(selectedProject, e)}
+                      className={`inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1.5 sm:px-4 sm:py-3 rounded-lg sm:rounded-xl text-[10px] sm:text-sm font-bold border transition-all cursor-pointer ${
+                        likedIds.has(selectedProject.id)
+                          ? 'bg-[#e11d48]/20 border-[#e11d48] text-[#fb7185]'
+                          : 'bg-white/5 hover:bg-white/10 border-white/15 text-white'
+                      }`}
+                    >
+                      <Heart
+                        size={13}
+                        className={likedIds.has(selectedProject.id) ? 'fill-current' : ''}
+                      />
+                      <span>
+                        {likedIds.has(selectedProject.id) ? 'Liked' : 'Like'} (
+                        {selectedProject.likes})
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const shareUrl = `${window.location.origin}/portfolio?project=${selectedProject.id}`;
+                        navigator.clipboard?.writeText(shareUrl);
+                        toast.success('Project link copied to clipboard!');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-4 sm:py-3 rounded-lg sm:rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-[10px] sm:text-sm font-bold border border-white/15 transition-colors cursor-pointer"
+                    >
+                      <Share2 size={13} />
+                      <span>Share</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Embedded Interactive Live Preview Sandbox on the Same Page */}
+          <div
+            id="project-live-preview-stage"
+            className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-10 space-y-12"
+          >
+            {(selectedProject.embedUrl || selectedProject.liveUrl) && showEmbeddedPreview && (
+              <div
+                className={`${
+                  isFullscreenPreview
+                    ? 'fixed inset-0 z-50 bg-black p-3 sm:p-6 flex flex-col'
+                    : 'rounded-2xl overflow-hidden bg-[#0f172a] border border-white/15 shadow-2xl'
+                }`}
+              >
+                {/* Sandbox Top Bar */}
+                <div className="px-4 py-3 bg-[#111827] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#e11d48]" />
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-white">
+                      Interactive Live Preview — {selectedProject.title}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIframeKey((k) => k + 1)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 transition-colors cursor-pointer"
+                      title="Reload Live Preview"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Reload</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsFullscreenPreview((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 transition-colors cursor-pointer"
+                    >
+                      {isFullscreenPreview ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                      <span>{isFullscreenPreview ? 'Exit Fullscreen' : 'Fullscreen'}</span>
+                    </button>
+
+                    {(selectedProject.liveUrl || selectedProject.embedUrl) && (
+                      <a
+                        href={selectedProject.liveUrl || selectedProject.embedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#e11d48] hover:bg-[#be123c] text-xs font-bold text-white transition-colors"
+                      >
+                        <span>Open Direct Website</span>
+                        <ExternalLink size={12} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Embedded Iframe Viewport */}
+                <div
+                  className={`relative w-full bg-black ${
+                    isFullscreenPreview ? 'flex-1' : 'aspect-[16/10] max-h-[680px]'
+                  }`}
+                >
+                  <iframe
+                    key={`${selectedProject.id}-${iframeKey}`}
+                    src={selectedProject.embedUrl || selectedProject.liveUrl}
+                    title={selectedProject.title}
+                    allowFullScreen
+                    className="w-full h-full border-0 bg-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* TwinTales Screenshot 4 Style Horizontal Related Projects List */}
+            {projects.length > 1 && (
+              <div className="space-y-4 pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs sm:text-xl font-extrabold text-white tracking-tight">
+                    More Projects in Our Showcase
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={closeProjectDetail}
+                    className="text-[10px] sm:text-xs font-bold text-[#e11d48] hover:underline cursor-pointer"
+                  >
+                    View Full Catalog
+                  </button>
+                </div>
+
+                <div className="divide-y divide-white/10 border-t border-b border-white/10">
+                  {projects
+                    .filter((p) => p.id !== selectedProject.id)
+                    .slice(0, 8)
+                    .map((rel) => (
+                      <div
+                        key={rel.id}
+                        onClick={() => openProjectDetail(rel)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openProjectDetail(rel);
+                          }
+                        }}
+                        className="py-2.5 sm:py-3.5 px-2 flex items-center justify-between gap-3 sm:gap-4 hover:bg-white/5 transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                          <div className="w-10 h-14 sm:w-12 sm:h-16 rounded-lg overflow-hidden bg-slate-900 border border-white/10 shrink-0">
+                            {rel.featuredImage ? (
+                              <img
+                                src={rel.featuredImage}
+                                alt={rel.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-[#e11d48]">
+                                <Code2 size={16} />
+                              </div>
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[8px] sm:text-[10px] font-extrabold uppercase tracking-wider text-[#e11d48]">
+                              {rel.creatorType === 'STUDENT'
+                                ? 'STUDENT CREATION'
+                                : 'ORGANISATION SOLUTION'}{' '}
+                              · {rel.category}
+                            </div>
+                            <h3 className="text-xs sm:text-base font-extrabold text-white group-hover:text-[#e11d48] transition-colors truncate">
+                              {rel.title}
+                            </h3>
+                            <p className="text-[10px] sm:text-xs text-slate-400 truncate">
+                              {formatCreatorSubtitle(rel)} · ♥ {rel.likes}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="inline-flex items-center gap-1.5 text-[10px] sm:text-xs font-bold text-[#e11d48] shrink-0">
+                          <Eye size={13} />
+                          <span className="hidden sm:inline">Explore Project</span>
                         </span>
                       </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* =================================================================== */
+        /* VIEW B: TWINTALES HERO SLIDESHOW + POSTER CATALOG SECTIONS          */
+        /* =================================================================== */
+        <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] text-slate-900 dark:text-white pb-20">
+          {/* 1. TWINTALES-STYLE FULL-BLEED HERO SLIDESHOW (TOP 5–10 PROJECTS) */}
+          <section
+            className="relative w-full min-h-[300px] sm:min-h-[540px] lg:min-h-[580px] bg-[#090d16] text-white overflow-hidden flex items-end border-b border-slate-800/80"
+            onMouseEnter={() => setHeroPaused(true)}
+            onMouseLeave={() => setHeroPaused(false)}
+          >
+            {activeHeroProject ? (
+              <>
+                {/* Clickable Background Banner Image */}
+                <div
+                  onClick={() => openProjectDetail(activeHeroProject)}
+                  role="button"
+                  tabIndex={-1}
+                  aria-label={`Open ${activeHeroProject.title}`}
+                  className="absolute inset-0 cursor-pointer"
+                >
+                  {(activeHeroProject.heroImage || activeHeroProject.featuredImage) ? (
+                    <img
+                      key={activeHeroProject.id}
+                      src={activeHeroProject.heroImage || activeHeroProject.featuredImage}
+                      alt={activeHeroProject.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-center opacity-85 transition-all duration-700"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-[#0f172a] via-[#1e293b] to-[#090d16]" />
+                  )}
+                  {/* Lighter Cinematic Gradient Scrims */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#090d16]/80 via-[#090d16]/25 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-r from-[#090d16]/65 via-[#090d16]/25 to-transparent" />
+                </div>
 
-                      <h2
-                        className={`font-extrabold tracking-tight text-white leading-tight ${
-                          isActive ? 'text-2xl sm:text-[1.75rem]' : 'text-lg sm:text-xl'
-                        }`}
-                      >
-                        {card.title}
-                      </h2>
+                {/* Foreground Slide Details */}
+                <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-20 pb-6 sm:pt-28 sm:pb-12 w-full">
+                  <div className="max-w-2xl space-y-2.5 sm:space-y-4">
+                    {/* Oversized Bold Project Title */}
+                    <h1
+                      onClick={() => openProjectDetail(activeHeroProject)}
+                      className="text-lg sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-[1.08] cursor-pointer hover:text-slate-100 transition-colors"
+                    >
+                      {activeHeroProject.title}
+                    </h1>
 
-                      {isActive && (
-                        <p className="mt-3 text-xs sm:text-sm text-slate-300 leading-relaxed max-w-sm">
-                          {card.description}
-                        </p>
+                    {/* TwinTales Metadata Line with "|" Dividers */}
+                    <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-1 text-[10px] sm:text-sm font-semibold text-slate-200">
+                      <span className="inline-flex items-center gap-1 sm:gap-1.5 text-white font-bold">
+                        {activeHeroProject.creatorType === 'STUDENT' ? (
+                          <GraduationCap size={13} className="text-[#e11d48] sm:w-4 sm:h-4" />
+                        ) : (
+                          <Briefcase size={13} className="text-[#e11d48] sm:w-4 sm:h-4" />
+                        )}
+                        <span>{formatCreatorSubtitle(activeHeroProject)}</span>
+                      </span>
+                      <span className="text-white/30">|</span>
+                      <span className="text-slate-200">
+                        {activeHeroProject.category}
+                        {activeHeroProject.techStack ? `, ${activeHeroProject.techStack}` : ''}
+                      </span>
+                      {activeHeroProject.likes > 0 && (
+                        <>
+                          <span className="text-white/30">|</span>
+                          <span className="inline-flex items-center gap-1 text-[#fb7185] font-bold">
+                            <Heart size={11} className="fill-current" />
+                            <span>{activeHeroProject.likes}</span>
+                          </span>
+                        </>
                       )}
                     </div>
 
-                    <div className="pt-4">
-                      <span
-                        className={`inline-flex items-center gap-1.5 text-xs font-bold tracking-wide transition-colors ${
-                          isActive
-                            ? 'text-red-400 group-hover:text-red-300'
-                            : 'text-slate-200 group-hover:text-white'
-                        }`}
+                    {/* Primary CTA Row */}
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 pt-1 sm:pt-2">
+                      <button
+                        type="button"
+                        onClick={() => openProjectDetail(activeHeroProject)}
+                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-6 sm:py-3 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-sm font-extrabold shadow-lg shadow-[#e11d48]/30 transition-all cursor-pointer"
                       >
-                        <span>{card.ctaLabel}</span>
-                        <ArrowRight
-                          size={14}
-                          className="transition-transform group-hover:translate-x-0.5"
-                        />
-                      </span>
+                        <Play size={12} className="fill-current sm:w-4 sm:h-4" />
+                        <span>Explore Project</span>
+                      </button>
+
+                      {(activeHeroProject.liveUrl || activeHeroProject.embedUrl) && (
+                        <a
+                          href={activeHeroProject.liveUrl || activeHeroProject.embedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-5 sm:py-3 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur-md text-white text-[10px] sm:text-sm font-bold border border-white/15 transition-colors"
+                        >
+                          <Globe size={12} className="sm:w-4 sm:h-4" />
+                          <span>Live Website</span>
+                        </a>
+                      )}
+
+                      {activeHeroProject.githubUrl && (
+                        <a
+                          href={activeHeroProject.githubUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1.5 sm:px-4 sm:py-3 rounded-lg sm:rounded-xl bg-white/10 hover:bg-white/20 backdrop-blur-md text-white text-[10px] sm:text-sm font-bold border border-white/15 transition-colors"
+                        >
+                          <GitBranch size={12} className="sm:w-4 sm:h-4" />
+                          <span>GitHub</span>
+                        </a>
+                      )}
                     </div>
                   </div>
-                </button>
-              );
-            })}
-          </div>
 
-          {/* Minimal Brand-Red Progress Indicators */}
-          <div className="flex items-center justify-center gap-2 mt-6" aria-hidden="true">
-            {SHOWCASE_CARDS.map((card) => {
-              const isActive = activeTab === card.id;
-              return (
-                <button
-                  key={`dot-${card.id}`}
-                  type="button"
-                  tabIndex={-1}
-                  onClick={() => setActiveTab(card.id, true)}
-                  className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                    isActive
-                      ? 'w-8 bg-[#DC2626]'
-                      : 'w-2 bg-slate-700 hover:bg-slate-500'
-                  }`}
-                />
-              );
-            })}
-          </div>
-        </div>
-      </section>
+                  {/* Bottom Bar: Left Indicator Dots/Bars + Right Arrow Controls */}
+                  <div className="flex items-center justify-between gap-4 mt-4 sm:mt-8 pt-1 sm:pt-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2" role="tablist" aria-label="Featured project slides">
+                      {heroSlides.map((slide, idx) => {
+                        const active = idx === safeHeroIndex;
+                        return (
+                          <button
+                            key={slide.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            aria-label={`Slide ${idx + 1}: ${slide.title}`}
+                            onClick={() => setHeroIndex(idx)}
+                            className={`h-1.5 sm:h-2 rounded-full transition-all cursor-pointer ${
+                              active
+                                ? 'w-5 sm:w-7 bg-[#e11d48]'
+                                : 'w-1.5 sm:w-2 bg-white/35 hover:bg-white/65'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
 
-      {/* Main Content Area — Renders Directly Inline on the Same Page */}
-      <div
-        id="portfolio-showcase-content"
-        className={`digital-canvas scroll-mt-20 ${
-          activeTab === 'CODING_LAB' ? 'py-4 sm:py-6' : 'py-10 md:py-14'
-        } min-h-[70vh]`}
-      >
-        <div
-          className={`mx-auto ${
-            activeTab === 'CODING_LAB'
-              ? 'px-2 sm:px-4 max-w-[1600px]'
-              : 'container px-4 sm:px-6 lg:px-8 max-w-7xl'
-          }`}
-        >
-          {/* TAB 1: KIDS CORNER & INTERACTIVE GAME ZONE */}
-          {activeTab === 'KIDS_CORNER' && (
-            <KidsGallery
-              showHeroBanner={false}
-              onOpenCodingLab={
-                CODING_LAB_CONFIG.enabled ? () => navigate('/coding-lab') : undefined
-              }
-            />
-          )}
-
-          {/* TAB 3: MAGIC 3D PARTICLES SHOWCASE — Jaystarbliss Brand Slate & Crimson */}
-          {activeTab === 'MAGIC_PARTICLES' && (
-            <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3 }}
-              className="rounded-2xl overflow-hidden bg-[#0B1120] border border-slate-800 shadow-xl text-white grid grid-cols-1 lg:grid-cols-12"
-            >
-              <div className="lg:col-span-6 p-8 sm:p-12 flex flex-col justify-center space-y-5">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-[1.5px] bg-[#DC2626]" aria-hidden="true" />
-                  <span className="text-xs font-bold uppercase tracking-[0.2em] text-red-400">
-                    Interactive WebGL Experience
-                  </span>
+                    {heroSlides.length > 1 && (
+                      <div className="flex items-center gap-1.5 sm:gap-2">
+                        <button
+                          type="button"
+                          aria-label="Previous featured project"
+                          onClick={() =>
+                            setHeroIndex(
+                              (prev) => (prev - 1 + heroSlides.length) % heroSlides.length
+                            )
+                          }
+                          className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <ChevronLeft size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Next featured project"
+                          onClick={() =>
+                            setHeroIndex((prev) => (prev + 1) % heroSlides.length)
+                          }
+                          className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                        >
+                          <ChevronRight size={15} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-                  Magic 3D Particles Playground
-                </h2>
-                <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                  Experience our real-time Three.js simulation featuring over 5,500 dynamic particles. Morph between cosmic formations, galaxies, and mathematical geometries using mouse physics, touch controls, or live webcam hand-tracking gestures.
-                </p>
-                <div className="pt-2">
+              </>
+            ) : (
+              /* Clean Header When 0 Projects Are Uploaded Yet (No Fake/Demo Work!) */
+              <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-20 pb-8 sm:pt-28 sm:pb-12 w-full">
+                <div className="max-w-2xl space-y-2.5 sm:space-y-4">
+                  <h1 className="text-lg sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-tight">
+                    Our Projects
+                  </h1>
+                  <p className="text-[11px] sm:text-base text-slate-300 leading-relaxed">
+                    Explore real software platforms, websites, and playable student creations engineered at Jaystarbliss Studios, or jump straight into our 20-level 3D Coding Game.
+                  </p>
+                  {CODING_LAB_CONFIG.enabled && (
+                    <div className="pt-1 sm:pt-2">
+                      <Link
+                        to="/coding-game"
+                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 sm:px-6 sm:py-3 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-sm font-extrabold shadow-lg shadow-[#e11d48]/30 transition-all"
+                      >
+                        <Gamepad2 size={14} className="sm:w-4 sm:h-4" />
+                        <span>Play Coding Game (20 Free Levels)</span>
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* 2. FILTER BAR, SEARCH & CODING GAME LAUNCHER */}
+          <div className="container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-6 sm:pt-8 space-y-7 sm:space-y-10">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 pb-3 sm:pb-4 border-b border-slate-200 dark:border-white/10">
+              {/* Left: Filter Switcher + Coding Game Action */}
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                {(
+                  [
+                    { id: 'ALL', label: `All Projects (${projects.length})` },
+                    { id: 'FEATURED', label: 'Top Featured' },
+                    { id: 'STUDENT', label: 'Student Creations' },
+                    { id: 'ORGANISATION', label: 'Organisation Solutions' },
+                  ] as const
+                ).map((tab) => {
+                  const active = activeFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveFilter(tab.id)}
+                      className={`px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl text-[10px] sm:text-xs font-extrabold transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#e11d48] text-white shadow-sm'
+                          : 'bg-white dark:bg-white/5 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10 border border-slate-200 dark:border-white/10'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+
+                {CODING_LAB_CONFIG.enabled && (
                   <Link
-                    to="/magic-particles"
-                    className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-bold tracking-wide shadow-lg shadow-black/30 transition-colors"
+                    to="/coding-game"
+                    className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl bg-slate-900 dark:bg-white/10 hover:bg-[#e11d48] dark:hover:bg-[#e11d48] text-white text-[10px] sm:text-xs font-extrabold transition-colors shadow-xs"
                   >
-                    <span>Launch Fullscreen 3D Lab</span>
-                    <ArrowRight size={16} />
+                    <Gamepad2 size={12} className="sm:w-3.5 sm:h-3.5" />
+                    <span>Coding Game (20 Free Levels)</span>
                   </Link>
-                </div>
+                )}
               </div>
-              <div className="lg:col-span-6 relative min-h-[280px] sm:min-h-[360px] bg-slate-900">
-                <img
-                  src={stockImages.tech}
-                  alt="Magic 3D Particles Preview"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover opacity-80"
-                />
-                <div className="absolute inset-0 bg-gradient-to-r from-[#0B1120] via-[#0B1120]/45 to-transparent" />
-              </div>
-            </motion.div>
-          )}
 
-          {/* TAB 4: ORGANISATION FEATURED PROJECTS */}
-          {activeTab === 'ORGANISATION' && (
-            <div className="space-y-12">
-              {/* Search Bar for Organisation Projects */}
-              <div className="pro-surface flex flex-col sm:flex-row items-center justify-between gap-4 p-4 sm:p-5 rounded-2xl">
-                <div className="relative w-full sm:w-96">
+              {/* Right: Search + Category Filter */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5">
+                <div className="relative w-full sm:w-64">
                   <Search
-                    className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-                    size={18}
+                    size={13}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
                   />
                   <input
                     type="text"
-                    placeholder="Search organisation projects..."
-                    value={orgSearchQuery}
-                    onChange={(e) => setOrgSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-sm focus:outline-none focus:ring-2 focus:ring-brand-red"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search project, creator, school..."
+                    className="w-full pl-8 pr-8 py-1.5 sm:py-2 rounded-lg sm:rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[11px] sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#e11d48]"
                   />
-                  {orgSearchQuery && (
+                  {searchQuery && (
                     <button
                       type="button"
-                      onClick={() => setOrgSearchQuery('')}
+                      onClick={() => setSearchQuery('')}
                       aria-label="Clear search"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                     >
-                      <X size={16} />
+                      <X size={13} />
                     </button>
                   )}
                 </div>
 
-                <div className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">
-                  Showing {filteredOrgProjects.length} client &amp; institutional platforms
-                </div>
+                {availableCategories.length > 0 && (
+                  <select
+                    value={selectedCategory}
+                    onChange={(e) => setSelectedCategory(e.target.value)}
+                    aria-label="Filter by project category"
+                    className="px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-lg sm:rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 text-[10px] sm:text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#e11d48] cursor-pointer"
+                  >
+                    <option value="ALL">All Categories</option>
+                    {availableCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
-
-              <div>
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-brand-slate dark:text-white tracking-tight">
-                  Organisation &amp; Client Projects ({filteredOrgProjects.length})
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                  Enterprise web platforms, school digital systems, and tech consulting solutions.
-                </p>
-              </div>
-
-              {loading ? (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-7">
-                  {[1, 2, 3, 4].map((i) => (
-                    <CardSkeleton key={i} />
-                  ))}
-                </div>
-              ) : filteredOrgProjects.length === 0 ? (
-                <EmptyState
-                  title="No Organisation Projects Found"
-                  description="We are currently curating our case studies. Check back soon or contact us for a demo."
-                />
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                  {filteredOrgProjects.map((project, idx) => (
-                    <motion.div
-                      key={project.id}
-                      initial={{ opacity: 0, y: 28 }}
-                      whileInView={{ opacity: 1, y: 0 }}
-                      viewport={{ once: true, margin: '-30px' }}
-                      transition={{
-                        duration: 0.5,
-                        delay: idx * 0.08,
-                        ease: [0.21, 0.47, 0.32, 0.98],
-                      }}
-                      className={`${
-                        idx % 3 === 0 ? 'lg:col-span-7' : 'lg:col-span-5'
-                      } group flex flex-col rounded-[2rem] overflow-hidden pro-surface pro-interactive`}
-                    >
-                      {project.featuredImage ? (
-                        <div
-                          className={`${
-                            idx % 3 === 0 ? 'h-80' : 'h-64'
-                          } w-full relative border-b border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-100 dark:bg-slate-900`}
-                        >
-                          <img
-                            src={project.featuredImage}
-                            alt={project.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          />
-                        </div>
-                      ) : (
-                        <div className="h-56 bg-brand-slate flex items-center justify-center border-b border-slate-200 dark:border-slate-800 relative p-8">
-                          <div className="text-center">
-                            <span className="font-extrabold text-white/20 text-5xl tracking-widest uppercase block mb-2 font-mono">
-                              {project.title.substring(0, 3)}
-                            </span>
-                            <span className="text-xs font-mono text-red-400 uppercase tracking-widest">
-                              {project.category || 'Enterprise Solution'}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="p-6 sm:p-8 flex-grow flex flex-col">
-                        <div className="flex justify-between items-start gap-4 mb-4">
-                          <div>
-                            <Badge variant="brand" className="mb-2.5">
-                              {project.category || 'Client Project'}
-                            </Badge>
-                            <h3 className="text-xl sm:text-2xl font-extrabold text-brand-slate dark:text-white leading-tight">
-                              {project.title}
-                            </h3>
-                          </div>
-                          {project.liveUrl && (
-                            <a
-                              href={project.liveUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-900 flex items-center justify-center text-slate-500 dark:text-gray-400 hover:bg-brand-red hover:text-white transition-colors shrink-0 border border-slate-200 dark:border-slate-800"
-                              title="Visit live system"
-                            >
-                              <ExternalLink size={16} />
-                            </a>
-                          )}
-                        </div>
-
-                        {project.client && (
-                          <div className="text-xs text-slate-500 dark:text-slate-400 mb-4 font-bold uppercase tracking-wider">
-                            Client: {project.client}
-                          </div>
-                        )}
-
-                        <div
-                          className="text-slate-600 dark:text-slate-400 text-sm leading-relaxed font-normal quill-content mb-6 flex-grow"
-                          dangerouslySetInnerHTML={{
-                            __html: DOMPurify.sanitize(project.description || ''),
-                          }}
-                        />
-
-                        {project.liveUrl && (
-                          <div className="pt-4 border-t border-slate-200/50 dark:border-white/10">
-                            <a
-                              href={project.liveUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-2 text-brand-red font-bold text-xs uppercase tracking-wider hover:text-red-700 dark:hover:text-red-400"
-                            >
-                              View Live System <ExternalLink size={14} />
-                            </a>
-                          </div>
-                        )}
-                      </div>
-                    </motion.div>
-                  ))}
-                </div>
-              )}
             </div>
-          )}
+
+            {/* 3. CATALOG SECTIONS (TWINTALES SCREENSHOT 3 POSTER GRID STYLE) */}
+            {loading ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-5">
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <CardSkeleton key={n} />
+                ))}
+              </div>
+            ) : projects.length === 0 ? (
+              <div className="rounded-3xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 p-6 sm:p-12 text-center max-w-2xl mx-auto space-y-3 sm:space-y-4">
+                <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl bg-[#e11d48]/10 text-[#e11d48] flex items-center justify-center mx-auto">
+                  <Code2 size={24} className="sm:w-7 sm:h-7" />
+                </div>
+                <h2 className="text-sm sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                  No Showcase Projects Uploaded Yet
+                </h2>
+                <p className="text-[10px] sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Projects uploaded from the Admin Showcase Manager with a Cloudinary image will appear here automatically in the hero slideshow and catalog rows.
+                </p>
+                {CODING_LAB_CONFIG.enabled && (
+                  <div className="pt-1 sm:pt-2">
+                    <Link
+                      to="/coding-game"
+                      className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 sm:px-5 sm:py-2.5 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-xs font-extrabold transition-colors"
+                    >
+                      <Gamepad2 size={13} className="sm:w-4 sm:h-4" />
+                      <span>Play Coding Game (20 Free Levels)</span>
+                    </Link>
+                  </div>
+                )}
+              </div>
+            ) : activeFilter === 'ALL' && !searchQuery.trim() && selectedCategory === 'ALL' ? (
+              <div className="space-y-8 sm:space-y-12">
+                {/* Section 1: Featured / Top Projects */}
+                {featuredSectionProjects.length > 0 && (
+                  <section className="space-y-3 sm:space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                        Featured Projects
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFilter('FEATURED')}
+                        className="text-[10px] sm:text-xs font-bold text-[#e11d48] hover:underline cursor-pointer"
+                      >
+                        View All
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-5">
+                      {featuredSectionProjects.slice(0, 6).map(renderPosterCard)}
+                    </div>
+                  </section>
+                )}
+
+                {/* Section 2: Student Creations */}
+                {studentSectionProjects.length > 0 && (
+                  <section className="space-y-3 sm:space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                        Student Creations
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFilter('STUDENT')}
+                        className="text-[10px] sm:text-xs font-bold text-[#e11d48] hover:underline cursor-pointer"
+                      >
+                        View All
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-5">
+                      {studentSectionProjects.slice(0, 12).map(renderPosterCard)}
+                    </div>
+                  </section>
+                )}
+
+                {/* Section 3: Organisation Solutions */}
+                {orgSectionProjects.length > 0 && (
+                  <section className="space-y-3 sm:space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                        Organisation Solutions
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveFilter('ORGANISATION')}
+                        className="text-[10px] sm:text-xs font-bold text-[#e11d48] hover:underline cursor-pointer"
+                      >
+                        View All
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-5">
+                      {orgSectionProjects.slice(0, 12).map(renderPosterCard)}
+                    </div>
+                  </section>
+                )}
+
+                {/* Section 4: Recently Added (All Uploaded Projects) */}
+                <section className="space-y-3 sm:space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                      Recently Added
+                    </h2>
+                    <span className="text-[10px] sm:text-xs font-bold text-slate-400">
+                      {projects.length} {projects.length === 1 ? 'Project' : 'Projects'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-5">
+                    {projects.map(renderPosterCard)}
+                  </div>
+                </section>
+              </div>
+            ) : filteredProjects.length === 0 ? (
+              <div className="rounded-3xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 p-6 sm:p-12 text-center max-w-xl mx-auto space-y-2.5 sm:space-y-3">
+                <h3 className="text-sm sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                  No Matching Projects
+                </h3>
+                <p className="text-[10px] sm:text-sm text-slate-500 dark:text-slate-400">
+                  No projects match your current filter or search keywords.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveFilter('ALL');
+                    setSelectedCategory('ALL');
+                    setSearchQuery('');
+                  }}
+                  className="px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg sm:rounded-xl bg-[#e11d48] text-white text-[10px] sm:text-xs font-bold cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              </div>
+            ) : (
+              <section className="space-y-3 sm:space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                    {activeFilter === 'STUDENT'
+                      ? 'Student Creations'
+                      : activeFilter === 'ORGANISATION'
+                        ? 'Organisation Solutions'
+                        : activeFilter === 'FEATURED'
+                          ? 'Top Featured Projects'
+                          : 'Matching Projects'}{' '}
+                    ({filteredProjects.length})
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-5">
+                  {filteredProjects.map(renderPosterCard)}
+                </div>
+              </section>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </MainLayout>
   );
 };

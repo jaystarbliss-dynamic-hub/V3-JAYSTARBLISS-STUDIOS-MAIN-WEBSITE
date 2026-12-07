@@ -189,21 +189,14 @@ const KidsGallery: React.FC<KidsGalleryProps> = ({ showHeroBanner = true, onOpen
                 </button>
               ) : (
                 <Link
-                  to="/coding-lab"
+                  to="/coding-game"
                   id="coding-lab-gallery-btn"
                   className="px-6 py-3.5 bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-black text-sm rounded-xl shadow-lg flex items-center gap-2 transition-all"
                 >
-                  <Code2 size={16} /> Open Coding Lab
+                  <Code2 size={16} /> Play Coding Game
                 </Link>
               )
             )}
-            <Link
-              to="/magic-particles"
-              id="magic-particles-gallery-btn"
-              className="px-6 py-3.5 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-black text-sm rounded-xl shadow-lg shadow-cyan-500/20 flex items-center gap-2 transition-all transform hover:scale-105"
-            >
-              <Zap size={16} /> Play Magic 3D Particles
-            </Link>
           </div>
         </div>
       )}

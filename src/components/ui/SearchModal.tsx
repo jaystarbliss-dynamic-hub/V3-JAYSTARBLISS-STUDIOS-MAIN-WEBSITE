@@ -101,12 +101,12 @@ const STATIC_NAV_PAGES: SearchItem[] = [
     categoryName: 'Services'
   },
   {
-    id: 'page-particles',
+    id: 'page-coding-game',
     type: 'PORTFOLIO',
-    title: 'Magic 3D Particles & Gesture Lab',
-    description: 'Interactive real-time Three.js 3D particles with MediaPipe hand tracking.',
-    url: '/magic-particles',
-    badge: '3D Lab',
+    title: 'Coding Game — 20 Free 3D Coding Levels',
+    description: 'Play 20 interactive 3D visual block-coding levels free in your browser.',
+    url: '/coding-game',
+    badge: 'Coding Game',
     categoryName: 'Portfolio'
   },
   {

@@ -31,6 +31,12 @@ import {
   buildCanonicalSubscriptionWritePayload,
   resolvePaymentRestrictionsOnPaymentSuccess,
 } from "./subscription-service";
+import {
+  computeSchoolProgrammeCheckoutSelection,
+  loadSchoolRosterCountAndProgrammeSubs,
+  normalizeSchoolProgrammeRecord,
+  type SchoolProgrammeAllocationItem,
+} from "./school-programme-entitlement";
 
 const asString = (value: unknown) => String(value ?? "").trim();
 
@@ -589,6 +595,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     tutorName: string;
     amount: number;
   }> = [];
+  let verifiedSchoolAllocations: SchoolProgrammeAllocationItem[] = [];
+  let verifiedSchoolProgramIds: string[] = [];
   let verifiedPrimaryTutorId = "";
   let fullSchoolContractAmount = 0;
   let remainingSchoolBalance = 0;
@@ -688,49 +696,123 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     }
   }
 
-  // 3. Authoritative resolution for school payment (including valid 100% / 70% / 50% installments)
+  // 3. Authoritative resolution for school payment (supports selective per-programme checkout + legacy 100% / 70% / 50% installments)
   if (role === "school") {
-    let schoolBase = Number(assignedBilling?.baseAmount || 0);
-    let schoolPlanName = asString(assignedBilling?.planName || metadata.planName || "School Learning Partnership");
-    if (schoolBase <= 0 && schoolDocData && Array.isArray(schoolDocData.programs)) {
-      const matchedProg = schoolDocData.programs.find((p: any) => p && typeof p === "object" && (p.id === planId || p.programId === planId)) || schoolDocData.programs[0];
-      if (matchedProg && typeof matchedProg === "object") {
-        schoolBase = Number(matchedProg.price ?? matchedProg.tuitionFee ?? matchedProg.fee ?? matchedProg.amount ?? 0);
-        schoolPlanName = asString(matchedProg.title || matchedProg.name || schoolPlanName);
+    const attemptMeta =
+      attemptDoc?.metadata && typeof attemptDoc.metadata === "object"
+        ? (attemptDoc.metadata as Record<string, any>)
+        : {};
+    const metaSelectedIdsRaw = Array.isArray(metadata.selectedProgramIds)
+      ? metadata.selectedProgramIds
+      : Array.isArray(attemptMeta.selectedProgramIds)
+      ? attemptMeta.selectedProgramIds
+      : [];
+    const requestedSchoolProgramIds: string[] = metaSelectedIdsRaw
+      .map((id: unknown) => asString(id))
+      .filter(Boolean);
+    const metaPct = Number(metadata.paymentPercentage || attemptMeta.paymentPercentage || 100);
+
+    let handledSelectiveSchool = false;
+    if (
+      requestedSchoolProgramIds.length > 0 &&
+      resolvedSchoolId &&
+      schoolDocData &&
+      Array.isArray(schoolDocData.programs) &&
+      schoolDocData.programs.length > 0
+    ) {
+      handledSelectiveSchool = true;
+      const { rosterStudentCount, subscriptionDocsByProgramId } =
+        await loadSchoolRosterCountAndProgrammeSubs(adminDb, resolvedSchoolId);
+
+      const checkoutEval = computeSchoolProgrammeCheckoutSelection({
+        rawPrograms: schoolDocData.programs,
+        schoolId: resolvedSchoolId,
+        rosterStudentCount,
+        subscriptionDocsByProgramId,
+        selectedProgramIds: requestedSchoolProgramIds,
+        requestedPercentage: metaPct,
+        requireExplicitSelection: true,
+      });
+
+      if (!checkoutEval.valid || checkoutEval.allocations.length === 0) {
+        throw new Error(checkoutEval.error?.code || "INVALID_SCHOOL_PROGRAMME_SELECTION");
       }
-    }
-    if (schoolBase <= 0 && config.plans[planId]?.role === "school") {
-      schoolBase = Number(config.plans[planId].baseAmount);
-      schoolPlanName = config.plans[planId].name;
-    }
 
-    if (schoolBase > 0) {
-      fullSchoolContractAmount = schoolBase;
-      const isPartial = isPartiallyPaidStatus(assignedBilling?.status);
-      const existingRemaining = Number(assignedBilling?.remainingBalance || 0);
-      const metaPct = Number(metadata.paymentPercentage || 100);
-      const validPct = [100, 70, 50].includes(metaPct) ? metaPct : 100;
+      verifiedSchoolAllocations = checkoutEval.allocations;
+      verifiedSchoolProgramIds = checkoutEval.allocations.map((a) => a.programId);
+      fullSchoolContractAmount = checkoutEval.totalStandardSelected;
+      remainingSchoolBalance = checkoutEval.totalRemainingAfterPayment;
 
-      let expectedPayable = schoolBase;
-      if (isPartial && existingRemaining > 0 && validPct === 100) {
-        expectedPayable = existingRemaining;
-        remainingSchoolBalance = 0;
-      } else if (validPct < 100) {
-        expectedPayable = Number(((schoolBase * validPct) / 100).toFixed(2));
-        remainingSchoolBalance = Number(Math.max(0, schoolBase - expectedPayable).toFixed(2));
-      }
+      const firstAlloc = verifiedSchoolAllocations[0];
+      const durWeeks =
+        verifiedSchoolAllocations.length === 1
+          ? firstAlloc.durationWeeks
+          : firstAlloc.billingFrequency === "monthly"
+          ? 4
+          : 12;
 
-      const cycle = asString(assignedBilling?.cycle || "termly").toLowerCase();
       plan = {
-        id: asString(assignedBilling?.planId || planId || "school_assigned_plan"),
-        name: schoolPlanName,
+        id:
+          verifiedSchoolAllocations.length === 1
+            ? `school_prog_${firstAlloc.programId}`
+            : "school_selective_programmes",
+        name: asString(
+          metadata.planName ||
+            (verifiedSchoolAllocations.length === 1
+              ? firstAlloc.programName
+              : `School Programmes (${verifiedSchoolAllocations.length} Selected)`)
+        ),
         role: "school",
-        baseAmount: expectedPayable,
-        durationWeeks: cycle === "termly" ? 12 : 4,
+        baseAmount: checkoutEval.totalPayableNow,
+        durationWeeks: durWeeks,
         teachingModes: ["Standard Delivery", "Hybrid / Physical"],
-        description: "Admin-assigned school billing plan",
-        active: true
+        description: "Database-verified selective school programme invoice",
+        active: true,
       };
+    }
+
+    if (!handledSelectiveSchool) {
+      let schoolBase = Number(assignedBilling?.baseAmount || 0);
+      let schoolPlanName = asString(assignedBilling?.planName || metadata.planName || "School Learning Partnership");
+      if (schoolBase <= 0 && schoolDocData && Array.isArray(schoolDocData.programs)) {
+        const matchedProg = schoolDocData.programs.find((p: any) => p && typeof p === "object" && (p.id === planId || p.programId === planId)) || schoolDocData.programs[0];
+        if (matchedProg && typeof matchedProg === "object") {
+          schoolBase = Number(matchedProg.price ?? matchedProg.tuitionFee ?? matchedProg.fee ?? matchedProg.amount ?? 0);
+          schoolPlanName = asString(matchedProg.title || matchedProg.name || schoolPlanName);
+        }
+      }
+      if (schoolBase <= 0 && config.plans[planId]?.role === "school") {
+        schoolBase = Number(config.plans[planId].baseAmount);
+        schoolPlanName = config.plans[planId].name;
+      }
+
+      if (schoolBase > 0) {
+        fullSchoolContractAmount = schoolBase;
+        const isPartial = isPartiallyPaidStatus(assignedBilling?.status);
+        const existingRemaining = Number(assignedBilling?.remainingBalance || 0);
+        const validPct = [100, 70, 50].includes(metaPct) ? metaPct : 100;
+
+        let expectedPayable = schoolBase;
+        if (isPartial && existingRemaining > 0 && validPct === 100) {
+          expectedPayable = existingRemaining;
+          remainingSchoolBalance = 0;
+        } else if (validPct < 100) {
+          expectedPayable = Number(((schoolBase * validPct) / 100).toFixed(2));
+          remainingSchoolBalance = Number(Math.max(0, schoolBase - expectedPayable).toFixed(2));
+        }
+
+        const cycle = asString(assignedBilling?.cycle || "termly").toLowerCase();
+        plan = {
+          id: asString(assignedBilling?.planId || planId || "school_assigned_plan"),
+          name: schoolPlanName,
+          role: "school",
+          baseAmount: expectedPayable,
+          durationWeeks: cycle === "termly" ? 12 : 4,
+          teachingModes: ["Standard Delivery", "Hybrid / Physical"],
+          description: "Admin-assigned school billing plan",
+          active: true
+        };
+      }
     }
   }
 
@@ -889,6 +971,16 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       }
     }
 
+    const existingSchoolProgSubMap = new Map<string, Record<string, any> | null>();
+    if (role === "school" && verifiedSchoolAllocations.length > 0) {
+      for (const alloc of verifiedSchoolAllocations) {
+        const sSubSnap = await transaction.get(
+          adminDb.collection("billingSubscriptions").doc(alloc.subscriptionId)
+        );
+        existingSchoolProgSubMap.set(alloc.subscriptionId, sSubSnap.exists ? sSubSnap.data() || {} : null);
+      }
+    }
+
     const priorPeriodEnd =
       existingPrimarySub?.currentPeriodEndAt ||
       existingPrimarySub?.nextDueAt ||
@@ -939,12 +1031,18 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       studentName: studentName || null,
       studentIds: verifiedSelectedItems.length > 0 ? Array.from(new Set(verifiedSelectedItems.map(i => i.childId))) : (studentId ? [studentId] : []),
       selectedItems: verifiedSelectedItems.length > 0 ? verifiedSelectedItems : null,
+      selectedProgramIds: verifiedSchoolProgramIds.length > 0 ? verifiedSchoolProgramIds : null,
+      schoolProgrammeAllocations: verifiedSchoolAllocations.length > 0 ? verifiedSchoolAllocations : null,
+      programmeId: verifiedSchoolProgramIds.length === 1 ? verifiedSchoolProgramIds[0] : null,
       tutorId: tutorId || null,
       tutorName,
       tutorEmail,
       enrollmentRequestId: enrollmentRequestId || null,
       enrollmentStudentName: studentName || null,
-      subscriptionId: primarySubId,
+      subscriptionId:
+        verifiedSchoolAllocations.length === 1
+          ? verifiedSchoolAllocations[0].subscriptionId
+          : primarySubId,
       planId,
       plan: plan.name,
       baseAmount: plan.baseAmount,
@@ -1008,43 +1106,277 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     );
     created = true;
 
-    // Update school billing record & canonical subscription (supports full and partial installment settlements)
+    // Update school billing record & canonical subscription(s)
     if (role === "school" && (schoolId || userId)) {
       const targetSchoolRef = adminDb.collection("schools").doc(schoolId || userId);
-      const contractTotal = fullSchoolContractAmount > 0 ? fullSchoolContractAmount : plan.baseAmount;
-      const amountPaidTotal = Number((contractTotal - remainingSchoolBalance).toFixed(2));
-      const schoolBillingCycle = durationWeeks >= 12 ? "termly" : "monthly";
-      const schoolNextDueIso = isSchoolPartial
-        ? asString(existingSchoolBilling?.nextDueDate || existingPrimarySub?.nextDueAt || paidThrough.toISOString())
-        : paidThrough.toISOString();
+      const schoolName = asString(
+        targetSchoolSnapForRenewal?.data()?.schoolName ||
+          targetSchoolSnapForRenewal?.data()?.name ||
+          userRecord.name ||
+          "School"
+      );
+      const schoolRecipientEmail = asString(tx.customer?.email || userRecord.email) || null;
+      const nowIso = new Date().toISOString();
 
-      transaction.set(targetSchoolRef, {
-        status: "ACTIVE",
-        onboardingStatus: "ACTIVE",
-        partnershipStatus: "ACTIVE",
-        paymentStatus: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
-        billing: {
-          status: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
-          initialPaymentRequired: false,
-          lastPaidAt: paidAt.toISOString(),
-          paidThrough: schoolNextDueIso,
-          nextDueDate: schoolNextDueIso,
-          paymentSource,
-          escrowQuarter,
-          cycle: schoolBillingCycle,
-          durationWeeks,
-          baseAmount: contractTotal,
-          amountPaid: amountPaidTotal,
-          remainingBalance: remainingSchoolBalance,
-          updatedAt: new Date().toISOString()
-        }
-      }, { merge: true });
+      if (verifiedSchoolAllocations.length > 0) {
+        const latestSchoolData = targetSchoolSnapForRenewal?.exists
+          ? targetSchoolSnapForRenewal.data() || {}
+          : {};
+        const allocById = new Map(verifiedSchoolAllocations.map((a) => [a.programId, a]));
+        const rawPrograms = Array.isArray(latestSchoolData.programs)
+          ? latestSchoolData.programs
+          : [];
+
+        const updatedPrograms = rawPrograms.map((rawProg: any, idx: number) => {
+          if (!rawProg || typeof rawProg !== "object") return rawProg;
+          const pid = asString(rawProg.id || rawProg.programId || `prog-${idx + 1}`);
+          const alloc = allocById.get(pid);
+          if (!alloc) {
+            return rawProg;
+          }
+
+          const priorSub = existingSchoolProgSubMap.get(alloc.subscriptionId) || null;
+          const progRenewed =
+            alloc.remainingBalanceAfterPayment === 0
+              ? calculateRenewedPeriod({
+                  currentPeriodEndAt:
+                    priorSub?.currentPeriodEndAt ||
+                    priorSub?.nextDueAt ||
+                    rawProg.paidThrough ||
+                    rawProg.nextDueDate ||
+                    null,
+                  graceEndsAt: priorSub?.graceEndsAt || null,
+                  paidAt,
+                  durationWeeks: alloc.durationWeeks,
+                })
+              : null;
+
+          const newAmountPaid = Number((alloc.priorAmountPaid + alloc.amountAllocated).toFixed(2));
+          const newRemaining = alloc.remainingBalanceAfterPayment;
+          const newPaymentStatus = alloc.paymentStatusAfterPayment;
+          const progNextDueIso = progRenewed
+            ? progRenewed.nextDueAt.toISOString()
+            : asString(rawProg.nextDueDate || priorSub?.nextDueAt || paidThrough.toISOString());
+          const progPaidThroughIso = progRenewed
+            ? progRenewed.periodEndAt.toISOString()
+            : asString(rawProg.paidThrough || priorSub?.currentPeriodEndAt || progNextDueIso);
+
+          transaction.set(
+            adminDb.collection("billingSubscriptions").doc(alloc.subscriptionId),
+            {
+              ...buildCanonicalSubscriptionWritePayload({
+                id: alloc.subscriptionId,
+                accountType: "SCHOOL_PROGRAMME",
+                accountId: targetSchoolDocId,
+                accountName: `${schoolName} · ${alloc.programName}`,
+                recipientEmail: schoolRecipientEmail,
+                schoolId: targetSchoolDocId,
+                billingResponsibility: "SCHOOL",
+                status: newPaymentStatus === "PAID" ? "ACTIVE" : "PARTIALLY_PAID",
+                planId: alloc.programId,
+                planName: alloc.programName,
+                programmeName: alloc.programName,
+                amount: alloc.standardFee,
+                amountPaid: newAmountPaid,
+                remainingBalance: newRemaining,
+                currency: "NGN",
+                billingCycle: alloc.billingFrequency,
+                durationWeeks: alloc.durationWeeks,
+                currentPeriodStartAt: progRenewed
+                  ? progRenewed.periodStartAt
+                  : priorSub?.currentPeriodStartAt || paidAt,
+                currentPeriodEndAt: progPaidThroughIso,
+                nextDueAt: progNextDueIso,
+                graceEndsAt: progRenewed
+                  ? progRenewed.graceEndsAt
+                  : computeLockdownAt(progNextDueIso),
+                lastSuccessfulPaymentAt: paidAt,
+                lastPaymentReference: reference,
+              }),
+              programId: alloc.programId,
+              programmeId: alloc.programId,
+              lifecyclePolicy: alloc.lifecyclePolicy,
+              renewalMethod: alloc.renewalMethod,
+            },
+            { merge: true }
+          );
+
+          return {
+            ...rawProg,
+            id: pid,
+            standardFee: alloc.standardFee,
+            amountPaid: newAmountPaid,
+            remainingBalance: newRemaining,
+            paymentStatus: newPaymentStatus,
+            paidThrough: progPaidThroughIso,
+            nextDueDate: progNextDueIso,
+            lastPaidAt: paidAt.toISOString(),
+            lastPaymentReference: reference,
+            subscriptionId: alloc.subscriptionId,
+            updatedAt: nowIso,
+          };
+        });
+
+        // Compute aggregate ledger summary across all programmes on the school
+        const normalizedAfter = updatedPrograms
+          .filter((p: any) => p && typeof p === "object")
+          .map((p: any, idx: number) =>
+            normalizeSchoolProgrammeRecord(p, idx, { schoolId: targetSchoolDocId })
+          );
+        const aggBaseAmount = Number(
+          normalizedAfter
+            .reduce((sum: number, p: any) => sum + Number(p.computedFee || 0), 0)
+            .toFixed(2)
+        );
+        const aggPaidTotal = Number(
+          normalizedAfter
+            .reduce((sum: number, p: any) => sum + Number(p.amountPaid || 0), 0)
+            .toFixed(2)
+        );
+        const aggRemainingTotal = Number(
+          normalizedAfter
+            .reduce(
+              (sum: number, p: any) =>
+                p.isPayableNow || p.paymentStatus === "PARTIALLY_PAID" || p.paymentStatus === "PAYMENT_DUE"
+                  ? sum + Number(p.remainingBalance || 0)
+                  : sum,
+              0
+            )
+            .toFixed(2)
+        );
+        const aggSchoolStatus = aggRemainingTotal <= 0 ? "PAID" : "PARTIALLY_PAID";
+        const aggCycle = durationWeeks >= 12 ? "termly" : "monthly";
+
+        transaction.set(
+          targetSchoolRef,
+          {
+            status: "ACTIVE",
+            onboardingStatus: "ACTIVE",
+            partnershipStatus: "ACTIVE",
+            paymentStatus: aggSchoolStatus,
+            programs: updatedPrograms,
+            billing: {
+              ...existingSchoolBilling,
+              perProgrammeBillingActive: true,
+              status: aggSchoolStatus,
+              initialPaymentRequired: false,
+              lastPaidAt: paidAt.toISOString(),
+              lastPaymentReference: reference,
+              paymentSource,
+              escrowQuarter,
+              cycle: existingSchoolBilling?.cycle || aggCycle,
+              durationWeeks,
+              baseAmount: aggBaseAmount,
+              amountPaid: aggPaidTotal,
+              remainingBalance: aggRemainingTotal,
+              updatedAt: nowIso,
+            },
+          },
+          { merge: true }
+        );
+
+        transaction.set(
+          primarySubRef,
+          {
+            ...buildCanonicalSubscriptionWritePayload({
+              id: primarySubId,
+              accountType: "SCHOOL",
+              accountId: targetSchoolDocId,
+              accountName: schoolName,
+              recipientEmail: schoolRecipientEmail,
+              schoolId: targetSchoolDocId,
+              billingResponsibility: "SCHOOL",
+              status: aggRemainingTotal <= 0 ? "ACTIVE" : "PARTIALLY_PAID",
+              planId,
+              planName: plan.name,
+              amount: aggBaseAmount,
+              amountPaid: aggPaidTotal,
+              remainingBalance: aggRemainingTotal,
+              currency: "NGN",
+              billingCycle: aggCycle,
+              durationWeeks,
+              currentPeriodStartAt: existingPrimarySub?.currentPeriodStartAt || paidAt,
+              currentPeriodEndAt: paidThrough.toISOString(),
+              nextDueAt: paidThrough.toISOString(),
+              graceEndsAt: computeLockdownAt(paidThrough),
+              lastSuccessfulPaymentAt: paidAt,
+              lastPaymentReference: reference,
+            }),
+            onboardingStatus: "ACTIVE",
+            initialPaymentRequired: false,
+            perProgrammeBillingActive: true,
+          },
+          { merge: true }
+        );
+      } else {
+        const contractTotal = fullSchoolContractAmount > 0 ? fullSchoolContractAmount : plan.baseAmount;
+        const amountPaidTotal = Number((contractTotal - remainingSchoolBalance).toFixed(2));
+        const schoolBillingCycle = durationWeeks >= 12 ? "termly" : "monthly";
+        const schoolNextDueIso = isSchoolPartial
+          ? asString(existingSchoolBilling?.nextDueDate || existingPrimarySub?.nextDueAt || paidThrough.toISOString())
+          : paidThrough.toISOString();
+
+        transaction.set(targetSchoolRef, {
+          status: "ACTIVE",
+          onboardingStatus: "ACTIVE",
+          partnershipStatus: "ACTIVE",
+          paymentStatus: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
+          billing: {
+            status: isSchoolPartial ? "PARTIALLY_PAID" : "PAID",
+            initialPaymentRequired: false,
+            lastPaidAt: paidAt.toISOString(),
+            paidThrough: schoolNextDueIso,
+            nextDueDate: schoolNextDueIso,
+            paymentSource,
+            escrowQuarter,
+            cycle: schoolBillingCycle,
+            durationWeeks,
+            baseAmount: contractTotal,
+            amountPaid: amountPaidTotal,
+            remainingBalance: remainingSchoolBalance,
+            updatedAt: nowIso
+          }
+        }, { merge: true });
+
+        transaction.set(
+          primarySubRef,
+          {
+            ...buildCanonicalSubscriptionWritePayload({
+              id: primarySubId,
+              accountType: "SCHOOL",
+              accountId: targetSchoolDocId,
+              accountName: schoolName,
+              recipientEmail: schoolRecipientEmail,
+              schoolId: targetSchoolDocId,
+              billingResponsibility: "SCHOOL",
+              status: isSchoolPartial ? "PARTIALLY_PAID" : "ACTIVE",
+              planId,
+              planName: plan.name,
+              amount: contractTotal,
+              amountPaid: amountPaidTotal,
+              remainingBalance: remainingSchoolBalance,
+              currency: "NGN",
+              billingCycle: schoolBillingCycle,
+              durationWeeks,
+              currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : (existingPrimarySub?.currentPeriodStartAt || paidAt),
+              currentPeriodEndAt: schoolNextDueIso,
+              nextDueAt: schoolNextDueIso,
+              graceEndsAt: renewedPeriod ? renewedPeriod.graceEndsAt : computeLockdownAt(schoolNextDueIso),
+              lastSuccessfulPaymentAt: paidAt,
+              lastPaymentReference: reference,
+            }),
+            onboardingStatus: "ACTIVE",
+            initialPaymentRequired: false,
+          },
+          { merge: true }
+        );
+      }
 
       transaction.set(adminDb.collection("users").doc(userId), {
         onboardingStatus: "ACTIVE",
         applicationStatus: "ACTIVE",
         accountStatus: "ACTIVE",
-        updatedAt: new Date().toISOString()
+        updatedAt: nowIso
       }, { merge: true });
 
       transaction.set(adminDb.collection("schoolPartnershipApplications").doc(userId), {
@@ -1052,41 +1384,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         applicationStatus: "ACTIVE",
         activatedAt: paidAt.toISOString(),
         lastPaymentReference: reference,
-        updatedAt: new Date().toISOString()
+        updatedAt: nowIso
       }, { merge: true });
-
-      transaction.set(
-        primarySubRef,
-        {
-          ...buildCanonicalSubscriptionWritePayload({
-            id: primarySubId,
-            accountType: "SCHOOL",
-            accountId: targetSchoolDocId,
-            accountName: asString(targetSchoolSnapForRenewal?.data()?.schoolName || targetSchoolSnapForRenewal?.data()?.name || userRecord.name || "School"),
-            recipientEmail: asString(tx.customer?.email || userRecord.email) || null,
-            schoolId: targetSchoolDocId,
-            billingResponsibility: "SCHOOL",
-            status: isSchoolPartial ? "PARTIALLY_PAID" : "ACTIVE",
-            planId,
-            planName: plan.name,
-            amount: contractTotal,
-            amountPaid: amountPaidTotal,
-            remainingBalance: remainingSchoolBalance,
-            currency: "NGN",
-            billingCycle: schoolBillingCycle,
-            durationWeeks,
-            currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : (existingPrimarySub?.currentPeriodStartAt || paidAt),
-            currentPeriodEndAt: schoolNextDueIso,
-            nextDueAt: schoolNextDueIso,
-            graceEndsAt: renewedPeriod ? renewedPeriod.graceEndsAt : computeLockdownAt(schoolNextDueIso),
-            lastSuccessfulPaymentAt: paidAt,
-            lastPaymentReference: reference,
-          }),
-          onboardingStatus: "ACTIVE",
-          initialPaymentRequired: false,
-        },
-        { merge: true }
-      );
     }
 
     if (role === "parent" || role === "student") {
@@ -1268,6 +1567,7 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     role === "parent" ? `parent_${userId}` : "",
     role === "student" ? `student_${userId}` : "",
     ...verifiedSelectedItems.map((it) => `parent_${userId}_child_${it.childId}`),
+    ...verifiedSchoolAllocations.map((a) => a.subscriptionId),
   ].filter(Boolean);
   await resolvePaymentRestrictionsOnPaymentSuccess({
     targetAccountIds: settledTargetIds,
@@ -1406,43 +1706,122 @@ export async function reconcileReversedCharge(
 
       const subId = asString(payData.subscriptionId);
       const contractAmount = Number(payData.fullContractAmount || payData.baseAmount || 0);
-      if (subId) {
-        await adminDb
-          .collection("billingSubscriptions")
-          .doc(subId)
-          .set(
-            {
-              status: "LOCKED",
-              amountPaid: 0,
-              remainingBalance: contractAmount,
-              reversalFlaggedAt: nowIso,
-              lastReversalReference: reference,
-              requiresFinancialReview: true,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          )
-          .catch(() => undefined);
-      }
-
       const schoolId = asString(payData.schoolId);
-      if (schoolId) {
-        await adminDb
-          .collection("schools")
-          .doc(schoolId)
+      const schoolAllocations = Array.isArray(payData.schoolProgrammeAllocations)
+        ? (payData.schoolProgrammeAllocations as SchoolProgrammeAllocationItem[])
+        : [];
+
+      if (schoolId && schoolAllocations.length > 0) {
+        // Selective per-programme reversal: reverse ONLY the programmes funded by this payment
+        const schoolRef = adminDb.collection("schools").doc(schoolId);
+        const schoolSnap = await schoolRef.get().catch(() => null);
+        const schoolData = schoolSnap?.exists ? schoolSnap.data() || {} : {};
+        const allocById = new Map(schoolAllocations.map((a) => [a.programId, a]));
+
+        for (const alloc of schoolAllocations) {
+          const pSubRef = adminDb.collection("billingSubscriptions").doc(alloc.subscriptionId);
+          const pSubSnap = await pSubRef.get().catch(() => null);
+          const pSub = pSubSnap?.exists ? pSubSnap.data() || {} : {};
+          const currentPaid = Number(pSub.amountPaid ?? 0);
+          const nextPaid = Number(Math.max(0, currentPaid - Number(alloc.amountAllocated || 0)).toFixed(2));
+          const stdFee = Number(pSub.amount ?? alloc.standardFee ?? 0);
+          const nextRem = Number(Math.max(0, stdFee - nextPaid).toFixed(2));
+          await pSubRef
+            .set(
+              {
+                status: nextPaid > 0 && nextRem > 0 ? "PARTIALLY_PAID" : "LOCKED",
+                amountPaid: nextPaid,
+                remainingBalance: nextRem,
+                reversalFlaggedAt: nowIso,
+                lastReversalReference: reference,
+                requiresFinancialReview: true,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            )
+            .catch(() => undefined);
+        }
+
+        const rawPrograms = Array.isArray(schoolData.programs) ? schoolData.programs : [];
+        const updatedPrograms = rawPrograms.map((rawProg: any, idx: number) => {
+          if (!rawProg || typeof rawProg !== "object") return rawProg;
+          const pid = asString(rawProg.id || rawProg.programId || `prog-${idx + 1}`);
+          const alloc = allocById.get(pid);
+          if (!alloc) return rawProg;
+          const prevPaid = Number(rawProg.amountPaid ?? 0);
+          const nextPaid = Number(Math.max(0, prevPaid - Number(alloc.amountAllocated || 0)).toFixed(2));
+          const stdFee = Number(rawProg.standardFee ?? alloc.standardFee ?? 0);
+          const nextRem = Number(Math.max(0, stdFee - nextPaid).toFixed(2));
+          const nextPayStatus = nextPaid > 0 && nextRem > 0 ? "PARTIALLY_PAID" : "PAYMENT_DUE";
+          return {
+            ...rawProg,
+            amountPaid: nextPaid,
+            remainingBalance: nextRem,
+            paymentStatus: nextPayStatus,
+            lastReversalReference: reference,
+            updatedAt: nowIso,
+          };
+        });
+
+        const normAfter = updatedPrograms
+          .filter((p: any) => p && typeof p === "object")
+          .map((p: any, idx: number) => normalizeSchoolProgrammeRecord(p, idx, { schoolId }));
+        const aggPaid = Number(normAfter.reduce((s: number, p: any) => s + Number(p.amountPaid || 0), 0).toFixed(2));
+        const aggRem = Number(normAfter.reduce((s: number, p: any) => s + Number(p.remainingBalance || 0), 0).toFixed(2));
+        const hasAnyPaid = normAfter.some((p: any) => p.paymentStatus === "PAID" || p.paymentStatus === "PARTIALLY_PAID");
+
+        await schoolRef
           .set(
             {
-              paymentStatus: "UNPAID",
-              onboardingStatus: "PAYMENT_LOCKED",
-              "billing.status": "LOCKED",
-              "billing.amountPaid": 0,
-              "billing.remainingBalance": contractAmount,
+              paymentStatus: aggRem <= 0 ? "PAID" : hasAnyPaid ? "PARTIALLY_PAID" : "UNPAID",
+              programs: updatedPrograms,
+              "billing.status": aggRem <= 0 ? "PAID" : hasAnyPaid ? "PARTIALLY_PAID" : "LOCKED",
+              "billing.amountPaid": aggPaid,
+              "billing.remainingBalance": aggRem,
               "billing.lastReversalReference": reference,
               "billing.updatedAt": nowIso,
             },
             { merge: true }
           )
           .catch(() => undefined);
+      } else {
+        if (subId) {
+          await adminDb
+            .collection("billingSubscriptions")
+            .doc(subId)
+            .set(
+              {
+                status: "LOCKED",
+                amountPaid: 0,
+                remainingBalance: contractAmount,
+                reversalFlaggedAt: nowIso,
+                lastReversalReference: reference,
+                requiresFinancialReview: true,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            )
+            .catch(() => undefined);
+        }
+
+        if (schoolId) {
+          await adminDb
+            .collection("schools")
+            .doc(schoolId)
+            .set(
+              {
+                paymentStatus: "UNPAID",
+                onboardingStatus: "PAYMENT_LOCKED",
+                "billing.status": "LOCKED",
+                "billing.amountPaid": 0,
+                "billing.remainingBalance": contractAmount,
+                "billing.lastReversalReference": reference,
+                "billing.updatedAt": nowIso,
+              },
+              { merge: true }
+            )
+            .catch(() => undefined);
+        }
       }
 
       const programmeEnrollmentId = asString(payData.programmeEnrollmentId);

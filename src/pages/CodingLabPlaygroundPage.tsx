@@ -58,6 +58,7 @@ import {
 } from '../services/codingLab/CodingLabGameService';
 import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
 import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
+import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
 
 import arenaMazeImg from '../assets/images/arena_maze_adventures_1796667022459.jpg';
 import arenaPatternImg from '../assets/images/arena_pattern_planet_1796667023238.jpg';
@@ -276,8 +277,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
   const [activeAssignmentId, setActiveAssignmentId] = useState<string | null>(null);
   const [activePath, setActivePath] = useState<CodingLabLearningPath | null>(null);
   const [showComplianceModal, setShowComplianceModal] = useState(false);
+  const [showGuestGateModal, setShowGuestGateModal] = useState(false);
   const [worldDropdownOpen, setWorldDropdownOpen] = useState(false);
   const worldDropdownRef = React.useRef<HTMLDivElement>(null);
+  const GUEST_TRIAL_LEVEL_LIMIT = 20;
 
   useEffect(() => {
     if (!worldDropdownOpen) return;
@@ -297,7 +300,29 @@ const CodingLabPlaygroundPage: React.FC = () => {
       if (!active) return;
       const uid = user?.uid || '';
       if (!uid) {
-        navigate('/portal', { replace: true });
+        try {
+          const guestData = await fetchStudentCodingLabHubData({
+            uid: 'guest_trial',
+            schoolId: '',
+            studentClass: '',
+          });
+          if (!active) return;
+          setUserProfile({
+            uid: 'guest_trial',
+            name: 'Guest Explorer',
+            firstName: 'Explorer',
+            role: 'guest',
+            schoolId: '',
+            studentClass: '',
+            ageBand: 'primary_9_11',
+          });
+          setHubData(guestData);
+          setSelectedHero(guestData.progress.selectedHero || 'explorer_bot');
+          setSelectedWorldNumber(1);
+          setCheckingAuth(false);
+        } catch {
+          if (active) setCheckingAuth(false);
+        }
         return;
       }
 
@@ -374,6 +399,71 @@ const CodingLabPlaygroundPage: React.FC = () => {
         const role = String(
           userDoc.role || sessionStorage.getItem('userRole') || 'student'
         ).toLowerCase();
+
+        const isTutorOrAdminRole = [
+          'staff',
+          'tutor',
+          'instructor',
+          'teacher',
+          'admin',
+          'super_admin',
+          'superadmin',
+        ].includes(role);
+
+        if (!isTutorOrAdminRole) {
+          const portalEntitlement = await evaluatePortalEntitlementFromFirestore(
+            role === 'parent' ? 'parent' : 'student'
+          ).catch(() => null);
+          const isRestrictedOnboarding =
+            String(userDoc.portalAccessStatus || studentDoc.portalAccessStatus || '')
+              .trim()
+              .toLowerCase() === 'restricted';
+
+          if (
+            isRestrictedOnboarding &&
+            (portalEntitlement?.hasNonPaymentRestriction || portalEntitlement?.isManuallyLocked)
+          ) {
+            if (active) {
+              setAccessDeniedMessage(
+                portalEntitlement?.message ||
+                  'Your account currently has a portal access restriction.'
+              );
+              setCheckingAuth(false);
+            }
+            return;
+          }
+
+          if (!isRestrictedOnboarding && portalEntitlement?.isLocked) {
+            if (active) {
+              setAccessDeniedMessage(
+                portalEntitlement.message ||
+                  'Your portal access is currently restricted.'
+              );
+              setCheckingAuth(false);
+            }
+            return;
+          }
+
+          if (
+            !isRestrictedOnboarding &&
+            portalEntitlement &&
+            (portalEntitlement.basicHistoricalOnlyMode ||
+              (portalEntitlement.effectiveCapabilities &&
+                (portalEntitlement.effectiveCapabilities.hasActiveProgrammes ||
+                  portalEntitlement.effectiveCapabilities.hasOnlyExpiredProgrammes) &&
+                !portalEntitlement.effectiveCapabilities.hasCodingLab))
+          ) {
+            if (active) {
+              setAccessDeniedMessage(
+                portalEntitlement.basicHistoricalOnlyMode
+                  ? 'Coding Lab is paused because your previous programme has ended. Your completed learning history and certificates remain accessible.'
+                  : 'Coding Lab is not enabled in your currently active programme(s).'
+              );
+              setCheckingAuth(false);
+            }
+            return;
+          }
+        }
 
         const fullName = String(
           studentDoc.fullName ||
@@ -527,6 +617,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
     };
   }, [navigate, searchParams]);
 
+  const isGuestTrial =
+    !userProfile?.uid || userProfile.uid === 'guest_trial' || userProfile.role === 'guest';
+
   const isStaffOrAdmin =
     userProfile?.role === 'staff' ||
     userProfile?.role === 'tutor' ||
@@ -535,7 +628,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
     userProfile?.role === 'instructor';
 
   const portalBackPath = useMemo(() => {
-    if (!userProfile) return '/portal';
+    if (!userProfile || isGuestTrial) return '/portfolio';
     if (userProfile.role === 'admin' || userProfile.role === 'super_admin') return '/admin';
     if (
       userProfile.role === 'staff' ||
@@ -549,7 +642,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
     }
     if (userProfile.role === 'parent') return '/portal/parent';
     return '/portal/student';
-  }, [userProfile]);
+  }, [userProfile, isGuestTrial]);
 
   const allLevels = hubData?.levels || ALL_BUILTIN_CODING_LAB_LEVELS;
 
@@ -892,9 +985,20 @@ const CodingLabPlaygroundPage: React.FC = () => {
             setActivePath(null);
             if (searchParams.toString()) setSearchParams({});
           }}
-          nextLevelLabel={nextLvl ? `Next: ${nextLvl.title}` : 'Back to Levels'}
+          nextLevelLabel={
+            isGuestTrial && nextLvl && nextLvl.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT
+              ? 'Sign In for Full 3,000 Levels'
+              : nextLvl
+                ? `Next: ${nextLvl.title}`
+                : 'Back to Levels'
+          }
           onNextLevel={() => {
             if (nextLvl) {
+              if (isGuestTrial && nextLvl.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT) {
+                setActiveLevel(null);
+                setShowGuestGateModal(true);
+                return;
+              }
               setSelectedWorldNumber(nextLvl.worldNumber);
               setActiveLevel(nextLvl);
             } else {
@@ -961,11 +1065,16 @@ const CodingLabPlaygroundPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{viewMode === 'map' ? 'Home' : 'Portal'}</span>
+              <span>{viewMode === 'map' ? 'Home' : isGuestTrial ? 'Our Projects' : 'Portal'}</span>
             </button>
             <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Coding Lab
+              {isGuestTrial ? 'Coding Game' : 'Coding Lab'}
             </span>
+            {isGuestTrial && (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-extrabold">
+                20 Free Trial Levels ({Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/20 Cleared)
+              </span>
+            )}
           </div>
 
           {/* Zone 2: Clean Single-Line Navigation Links */}
@@ -1013,7 +1122,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
           </nav>
 
           {/* Zone 3: Quiet Tabular Progress Readout + Primary Continue Action */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div className="hidden md:flex items-center gap-3 text-xs font-bold text-slate-600 tabular-nums">
               <span className="inline-flex items-center gap-1 text-amber-600">
                 <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
@@ -1025,10 +1134,27 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 {hubData?.progress?.totalXp || 0} XP
               </span>
             </div>
+            {isGuestTrial && (
+              <button
+                type="button"
+                onClick={() => navigate('/portal')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <span>Sign In to Portal</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 if (nextRecommendedLevel) {
+                  if (
+                    isGuestTrial &&
+                    (nextRecommendedLevel.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT ||
+                      completedSet.size >= GUEST_TRIAL_LEVEL_LIMIT)
+                  ) {
+                    setShowGuestGateModal(true);
+                    return;
+                  }
                   setActiveAssignmentId(null);
                   setActivePath(null);
                   setActiveLevel(nextRecommendedLevel);
@@ -1052,12 +1178,16 @@ const CodingLabPlaygroundPage: React.FC = () => {
           <section className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1.5">
               <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-                Hello, {userProfile?.firstName || 'Friend'}.
+                {isGuestTrial
+                  ? 'Welcome to the Jaystarbliss Coding Game!'
+                  : `Hello, ${userProfile?.firstName || 'Friend'}.`}
               </h1>
               <p className="text-sm sm:text-base text-slate-600 font-medium">
-                {isStaffOrAdmin
-                  ? 'You are viewing the live student Coding Lab experience (3,000 playable levels across 10 worlds). Play any challenge directly.'
-                  : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · Pick a coding world and start building your next adventure.`}
+                {isGuestTrial
+                  ? `Play the first ${GUEST_TRIAL_LEVEL_LIMIT} interactive 3D coding levels for free (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} completed). Sign in to the Portal anytime to unlock all 3,000 levels.`
+                  : isStaffOrAdmin
+                    ? 'You are viewing the live student Coding Lab experience (3,000 playable levels across 10 worlds). Play any challenge directly.'
+                    : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · Pick a coding world and start building your next adventure.`}
               </p>
             </div>
 
@@ -1125,6 +1255,14 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       if (nextRecommendedLevel) {
+                        if (
+                          isGuestTrial &&
+                          (nextRecommendedLevel.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT ||
+                            completedSet.size >= GUEST_TRIAL_LEVEL_LIMIT)
+                        ) {
+                          setShowGuestGateModal(true);
+                          return;
+                        }
                         setActiveAssignmentId(null);
                         setActivePath(null);
                         setActiveLevel(nextRecommendedLevel);
@@ -1819,11 +1957,14 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   const prevInMap = mapIndex > 0 ? visibleLevelsForMap[mapIndex - 1] : null;
                   const rec = hubData?.completedMap?.[lvl.id];
                   const isDone = Boolean(rec?.completed || completedSet.has(lvl.id));
-                  const isUnlocked =
+                  const isGuestBeyondTrial =
+                    isGuestTrial && lvl.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT;
+                  const isSequentialUnlocked =
                     isDone ||
                     sequentiallyUnlockedLevelIds.has(lvl.id) ||
                     (mapIndex === 0 && unlockedWorldSet.has(lvl.worldNumber)) ||
                     Boolean(prevInMap && completedSet.has(prevInMap.id));
+                  const isUnlocked = !isGuestBeyondTrial && isSequentialUnlocked;
                   const bestStars = Number(rec?.bestStars || 0);
                   const worldMeta =
                     CODING_LAB_WORLDS.find((w) => w.worldNumber === lvl.worldNumber) ||
@@ -1833,8 +1974,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     <button
                       key={lvl.id}
                       type="button"
-                      disabled={!isUnlocked}
+                      disabled={!isUnlocked && !isGuestBeyondTrial}
                       onClick={() => {
+                        if (isGuestBeyondTrial) {
+                          setShowGuestGateModal(true);
+                          return;
+                        }
                         if (!isUnlocked) return;
                         setActiveAssignmentId(null);
                         setActivePath(null);
@@ -1843,7 +1988,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       className={`group relative rounded-2xl bg-white border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[172px] ${
                         isUnlocked
                           ? 'border-sky-100 shadow-sm hover:shadow-md hover:-translate-y-1 cursor-pointer'
-                          : 'border-slate-200/80 bg-white/75 opacity-75 cursor-not-allowed'
+                          : isGuestBeyondTrial
+                            ? 'border-sky-200/80 bg-white/85 hover:border-sky-400 cursor-pointer'
+                            : 'border-slate-200/80 bg-white/75 opacity-75 cursor-not-allowed'
                       }`}
                     >
                       {/* Colored Top Accent Strip (exact EdClub blue/world top edge) */}
@@ -1978,6 +2125,44 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 className="px-5 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 20-Level Guest Trial Gate Modal — Prompts User to Sign In to Portal for All 3,000 Levels */}
+      {showGuestGateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="max-w-md w-full rounded-3xl bg-white border border-sky-100 shadow-2xl p-6 sm:p-8 text-center space-y-5">
+            <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-100 text-sky-600 flex items-center justify-center mx-auto shadow-xs">
+              <Trophy className="w-8 h-8" />
+            </div>
+            <div className="space-y-2">
+              <span className="inline-block px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold">
+                20-Level Free Trial Limit Reached
+              </span>
+              <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                Sign In to Unlock All 3,000 Levels
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                You have explored the public 20-level Coding Game trial! Sign in to your Jaystarbliss Studios Portal account to continue playing all 3,000 levels across 10 worlds, save your cloud progress, and earn official coding badges.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowGuestGateModal(false)}
+                className="w-full sm:w-auto px-5 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-extrabold transition-colors cursor-pointer"
+              >
+                Back to Trial Levels
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/portal')}
+                className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-sm transition-colors cursor-pointer"
+              >
+                Sign In to Portal
               </button>
             </div>
           </div>

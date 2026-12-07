@@ -33,6 +33,7 @@ import {
 } from '../../api/_lib/coding-lab-game/interpreter';
 import { ALL_BUILTIN_CODING_LAB_LEVELS } from '../../api/_lib/coding-lab-game/curriculum';
 import type { CodingLabLevelDefinition, HeroStyleId } from '../../api/_lib/coding-lab-game/types';
+import { resolveEntitlementForUser } from '../../api/_lib/subscription-service';
 
 const HEADERS = {
   'Content-Type': 'application/json',
@@ -134,9 +135,11 @@ export const handler: Handler = async (event) => {
   }
 
   let uid = '';
+  let email = '';
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
     uid = decoded.uid;
+    email = String(decoded.email || '');
   } catch {
     return { statusCode: 401, headers: HEADERS, body: JSON.stringify({ error: 'Invalid or expired auth token.' }) };
   }
@@ -150,6 +153,38 @@ export const handler: Handler = async (event) => {
 
   const action = String(body.action || '').trim();
   const caller = await resolveCallerProfile(uid);
+
+  const checkCodingAssessmentEntitlement = async () => {
+    if (isTutorRole(caller.role) || isPlatformAdminRole(caller.role)) return null;
+    const entitlement = await resolveEntitlementForUser({ uid, email });
+    if (entitlement.isLocked) {
+      return {
+        statusCode: 423,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: false,
+          code: 'PORTAL_LOCKED',
+          error: entitlement.message || 'Portal access is restricted. Coding Lab assessments cannot be submitted.',
+        }),
+      };
+    }
+    if (
+      entitlement.effectiveCapabilities &&
+      !entitlement.effectiveCapabilities.hasCodingLab &&
+      !entitlement.effectiveCapabilities.hasAssessments
+    ) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: false,
+          code: 'CAPABILITY_RESTRICTED',
+          error: 'Your currently active programme(s) do not include Coding Lab or Assessment access.',
+        }),
+      };
+    }
+    return null;
+  };
 
   // =========================================================================
   // ACTION 1: LEARNER SUBMITS CODING LAB ASSESSMENT (TRANSACTIONAL + IDEMPOTENT)
@@ -206,8 +241,8 @@ export const handler: Handler = async (event) => {
       };
     }
 
-    // Universal authenticated student access for Coding Lab assessments (no school-programme gating).
-    // Attempt ownership, exam binding, and account integrity checks above remain strictly enforced.
+    const entDenied = await checkCodingAssessmentEntitlement();
+    if (entDenied) return entDenied;
 
     // Load & SHA-256 verify project payload outside transaction (chunks subcollection read)
     let loaded;
@@ -474,6 +509,9 @@ export const handler: Handler = async (event) => {
       };
     }
 
+    const entDenied = await checkCodingAssessmentEntitlement();
+    if (entDenied) return entDenied;
+
     const gameConfig = (exam.codingLabGameConfig || {}) as Record<string, any>;
     const challengeSnapshot: CodingLabLevelDefinition =
       gameConfig.challengeSnapshot ||
@@ -485,7 +523,7 @@ export const handler: Handler = async (event) => {
     const rubricCriteria =
       Array.isArray(gameConfig.rubricCriteria) && gameConfig.rubricCriteria.length > 0
         ? gameConfig.rubricCriteria
-        : buildDefaultRubricForLevel(challengeSnapshot, maxScore);
+        : buildDefaultRubricForLevel(challengeSnapshot);
 
     const rawSource =
       body.workspaceJson && typeof body.workspaceJson === 'object'

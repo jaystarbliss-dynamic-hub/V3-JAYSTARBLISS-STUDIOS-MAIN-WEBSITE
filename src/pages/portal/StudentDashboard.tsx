@@ -1606,6 +1606,25 @@ export const StudentDashboard: React.FC = () => {
 
   const schoolDisplayName = student?.schoolName || student?.school || sessionStorage.getItem('studentSchoolName');
 
+  const hasProgrammeCapabilities = Boolean(
+    entitlement?.effectiveCapabilities &&
+      (entitlement.effectiveCapabilities.hasActiveProgrammes ||
+        entitlement.effectiveCapabilities.hasOnlyExpiredProgrammes)
+  );
+  const inHistoricalMode = Boolean(
+    entitlement?.basicHistoricalOnlyMode ||
+      entitlement?.effectiveCapabilities?.basicHistoricalOnlyMode
+  );
+  const capAssessments = hasProgrammeCapabilities
+    ? Boolean(entitlement?.effectiveCapabilities?.hasAssessments) && !inHistoricalMode
+    : true;
+  const capLiveClasses = hasProgrammeCapabilities
+    ? Boolean(entitlement?.effectiveCapabilities?.hasLiveClasses) && !inHistoricalMode
+    : true;
+  const capEdclub = hasProgrammeCapabilities
+    ? Boolean(entitlement?.effectiveCapabilities?.hasEdclub) && !inHistoricalMode
+    : true;
+
   if (entitlement?.isLocked) {
     return <PortalLockdownView entitlement={entitlement} />;
   }
@@ -1653,26 +1672,81 @@ export const StudentDashboard: React.FC = () => {
             role="student"
             title={student.fullName || student.name || 'Student'}
             actions={
-              <>
+              inHistoricalMode ? (
+                <>
+                  <Link
+                    to="/portal/student/courses"
+                    className={PORTAL_BANNER_BTN_PRIMARY}
+                  >
+                    <span>Completed Tracks</span>
+                    <ArrowRight size={12} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/portal/student/achievements"
+                    className={PORTAL_BANNER_BTN_LIGHT}
+                  >
+                    <span>Certificates</span>
+                  </Link>
+                </>
+              ) : capAssessments ? (
+                <>
+                  <Link
+                    to="/portal/student/assessments"
+                    className={PORTAL_BANNER_BTN_PRIMARY}
+                  >
+                    <span>Assessments</span>
+                    <ArrowRight size={12} aria-hidden="true" />
+                  </Link>
+                  <Link
+                    to="/portal/student/assignments"
+                    className={PORTAL_BANNER_BTN_LIGHT}
+                  >
+                    <span>Assignments</span>
+                  </Link>
+                </>
+              ) : (
                 <Link
-                  to="/portal/student/assessments"
+                  to="/portal/student/courses"
                   className={PORTAL_BANNER_BTN_PRIMARY}
                 >
-                  <span>Assessments</span>
+                  <span>Learning &amp; Tracks</span>
                   <ArrowRight size={12} aria-hidden="true" />
                 </Link>
-                <Link
-                  to="/portal/student/assignments"
-                  className={PORTAL_BANNER_BTN_LIGHT}
-                >
-                  <span>Assignments</span>
-                </Link>
-              </>
+              )
             }
           />
 
+          {inHistoricalMode && (
+            <div className="rounded-xl bg-[#14284B]/[0.06] dark:bg-[#111827] border border-[#14284B]/20 dark:border-slate-700 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                  Completed &amp; Historical Programme Mode
+                </p>
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                  Your previous programme term has ended, so active classroom tools are paused. All completed learning tracks, milestones, certificates, and billing history remain preserved.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Link
+                  to="/portal/student/courses?tab=explore"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors"
+                >
+                  <span>Explore Programmes</span>
+                  <ArrowRight size={13} aria-hidden="true" />
+                </Link>
+                <Link
+                  to="/portal/student/achievements"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-[#14284B] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <Award size={13} aria-hidden="true" />
+                  <span>Certificates</span>
+                </Link>
+              </div>
+            </div>
+          )}
+
           {/* Active Live Class Banner */}
-          {scheduleAnalysis.liveSession && (
+          {capLiveClasses && scheduleAnalysis.liveSession && (
             <div className="rounded-xl bg-[#1E293B] border border-[#B91C1C]/60 p-5 text-white">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
@@ -1900,6 +1974,7 @@ export const StudentDashboard: React.FC = () => {
           />
 
           {/* Assigned Assessments & Work */}
+          {capAssessments && (
           <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="p-5 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -1972,7 +2047,10 @@ export const StudentDashboard: React.FC = () => {
             )}
           </section>
 
+          )}
+
           {/* Active Assignments & Google Link Submission */}
+          {capAssessments && (
           <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="p-5 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -2122,8 +2200,10 @@ export const StudentDashboard: React.FC = () => {
             )}
           </section>
 
+          )}
+
           {/* Typing Masters Academy Workspace */}
-          {isEdclubAllowed && (
+          {isEdclubAllowed && capEdclub && (
             <TypingMastersAcademyCard
               studentName={student.fullName || student.name || 'Student'}
               studentClass={student.class || student.grade}
@@ -2134,6 +2214,7 @@ export const StudentDashboard: React.FC = () => {
           )}
 
           {/* Upcoming Class Schedule */}
+          {capLiveClasses && (
           <section className="rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 overflow-hidden">
             <div className="p-5 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -2227,6 +2308,7 @@ export const StudentDashboard: React.FC = () => {
               </div>
             )}
           </section>
+          )}
 
           {/* Curriculum Milestones & Recent Activity Feeds */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

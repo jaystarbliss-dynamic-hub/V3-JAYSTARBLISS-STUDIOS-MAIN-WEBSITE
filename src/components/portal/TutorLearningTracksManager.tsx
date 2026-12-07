@@ -21,6 +21,9 @@ import {
   Layers,
   GitBranch,
   RotateCcw,
+  ArrowRight,
+  History,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   type ProgramRecord,
@@ -32,10 +35,13 @@ import {
   type StudentUnitProgressRecord,
   type PriorLearningRecognitionRecord,
   type PriorLearningRecognitionType,
+  type StudentProgressionHistoryEntry,
   calculateStudentPathwayProgress,
   fetchStudentAttendanceRecords,
   fetchStudentProgressRecords,
   fetchStudentPriorLearningRecognitions,
+  fetchStudentProgressionHistory,
+  recordTutorStageProgression,
   updateStudentUnitProgress,
   saveStudentPathwayConfiguration,
   submitPriorLearningRecognition,
@@ -100,6 +106,25 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
   const [draftOptionalProgramIds, setDraftOptionalProgramIds] = useState<string[]>([]);
   const [savingPathwayConfig, setSavingPathwayConfig] = useState(false);
 
+  // Part 2: Tutor-Led Stage Progression & Audit History state
+  const [progressionHistory, setProgressionHistory] = useState<StudentProgressionHistoryEntry[]>([]);
+  const [showProgressionHistory, setShowProgressionHistory] = useState(false);
+  const [stageActionModal, setStageActionModal] = useState<{
+    mode: 'mark_stage_completed' | 'advance_to_next_stage';
+    currentStageNode: ComputedProgramNodeProgress;
+    nextStageNode: ComputedProgramNodeProgress | null;
+  } | null>(null);
+  const [stageCompletionDate, setStageCompletionDate] = useState<string>(
+    () => new Date().toISOString().slice(0, 10)
+  );
+  const [stageActionNotes, setStageActionNotes] = useState<string>('');
+  const [stageActionEvidence, setStageActionEvidence] = useState<string>('');
+  const [stageAutoAdvance, setStageAutoAdvance] = useState<boolean>(true);
+  const [savingStageAction, setSavingStageAction] = useState<boolean>(false);
+  const [adminEnrollmentRequiredAlert, setAdminEnrollmentRequiredAlert] = useState<string | null>(
+    null
+  );
+
   useEffect(() => {
     if (studentId && studentsProp.length === 0) {
       getDoc(doc(db, 'students', studentId))
@@ -132,7 +157,8 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
           [studentObj?.id, studentObj?.firebaseUid, studentObj?.uid, studentObj?.studentId].filter(Boolean)
         )
       );
-      const [progMap, progDocs, priorDocs, attDocs] = await Promise.all([
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
+      const [progMap, progDocs, priorDocs, attDocs, histDocs] = await Promise.all([
         fetchAllProgramsMap(),
         studentObj?.id ? fetchStudentProgressRecords(studentObj.id) : Promise.resolve([]),
         studentObj?.id
@@ -141,11 +167,15 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
         studentIdKeys.length > 0
           ? fetchStudentAttendanceRecords(studentIdKeys).catch(() => [])
           : Promise.resolve([]),
+        studentObj?.id
+          ? fetchStudentProgressionHistory(studentObj.id, token).catch(() => [])
+          : Promise.resolve([]),
       ]);
       setProgramsMap(progMap);
       setProgressRecords(progDocs);
       setPriorLearningRecords(priorDocs);
       setAttendanceRecords(attDocs);
+      setProgressionHistory(histDocs);
 
       if (studentObj) {
         const ext = extractStudentSelectedProgramIds(studentObj, progMap);
@@ -195,13 +225,18 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
   const handleSavePathwayAssignment = async () => {
     if (!currentStudent) return;
     setSavingPathwayConfig(true);
+    setAdminEnrollmentRequiredAlert(null);
     try {
+      const user = auth.currentUser;
       await saveStudentPathwayConfiguration({
         studentId: currentStudent.id,
         studentUid: currentStudent.firebaseUid,
         selectedProgramIds: draftSelectedProgramIds,
         optionalProgramIds: draftOptionalProgramIds,
         deliveryType: currentStudent.deliveryType || 'PUBLIC_GROUP',
+        actorUid: user?.uid || 'tutor',
+        actorName: user?.displayName || user?.email || 'Tutor',
+        actorRole: 'tutor',
         programsMap,
       });
       // Update in-memory student object so UI reflects immediately
@@ -210,13 +245,87 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
       currentStudent.optionalProgramIds = draftOptionalProgramIds;
 
       setShowPathwayConfigurator(false);
-      setFeedbackBanner('Updated student recursive programme pathway.');
+      setFeedbackBanner(
+        'Updated student academic pathway stages (financial enrolment unchanged).'
+      );
       await loadStudentLearningState(currentStudent);
       if (onRefresh) onRefresh();
     } catch (err: any) {
       setFeedbackBanner(err?.message || 'Failed to update pathway.');
     } finally {
       setSavingPathwayConfig(false);
+    }
+  };
+
+  const handleConfirmStageAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentStudent || !stageActionModal) return;
+    setSavingStageAction(true);
+    setAdminEnrollmentRequiredAlert(null);
+    try {
+      const user = auth.currentUser;
+      const token = await user?.getIdToken().catch(() => null);
+      const enrolledRootIds = pathwaySummary.rootBranches.map((r) => r.program.id);
+
+      const result = await recordTutorStageProgression({
+        action: stageActionModal.mode,
+        studentId: currentStudent.id,
+        studentName:
+          currentStudent.fullName || currentStudent.name || currentStudent.studentName || 'Learner',
+        sourceCollection:
+          currentStudent.sourceCollection === 'individualStudents'
+            ? 'individualStudents'
+            : 'students',
+        schoolId: currentStudent.schoolId || null,
+        parentId: currentStudent.parentId || null,
+        stageProgramId: stageActionModal.currentStageNode.program.id,
+        nextStageProgramId: stageActionModal.nextStageNode?.program.id || null,
+        previousStageId: stageActionModal.currentStageNode.program.id,
+        enrolledRootProgramIds: enrolledRootIds,
+        notes: stageActionNotes.trim(),
+        evidenceReference: stageActionEvidence.trim(),
+        completionDate: stageCompletionDate
+          ? new Date(`${stageCompletionDate}T12:00:00Z`).toISOString()
+          : new Date().toISOString(),
+        autoAdvanceToNext:
+          stageActionModal.mode === 'advance_to_next_stage' || stageAutoAdvance,
+        actorUid: user?.uid || 'tutor',
+        actorName: user?.displayName || user?.email || 'Tutor',
+        actorRole: 'tutor',
+        authToken: token,
+        programsMap,
+      });
+
+      if (!result.ok) {
+        if (result.code === 'REQUIRES_ADMIN_ENROLLMENT') {
+          setAdminEnrollmentRequiredAlert(
+            result.error ||
+              'This stage belongs to a separate paid programme outside the student’s current enrolment. Please request administrative programme enrolment.'
+          );
+        } else {
+          setFeedbackBanner(result.error || 'Could not complete stage progression.');
+        }
+        return;
+      }
+
+      const completedTitle = stageActionModal.currentStageNode.program.title;
+      const nextTitle = stageActionModal.nextStageNode?.program.title;
+      setStageActionModal(null);
+      setStageActionNotes('');
+      setStageActionEvidence('');
+      setFeedbackBanner(
+        stageActionModal.mode === 'advance_to_next_stage' && nextTitle
+          ? `Completed "${completedTitle}" and advanced learner to "${nextTitle}".`
+          : stageAutoAdvance && nextTitle
+          ? `Marked "${completedTitle}" as completed and unlocked "${nextTitle}".`
+          : `Marked "${completedTitle}" as completed.`
+      );
+      await loadStudentLearningState(currentStudent);
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      setFeedbackBanner(err?.message || 'Failed to record stage progression.');
+    } finally {
+      setSavingStageAction(false);
     }
   };
 
@@ -597,6 +706,34 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
                     <FileText size={13} />
                   </button>
 
+                  {node.selfStatus !== 'COMPLETED' &&
+                    node.selfStatus !== 'PRIOR_LEARNING_APPROVED' &&
+                    !node.isLockedByPrerequisite && (
+                      <button
+                        type="button"
+                        disabled={isUpdating}
+                        onClick={() => {
+                          const nextCandidate =
+                            pathwaySummary.nextRecommendedUnits.find(
+                              (u) => u.program.id !== node.program.id && !u.isLockedByPrerequisite
+                            ) || null;
+                          setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                          setStageActionNotes(node.tutorNotes || '');
+                          setStageActionEvidence(node.evidenceReference || '');
+                          setStageAutoAdvance(Boolean(nextCandidate));
+                          setStageActionModal({
+                            mode: 'mark_stage_completed',
+                            currentStageNode: node,
+                            nextStageNode: nextCandidate,
+                          });
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#14284B] text-white text-[11px] font-bold hover:bg-[#0F172A] cursor-pointer"
+                        title="Mark stage as completed and optionally advance to next stage"
+                      >
+                        Mark Completed
+                      </button>
+                    )}
+
                   {node.selfStatus !== 'PRIOR_LEARNING_APPROVED' && (
                     <button
                       type="button"
@@ -662,18 +799,32 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
           </div>
 
           {currentStudent && (
-            <button
-              type="button"
-              onClick={() => setShowPathwayConfigurator((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-bold hover:bg-[#B91C1C] transition-colors"
-            >
-              <FolderTree size={14} />
-              <span>
-                {showPathwayConfigurator
-                  ? 'Close Pathway Selector'
-                  : 'Configure Enrolled Sub-Programmes'}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowProgressionHistory((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-[#18181B] text-slate-800 dark:text-zinc-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <History size={14} />
+                <span>
+                  {showProgressionHistory
+                    ? 'Hide Progression Audit'
+                    : `Progression History (${progressionHistory.length})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPathwayConfigurator((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-bold hover:bg-[#B91C1C] transition-colors cursor-pointer"
+              >
+                <FolderTree size={14} />
+                <span>
+                  {showPathwayConfigurator
+                    ? 'Close Pathway Selector'
+                    : 'Configure Enrolled Sub-Programmes'}
+                </span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -768,6 +919,27 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
         </div>
       )}
 
+      {adminEnrollmentRequiredAlert && (
+        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert size={16} className="text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-black uppercase tracking-wider text-[11px] mb-0.5">
+                Administrative Enrolment Required
+              </div>
+              <p>{adminEnrollmentRequiredAlert}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAdminEnrollmentRequiredAlert(null)}
+            className="font-bold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Overall Pathway Summary Metrics Strip */}
       {currentStudent && (
         <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 tabular-nums">
@@ -801,6 +973,221 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
               {pathwaySummary.upcomingUnits} / {pathwaySummary.optionalUnits}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Part 2: Active Stage, Completed Stages & Next Eligible Stage Quick Progression Bar */}
+      {currentStudent && pathwaySummary.rootBranches.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50/80 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800">
+          {/* Card 1: Current Active Stage */}
+          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                Current Active Stage
+              </div>
+              {pathwaySummary.currentUnits[0] ? (
+                <>
+                  <div className="text-sm font-black text-slate-900 dark:text-white mt-1">
+                    {pathwaySummary.currentUnits[0].program.title}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                    {pathwaySummary.currentUnits[0].breadcrumbPath}
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs font-semibold text-slate-500 mt-1">
+                  All assigned stages completed
+                </div>
+              )}
+            </div>
+            {pathwaySummary.currentUnits[0] && (
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = pathwaySummary.currentUnits[0];
+                    const next =
+                      pathwaySummary.nextRecommendedUnits.find(
+                        (u) => u.program.id !== current.program.id && !u.isLockedByPrerequisite
+                      ) || null;
+                    setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                    setStageActionNotes(current.tutorNotes || '');
+                    setStageActionEvidence(current.evidenceReference || '');
+                    setStageAutoAdvance(Boolean(next));
+                    setStageActionModal({
+                      mode: 'mark_stage_completed',
+                      currentStageNode: current,
+                      nextStageNode: next,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14284B] text-white text-xs font-bold hover:bg-[#0F172A] cursor-pointer"
+                >
+                  <CheckCircle2 size={13} />
+                  <span>Mark as Completed</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Next Eligible Stage */}
+          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-wider text-[#14284B] dark:text-zinc-300">
+                Next Eligible Stage
+              </div>
+              {(() => {
+                const current = pathwaySummary.currentUnits[0];
+                const nextCandidate = pathwaySummary.nextRecommendedUnits.find(
+                  (u) => !current || u.program.id !== current.program.id
+                );
+                if (!nextCandidate) {
+                  return (
+                    <div className="text-xs font-semibold text-slate-500 mt-1">
+                      No additional pending stages in current scope
+                    </div>
+                  );
+                }
+                return (
+                  <>
+                    <div className="text-sm font-black text-slate-900 dark:text-white mt-1">
+                      {nextCandidate.program.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                      {nextCandidate.breadcrumbPath}
+                    </div>
+                    {nextCandidate.isLockedByPrerequisite && (
+                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-1 flex items-center gap-1">
+                        <Lock size={11} />
+                        <span>
+                          Unlocks after:{' '}
+                          {nextCandidate.missingPrerequisites.map((m) => m.title).join(', ')}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+            {(() => {
+              const current = pathwaySummary.currentUnits[0];
+              const nextCandidate = pathwaySummary.nextRecommendedUnits.find(
+                (u) => !current || u.program.id !== current.program.id
+              );
+              if (!current || !nextCandidate) return null;
+              return (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                      setStageActionNotes(current.tutorNotes || '');
+                      setStageActionEvidence(current.evidenceReference || '');
+                      setStageAutoAdvance(true);
+                      setStageActionModal({
+                        mode: 'advance_to_next_stage',
+                        currentStageNode: current,
+                        nextStageNode: nextCandidate,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] text-white text-xs font-bold hover:bg-[#991B1B] cursor-pointer"
+                  >
+                    <ArrowRight size={13} />
+                    <span>Advance to Next Stage</span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Card 3: Completed Stages Summary */}
+          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Completed Stages ({pathwaySummary.completedUnitsList.length})
+              </div>
+              {pathwaySummary.completedUnitsList.length === 0 ? (
+                <div className="text-xs text-slate-500 mt-1">
+                  No stages marked completed yet.
+                </div>
+              ) : (
+                <div className="mt-1.5 space-y-1 max-h-24 overflow-y-auto">
+                  {pathwaySummary.completedUnitsList.slice(0, 4).map((doneNode) => (
+                    <div
+                      key={doneNode.program.id}
+                      className="text-xs font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
+                      <span className="truncate">{doneNode.program.title}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+              Academic progression never alters billing or tuition balances.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Part 2: Immutable Progression Audit History Drawer */}
+      {showProgressionHistory && currentStudent && (
+        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
+              <History size={15} className="text-[#B91C1C]" />
+              <span>Academic Stage Progression Audit Log</span>
+            </h4>
+            <span className="text-[11px] text-slate-500">
+              Immutable audit trail ({progressionHistory.length} record{progressionHistory.length === 1 ? '' : 's'})
+            </span>
+          </div>
+
+          {progressionHistory.length === 0 ? (
+            <div className="p-4 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 text-xs text-slate-500 text-center">
+              No stage progression transitions have been recorded for this learner yet.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {progressionHistory.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="p-3 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
+                      <span>{entry.actionType.replace(/_/g, ' ')}:</span>
+                      {entry.previousStageName && (
+                        <>
+                          <span className="text-slate-600 dark:text-zinc-400">
+                            {entry.previousStageName}
+                          </span>
+                          <ArrowRight size={12} className="text-slate-400" />
+                        </>
+                      )}
+                      <span className="text-[#B91C1C] dark:text-red-400">{entry.newStageName}</span>
+                    </div>
+                    {entry.notes && (
+                      <div className="text-slate-600 dark:text-zinc-400">{entry.notes}</div>
+                    )}
+                    {entry.evidenceReference && (
+                      <div className="text-[11px] text-slate-500">
+                        Evidence: {entry.evidenceReference}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 shrink-0 sm:text-right tabular-nums">
+                    <div className="font-semibold text-slate-700 dark:text-zinc-300">
+                      {entry.tutorName} ({entry.actorRole})
+                    </div>
+                    <div>
+                      {entry.createdAt ? new Date(entry.createdAt).toLocaleString('en-NG') : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1013,6 +1400,128 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
                 className="px-5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-bold hover:bg-[#0F172A] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] disabled:opacity-50"
               >
                 {savingPrior ? 'Verifying...' : 'Approve Prior-Learning Credit'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 3: Tutor-Led Mark Stage Completed / Advance to Next Stage */}
+      {stageActionModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmStageAction}
+            className="bg-white dark:bg-[#111114] rounded-2xl border border-slate-200 dark:border-zinc-800 max-w-lg w-full p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  {stageActionModal.mode === 'advance_to_next_stage'
+                    ? 'Complete Current Stage & Advance Learner'
+                    : 'Mark Programme Stage as Completed'}
+                </h3>
+                <p className="text-xs text-[#B91C1C] dark:text-red-400 font-semibold mt-0.5">
+                  Stage: {stageActionModal.currentStageNode.breadcrumbPath}
+                </p>
+                {stageActionModal.nextStageNode && (
+                  <p className="text-xs text-slate-600 dark:text-zinc-400 mt-0.5">
+                    Next Eligible Stage:{' '}
+                    <strong>{stageActionModal.nextStageNode.program.title}</strong>
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStageActionModal(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                Completion Date *
+              </label>
+              <input
+                type="date"
+                required
+                value={stageCompletionDate}
+                onChange={(e) => setStageCompletionDate(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 dark:border-zinc-700 rounded-xl text-xs bg-white dark:bg-[#18181B] dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                Tutor Completion Summary &amp; Milestone Notes *
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={stageActionNotes}
+                onChange={(e) => setStageActionNotes(e.target.value)}
+                placeholder="Summarize competencies demonstrated, projects completed, or readiness for the next stage..."
+                className="w-full p-2.5 border border-slate-300 dark:border-zinc-700 rounded-xl text-xs bg-white dark:bg-[#18181B] dark:text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
+                Assessment / Project Evidence Reference (Optional)
+              </label>
+              <input
+                type="text"
+                value={stageActionEvidence}
+                onChange={(e) => setStageActionEvidence(e.target.value)}
+                placeholder="e.g. Final Stage Assessment 94%, Capstone Demo Verified"
+                className="w-full px-3 py-2 border border-slate-300 dark:border-zinc-700 rounded-xl text-xs bg-white dark:bg-[#18181B] dark:text-white"
+              />
+            </div>
+
+            {stageActionModal.mode === 'mark_stage_completed' &&
+              stageActionModal.nextStageNode && (
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={stageAutoAdvance}
+                    onChange={(e) => setStageAutoAdvance(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>
+                    Automatically unlock and advance learner to{' '}
+                    <strong>{stageActionModal.nextStageNode.program.title}</strong>
+                  </span>
+                </label>
+              )}
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800 text-[11px] text-slate-600 dark:text-zinc-400">
+              Note: This action updates the learner&apos;s academic progression and records an
+              immutable audit log entry. It does not alter financial enrolment, invoices, or
+              payment schedules.
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStageActionModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-zinc-400"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingStageAction}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-bold hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 size={14} />
+                <span>
+                  {savingStageAction
+                    ? 'Recording Progression...'
+                    : stageActionModal.mode === 'advance_to_next_stage'
+                    ? 'Complete & Advance to Next Stage'
+                    : 'Confirm Stage Completion'}
+                </span>
               </button>
             </div>
           </form>

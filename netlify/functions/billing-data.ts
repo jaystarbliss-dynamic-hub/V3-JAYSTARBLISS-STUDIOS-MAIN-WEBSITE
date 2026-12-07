@@ -11,6 +11,10 @@ import {
   isPartiallyPaidStatus,
   extractPaymentAmountNaira
 } from "../../api/_lib/billing";
+import {
+  loadSchoolRosterCountAndProgrammeSubs,
+  computeSchoolProgrammeCheckoutSelection,
+} from "../../api/_lib/school-programme-entitlement";
 
 const tokenFromEvent = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -338,11 +342,16 @@ export const handler: Handler = async event => {
       }
 
       const recipientIds = Array.from(new Set([decoded.uid, effectiveSchoolId, schoolDoc?.previousAdminUid].filter(Boolean)));
-      const [paymentSnaps, studentSnaps, enrollmentsSnap, notificationSnap] = await Promise.all([
+      const [paymentSnaps, studentSnaps, enrollmentsSnap, notificationSnap, rosterAndSubs] = await Promise.all([
         Promise.all(paymentQueries.map(q => q.catch(() => ({ docs: [] as any[] })))),
         Promise.all(studentQueries.map(q => q.catch(() => ({ docs: [] as any[] })))),
         adminDb.collection("enrollment_requests").where("schoolId", "==", effectiveSchoolId).limit(100).get().catch(() => ({ docs: [] as any[] })),
-        adminDb.collection("notifications").where("recipientId", "in", recipientIds.slice(0, 10)).limit(25).get().catch(() => ({ docs: [] as any[] }))
+        adminDb.collection("notifications").where("recipientId", "in", recipientIds.slice(0, 10)).limit(25).get().catch(() => ({ docs: [] as any[] })),
+        loadSchoolRosterCountAndProgrammeSubs(adminDb, effectiveSchoolId).catch(() => ({
+          rosterStudentCount: 0,
+          subscriptionDocsByProgramId: new Map(),
+          programmeSubDocs: [],
+        }))
       ]);
 
       const paymentMap = new Map<string, any>();
@@ -360,7 +369,7 @@ export const handler: Handler = async event => {
         snap.docs.forEach(doc => {
           const data = doc.data();
           const roleVal = String(data.role || '').toUpperCase();
-          if (snap === studentQueries[2] && !['STUDENT', 'SCHOLAR', 'CADET'].includes(roleVal) && !data.studentDocId) {
+          if (snap === studentSnaps[2] && !['STUDENT', 'SCHOLAR', 'CADET'].includes(roleVal) && !data.studentDocId) {
             return;
           }
           const key = String(data.studentDocId || doc.id);
@@ -384,6 +393,14 @@ export const handler: Handler = async event => {
       });
       const students = Array.from(studentMap.values()).map(safeStudent);
 
+      const schoolCheckoutSummary = computeSchoolProgrammeCheckoutSelection({
+        rawPrograms: Array.isArray(schoolDoc?.programs) ? schoolDoc.programs : [],
+        schoolId: effectiveSchoolId,
+        rosterStudentCount: Math.max(rosterAndSubs.rosterStudentCount, students.length),
+        subscriptionDocsByProgramId: rosterAndSubs.subscriptionDocsByProgramId,
+        requireExplicitSelection: false,
+      });
+
       return {
         statusCode: 200,
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -393,6 +410,9 @@ export const handler: Handler = async event => {
           schoolInfo: schoolDoc ? { id: schoolDoc.id, name: schoolDoc.name, schoolCode: schoolDoc.schoolCode, contactEmail: schoolDoc.contactEmail } : { id: effectiveSchoolId, name: schoolName || 'Partner School' },
           schoolBilling: schoolDoc?.billing || (user as any).billing || null,
           schoolPrograms: schoolDoc?.programs || [],
+          normalizedSchoolPrograms: schoolCheckoutSummary.allNormalizedProgrammes,
+          schoolBillingSubscriptions: plain(rosterAndSubs.programmeSubDocs),
+          isLegacyGlobalBillingMode: schoolCheckoutSummary.isLegacyGlobalMode,
           payments,
           billingSummary: billingSummary(payments),
           enrollments: enrollmentsSnap.docs.map(doc => ({ id: doc.id, ...plain(doc.data()) })),

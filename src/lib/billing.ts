@@ -9,6 +9,7 @@ import { SUPER_ADMIN_EMAILS, resolveCanonicalAdminScope } from '../utils/adminRb
 import {
   handleBillingAdminFirestoreFallback,
 } from './billingFirestoreFallback';
+import { computeSchoolProgrammeCheckoutSelection } from './schoolProgrammeEntitlement';
 
 export interface FeePolicy { percentage: number; flat: number; cap: number; waiveFlatBelow: number; enabled: boolean; }
 export interface WithdrawalFeePolicy { percentage: number; flat: number; cap: number; enabled: boolean; }
@@ -246,7 +247,8 @@ export const billingGet = async <T>(path: string): Promise<T> => {
           enrollmentsSnap,
           studentsSnap,
           indStudentsSnap,
-          notifSnap
+          notifSnap,
+          schoolSubsSnap
         ] = await Promise.all([
           getDocs(query(collection(db, 'payments'), where('schoolId', '==', effectiveSchoolId), limit(200))).catch(() => ({ docs: [] } as any)),
           getDocs(query(collection(db, 'payments'), where('userId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
@@ -256,7 +258,8 @@ export const billingGet = async <T>(path: string): Promise<T> => {
           getDocs(query(collection(db, 'enrollment_requests'), where('schoolId', '==', effectiveSchoolId), limit(100))).catch(() => ({ docs: [] } as any)),
           getDocs(query(collection(db, 'students'), where('schoolId', '==', effectiveSchoolId), limit(200))).catch(() => ({ docs: [] } as any)),
           getDocs(query(collection(db, 'individualStudents'), where('schoolId', '==', effectiveSchoolId), limit(200))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'notifications'), where('recipientId', 'in', recipientIds.slice(0, 10)), limit(30))).catch(() => ({ docs: [] } as any))
+          getDocs(query(collection(db, 'notifications'), where('recipientId', 'in', recipientIds.slice(0, 10)), limit(30))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'billingSubscriptions'), where('schoolId', '==', effectiveSchoolId), limit(100))).catch(() => ({ docs: [] } as any))
         ]);
 
         const paymentMap = new Map<string, any>();
@@ -275,9 +278,34 @@ export const billingGet = async <T>(path: string): Promise<T> => {
             studentMap.set(d.id, { id: d.id, ...d.data() });
           }
         });
+        const studentsList = Array.from(studentMap.values());
+
+        const subDocsMap = new Map<string, Record<string, any>>();
+        const schoolBillingSubscriptions: Array<Record<string, any>> = [];
+        (schoolSubsSnap.docs || []).forEach((d: any) => {
+          const sData = d.data() || {};
+          const entry = { id: d.id, ...sData };
+          const isProgSub =
+            String(d.id).startsWith(`school_${effectiveSchoolId}_programme_`) ||
+            String(sData.accountType || '').toUpperCase() === 'SCHOOL_PROGRAMME';
+          if (isProgSub) {
+            schoolBillingSubscriptions.push(entry);
+            subDocsMap.set(d.id, entry);
+            const progId = String(sData.programId || sData.programmeId || '').trim();
+            if (progId) subDocsMap.set(progId, entry);
+          }
+        });
 
         const schoolBilling = schoolDoc?.billing || userDocData?.billing || null;
         const schoolPrograms = schoolDoc?.programs || [];
+        const checkoutSummary = computeSchoolProgrammeCheckoutSelection({
+          rawPrograms: Array.isArray(schoolPrograms) ? schoolPrograms : [],
+          schoolId: effectiveSchoolId,
+          rosterStudentCount: studentsList.length,
+          subscriptionDocsByProgramId: subDocsMap,
+          requireExplicitSelection: false,
+        });
+
         const schoolInfo = schoolDoc ? {
           id: schoolDoc.id,
           name: schoolDoc.name || 'Partner School',
@@ -303,6 +331,9 @@ export const billingGet = async <T>(path: string): Promise<T> => {
           schoolInfo,
           schoolBilling,
           schoolPrograms,
+          normalizedSchoolPrograms: checkoutSummary.allNormalizedProgrammes,
+          schoolBillingSubscriptions,
+          isLegacyGlobalBillingMode: checkoutSummary.isLegacyGlobalMode,
           payments: schoolPayments,
           billingSummary: {
             totalPaid: verifiedSchoolPayments.reduce((acc: number, p: any) => acc + extractPaymentAmountNaira(p), 0),
@@ -314,7 +345,7 @@ export const billingGet = async <T>(path: string): Promise<T> => {
             overdue: schoolBilling ? schoolBilling.status === 'OVERDUE' : false
           },
           enrollments: enrollmentsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })),
-          students: Array.from(studentMap.values()),
+          students: studentsList,
           notifications: notifSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
         } as unknown as T;
       }

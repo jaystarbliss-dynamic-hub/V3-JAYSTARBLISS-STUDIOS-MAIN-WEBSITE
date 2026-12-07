@@ -43,6 +43,10 @@ import {
   type ProgrammeEnrollmentRecord,
 } from '../../lib/programmeEnrollments';
 import { formatPaystackIntervalLabel } from '../../lib/programHierarchy';
+import {
+  computeSchoolProgrammeCheckoutSelection,
+  type NormalizedSchoolProgramme,
+} from '../../lib/schoolProgrammeEntitlement';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import {
   getAgreementStatusLabel,
@@ -250,6 +254,19 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             phone: directSchoolDoc.phone || '',
             ...(result.schoolInfo || {})
           };
+          if (!Array.isArray(result.schoolBillingSubscriptions)) {
+            try {
+              const subsSnap = await getDocs(
+                query(collection(db, 'billingSubscriptions'), where('schoolId', '==', directSchoolDoc.id), limit(100))
+              ).catch(() => ({ docs: [] } as any));
+              result.schoolBillingSubscriptions = (subsSnap.docs || []).map((d: any) => ({
+                id: d.id,
+                ...d.data(),
+              }));
+            } catch {
+              result.schoolBillingSubscriptions = [];
+            }
+          }
         }
       }
       
@@ -706,7 +723,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
   const feePolicy = role === 'school' ? data.config?.schoolFeePolicy : data.config?.parentFeePolicy;
 
-  // Active School custom billing
+  // Active School custom & selective per-programme billing
   const schoolBilling = data.schoolBilling;
   const schoolPrograms = useMemo(
     () => (Array.isArray(data.schoolPrograms) ? data.schoolPrograms : Array.isArray(data.schoolInfo?.programs) ? data.schoolInfo.programs : []),
@@ -715,65 +732,75 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const configuredFee = Number(schoolBilling?.baseAmount || 0);
   const schoolCycle = schoolBilling?.cycle || 'termly';
   const allowedSchoolModes = schoolBilling?.allowedModes || ['advance_termly', 'advance_monthly', 'post_termly', 'post_monthly'];
+  const effectiveSchoolIdForBilling = String(data.schoolInfo?.id || data.schoolDoc?.id || '').trim();
 
-  const hasConfiguredSubscription = configuredFee > 0 || (schoolPrograms.length > 0 && schoolPrograms.some((p: any) => Number(p.fee || p.amount || 0) > 0));
+  const schoolSubDocsMap = useMemo(() => {
+    const map = new Map<string, Record<string, any>>();
+    const subs = Array.isArray(data.schoolBillingSubscriptions) ? data.schoolBillingSubscriptions : [];
+    subs.forEach((s: any) => {
+      if (!s || typeof s !== 'object') return;
+      if (s.id) map.set(String(s.id), s);
+      const pid = String(s.programId || s.programmeId || '').trim();
+      if (pid) map.set(pid, s);
+    });
+    return map;
+  }, [data.schoolBillingSubscriptions]);
 
-  // Calculate fee based on selected programs or default fee
-  const activeProgramsList = useMemo(() => {
-    const rawStudentCount = Number(data.students?.length || 0);
+  const schoolCheckoutSummary = useMemo(() => {
+    return computeSchoolProgrammeCheckoutSelection({
+      rawPrograms: schoolPrograms,
+      schoolId: effectiveSchoolIdForBilling,
+      rosterStudentCount: Number(data.students?.length || 0),
+      subscriptionDocsByProgramId: schoolSubDocsMap,
+      selectedProgramIds,
+      requestedPercentage: paymentPercentage,
+      requireExplicitSelection: false,
+    });
+  }, [schoolPrograms, effectiveSchoolIdForBilling, data.students?.length, schoolSubDocsMap, selectedProgramIds, paymentPercentage]);
 
-    if (!schoolPrograms.length) {
-      if (configuredFee > 0) {
-        return [{ id: 'core_prog', name: 'Institutional Technology Partnership', fee: configuredFee, billingModel: 'package', status: 'ACTIVE' }];
-      }
-      return [];
+  const allNormalizedSchoolPrograms: NormalizedSchoolProgramme[] = useMemo(() => {
+    if (schoolCheckoutSummary.allNormalizedProgrammes.length > 0) {
+      return schoolCheckoutSummary.allNormalizedProgrammes;
     }
-    return schoolPrograms
-      .filter((p: any) => p.status !== 'COMPLETED' && p.status !== 'HISTORICAL')
-      .map((p: any, idx: number) => {
-        let fee = 0;
-        let details = '';
-        if (p.billingModel === 'per_head') {
-          const adj = Number(p.studentAdjustment || 0);
-          const netStudents = Math.max(0, rawStudentCount + adj);
-          const rate = Number(p.amountPerHead || 0);
-          fee = netStudents * rate;
-          details = `${netStudents} learners × ₦${rate.toLocaleString()}`;
-        } else {
-          fee = Number(p.baseFee ?? p.fee ?? p.amount ?? 0);
-          details = 'Fixed Package Fee';
-        }
+    if (Array.isArray(data.normalizedSchoolPrograms) && data.normalizedSchoolPrograms.length > 0) {
+      return data.normalizedSchoolPrograms;
+    }
+    return [];
+  }, [schoolCheckoutSummary.allNormalizedProgrammes, data.normalizedSchoolPrograms]);
 
-        return {
-          id: p.id || `prog_${idx}`,
-          name: p.name || `Program Track ${idx + 1}`,
-          fee,
-          details,
-          billingModel: p.billingModel || 'package',
-          amountPerHead: p.amountPerHead,
-          classRange: p.classRange,
-          studentAdjustment: p.studentAdjustment,
-          billingFrequency: p.billingFrequency || schoolCycle,
-          defaultPaymentMode: p.defaultPaymentMode || 'advance_termly',
-          nextBillingDueDate: p.nextBillingDueDate || schoolBilling?.nextDueDate,
-          status: p.status || 'ACTIVE',
-          description: p.description || ''
-        };
-      });
-  }, [schoolPrograms, configuredFee, data.students, schoolCycle, schoolBilling]);
+  const isLegacyGlobalBillingMode =
+    schoolCheckoutSummary.isLegacyGlobalMode && configuredFee > 0;
 
-  const selectedPrograms = useMemo(() => {
-    if (!selectedProgramIds.length) return activeProgramsList;
-    return activeProgramsList.filter((p: any) => selectedProgramIds.includes(p.id));
-  }, [activeProgramsList, selectedProgramIds]);
+  const payableSchoolPrograms = useMemo(
+    () => allNormalizedSchoolPrograms.filter((p) => p.isPayableNow),
+    [allNormalizedSchoolPrograms]
+  );
 
-  const baseTotalForPrograms = useMemo(() => {
-    if (!selectedPrograms.length) return configuredFee;
-    return selectedPrograms.reduce((acc: number, p: any) => acc + (p.fee || 0), 0);
-  }, [selectedPrograms, configuredFee]);
+  // Explicit selection only: NEVER treat empty selectedProgramIds as paying all programmes!
+  const selectedSchoolPrograms = useMemo(() => {
+    if (isLegacyGlobalBillingMode) return [];
+    return schoolCheckoutSummary.selectedProgrammes;
+  }, [isLegacyGlobalBillingMode, schoolCheckoutSummary.selectedProgrammes]);
 
-  const schoolFee = Math.round(baseTotalForPrograms * (paymentPercentage / 100));
-  const remainingBalance = baseTotalForPrograms - schoolFee;
+  const selectedSchoolAllocations = useMemo(() => {
+    if (isLegacyGlobalBillingMode) return [];
+    return schoolCheckoutSummary.allocations;
+  }, [isLegacyGlobalBillingMode, schoolCheckoutSummary.allocations]);
+
+  const hasConfiguredSubscription =
+    isLegacyGlobalBillingMode || allNormalizedSchoolPrograms.length > 0;
+
+  const baseTotalForPrograms = isLegacyGlobalBillingMode
+    ? configuredFee
+    : schoolCheckoutSummary.totalPriorBalanceSelected;
+
+  const schoolFee = isLegacyGlobalBillingMode
+    ? Math.round(configuredFee * (paymentPercentage / 100))
+    : schoolCheckoutSummary.totalPayableNow;
+
+  const remainingBalance = isLegacyGlobalBillingMode
+    ? Math.max(0, configuredFee - schoolFee)
+    : schoolCheckoutSummary.totalRemainingAfterPayment;
 
   // All user transactions sorted chronologically (preserving pending/failed/partial statuses for history filtering)
   const allTransactions = useMemo(() => {
@@ -1099,18 +1126,37 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       };
 
       if (role === 'school') {
-        const progNames = selectedPrograms.map((p: any) => p.name).join(', ');
-        checkoutPayload.amount = schoolFee;
-        checkoutPayload.baseAmount = schoolFee;
-        checkoutPayload.fullProgramFee = baseTotalForPrograms;
-        checkoutPayload.paymentPercentage = paymentPercentage;
-        checkoutPayload.remainingBalance = remainingBalance;
-        checkoutPayload.selectedPrograms = progNames;
-        checkoutPayload.planId = 'school_custom_fee';
-        checkoutPayload.planName = `Institutional Subscription (${paymentPercentage}% Paid - ${progNames})`;
-        checkoutPayload.cycle = schoolCycle;
-        checkoutPayload.paymentMode = selectedMode;
-        checkoutPayload.durationWeeks = schoolCycle === 'monthly' ? 4 : 12;
+        if (!isLegacyGlobalBillingMode) {
+          if (selectedSchoolPrograms.length === 0 || schoolFee <= 0) {
+            toast.error('Please select at least one payable school programme before proceeding.');
+            setPaying(false);
+            return;
+          }
+          const progNames = selectedSchoolPrograms.map((p) => p.name).join(', ');
+          checkoutPayload.selectedProgramIds = selectedSchoolPrograms.map((p) => p.id);
+          checkoutPayload.selectedPrograms = progNames;
+          checkoutPayload.paymentPercentage = paymentPercentage;
+          checkoutPayload.planId = 'school_custom_fee';
+          checkoutPayload.planName = `Institutional Subscription (${selectedSchoolPrograms.length} Programme${selectedSchoolPrograms.length === 1 ? '' : 's'} · ${paymentPercentage}%)`;
+          checkoutPayload.cycle = schoolCycle;
+          checkoutPayload.paymentMode = selectedMode;
+          checkoutPayload.durationWeeks = schoolCycle === 'monthly' ? 4 : 12;
+        } else {
+          const progNames =
+            schoolPrograms.map((p: any) => p.name).filter(Boolean).join(', ') ||
+            'Institutional Technology Partnership';
+          checkoutPayload.amount = schoolFee;
+          checkoutPayload.baseAmount = schoolFee;
+          checkoutPayload.fullProgramFee = baseTotalForPrograms;
+          checkoutPayload.paymentPercentage = paymentPercentage;
+          checkoutPayload.remainingBalance = remainingBalance;
+          checkoutPayload.selectedPrograms = progNames;
+          checkoutPayload.planId = 'school_custom_fee';
+          checkoutPayload.planName = `Institutional Subscription (${paymentPercentage}% Paid - ${progNames})`;
+          checkoutPayload.cycle = schoolCycle;
+          checkoutPayload.paymentMode = selectedMode;
+          checkoutPayload.durationWeeks = schoolCycle === 'monthly' ? 4 : 12;
+        }
       } else {
         const plan = standardPlans.find(p => p.id === selectedPlanId) || standardPlans[0];
         checkoutPayload.planId = plan ? plan.id : 'parent_tuition';
@@ -1303,7 +1349,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     );
   }
 
-  // 2. SCHOOL PORTAL: Admin-Controlled Dynamic Billing
+  // 2. SCHOOL PORTAL: Admin-Controlled Selective Programme Billing
   if (role === 'school') {
     const chargePreview = feeFromBase(schoolFee, feePolicy);
     const hasReminder = Boolean(schoolBilling?.lastReminderSentAt || schoolBilling?.status === 'DUE');
@@ -1315,13 +1361,53 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ? 'Post Termly'
       : 'Post Monthly';
 
-    const schoolVerifiedPaid = payments.reduce((acc: number, p: PaymentRecord) => acc + extractPaymentAmountNaira(p), 0);
-    const schoolBalanceDue =
-      schoolBilling?.remainingBalance !== undefined && schoolBilling?.remainingBalance !== null
+    const schoolVerifiedPaidFromLedger = payments.reduce(
+      (acc: number, p: PaymentRecord) => acc + extractPaymentAmountNaira(p),
+      0
+    );
+
+    const perProgAmountPaidSum = allNormalizedSchoolPrograms.reduce(
+      (acc, p) => acc + Math.max(0, Number(p.amountPaid || 0)),
+      0
+    );
+    const perProgBalanceDueSum = allNormalizedSchoolPrograms.reduce(
+      (acc, p) => acc + (p.isPayableNow ? Math.max(0, Number(p.remainingBalance || 0)) : 0),
+      0
+    );
+
+    const schoolVerifiedPaid = isLegacyGlobalBillingMode
+      ? schoolVerifiedPaidFromLedger
+      : Math.max(perProgAmountPaidSum, schoolVerifiedPaidFromLedger);
+    const schoolBalanceDue = isLegacyGlobalBillingMode
+      ? schoolBilling?.remainingBalance !== undefined && schoolBilling?.remainingBalance !== null
         ? Math.max(0, Number(schoolBilling.remainingBalance))
-        : Math.max(0, baseTotalForPrograms - schoolVerifiedPaid);
-    const schoolTotalFees = Math.max(baseTotalForPrograms, schoolVerifiedPaid + schoolBalanceDue);
-    const schoolDueDateLabel = schoolBilling?.nextDueDate
+        : Math.max(0, configuredFee - schoolVerifiedPaidFromLedger)
+      : perProgBalanceDueSum;
+    const schoolTotalFees = isLegacyGlobalBillingMode
+      ? Math.max(configuredFee, schoolVerifiedPaid + schoolBalanceDue)
+      : Math.max(
+          allNormalizedSchoolPrograms.reduce(
+            (acc, p) =>
+              acc +
+              (p.paymentRequirement === 'FREE' || p.complimentaryEvaluation.isActiveComplimentary
+                ? 0
+                : Math.max(p.standardFee, p.amountPaid + (p.isPayableNow ? p.remainingBalance : 0))),
+            0
+          ),
+          schoolVerifiedPaid + schoolBalanceDue
+        );
+
+    const earliestDueProg = payableSchoolPrograms
+      .filter((p) => p.nextDueDate)
+      .sort((a, b) => new Date(a.nextDueDate).getTime() - new Date(b.nextDueDate).getTime())[0];
+
+    const schoolDueDateLabel = earliestDueProg?.nextDueDate
+      ? new Date(earliestDueProg.nextDueDate).toLocaleDateString('en-NG', {
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        })
+      : schoolBilling?.nextDueDate
       ? new Date(schoolBilling.nextDueDate).toLocaleDateString('en-NG', {
           day: 'numeric',
           month: 'short',
@@ -1331,6 +1417,80 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ? 'Payment Due'
       : 'Active Access';
 
+    const toggleSchoolProgrammeSelection = (prog: NormalizedSchoolProgramme) => {
+      if (!prog.isPayableNow) return;
+      setSelectedProgramIds((prev) =>
+        prev.includes(prog.id) ? prev.filter((id) => id !== prog.id) : [...prev, prog.id]
+      );
+    };
+
+    const handleSelectAllDueProgrammes = () => {
+      setSelectedProgramIds(payableSchoolPrograms.map((p) => p.id));
+    };
+
+    const handleClearSchoolSelection = () => {
+      setSelectedProgramIds([]);
+    };
+
+    const handlePayAllOutstandingProgrammes = () => {
+      if (isMasqueradingActive()) {
+        toast.error('Payment checkout is disabled in Impersonation Mode.');
+        return;
+      }
+      if (isLegacyGlobalBillingMode) {
+        startCheckout();
+        return;
+      }
+      const allDueIds = payableSchoolPrograms.map((p) => p.id);
+      if (allDueIds.length === 0) {
+        toast.info('All school programmes are already settled, permanently free, or covered by an active complimentary offer.');
+        return;
+      }
+      setSelectedProgramIds(allDueIds);
+      startCheckout();
+    };
+
+    const formatPaymentBadge = (prog: NormalizedSchoolProgramme) => {
+      if (prog.paymentStatus === 'FREE') {
+        return { label: 'Free', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-900/60' };
+      }
+      if (prog.paymentStatus === 'COMPLIMENTARY') {
+        return { label: 'Complimentary', cls: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/30 dark:text-indigo-300 dark:border-indigo-900/60' };
+      }
+      if (prog.paymentStatus === 'PAID') {
+        return { label: 'Paid', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-900/60' };
+      }
+      if (prog.paymentStatus === 'PARTIALLY_PAID') {
+        return { label: 'Partially Paid', cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-900/60' };
+      }
+      return { label: 'Payment Due', cls: 'bg-red-50 text-[#B91C1C] border-[#B91C1C]/30 dark:bg-red-950/30 dark:text-red-300 dark:border-red-900/60' };
+    };
+
+    const formatAccessBadge = (prog: NormalizedSchoolProgramme) => {
+      switch (prog.accessStatus) {
+        case 'ACTIVE_PAID':
+          return 'Active (Paid)';
+        case 'COMPLIMENTARY_ACTIVE':
+          return 'Active (Complimentary)';
+        case 'PERMANENTLY_FREE':
+          return 'Active (Free)';
+        case 'PARTIALLY_PAID':
+          return 'Active (Partial)';
+        case 'GRACE_PERIOD':
+          return 'Grace Period';
+        case 'UPCOMING':
+          return 'Upcoming';
+        case 'COMPLETED':
+          return 'Completed';
+        case 'EXPIRED':
+          return 'Expired';
+        case 'PAUSED':
+          return 'Paused';
+        default:
+          return 'Awaiting Payment';
+      }
+    };
+
     const schoolBanners = (
       <>
         {hasReminder && (
@@ -1339,7 +1499,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             <div>
               <strong className="font-black text-sm block text-brand-red">Payment Renewal Notice</strong>
               <span className="mt-1 block leading-relaxed">
-                Your institutional subscription is scheduled for renewal.
+                Your institutional subscription has programme balances scheduled for settlement or renewal.
                 {schoolBilling?.nextDueDate && ` Scheduled Due Date: ${new Date(schoolBilling.nextDueDate).toLocaleDateString('en-NG', { dateStyle: 'long' })}.`}
               </span>
             </div>
@@ -1362,24 +1522,83 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       </>
     );
 
-    const schoolFeeSummaryItems: BillingFeeLineSummary[] = activeProgramsList.map((prog: any) => {
-      const statusNorm = String(prog.status || 'ACTIVE').toUpperCase();
-      return {
-        id: prog.id,
-        title: prog.name,
-        subtitle: prog.details || prog.description || 'Institutional Curriculum Track',
-        amount: Number(prog.fee || 0),
-        durationLabel:
-          (prog.billingFrequency || schoolCycle) === 'monthly' ? '4 Weeks' : '12 Weeks',
-        statusLabel:
-          schoolBalanceDue > 0
-            ? 'Payment Due'
-            : statusNorm === 'ACTIVE'
-            ? 'Active'
-            : statusNorm,
-        statusTone: schoolBalanceDue > 0 ? 'due' : 'active',
-      };
-    });
+    const schoolFeeSummaryItems: BillingFeeLineSummary[] = isLegacyGlobalBillingMode
+      ? [
+          {
+            id: 'legacy_school_contract',
+            title:
+              schoolPrograms.map((p: any) => p.name).filter(Boolean).join(', ') ||
+              'Institutional Technology Partnership',
+            subtitle: 'Legacy Single-Contract Institutional Schedule',
+            amount: configuredFee,
+            paidAmount: schoolVerifiedPaid,
+            remainingAmount: schoolBalanceDue,
+            durationLabel: schoolCycle === 'monthly' ? '4 Weeks' : '12 Weeks',
+            statusLabel: schoolBalanceDue > 0 ? 'Payment Due' : 'Active',
+            statusTone: schoolBalanceDue > 0 ? 'due' : 'active',
+          },
+        ]
+      : allNormalizedSchoolPrograms.map((prog) => ({
+          id: prog.id,
+          title: prog.name,
+          subtitle: prog.complimentaryEvaluation.isActiveComplimentary
+            ? `Complimentary Offer (Ends ${prog.complimentaryEvaluation.endDate || 'Scheduled Date'})`
+            : prog.paymentRequirement === 'FREE'
+            ? 'Permanently Free Programme'
+            : prog.billingModel === 'per_head'
+            ? `Per Head · ₦${prog.amountPerHead.toLocaleString()}/learner · ${prog.classRange}`
+            : `Fixed Package · ${prog.classRange}`,
+          amount: prog.complimentaryEvaluation.isActiveComplimentary ? 0 : prog.standardFee,
+          paidAmount: prog.amountPaid,
+          remainingAmount: prog.remainingBalance,
+          durationLabel:
+            prog.billingFrequency === 'monthly'
+              ? '4 Weeks'
+              : prog.billingFrequency === 'annual'
+              ? '12 Months'
+              : '12 Weeks',
+          statusLabel:
+            prog.paymentStatus === 'COMPLIMENTARY'
+              ? 'Complimentary'
+              : prog.paymentStatus === 'FREE'
+              ? 'Free'
+              : prog.paymentStatus === 'PAID'
+              ? 'Paid'
+              : prog.paymentStatus === 'PARTIALLY_PAID'
+              ? 'Partially Paid'
+              : 'Payment Due',
+          statusTone:
+            prog.paymentStatus === 'PAID' ||
+            prog.paymentStatus === 'FREE' ||
+            prog.paymentStatus === 'COMPLIMENTARY'
+              ? 'active'
+              : prog.paymentStatus === 'PARTIALLY_PAID'
+              ? 'partial'
+              : 'due',
+        }));
+
+    const reviewModalLineItems = isLegacyGlobalBillingMode
+      ? [
+          {
+            id: 'legacy_school_contract',
+            primary:
+              schoolPrograms.map((p: any) => p.name).filter(Boolean).join(', ') ||
+              'Institutional Technology Partnership',
+            secondary: 'Legacy Single-Contract Institutional Subscription',
+            meta: `${paymentPercentage}% settlement schedule`,
+            amount: schoolFee,
+          },
+        ]
+      : selectedSchoolAllocations.map((alloc) => ({
+          id: alloc.programId,
+          primary: alloc.programName,
+          secondary: alloc.details,
+          meta:
+            alloc.remainingBalanceAfterPayment > 0
+              ? `Balance after this payment: ${formatNaira(alloc.remainingBalanceAfterPayment)}`
+              : `Full remaining balance settled (${formatNaira(alloc.standardFee)} standard fee)`,
+          amount: alloc.amountAllocated,
+        }));
 
     return (
       <section aria-label="School billing center">
@@ -1387,7 +1606,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
         <BillingEditorialShell
           role="school"
-          subtitle="View your institutional fee details, settle programme invoices, and download verified receipts in one place."
+          subtitle="Review each school programme's independent fee status, complimentary offers, and selectively settle one or more programmes."
           sessionLabel={schoolCycle === 'monthly' ? '4 Weeks Cycle' : '12 Weeks Term'}
           totalFees={schoolTotalFees}
           amountPaid={schoolVerifiedPaid}
@@ -1397,11 +1616,21 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           activeTab={billingSubTab}
           onTabChange={setBillingSubTab}
           onRefresh={() => void load()}
-          paymentDisabled={isMasqueradingActive()}
+          paymentDisabled={isMasqueradingActive() || (!isLegacyGlobalBillingMode && payableSchoolPrograms.length === 0)}
           feeSummaryItems={schoolFeeSummaryItems}
           onMakePayment={() => {
-            if (hasConfiguredSubscription && schoolFee > 0 && !isMasqueradingActive()) {
+            if (isMasqueradingActive()) return;
+            if (isLegacyGlobalBillingMode && schoolFee > 0) {
               startCheckout();
+              return;
+            }
+            if (selectedSchoolPrograms.length > 0 && schoolFee > 0) {
+              startCheckout();
+              return;
+            }
+            if (payableSchoolPrograms.length > 0) {
+              setBillingSubTab('structure');
+              toast.info('Select the specific programmes you want to pay below, or click Pay All Outstanding Programmes.');
             } else {
               setBillingSubTab('structure');
             }
@@ -1422,99 +1651,310 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           }
           feeStructureSlot={
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Left Column (8 cols): Structured Programme Fee Table + Schedule Controls */}
+              {/* Left Column (8 cols): Interactive Selective Programme Fee Table + Schedule Controls */}
               <div className="lg:col-span-8 space-y-5">
-                {/* Active Programmes Table / Selector */}
                 <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl overflow-hidden shadow-2xs">
-                  <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-3">
+                  <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h2 className="text-sm sm:text-base font-bold text-[#14284B] dark:text-white">
-                        Institutional Fee Structure &amp; Active Tracks
+                        School Programmes &amp; Selective Billing
                       </h2>
                       <p className="text-[11px] sm:text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                        Select the curriculum tracks to include in your next Paystack invoice settlement.
+                        Each programme maintains an independent balance. Check the exact programmes you wish to settle today.
                       </p>
                     </div>
-                    <BookOpen className="text-[#B91C1C] shrink-0" size={18} />
+                    {!isLegacyGlobalBillingMode && payableSchoolPrograms.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleSelectAllDueProgrammes}
+                          className="min-h-8 px-3 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-[11px] font-bold text-[#14284B] dark:text-white cursor-pointer transition-colors"
+                        >
+                          Select All Due ({payableSchoolPrograms.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearSchoolSelection}
+                          disabled={selectedSchoolPrograms.length === 0}
+                          className="min-h-8 px-3 rounded-lg border border-slate-200 dark:border-zinc-700 text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-900 disabled:opacity-40 cursor-pointer transition-colors"
+                        >
+                          Clear Selection
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isMasqueradingActive()}
+                          onClick={handlePayAllOutstandingProgrammes}
+                          className="min-h-8 px-3 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer transition-colors"
+                        >
+                          Pay All Outstanding Programmes
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  {activeProgramsList.length === 0 ? (
+                  {isLegacyGlobalBillingMode ? (
+                    <div className="p-5 sm:p-6 space-y-3">
+                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-bold text-sm text-[#14284B] dark:text-white">
+                              Legacy Single-Contract Partnership Fee
+                            </h3>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-200/80 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">
+                              Legacy Mode
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                            {schoolPrograms.length > 0
+                              ? `Covers configured tracks: ${schoolPrograms.map((p: any) => p.name).filter(Boolean).join(', ')}`
+                              : 'Central institutional fee agreement managed on the school billing contract.'}
+                          </p>
+                        </div>
+                        <div className="text-left sm:text-right shrink-0 tabular-nums">
+                          <div className="text-[11px] text-slate-500">Contract Fee</div>
+                          <strong className="text-base font-extrabold text-[#14284B] dark:text-white">
+                            {formatNaira(configuredFee)}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  ) : allNormalizedSchoolPrograms.length === 0 ? (
                     <div className="p-8 text-center space-y-2">
                       <p className="text-sm font-bold text-[#14284B] dark:text-white">
-                        No Institutional Subscription Configured
+                        No Institutional Programmes Assigned
                       </p>
                       <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
-                        No custom fee schedule has been assigned to {data.schoolInfo?.name || 'this school'} yet. Please contact the administration desk.
+                        No programme fee schedule has been assigned to {data.schoolInfo?.name || 'this school'} yet. Please contact the administration desk.
                       </p>
                     </div>
                   ) : (
-                    <div className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-                      {activeProgramsList.map((prog: any) => {
-                        const isSelected = selectedProgramIds.length === 0 || selectedProgramIds.includes(prog.id);
-                        return (
-                          <div
-                            key={prog.id}
-                            onClick={() => {
-                              if (selectedProgramIds.length === 0) {
-                                setSelectedProgramIds(activeProgramsList.filter((p: any) => p.id !== prog.id).map((p: any) => p.id));
-                              } else if (selectedProgramIds.includes(prog.id)) {
-                                const next = selectedProgramIds.filter((id: string) => id !== prog.id);
-                                setSelectedProgramIds(next.length ? next : activeProgramsList.map((p: any) => p.id));
-                              } else {
-                                setSelectedProgramIds([...selectedProgramIds, prog.id]);
-                              }
-                            }}
-                            className={`px-4 sm:px-6 py-4 cursor-pointer transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                              isSelected
-                                ? 'bg-red-50/30 dark:bg-[#B91C1C]/10'
-                                : 'hover:bg-slate-50 dark:hover:bg-zinc-900/50 opacity-65'
-                            }`}
-                          >
-                            <div className="flex items-start gap-3 min-w-0">
-                              <span className="mt-0.5 text-[#B91C1C] shrink-0">
-                                {isSelected ? <CheckSquare size={17} /> : <Square size={17} className="text-slate-400 dark:text-zinc-500" />}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <h3 className="font-bold text-xs sm:text-sm text-[#14284B] dark:text-white">
-                                    {prog.name}
-                                  </h3>
-                                  <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-                                    · {prog.details || 'Fixed Package'}
-                                  </span>
+                    <>
+                      {/* Desktop / Tablet Programme Fee Table */}
+                      <div className="hidden md:block overflow-x-auto">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead className="bg-slate-50 dark:bg-zinc-900/70 border-b border-slate-200 dark:border-zinc-800 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                            <tr>
+                              <th className="py-3 pl-5 pr-2 w-10">Pay</th>
+                              <th className="py-3 px-3">Programme &amp; Coverage</th>
+                              <th className="py-3 px-3">Schedule</th>
+                              <th className="py-3 px-3 text-right">Total Fee</th>
+                              <th className="py-3 px-3 text-right">Paid</th>
+                              <th className="py-3 px-3 text-right">Balance</th>
+                              <th className="py-3 pl-3 pr-5 text-right">Status &amp; Access</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                            {allNormalizedSchoolPrograms.map((prog) => {
+                              const isSelected = selectedSchoolPrograms.some((sp) => sp.id === prog.id);
+                              const badge = formatPaymentBadge(prog);
+                              const effectiveTotalDisplay = prog.complimentaryEvaluation.isActiveComplimentary
+                                ? 0
+                                : prog.standardFee;
+
+                              return (
+                                <tr
+                                  key={prog.id}
+                                  onClick={() => toggleSchoolProgrammeSelection(prog)}
+                                  className={`transition-colors ${
+                                    prog.isPayableNow
+                                      ? isSelected
+                                        ? 'bg-red-50/40 dark:bg-[#B91C1C]/12 cursor-pointer'
+                                        : 'hover:bg-slate-50 dark:hover:bg-zinc-900/40 cursor-pointer'
+                                      : 'bg-slate-50/40 dark:bg-zinc-900/20'
+                                  }`}
+                                >
+                                  <td className="py-3.5 pl-5 pr-2 align-top">
+                                    {prog.isPayableNow ? (
+                                      <button
+                                        type="button"
+                                        aria-label={`Select ${prog.name} for payment`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleSchoolProgrammeSelection(prog);
+                                        }}
+                                        className="mt-0.5 text-[#B91C1C] cursor-pointer"
+                                      >
+                                        {isSelected ? (
+                                          <CheckSquare size={17} />
+                                        ) : (
+                                          <Square size={17} className="text-slate-400 dark:text-zinc-500" />
+                                        )}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        title={
+                                          prog.paymentStatus === 'PAID'
+                                            ? 'Already paid in full'
+                                            : prog.paymentStatus === 'COMPLIMENTARY'
+                                            ? 'Covered by active complimentary offer (₦0 payable)'
+                                            : prog.paymentStatus === 'FREE'
+                                            ? 'Permanently free programme'
+                                            : 'Not currently payable'
+                                        }
+                                        className="mt-0.5 inline-flex text-slate-300 dark:text-zinc-600"
+                                      >
+                                        <Lock size={15} />
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-3 align-top max-w-[260px]">
+                                    <div className="font-bold text-[#14284B] dark:text-white text-xs sm:text-[13px]">
+                                      {prog.name}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                                      {prog.billingModel === 'per_head'
+                                        ? `Per Head (₦${prog.amountPerHead.toLocaleString()}/learner)`
+                                        : 'Fixed Package'}{' '}
+                                      · {prog.classRange}
+                                    </div>
+                                    {prog.complimentaryEvaluation.isActiveComplimentary && (
+                                      <div className="mt-1.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                                        Complimentary free offer until{' '}
+                                        <strong>{prog.complimentaryEvaluation.endDate || 'configured end'}</strong>
+                                        {prog.standardFee > 0 && prog.complimentaryEvaluation.resumesStandardBillingOn
+                                          ? ` · Standard fee (${formatNaira(prog.standardFee)}) resumes ${prog.complimentaryEvaluation.resumesStandardBillingOn}`
+                                          : ''}
+                                      </div>
+                                    )}
+                                    {prog.complimentaryEvaluation.status === 'EXPIRED' && prog.isPayableNow && (
+                                      <div className="mt-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                        Complimentary offer ended ({prog.complimentaryEvaluation.endDate}). Standard billing active.
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-3 align-top whitespace-nowrap text-slate-600 dark:text-zinc-300">
+                                    <div className="font-semibold capitalize">{prog.billingFrequency}</div>
+                                    <div className="text-[11px] text-slate-400 dark:text-zinc-500">
+                                      {prog.nextDueDate ? `Due ${prog.nextDueDate.slice(0, 10)}` : prog.lifecyclePolicy === 'ONE_OFF' ? 'One-Off' : 'Renewable'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3.5 px-3 align-top text-right tabular-nums whitespace-nowrap">
+                                    {prog.complimentaryEvaluation.isActiveComplimentary && prog.standardFee > 0 ? (
+                                      <div>
+                                        <span className="font-bold text-indigo-700 dark:text-indigo-300">{formatNaira(0)}</span>
+                                        <span className="block text-[10px] line-through text-slate-400">
+                                          {formatNaira(prog.standardFee)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="font-bold text-[#14284B] dark:text-white">
+                                        {prog.paymentRequirement === 'FREE' ? 'Free (₦0)' : formatNaira(effectiveTotalDisplay)}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3.5 px-3 align-top text-right tabular-nums whitespace-nowrap text-slate-700 dark:text-zinc-300 font-semibold">
+                                    {formatNaira(prog.amountPaid)}
+                                  </td>
+                                  <td className="py-3.5 px-3 align-top text-right tabular-nums whitespace-nowrap">
+                                    <strong className={prog.remainingBalance > 0 ? 'text-[#B91C1C] dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                      {formatNaira(prog.remainingBalance)}
+                                    </strong>
+                                  </td>
+                                  <td className="py-3.5 pl-3 pr-5 align-top text-right whitespace-nowrap">
+                                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${badge.cls}`}>
+                                      {badge.label}
+                                    </span>
+                                    <div className="text-[10px] text-slate-500 dark:text-zinc-400 mt-1">
+                                      {formatAccessBadge(prog)}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Mobile Card Programme Fee View */}
+                      <div className="md:hidden divide-y divide-slate-100 dark:divide-zinc-800/80">
+                        {allNormalizedSchoolPrograms.map((prog) => {
+                          const isSelected = selectedSchoolPrograms.some((sp) => sp.id === prog.id);
+                          const badge = formatPaymentBadge(prog);
+                          return (
+                            <div
+                              key={prog.id}
+                              onClick={() => toggleSchoolProgrammeSelection(prog)}
+                              className={`p-4 space-y-2.5 ${
+                                prog.isPayableNow
+                                  ? isSelected
+                                    ? 'bg-red-50/40 dark:bg-[#B91C1C]/12 cursor-pointer'
+                                    : 'cursor-pointer'
+                                  : 'bg-slate-50/40 dark:bg-zinc-900/20'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-start gap-2.5 min-w-0">
+                                  {prog.isPayableNow ? (
+                                    <span className="mt-0.5 text-[#B91C1C] shrink-0">
+                                      {isSelected ? <CheckSquare size={17} /> : <Square size={17} className="text-slate-400" />}
+                                    </span>
+                                  ) : (
+                                    <span className="mt-0.5 text-slate-400 shrink-0">
+                                      <Lock size={15} />
+                                    </span>
+                                  )}
+                                  <div className="min-w-0">
+                                    <h3 className="font-bold text-xs text-[#14284B] dark:text-white">
+                                      {prog.name}
+                                    </h3>
+                                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                      {prog.billingModel === 'per_head'
+                                        ? `Per Head (₦${prog.amountPerHead.toLocaleString()})`
+                                        : 'Fixed Package'}{' '}
+                                      · {prog.classRange} · <span className="capitalize">{prog.billingFrequency}</span>
+                                    </p>
+                                  </div>
                                 </div>
-                                {prog.description && (
-                                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
-                                    {prog.description}
-                                  </p>
-                                )}
+                                <span className={`shrink-0 px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              </div>
+
+                              {prog.complimentaryEvaluation.isActiveComplimentary && (
+                                <p className="text-[11px] text-indigo-700 dark:text-indigo-300 pl-6">
+                                  Complimentary until {prog.complimentaryEvaluation.endDate || 'configured end'}. Standard fee ({formatNaira(prog.standardFee)}) applies afterwards.
+                                </p>
+                              )}
+
+                              <div className="grid grid-cols-3 gap-2 pl-6 pt-1 text-[11px] tabular-nums">
+                                <div>
+                                  <span className="block text-slate-400">Fee</span>
+                                  <strong className="text-[#14284B] dark:text-white">
+                                    {prog.complimentaryEvaluation.isActiveComplimentary || prog.paymentRequirement === 'FREE'
+                                      ? formatNaira(0)
+                                      : formatNaira(prog.standardFee)}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="block text-slate-400">Paid</span>
+                                  <strong className="text-slate-700 dark:text-zinc-200">
+                                    {formatNaira(prog.amountPaid)}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="block text-slate-400">Balance</span>
+                                  <strong className={prog.remainingBalance > 0 ? 'text-[#B91C1C]' : 'text-emerald-700'}>
+                                    {formatNaira(prog.remainingBalance)}
+                                  </strong>
+                                </div>
                               </div>
                             </div>
-
-                            <div className="flex items-center justify-between sm:justify-end gap-4 pl-7 sm:pl-0 shrink-0 tabular-nums">
-                              <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                                {(prog.billingFrequency || schoolCycle) === 'monthly' ? '4 Weeks' : '12 Weeks'}
-                              </span>
-                              <strong className="text-sm font-extrabold text-[#14284B] dark:text-white">
-                                {formatNaira(prog.fee)}
-                              </strong>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    </>
                   )}
                 </div>
 
                 {/* Settlement Configuration Card (Upfront Percentage & Billing Mode) */}
-                {hasConfiguredSubscription && baseTotalForPrograms > 0 && (
+                {hasConfiguredSubscription && (isLegacyGlobalBillingMode || payableSchoolPrograms.length > 0) && (
                   <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-2xs space-y-5">
                     <div>
                       <h3 className="text-sm sm:text-base font-bold text-[#14284B] dark:text-white">
                         Settlement Schedule Options
                       </h3>
                       <p className="text-[11px] sm:text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                        Choose your approved upfront percentage and billing cycle before proceeding to Paystack.
+                        Approved upfront installment percentage applies proportionally across only the selected programmes.
                       </p>
                     </div>
 
@@ -1525,9 +1965,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                       </label>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         {[
-                          { pct: 100, label: '100% Full Payment', desc: 'Settle total invoice in full' },
-                          { pct: 70, label: '70% Upfront', desc: '30% deferred balance' },
-                          { pct: 50, label: '50% Half Termly', desc: '50% deferred balance' }
+                          { pct: 100, label: '100% Full Payment', desc: 'Settle selected balance in full' },
+                          { pct: 70, label: '70% Upfront', desc: '30% deferred per programme' },
+                          { pct: 50, label: '50% Half Termly', desc: '50% deferred per programme' }
                         ].map(opt => (
                           <button
                             key={opt.pct}
@@ -1546,13 +1986,13 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                       </div>
                     </div>
 
-                    {paymentPercentage < 100 && (
+                    {paymentPercentage < 100 && baseTotalForPrograms > 0 && (
                       <div className="p-3.5 rounded-xl bg-red-50/60 dark:bg-[#B91C1C]/10 border border-[#B91C1C]/30 text-xs text-slate-700 dark:text-zinc-300">
                         <strong className="text-[#B91C1C] dark:text-red-400">
                           Upfront Installment ({paymentPercentage}%):
                         </strong>{' '}
-                        Paying <strong>{formatNaira(schoolFee)}</strong> now leaves a scheduled balance of{' '}
-                        <strong className="text-[#B91C1C] dark:text-red-400">{formatNaira(remainingBalance)}</strong>.
+                        Paying <strong>{formatNaira(schoolFee)}</strong> now leaves a remaining balance of{' '}
+                        <strong className="text-[#B91C1C] dark:text-red-400">{formatNaira(remainingBalance)}</strong> across the selected programme(s).
                       </div>
                     )}
 
@@ -1593,20 +2033,42 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                 )}
               </div>
 
-              {/* Right Column (4 cols): Invoice Checkout Summary + School Account Status */}
+              {/* Right Column (4 cols): Selected Programmes Checkout Summary + School Account Status */}
               <div className="lg:col-span-4 space-y-5">
                 <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-2xs space-y-4">
-                  <h3 className="text-sm sm:text-base font-bold text-[#14284B] dark:text-white">
-                    Invoice Checkout Summary
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-[#14284B] dark:text-white">
+                      Selected Checkout Summary
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-slate-600 dark:text-zinc-300 tabular-nums">
+                      {isLegacyGlobalBillingMode ? 'Legacy Contract' : `${selectedSchoolPrograms.length} selected`}
+                    </span>
+                  </div>
+
+                  {!isLegacyGlobalBillingMode && selectedSchoolAllocations.length > 0 && (
+                    <div className="rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3 space-y-2 text-xs">
+                      {selectedSchoolAllocations.map((alloc) => (
+                        <div key={alloc.programId} className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-[#14284B] dark:text-white truncate">
+                            {alloc.programName}
+                          </span>
+                          <span className="font-mono font-bold text-slate-700 dark:text-zinc-200 shrink-0">
+                            {formatNaira(alloc.amountAllocated)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!isLegacyGlobalBillingMode && selectedSchoolPrograms.length === 0 && (
+                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 p-3 text-[11px] text-slate-500 dark:text-zinc-400">
+                      {payableSchoolPrograms.length > 0
+                        ? 'No programmes selected yet. Check any payable programme on the left, or click Pay All Outstanding Programmes.'
+                        : 'No payable outstanding programmes right now.'}
+                    </div>
+                  )}
 
                   <div className="divide-y divide-slate-100 dark:divide-zinc-800 text-xs">
-                    <div className="py-2.5 flex justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">Selected Tracks</span>
-                      <span className="font-bold text-[#14284B] dark:text-white tabular-nums">
-                        {selectedPrograms.length}
-                      </span>
-                    </div>
                     <div className="py-2.5 flex justify-between gap-2">
                       <span className="text-slate-500 dark:text-zinc-400">Payable Subtotal ({paymentPercentage}%)</span>
                       <span className="font-bold text-[#14284B] dark:text-white tabular-nums">
@@ -1629,10 +2091,18 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
                   <button
                     type="button"
-                    disabled={isMasqueradingActive() || !hasConfiguredSubscription || schoolFee <= 0}
+                    disabled={
+                      isMasqueradingActive() ||
+                      !hasConfiguredSubscription ||
+                      schoolFee <= 0 ||
+                      (!isLegacyGlobalBillingMode && selectedSchoolPrograms.length === 0)
+                    }
                     onClick={() => startCheckout()}
                     className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-sm transition-all ${
-                      isMasqueradingActive() || !hasConfiguredSubscription || schoolFee <= 0
+                      isMasqueradingActive() ||
+                      !hasConfiguredSubscription ||
+                      schoolFee <= 0 ||
+                      (!isLegacyGlobalBillingMode && selectedSchoolPrograms.length === 0)
                         ? 'bg-slate-200 dark:bg-zinc-800 text-slate-400 dark:text-zinc-500 cursor-not-allowed'
                         : 'bg-gradient-to-r from-[#991B1B] to-[#B91C1C] hover:from-[#7F1D1D] hover:to-[#991B1B] text-white cursor-pointer'
                     }`}
@@ -1641,12 +2111,30 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                     <span className="tabular-nums">
                       {isMasqueradingActive()
                         ? 'Disabled in Impersonation'
-                        : `Pay Now · ${formatNaira(schoolFee)}`}
+                        : isLegacyGlobalBillingMode
+                        ? `Pay Now · ${formatNaira(schoolFee)}`
+                        : selectedSchoolPrograms.length > 0
+                        ? `Pay Selected Programmes (${selectedSchoolPrograms.length}) · ${formatNaira(schoolFee)}`
+                        : 'Select Programmes to Pay'}
                     </span>
                   </button>
 
+                  {!isLegacyGlobalBillingMode &&
+                    payableSchoolPrograms.length > 0 &&
+                    selectedSchoolPrograms.length < payableSchoolPrograms.length && (
+                      <button
+                        type="button"
+                        disabled={isMasqueradingActive()}
+                        onClick={handlePayAllOutstandingProgrammes}
+                        className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-[#B91C1C]/35 text-[#B91C1C] dark:text-red-400 hover:bg-red-50/60 dark:hover:bg-red-950/20 font-bold text-xs transition-colors cursor-pointer disabled:opacity-40"
+                      >
+                        Pay All Outstanding ({payableSchoolPrograms.length} ·{' '}
+                        {formatNaira(schoolCheckoutSummary.totalOutstandingAllProgrammes)})
+                      </button>
+                    )}
+
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400 text-center">
-                    Opens Paystack Hosted Checkout (Card, Bank Transfer, USSD).
+                    Opens Paystack Hosted Checkout. Final fees &amp; per-programme allocations are verified server-side.
                   </p>
                 </div>
 
@@ -1662,9 +2150,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                       </span>
                     </div>
                     <div className="py-2 flex justify-between gap-2">
-                      <span className="text-slate-500 dark:text-zinc-400">Latest Payment</span>
+                      <span className="text-slate-500 dark:text-zinc-400">Total Paid To Date</span>
                       <span className="font-bold text-[#14284B] dark:text-white tabular-nums">
-                        {payments[0] ? formatNaira(extractPaymentAmountNaira(payments[0])) : '—'}
+                        {formatNaira(schoolVerifiedPaid)}
                       </span>
                     </div>
                     <div className="py-2 flex justify-between gap-2">
@@ -1684,23 +2172,18 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         <PaystackPaymentReviewModal
           isOpen={showCheckout}
           onClose={() => { if (!paying) setShowCheckout(false); }}
-          reviewKey={`school:${selectedPrograms.map((p: any) => p.id).join(',')}:${paymentPercentage}:${selectedMode}:${schoolFee}`}
-          subtitle="Institutional Subscription Settlement"
-          title="Review Your Payment"
-          description="Please confirm the institutional subscription tracks and payment policy below before proceeding to Paystack."
+          reviewKey={`school:${selectedSchoolPrograms.map((p) => p.id).join(',')}:${paymentPercentage}:${selectedMode}:${schoolFee}`}
+          subtitle="Institutional Programme Settlement"
+          title="Review Selected Programmes"
+          description="Confirm the selected school programmes, allocation amounts, and our Payment Policy before proceeding to Paystack."
           contextRows={[
             { label: 'School / Institution', value: data.schoolInfo?.name || 'Partner School' },
+            { label: 'Programmes Selected', value: isLegacyGlobalBillingMode ? 'Legacy Global Contract' : `${selectedSchoolPrograms.length} programme${selectedSchoolPrograms.length === 1 ? '' : 's'}` },
             { label: 'Billing Cycle', value: schoolCycle === 'monthly' ? 'Monthly (4 Weeks)' : 'Termly (12 Weeks)' },
             { label: 'Payment Schedule', value: selectedModeLabel },
-            { label: 'Invoice Percentage', value: `${paymentPercentage}% of full contract fee` }
+            { label: 'Settlement Percentage', value: `${paymentPercentage}% of due balance` }
           ]}
-          lineItems={selectedPrograms.map((p: any) => ({
-            id: p.id,
-            primary: p.name,
-            secondary: p.details || 'Institutional Track',
-            meta: p.description || undefined,
-            amount: Number(p.fee || 0)
-          }))}
+          lineItems={reviewModalLineItems}
           installment={paymentPercentage < 100 ? {
             fullAmount: baseTotalForPrograms,
             percentage: paymentPercentage,
@@ -1710,10 +2193,14 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           subtotal={schoolFee}
           estimatedFee={chargePreview.transactionFee}
           estimatedTotal={chargePreview.totalAmount}
-          feeNote={`Estimated Paystack processing fee is shown for transparency. Paystack confirms the final fee dynamically at checkout against the ${formatNaira(schoolFee)} subtotal.`}
+          feeNote={`Estimated Paystack processing fee is shown for transparency. Your ${formatNaira(schoolFee)} subtotal will be allocated strictly to the listed programme(s) above.`}
           loading={paying}
-          disabled={isMasqueradingActive()}
-          disabledMessage="Checkout is disabled in Admin Impersonation mode."
+          disabled={isMasqueradingActive() || (!isLegacyGlobalBillingMode && selectedSchoolPrograms.length === 0) || schoolFee <= 0}
+          disabledMessage={
+            isMasqueradingActive()
+              ? 'Checkout is disabled in Admin Impersonation mode.'
+              : 'Please select at least one payable school programme.'
+          }
           onConfirmPaystack={processPayment}
         />
       </section>

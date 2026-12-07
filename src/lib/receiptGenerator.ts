@@ -30,6 +30,13 @@ export interface TransactionReceiptData {
   paymentPercentage?: number | string;
   remainingBalance?: number | string;
   selectedPrograms?: string;
+  schoolProgrammeAllocations?: Array<{
+    programId?: string;
+    programName?: string;
+    amountAllocated?: number;
+    remainingBalanceAfterPayment?: number;
+    details?: string;
+  }>;
   plan?: string;
   description?: string;
   paymentPlanName?: string;
@@ -368,6 +375,14 @@ export async function createPdfReceiptDocument(data: TransactionReceiptData): Pr
     ['Programme / Fee Name', details.programName],
     ...(data.selectedPrograms
       ? [['Selected Program Tracks', String(data.selectedPrograms)] as [string, string]]
+      : []),
+    ...(Array.isArray(data.schoolProgrammeAllocations) && data.schoolProgrammeAllocations.length > 0
+      ? data.schoolProgrammeAllocations.map((alloc) => [
+          `Allocation: ${alloc.programName || alloc.programId || 'Programme'}`,
+          `${formatPdfCurrency(alloc.amountAllocated || 0)} (Bal. After: ${formatPdfCurrency(
+            alloc.remainingBalanceAfterPayment || 0
+          )})`,
+        ] as [string, string])
       : []),
     ...((data.paymentPercentage && Number(data.paymentPercentage) < 100) ||
     Number(data.remainingBalance || 0) > 0

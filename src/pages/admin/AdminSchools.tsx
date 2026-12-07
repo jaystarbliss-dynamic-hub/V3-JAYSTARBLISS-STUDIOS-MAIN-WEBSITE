@@ -25,6 +25,17 @@ import {
   ApplyRestrictionModal,
   UnlockRestrictionsModal,
 } from '../../components/admin/AdminRestrictionModals';
+import {
+  computeComplimentaryOfferEndDate,
+  evaluateComplimentaryOfferStatus,
+  getLagosCalendarDateKey,
+  type ComplimentaryOfferConfig,
+  type ProgramLifecyclePolicy,
+  type ProgramRenewalMethod,
+} from '../../lib/programHierarchy';
+import {
+  normalizeSchoolProgrammeRecord,
+} from '../../lib/schoolProgrammeEntitlement';
 
 export interface AssignedTutorAllocation {
   tutorId: string;
@@ -74,6 +85,19 @@ export interface SchoolProgram {
   seriesName?: string;
   nextProgramTitle?: string;
   stageNumber?: number;
+  // Lifecycle, Renewal & Complimentary Offer Fields
+  lifecyclePolicy?: ProgramLifecyclePolicy;
+  renewalMethod?: ProgramRenewalMethod;
+  paymentRequirement?: 'FREE' | 'PAID';
+  standardFee?: number;
+  complimentaryOffer?: ComplimentaryOfferConfig | null;
+  amountPaid?: number;
+  remainingBalance?: number;
+  paymentStatus?: string;
+  paidThrough?: string;
+  lastPaidAt?: string;
+  lastPaymentReference?: string;
+  subscriptionId?: string;
   historicalMilestones?: Array<{
     id: string;
     title: string;
@@ -651,18 +675,152 @@ const AdminSchools: React.FC = () => {
       return;
     }
 
+    const isPermanentlyFree = editingProgram.paymentRequirement === 'FREE';
+    const rawCount = cadets.length;
+    const adj = Number(editingProgram.studentAdjustment || 0);
+    const billableCount = Math.max(0, rawCount + adj);
+    const standardFee = isPermanentlyFree
+      ? 0
+      : editingProgram.billingModel === 'per_head'
+      ? (billableCount > 0 ? billableCount : 1) * Number(editingProgram.amountPerHead || 0)
+      : Number(editingProgram.baseFee || 0);
+
+    let normalizedOffer = editingProgram.complimentaryOffer || null;
+    if (isPermanentlyFree) {
+      normalizedOffer = null;
+    } else if (normalizedOffer?.enabled) {
+      const startDate = normalizedOffer.startDate || getLagosCalendarDateKey(new Date());
+      const durationMonths = Number(normalizedOffer.durationMonths || 3);
+      const endDate =
+        normalizedOffer.endDate ||
+        computeComplimentaryOfferEndDate(startDate, durationMonths, 'MONTHS');
+      if (!endDate || endDate < startDate) {
+        toast.error('Complimentary offer end date must be on or after the start date.');
+        return;
+      }
+      normalizedOffer = {
+        ...normalizedOffer,
+        enabled: true,
+        offerType: normalizedOffer.offerType || 'TEMPORARY_COMPLIMENTARY',
+        startDate,
+        endDate,
+        durationMonths,
+        durationUnit: normalizedOffer.durationUnit || 'MONTHS',
+        standardFee: Math.max(standardFee, Number(normalizedOffer.standardFee || 0)),
+        complimentaryFee: 0,
+        schoolId: selectedSchool?.id || null,
+        programId: editingProgram.id || undefined,
+        revokedAt: null,
+        revokedByUid: null,
+        revokeReason: null,
+        updatedAt: new Date().toISOString(),
+        createdAt: normalizedOffer.createdAt || new Date().toISOString(),
+      };
+    } else if (normalizedOffer) {
+      normalizedOffer = {
+        ...normalizedOffer,
+        enabled: false,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    const preparedProgram: SchoolProgram = {
+      ...editingProgram,
+      id: editingProgram.id || `prog-${Date.now()}`,
+      lifecyclePolicy: editingProgram.lifecyclePolicy === 'ONE_OFF' ? 'ONE_OFF' : 'RENEWABLE',
+      renewalMethod:
+        editingProgram.lifecyclePolicy === 'ONE_OFF'
+          ? 'MANUAL'
+          : editingProgram.renewalMethod === 'AUTOMATIC'
+          ? 'AUTOMATIC'
+          : 'MANUAL',
+      paymentRequirement: isPermanentlyFree ? 'FREE' : 'PAID',
+      standardFee,
+      complimentaryOffer: normalizedOffer,
+    };
+
     let updated: SchoolProgram[];
     if (isNewProgram) {
-      const newEntry: SchoolProgram = {
-        ...editingProgram,
-        id: editingProgram.id || `prog-${Date.now()}`
-      };
-      updated = [...programsList, newEntry];
+      updated = [...programsList, preparedProgram];
     } else {
-      updated = programsList.map(p => p.id === editingProgram.id ? editingProgram : p);
+      updated = programsList.map(p => p.id === editingProgram.id ? preparedProgram : p);
     }
 
     void handleSavePrograms(updated);
+  };
+
+  // Revoke Active Complimentary Offer for a School Programme
+  const handleRevokeComplimentaryOffer = async (prog: SchoolProgram) => {
+    if (!selectedSchool) return;
+    const reason = window.prompt(
+      `Revoke complimentary offer for "${prog.name}"? Standard billing (₦${Number(
+        prog.complimentaryOffer?.standardFee || prog.baseFee || 0
+      ).toLocaleString()}) will resume immediately.\n\nEnter audit reason:`,
+      'Administrative revocation — resume standard billing'
+    );
+    if (!reason || !reason.trim()) return;
+
+    setSavingAction(true);
+    try {
+      const res = await billingPost<any>('billing-admin', {
+        action: 'revoke_school_programme_complimentary_offer',
+        schoolId: selectedSchool.id,
+        programId: prog.id,
+        reason: reason.trim(),
+      });
+
+      const updated = programsList.map(p =>
+        p.id === prog.id
+          ? {
+              ...p,
+              complimentaryOffer: p.complimentaryOffer
+                ? {
+                    ...p.complimentaryOffer,
+                    enabled: false,
+                    revokedAt: new Date().toISOString(),
+                    revokeReason: reason.trim(),
+                  }
+                : null,
+            }
+          : p
+      );
+
+      if (res?.fallback) {
+        await setDoc(
+          doc(db, 'schools', selectedSchool.id),
+          { programs: updated, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+
+      setProgramsList(updated);
+      setSchools(prev =>
+        prev.map(s => (s.id === selectedSchool.id ? { ...s, programs: updated } : s))
+      );
+      if (editingProgram?.id === prog.id) {
+        setEditingProgram(prev =>
+          prev
+            ? {
+                ...prev,
+                complimentaryOffer: prev.complimentaryOffer
+                  ? {
+                      ...prev.complimentaryOffer,
+                      enabled: false,
+                      revokedAt: new Date().toISOString(),
+                      revokeReason: reason.trim(),
+                    }
+                  : null,
+              }
+            : null
+        );
+      }
+      toast.success(`Complimentary offer revoked for "${prog.name}". Standard billing resumed.`);
+    } catch (err) {
+      console.error('Revoke complimentary offer failed:', err);
+      toast.error(err instanceof Error ? err.message : 'Unable to revoke complimentary offer.');
+    } finally {
+      setSavingAction(false);
+    }
   };
 
   // Delete Program
@@ -1491,6 +1649,11 @@ const AdminSchools: React.FC = () => {
                         hasResources: true,
                         hasAssessments: true,
                         hasLiveClasses: true,
+                        hasCodingLab: false,
+                        lifecyclePolicy: 'RENEWABLE',
+                        renewalMethod: 'MANUAL',
+                        paymentRequirement: 'PAID',
+                        complimentaryOffer: null,
                         isGeneralProgram: programsList.length === 0,
                         assignedTutors: [],
                         historicalMilestones: []
@@ -1639,6 +1802,48 @@ const AdminSchools: React.FC = () => {
                         )}
                       </div>
 
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        <div>
+                          <label className={labelClass}>Programme Renewal Lifecycle Policy</label>
+                          <select
+                            value={editingProgram.lifecyclePolicy || 'RENEWABLE'}
+                            onChange={e => {
+                              const nextPolicy = e.target.value as ProgramLifecyclePolicy;
+                              setEditingProgram(p =>
+                                p
+                                  ? {
+                                      ...p,
+                                      lifecyclePolicy: nextPolicy,
+                                      renewalMethod: nextPolicy === 'ONE_OFF' ? 'MANUAL' : p.renewalMethod || 'MANUAL',
+                                    }
+                                  : null
+                              );
+                            }}
+                            className={inputClass}
+                          >
+                            <option value="RENEWABLE">Renewable (Termly / Recurring Cycle)</option>
+                            <option value="ONE_OFF">One-Off Programme (No Auto-Renewal)</option>
+                          </select>
+                        </div>
+                        {(editingProgram.lifecyclePolicy || 'RENEWABLE') === 'RENEWABLE' && (
+                          <div>
+                            <label className={labelClass}>Renewal Collection Method</label>
+                            <select
+                              value={editingProgram.renewalMethod || 'MANUAL'}
+                              onChange={e =>
+                                setEditingProgram(p =>
+                                  p ? { ...p, renewalMethod: e.target.value as ProgramRenewalMethod } : null
+                                )
+                              }
+                              className={inputClass}
+                            >
+                              <option value="MANUAL">Manual Checkout / Bank Remittance</option>
+                              <option value="AUTOMATIC">Automatic (Requires Verified Consent)</option>
+                            </select>
+                          </div>
+                        )}
+                      </div>
+
                       {(editingProgram.status === 'COMPLETED' || editingProgram.status === 'HISTORICAL' || editingProgram.isHistorical) && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                           <div>
@@ -1703,33 +1908,90 @@ const AdminSchools: React.FC = () => {
                           </p>
                         </div>
 
-                        {/* Model Switcher */}
-                        <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'package' } : null)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                              (editingProgram.billingModel || 'package') === 'package'
-                                ? 'bg-brand-red text-white shadow-xs'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            📦 Fixed Package Fee
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'per_head' } : null)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                              editingProgram.billingModel === 'per_head'
-                                ? 'bg-brand-red text-white shadow-xs'
-                                : 'text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            👥 Per-Head (Per Student)
-                          </button>
+                        {/* Model & Fee Requirement Switchers */}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingProgram(p =>
+                                  p ? { ...p, paymentRequirement: 'PAID' } : null
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                (editingProgram.paymentRequirement || 'PAID') === 'PAID'
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              Paid Programme
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingProgram(p =>
+                                  p
+                                    ? {
+                                        ...p,
+                                        paymentRequirement: 'FREE',
+                                        complimentaryOffer: null,
+                                      }
+                                    : null
+                                )
+                              }
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                editingProgram.paymentRequirement === 'FREE'
+                                  ? 'bg-sky-600 text-white shadow-xs'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              Permanently Free
+                            </button>
+                          </div>
+
+                          {editingProgram.paymentRequirement !== 'FREE' && (
+                            <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'package' } : null)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                  (editingProgram.billingModel || 'package') === 'package'
+                                    ? 'bg-brand-red text-white shadow-xs'
+                                    : 'text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                Fixed Package Fee
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'per_head' } : null)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                                  editingProgram.billingModel === 'per_head'
+                                    ? 'bg-brand-red text-white shadow-xs'
+                                    : 'text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                Per-Head (Per Student)
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
 
+                      {editingProgram.paymentRequirement === 'FREE' ? (
+                        <div className="p-4 rounded-2xl bg-sky-950/50 border border-sky-700/50 text-xs text-sky-200 flex items-center justify-between gap-3">
+                          <div>
+                            <p className="font-black text-white">Permanently Free School Programme</p>
+                            <p className="text-[11px] text-sky-200/80 mt-0.5">
+                              Standard fee is ₦0. No payable invoices or Paystack checkout charges will be generated for this school track.
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 font-black text-[10px] uppercase shrink-0">
+                            ₦0 • FREE
+                          </span>
+                        </div>
+                      ) : (
+                        <>
                       {/* Package Fee Model Inputs */}
                       {(editingProgram.billingModel || 'package') === 'package' ? (
                         <div className="space-y-3 bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
@@ -1893,6 +2155,249 @@ const AdminSchools: React.FC = () => {
                           className="w-full px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
                         />
                       </div>
+
+                      {/* TIME-LIMITED COMPLIMENTARY OFFER (PRESERVES STANDARD FEE) */}
+                      <div className="p-4 rounded-2xl bg-slate-950/80 border border-emerald-500/30 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-xs font-black text-emerald-300 uppercase tracking-wider">
+                              Time-Limited Complimentary Offer (Africa/Lagos)
+                            </h5>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Grant temporary free access (e.g. 3 months) while preserving the normal fee above. When the offer ends, standard billing resumes automatically.
+                            </p>
+                          </div>
+                          <label className="inline-flex items-center gap-2 text-xs font-black text-white cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(editingProgram.complimentaryOffer?.enabled)}
+                              onChange={e => {
+                                const enabled = e.target.checked;
+                                const todayLagos = getLagosCalendarDateKey(new Date());
+                                const defaultMonths = 3;
+                                const computedEnd = computeComplimentaryOfferEndDate(todayLagos, defaultMonths, 'MONTHS');
+                                const rawCount = cadets.length;
+                                const adj = Number(editingProgram.studentAdjustment || 0);
+                                const billable = Math.max(0, rawCount + adj);
+                                const preservedFee =
+                                  editingProgram.billingModel === 'per_head'
+                                    ? (billable > 0 ? billable : 1) * Number(editingProgram.amountPerHead || 0)
+                                    : Number(editingProgram.baseFee || 0);
+
+                                setEditingProgram(p =>
+                                  p
+                                    ? {
+                                        ...p,
+                                        complimentaryOffer: enabled
+                                          ? {
+                                              enabled: true,
+                                              offerType: p.complimentaryOffer?.offerType || 'TEMPORARY_COMPLIMENTARY',
+                                              startDate: p.complimentaryOffer?.startDate || todayLagos,
+                                              endDate: p.complimentaryOffer?.endDate || computedEnd,
+                                              durationMonths: p.complimentaryOffer?.durationMonths ?? defaultMonths,
+                                              durationUnit: 'MONTHS',
+                                              standardFee: Math.max(preservedFee, Number(p.complimentaryOffer?.standardFee || 0)),
+                                              complimentaryFee: 0,
+                                              reason: p.complimentaryOffer?.reason || 'Introductory institutional complimentary period',
+                                              schoolId: selectedSchool?.id || null,
+                                              programId: p.id || undefined,
+                                            }
+                                          : p.complimentaryOffer
+                                          ? { ...p.complimentaryOffer, enabled: false }
+                                          : null,
+                                      }
+                                    : null
+                                );
+                              }}
+                              className="rounded text-emerald-500 focus:ring-emerald-500"
+                            />
+                            <span>Enable Free Offer</span>
+                          </label>
+                        </div>
+
+                        {editingProgram.complimentaryOffer?.enabled && (() => {
+                          const offer = editingProgram.complimentaryOffer!;
+                          const rawCount = cadets.length;
+                          const adj = Number(editingProgram.studentAdjustment || 0);
+                          const billable = Math.max(0, rawCount + adj);
+                          const standardFeePreview =
+                            editingProgram.billingModel === 'per_head'
+                              ? (billable > 0 ? billable : 1) * Number(editingProgram.amountPerHead || 0)
+                              : Number(editingProgram.baseFee || 0);
+                          const evalStatus = evaluateComplimentaryOfferStatus(offer, standardFeePreview);
+
+                          return (
+                            <div className="space-y-3 pt-2 border-t border-slate-800">
+                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                <div>
+                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                                    Offer Type
+                                  </label>
+                                  <select
+                                    value={offer.offerType || 'TEMPORARY_COMPLIMENTARY'}
+                                    onChange={e =>
+                                      setEditingProgram(p =>
+                                        p?.complimentaryOffer
+                                          ? {
+                                              ...p,
+                                              complimentaryOffer: {
+                                                ...p.complimentaryOffer,
+                                                offerType: e.target.value as any,
+                                              },
+                                            }
+                                          : p
+                                      )
+                                    }
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
+                                  >
+                                    <option value="TEMPORARY_COMPLIMENTARY">Temporary Complimentary</option>
+                                    <option value="PROMOTIONAL_TRIAL">Promotional Trial</option>
+                                    <option value="SCHOLARSHIP_GRANT">Scholarship Grant</option>
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                                    Start Date (Lagos)
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={offer.startDate || ''}
+                                    onChange={e => {
+                                      const startDate = e.target.value;
+                                      const months = Number(offer.durationMonths || 3);
+                                      const endDate = startDate
+                                        ? computeComplimentaryOfferEndDate(startDate, months, 'MONTHS')
+                                        : offer.endDate;
+                                      setEditingProgram(p =>
+                                        p?.complimentaryOffer
+                                          ? {
+                                              ...p,
+                                              complimentaryOffer: {
+                                                ...p.complimentaryOffer,
+                                                startDate,
+                                                endDate,
+                                              },
+                                            }
+                                          : p
+                                      );
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                                    Duration (Months)
+                                  </label>
+                                  <select
+                                    value={offer.durationMonths ?? 3}
+                                    onChange={e => {
+                                      const months = Number(e.target.value) || 3;
+                                      const startDate = offer.startDate || getLagosCalendarDateKey(new Date());
+                                      const endDate = computeComplimentaryOfferEndDate(startDate, months, 'MONTHS');
+                                      setEditingProgram(p =>
+                                        p?.complimentaryOffer
+                                          ? {
+                                              ...p,
+                                              complimentaryOffer: {
+                                                ...p.complimentaryOffer,
+                                                startDate,
+                                                durationMonths: months,
+                                                endDate,
+                                              },
+                                            }
+                                          : p
+                                      );
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
+                                  >
+                                    <option value={1}>1 Month</option>
+                                    <option value={2}>2 Months</option>
+                                    <option value={3}>3 Months (1 Term)</option>
+                                    <option value={6}>6 Months</option>
+                                    <option value={12}>12 Months</option>
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                                    Offer End Date (Lagos)
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={offer.endDate || ''}
+                                    onChange={e =>
+                                      setEditingProgram(p =>
+                                        p?.complimentaryOffer
+                                          ? {
+                                              ...p,
+                                              complimentaryOffer: {
+                                                ...p.complimentaryOffer,
+                                                endDate: e.target.value,
+                                              },
+                                            }
+                                          : p
+                                      )
+                                    }
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                                <div>
+                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                                    Offer Reason / Administrative Approval Note
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={offer.reason || ''}
+                                    onChange={e =>
+                                      setEditingProgram(p =>
+                                        p?.complimentaryOffer
+                                          ? {
+                                              ...p,
+                                              complimentaryOffer: {
+                                                ...p.complimentaryOffer,
+                                                reason: e.target.value,
+                                              },
+                                            }
+                                          : p
+                                      )
+                                    }
+                                    placeholder="e.g. 3-month partnership pilot waiver"
+                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
+                                  />
+                                </div>
+
+                                <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                                  <div>
+                                    <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                                      Standard Billing Resumes:
+                                    </span>
+                                    <strong className="text-emerald-300 font-mono">
+                                      {evalStatus.resumesStandardBillingOn || offer.endDate || 'After offer ends'} • ₦{standardFeePreview.toLocaleString()}
+                                    </strong>
+                                  </div>
+                                  {!isNewProgram && editingProgram.id && (
+                                    <button
+                                      type="button"
+                                      disabled={savingAction}
+                                      onClick={() => void handleRevokeComplimentaryOffer(editingProgram)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40 text-[10px] font-black uppercase shrink-0"
+                                    >
+                                      Revoke Now
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      </>
+                      )}
                     </div>
 
                     {/* Sessions per week & Session Duration */}
@@ -2224,7 +2729,15 @@ const AdminSchools: React.FC = () => {
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {activeList.map(prog => (
+                          {activeList.map(prog => {
+                            const norm = normalizeSchoolProgrammeRecord(prog, 0, {
+                              schoolId: selectedSchool?.id,
+                              billableStudentCount:
+                                prog.billingModel === 'per_head'
+                                  ? Math.max(0, cadets.length + Number(prog.studentAdjustment || 0))
+                                  : 0,
+                            });
+                            return (
                             <div
                               key={prog.id}
                               className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col justify-between"
@@ -2236,14 +2749,30 @@ const AdminSchools: React.FC = () => {
                                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-50 text-brand-red dark:bg-red-950/40">
                                         {prog.status}
                                       </span>
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                        {norm.lifecyclePolicy === 'ONE_OFF' ? 'One-Off' : 'Renewable'}
+                                      </span>
+                                      {norm.paymentRequirement === 'FREE' ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
+                                          Permanently Free
+                                        </span>
+                                      ) : norm.complimentaryEvaluation.isActiveComplimentary ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                          Complimentary until {norm.complimentaryEvaluation.endDate}
+                                        </span>
+                                      ) : norm.complimentaryEvaluation.status === 'EXPIRED' ? (
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                                          Offer Ended • ₦{norm.standardFee.toLocaleString()} Due
+                                        </span>
+                                      ) : null}
                                       {prog.hasCodingLab === true && (
                                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
-                                          🧩 Coding Lab Enabled
+                                          Coding Lab Enabled
                                         </span>
                                       )}
                                       {prog.isGeneralProgram && (
                                         <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40">
-                                          🎓 General School Track
+                                          General School Track
                                         </span>
                                       )}
                                       {prog.durationMode === 'admin_controlled' ? (
@@ -2337,7 +2866,8 @@ const AdminSchools: React.FC = () => {
                                 </button>
                               </div>
                             </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -2551,33 +3081,40 @@ const AdminSchools: React.FC = () => {
           {activeSchoolTab === 'billing' && (() => {
             const activePrograms = programsList.filter(p => p.status !== 'COMPLETED' && p.status !== 'HISTORICAL');
             
-            // Calculate program fees independently without sharing or overriding
-            const programBillingItems = activePrograms.map(p => {
-              let computedFee = 0;
-              let details = '';
-              let billableCount = 0;
+            // Calculate program fees & complimentary status independently without sharing or overriding
+            const programBillingItems = activePrograms.map((p, idx) => {
+              const rawCount = cadets.length;
+              const adj = Number(p.studentAdjustment || 0);
+              const billableCount = p.billingModel === 'per_head' ? Math.max(0, rawCount + adj) : 0;
+              const normalized = normalizeSchoolProgrammeRecord(p, idx, {
+                schoolId: selectedSchool?.id,
+                billableStudentCount: billableCount,
+              });
 
-              if (p.billingModel === 'per_head') {
-                const rawCount = cadets.length;
-                const adj = Number(p.studentAdjustment || 0);
-                billableCount = Math.max(0, rawCount + adj);
-                const rate = Number(p.amountPerHead || 0);
-                computedFee = billableCount * rate;
-                details = `${billableCount} students (${rawCount} onboarded ${adj !== 0 ? (adj > 0 ? `+${adj}` : adj) : ''}) × ₦${rate.toLocaleString()}`;
-              } else {
-                computedFee = Number(p.baseFee || 0);
-                details = 'Fixed Curriculum Package Fee';
-              }
+              const details =
+                p.billingModel === 'per_head'
+                  ? `${billableCount} students (${rawCount} onboarded ${adj !== 0 ? (adj > 0 ? `+${adj}` : adj) : ''}) × ₦${Number(p.amountPerHead || 0).toLocaleString()}`
+                  : 'Fixed Curriculum Package Fee';
 
               return {
                 ...p,
-                computedFee,
+                normalized,
+                computedFee: normalized.computedFee,
+                standardFee: normalized.standardFee,
+                amountPaid: normalized.amountPaid,
+                remainingBalance: normalized.remainingBalance,
+                paymentStatus: normalized.paymentStatus,
+                complimentaryEvaluation: normalized.complimentaryEvaluation,
                 details,
                 billableCount
               };
             });
 
             const totalInstitutionalFee = programBillingItems.reduce((sum, item) => sum + item.computedFee, 0);
+            const totalOutstandingBalance = programBillingItems.reduce(
+              (sum, item) => sum + (item.normalized.isPayableNow ? item.remainingBalance : 0),
+              0
+            );
             
             // Find earliest due date
             const nearestDueDate = programBillingItems.find(p => p.nextBillingDueDate)?.nextBillingDueDate || billingForm.nextDueDate || '';
@@ -2622,13 +3159,26 @@ const AdminSchools: React.FC = () => {
                             className="p-4 rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                           >
                             <div className="space-y-1">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${
                                   item.billingModel === 'per_head' 
                                     ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20' 
                                     : 'bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/20'
                                 }`}>
                                   {item.billingModel === 'per_head' ? 'Per-Head Rate' : 'Package Fee'}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${
+                                  item.paymentStatus === 'PAID'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : item.paymentStatus === 'COMPLIMENTARY'
+                                    ? 'bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                                    : item.paymentStatus === 'FREE'
+                                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                    : item.paymentStatus === 'PARTIALLY_PAID'
+                                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                }`}>
+                                  {item.paymentStatus.replace(/_/g, ' ')}
                                 </span>
                                 <h4 className="text-xs font-black text-slate-900 dark:text-white">
                                   {item.name}
@@ -2638,8 +3188,15 @@ const AdminSchools: React.FC = () => {
                                 {item.details} {item.classRange ? `• Cohort: ${item.classRange}` : ''}
                               </p>
                               <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-400 pt-0.5">
+                                <span>Lifecycle: <strong className="text-slate-600 dark:text-slate-300">{item.normalized.lifecyclePolicy}</strong></span>
                                 <span>Cycle: <strong className="text-slate-600 dark:text-slate-300 capitalize">{item.billingFrequency || 'Termly'}</strong></span>
-                                <span>Mode: <strong className="text-slate-600 dark:text-slate-300 capitalize">{(item.defaultPaymentMode || 'advance_termly').replace(/_/g, ' ')}</strong></span>
+                                <span>Paid: <strong className="text-emerald-600 font-mono">₦{item.amountPaid.toLocaleString()}</strong></span>
+                                <span>Balance: <strong className="text-brand-red font-mono">₦{item.remainingBalance.toLocaleString()}</strong></span>
+                                {item.complimentaryEvaluation.isActiveComplimentary && (
+                                  <span className="text-emerald-600 font-bold">
+                                    Complimentary until {item.complimentaryEvaluation.endDate} (Standard: ₦{item.standardFee.toLocaleString()})
+                                  </span>
+                                )}
                                 {item.nextBillingDueDate && (
                                   <span>Due: <strong className="text-brand-red">{new Date(item.nextBillingDueDate).toLocaleDateString('en-NG', { dateStyle: 'medium' })}</strong></span>
                                 )}
@@ -2647,7 +3204,9 @@ const AdminSchools: React.FC = () => {
                             </div>
 
                             <div className="text-right shrink-0">
-                              <span className="text-[10px] font-bold text-slate-400 uppercase block">Programme Tuition</span>
+                              <span className="text-[10px] font-bold text-slate-400 uppercase block">
+                                {item.complimentaryEvaluation.isActiveComplimentary ? 'Payable Now (Offer Active)' : 'Programme Tuition'}
+                              </span>
                               <span className="text-lg font-black text-slate-900 dark:text-white font-mono">
                                 ₦{item.computedFee.toLocaleString()}
                               </span>
@@ -2659,16 +3218,19 @@ const AdminSchools: React.FC = () => {
                         <div className="p-5 rounded-2xl bg-slate-900 text-white border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 mt-4 shadow-md">
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                              Consolidated Institutional Invoiced Total:
+                              Consolidated Institutional Invoiced Summary:
                             </span>
                             <p className="text-xs text-slate-300 mt-0.5">
-                              Grand total payable by {selectedSchool.name} across all {programBillingItems.length} active programme tracks.
+                              Total payable balance across {programBillingItems.length} active programme tracks (excluding active complimentary/free offers).
                             </p>
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="text-[10px] uppercase font-black text-emerald-400 block">Total Due</span>
+                            <span className="text-[10px] uppercase font-black text-emerald-400 block">Outstanding Payable Balance</span>
                             <span className="text-2xl sm:text-3xl font-black text-white font-mono tracking-tight">
-                              ₦{totalInstitutionalFee.toLocaleString()}
+                              ₦{totalOutstandingBalance.toLocaleString()}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                              Standard Invoiced Total: ₦{totalInstitutionalFee.toLocaleString()}
                             </span>
                           </div>
                         </div>

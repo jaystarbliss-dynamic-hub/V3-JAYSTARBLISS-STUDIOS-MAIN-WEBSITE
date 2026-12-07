@@ -197,49 +197,90 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
   restrictedFeatureName,
   showHeroBanner = false,
 }) => {
+  const isHistoricalOrCapabilityGate = !entitlement.isLocked;
+  const isHistoricalOnly = Boolean(
+    entitlement.basicHistoricalOnlyMode || entitlement.effectiveCapabilities?.basicHistoricalOnlyMode
+  );
   const lockedChildren = (entitlement.affectedChildren || []).filter((c) => c.isLocked);
   const supportPath = `/portal/${entitlement.role}/support`;
+  const exploreCoursesPath =
+    entitlement.role === 'parent'
+      ? '/portal/parent/learning-tracks'
+      : '/portal/student/courses?tab=explore';
   const activeRestrictions = entitlement.activeRestrictions || [];
   const isDependentStudent =
     entitlement.role === 'student' &&
     (entitlement.studentFundingCategory === 'SCHOOL_FUNDED' ||
       entitlement.studentFundingCategory === 'PARENT_FUNDED');
-  const showPayNow = Boolean(entitlement.canPay && entitlement.payNowPath);
-  const hasMultipleRestrictions = !isDependentStudent && activeRestrictions.length > 1;
-  const isNonPaymentOnly = !showPayNow && !isDependentStudent;
+  const showPayNow = Boolean(!isHistoricalOrCapabilityGate && entitlement.canPay && entitlement.payNowPath);
+  const hasMultipleRestrictions = !isHistoricalOrCapabilityGate && !isDependentStudent && activeRestrictions.length > 1;
+  const isNonPaymentOnly = !isHistoricalOrCapabilityGate && !showPayNow && !isDependentStudent;
 
-  const reasonLabel =
-    entitlement.lockReasonLabel ||
-    (entitlement.isManuallyLocked ? 'Administrative Restriction' : 'Subscription Payment Overdue');
+  const displayHeadline = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'Completed & Historical Programme Mode'
+      : 'Module Not Included in Active Programme'
+    : entitlement.headline || 'Portal Access Restricted';
 
-  const effectiveDateLabel = entitlement.effectiveAtFormatted
-    ? 'Effective Date'
-    : 'Payment Due Date';
-  const effectiveDateValue =
-    entitlement.effectiveAtFormatted || entitlement.dueDateFormatted || 'Active Now';
+  const displayBadgeText = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'Historical Access Only'
+      : 'Capability Not Active'
+    : 'Access Temporarily Unavailable';
 
-  const thirdColLabel = showPayNow
-    ? 'Outstanding Balance'
-    : isDependentStudent
-      ? 'Account Contact'
-      : 'Account Support';
-  const thirdColValue = showPayNow
-    ? entitlement.amountDue > 0
-      ? formatNaira(entitlement.amountDue)
-      : 'Renewal Required'
-    : isDependentStudent
-      ? entitlement.studentFundingCategory === 'SCHOOL_FUNDED'
-        ? entitlement.schoolName || 'School Administrator'
-        : 'Parent / Guardian'
-      : 'Support Desk';
+  const displayMessage = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'Your previous one-off or completed programme term has ended, so active learning tools are paused. Your dashboard, completed learning history, certificates, billing records, and support remain accessible.'
+      : `${restrictedFeatureName ? `${restrictedFeatureName} is` : 'This module is'} not enabled for your currently active programme(s). You can continue using the tools included in your active enrolment or explore additional programmes.`
+    : entitlement.message;
 
-  const restorationValue =
-    entitlement.expiresAtFormatted ||
-    (showPayNow && !entitlement.hasNonPaymentRestriction
-      ? 'Upon Payment Renewal'
-      : isDependentStudent && !entitlement.hasNonPaymentRestriction
+  const reasonLabel = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'Completed / Historical Only'
+      : 'Programme Capability Scope'
+    : entitlement.lockReasonLabel ||
+      (entitlement.isManuallyLocked ? 'Administrative Restriction' : 'Subscription Payment Overdue');
+
+  const effectiveDateLabel = isHistoricalOrCapabilityGate
+    ? 'Access Scope'
+    : entitlement.effectiveAtFormatted
+      ? 'Effective Date'
+      : 'Payment Due Date';
+  const effectiveDateValue = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'Past Records Preserved'
+      : 'Active Programme(s)'
+    : entitlement.effectiveAtFormatted || entitlement.dueDateFormatted || 'Active Now';
+
+  const thirdColLabel = isHistoricalOrCapabilityGate
+    ? 'Available Sections'
+    : showPayNow
+      ? 'Outstanding Balance'
+      : isDependentStudent
+        ? 'Account Contact'
+        : 'Account Support';
+  const thirdColValue = isHistoricalOrCapabilityGate
+    ? isHistoricalOnly
+      ? 'History, Certificates & Billing'
+      : 'Enabled Programme Tools'
+    : showPayNow
+      ? entitlement.amountDue > 0
+        ? formatNaira(entitlement.amountDue)
+        : 'Renewal Required'
+      : isDependentStudent
+        ? entitlement.studentFundingCategory === 'SCHOOL_FUNDED'
+          ? entitlement.schoolName || 'School Administrator'
+          : 'Parent / Guardian'
+        : 'Support Desk';
+
+  const restorationValue = isHistoricalOrCapabilityGate
+    ? 'Enrol in an Active Programme'
+    : entitlement.expiresAtFormatted ||
+      (showPayNow && !entitlement.hasNonPaymentRestriction
         ? 'Upon Payment Renewal'
-        : 'Upon Admin Review');
+        : isDependentStudent && !entitlement.hasNonPaymentRestriction
+          ? 'Upon Payment Renewal'
+          : 'Upon Admin Review');
 
   const bannerTitle =
     entitlement.schoolName ||
@@ -263,12 +304,12 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-xl sm:text-2xl font-bold text-[#14284B] dark:text-white tracking-tight leading-snug">
-                {entitlement.headline || 'Portal Access Restricted'}
+                {displayHeadline}
               </h2>
               <div className="mt-2 flex flex-wrap items-center gap-2.5">
                 <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#B91C1C] text-white text-xs font-semibold tracking-wide">
                   <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
-                  Access Temporarily Unavailable
+                  {displayBadgeText}
                 </span>
                 {restrictedFeatureName && (
                   <span className="text-xs text-slate-500 dark:text-slate-300 font-medium">
@@ -287,7 +328,7 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
         <div className="p-6 sm:p-8 space-y-6">
           {/* Role-Aware Public Explanation */}
           <p className="text-sm sm:text-[15px] text-slate-700 dark:text-slate-100 leading-relaxed max-w-3xl">
-            {entitlement.message}
+            {displayMessage}
           </p>
 
           {/* Unified 4-Column Horizontally Divided Metadata Strip (no separate floating cards) */}
@@ -296,7 +337,7 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
               <Building2 size={17} className="text-[#14284B] dark:text-slate-200 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-300">
-                  Restriction Reason
+                  {isHistoricalOrCapabilityGate ? 'Access Reason' : 'Restriction Reason'}
                 </span>
                 <span className="mt-0.5 block text-xs sm:text-[13px] font-bold text-[#14284B] dark:text-white leading-snug">
                   {reasonLabel}
@@ -336,7 +377,7 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
               <Clock size={17} className="text-[#14284B] dark:text-slate-200 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-300">
-                  Expected Restoration
+                  {isHistoricalOrCapabilityGate ? 'To Unlock' : 'Expected Restoration'}
                 </span>
                 <span className="mt-0.5 block text-xs sm:text-[13px] font-bold text-[#14284B] dark:text-white leading-snug">
                   {restorationValue}
@@ -376,7 +417,7 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
           )}
 
           {/* Parent-specific affected programmes (single hairline-divided table/list) */}
-          {entitlement.role === 'parent' && lockedChildren.length > 0 && (
+          {!isHistoricalOrCapabilityGate && entitlement.role === 'parent' && lockedChildren.length > 0 && (
             <div className="rounded-xl border border-slate-200 dark:border-zinc-800 overflow-hidden">
               <div className="px-4 py-3 bg-slate-50 dark:bg-[#18181B] border-b border-slate-200 dark:border-zinc-800">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#14284B] dark:text-white">
@@ -420,7 +461,11 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
           <div className="rounded-xl bg-[#14284B]/[0.06] dark:bg-[#18181B] border border-[#14284B]/15 dark:border-zinc-800 px-4 py-3.5 flex items-start gap-3 text-xs sm:text-[13px] text-[#14284B] dark:text-zinc-100 leading-relaxed">
             <Info size={17} className="text-[#14284B] dark:text-white shrink-0 mt-0.5" />
             <div>
-              {showPayNow && !entitlement.hasNonPaymentRestriction ? (
+              {isHistoricalOrCapabilityGate ? (
+                <>
+                  Your completed programme milestones, progression timeline, certificates, and payment history remain safely preserved and accessible at all times.
+                </>
+              ) : showPayNow && !entitlement.hasNonPaymentRestriction ? (
                 <>
                   Your academic records and billing history remain safely preserved. Your Billing Center stays fully accessible, and access will be restored automatically once your renewal payment is verified.
                 </>
@@ -445,7 +490,24 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
 
           {/* Primary & Secondary Action Buttons */}
           <div className="flex flex-wrap items-center gap-3 pt-1">
-            {showPayNow && entitlement.payNowPath ? (
+            {isHistoricalOrCapabilityGate ? (
+              entitlement.role === 'student' || entitlement.role === 'parent' ? (
+                <Link
+                  to={exploreCoursesPath}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
+                >
+                  Explore Programmes
+                </Link>
+              ) : (
+                <Link
+                  to={supportPath}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
+                >
+                  <Headphones size={16} />
+                  Contact Support Desk
+                </Link>
+              )
+            ) : showPayNow && entitlement.payNowPath ? (
               <Link
                 to={entitlement.payNowPath}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
@@ -481,7 +543,7 @@ export const PortalLockdownView: React.FC<PortalLockdownViewProps> = ({
               Return to Dashboard
             </Link>
 
-            {showPayNow && (
+            {(showPayNow || isHistoricalOrCapabilityGate) && (
               <Link
                 to={supportPath}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-[#14284B] dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 text-xs sm:text-sm font-semibold transition-colors"

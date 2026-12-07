@@ -32,6 +32,7 @@ import type {
   HeroStyleId,
 } from '../../api/_lib/coding-lab-game/types';
 import { isPlatformAdminRole, isTutorRole } from '../../api/_lib/jdi-assessment.js';
+import { resolveEntitlementForUser } from '../../api/_lib/subscription-service';
 
 const HEADERS = {
   'Content-Type': 'application/json',
@@ -64,6 +65,57 @@ async function resolveCaller(uid: string) {
   const name = String(uData.fullName || uData.name || uData.displayName || 'Learner');
   const schoolId = String(uData.schoolId || uData.school_id || '').trim();
   return { role, name, schoolId, userData: uData };
+}
+
+async function verifyStudentCodingLabEntitlement(params: {
+  uid: string;
+  email: string;
+  caller: { role: string; userData: Record<string, any> };
+}) {
+  if (isTutorRole(params.caller.role) || isPlatformAdminRole(params.caller.role)) {
+    return null;
+  }
+  const entitlement = await resolveEntitlementForUser({
+    uid: params.uid,
+    email: params.email,
+  });
+  const isRestrictedOnboarding =
+    String(params.caller.userData?.portalAccessStatus || '').toLowerCase() === 'restricted';
+
+  if (isRestrictedOnboarding) {
+    if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
+      return json(423, {
+        ok: false,
+        code: 'PORTAL_LOCKED',
+        error: entitlement.message || 'Your account access is currently restricted.',
+      });
+    }
+    return null;
+  }
+
+  if (entitlement.isLocked) {
+    return json(423, {
+      ok: false,
+      code: 'PORTAL_LOCKED',
+      error:
+        entitlement.message ||
+        'Portal access is currently locked due to an active billing or account restriction.',
+    });
+  }
+
+  if (
+    entitlement.basicHistoricalOnlyMode ||
+    (entitlement.effectiveCapabilities && !entitlement.effectiveCapabilities.hasCodingLab)
+  ) {
+    return json(403, {
+      ok: false,
+      code: 'CAPABILITY_RESTRICTED',
+      error:
+        'Coding Lab is not enabled for your currently active programme(s). Please enrol in or renew a programme with Coding Lab access.',
+    });
+  }
+
+  return null;
 }
 
 async function resolveAuthoritativeLevel(
@@ -108,9 +160,11 @@ export const handler: Handler = async (event) => {
   }
 
   let uid = '';
+  let email = '';
   try {
     const decoded = await adminAuth.verifyIdToken(idToken);
     uid = decoded.uid;
+    email = String(decoded.email || '');
   } catch {
     return json(401, { ok: false, error: 'Invalid or expired authentication token.' });
   }
@@ -133,6 +187,15 @@ export const handler: Handler = async (event) => {
   }
 
   const action = String(body.action || '').trim();
+
+  if (
+    action === 'verify_and_record_run' ||
+    action === 'update_hero_preference' ||
+    action === 'submit_assignment_game_evidence'
+  ) {
+    const deniedResponse = await verifyStudentCodingLabEntitlement({ uid, email, caller });
+    if (deniedResponse) return deniedResponse;
+  }
 
   // =========================================================================
   // 1. VERIFY & RECORD GAMEPLAY RUN (SERVER-AUTHORITATIVE)
@@ -385,16 +448,19 @@ export const handler: Handler = async (event) => {
     }
 
     const report = validateBulkLevelsImport(levels);
-    if (report.valid.length === 0) {
+    const validLevels = levels.filter((_lvl, idx) => report.reports[idx]?.valid);
+    const rejectedReports = report.reports.filter((r) => !r.valid);
+
+    if (validLevels.length === 0) {
       return json(400, {
         ok: false,
         error: 'No valid solvable levels found in import batch.',
-        rejected: report.invalid,
+        rejected: rejectedReports,
       });
     }
 
     const batch = adminDb.batch();
-    for (const lvl of report.valid) {
+    for (const lvl of validLevels) {
       const ref = adminDb.collection('codingLabLevels').doc(lvl.id);
       batch.set(
         ref,
@@ -412,8 +478,8 @@ export const handler: Handler = async (event) => {
 
     return json(200, {
       ok: true,
-      importedCount: report.valid.length,
-      rejected: report.invalid,
+      importedCount: validLevels.length,
+      rejected: rejectedReports,
     });
   }
 
@@ -515,7 +581,7 @@ export const handler: Handler = async (event) => {
     const rubric =
       Array.isArray(taskCfg.rubricCriteria) && taskCfg.rubricCriteria.length > 0
         ? taskCfg.rubricCriteria
-        : buildDefaultRubricForLevel(authoritativeLevel, 100);
+        : buildDefaultRubricForLevel(authoritativeLevel);
     const autoGrade = gradeCodingLabGameRun(authoritativeLevel, compiledAst, rubric);
 
     const integrityHash = crypto

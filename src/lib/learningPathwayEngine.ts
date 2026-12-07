@@ -1476,17 +1476,20 @@ export async function saveStudentPathwayConfiguration(input: {
     updatedAt: serverTimestamp(),
   };
 
-  if (input.pricingArrangement) {
+  const isTutorActor = String(input.actorRole || '').trim().toLowerCase() === 'tutor';
+
+  // CRITICAL FINANCIAL SEPARATION RULE: Tutors are NEVER permitted to modify pricingArrangement, agreedFee, or billingModel
+  if (input.pricingArrangement && !isTutorActor) {
     updatePayload.pricingArrangement = input.pricingArrangement;
     updatePayload.agreedFee = input.pricingArrangement.amount;
     updatePayload.billingModel = input.pricingArrangement.mode;
   }
 
-  if (input.assignedTutorId !== undefined) {
+  if (input.assignedTutorId !== undefined && !isTutorActor) {
     updatePayload.assignedTutorId = input.assignedTutorId;
     updatePayload.tutorId = input.assignedTutorId;
   }
-  if (input.assignedTutorName !== undefined) {
+  if (input.assignedTutorName !== undefined && !isTutorActor) {
     updatePayload.assignedTutorName = input.assignedTutorName;
     updatePayload.tutorName = input.assignedTutorName;
   }
@@ -1510,3 +1513,333 @@ export async function saveStudentPathwayConfiguration(input: {
 
   return scope;
 }
+
+export type TutorProgressionActionType =
+  | 'MARK_STAGE_COMPLETED'
+  | 'ADVANCE_TO_NEXT_STAGE'
+  | 'UNLOCK_STAGE'
+  | 'ASSIGN_STAGE'
+  | 'ADMIN_CORRECTION';
+
+export interface StudentProgressionHistoryEntry {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentSourceCollection: 'students' | 'individualStudents';
+  schoolId?: string | null;
+  parentId?: string | null;
+  rootProgramId: string;
+  rootProgramName: string;
+  previousStageId: string | null;
+  previousStageName: string | null;
+  newStageId: string;
+  newStageName: string;
+  actionType: TutorProgressionActionType;
+  completionDate?: string | null;
+  tutorId: string;
+  tutorName: string;
+  actorRole: 'tutor' | 'admin';
+  notes: string;
+  evidenceReference?: string | null;
+  createdAt: string;
+}
+
+/**
+ * Fetches immutable progression audit history for a student from `studentProgressionHistory`.
+ */
+export async function fetchStudentProgressionHistory(
+  studentId: string,
+  authToken?: string | null
+): Promise<StudentProgressionHistoryEntry[]> {
+  if (!studentId) return [];
+
+  if (authToken) {
+    try {
+      const res = await fetch('/.netlify/functions/tutor-progression', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          action: 'get_progression_history',
+          studentId,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.history)) {
+          return data.history as StudentProgressionHistoryEntry[];
+        }
+      }
+    } catch {
+      // Fallback to direct client Firestore query
+    }
+  }
+
+  const dbs = getAllClientDatabases();
+  const map = new Map<string, StudentProgressionHistoryEntry>();
+
+  const snaps = await Promise.all(
+    dbs.map((database: Firestore) =>
+      getDocs(
+        query(collection(database, 'studentProgressionHistory'), where('studentId', '==', studentId))
+      ).catch(() => null)
+    )
+  );
+
+  for (const snap of snaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      map.set(d.id, {
+        id: d.id,
+        studentId: String(data.studentId || studentId),
+        studentName: String(data.studentName || 'Learner'),
+        studentSourceCollection:
+          data.studentSourceCollection === 'individualStudents' ? 'individualStudents' : 'students',
+        schoolId: data.schoolId || null,
+        parentId: data.parentId || null,
+        rootProgramId: String(data.rootProgramId || ''),
+        rootProgramName: String(data.rootProgramName || ''),
+        previousStageId: data.previousStageId ? String(data.previousStageId) : null,
+        previousStageName: data.previousStageName ? String(data.previousStageName) : null,
+        newStageId: String(data.newStageId || ''),
+        newStageName: String(data.newStageName || ''),
+        actionType: (data.actionType as TutorProgressionActionType) || 'MARK_STAGE_COMPLETED',
+        completionDate: data.completionDate ? String(data.completionDate) : null,
+        tutorId: String(data.tutorId || ''),
+        tutorName: String(data.tutorName || 'Tutor'),
+        actorRole: data.actorRole === 'admin' ? 'admin' : 'tutor',
+        notes: String(data.notes || ''),
+        evidenceReference: data.evidenceReference ? String(data.evidenceReference) : null,
+        createdAt: String(data.createdAt || new Date().toISOString()),
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+}
+
+/**
+ * Executes a tutor-led or admin-led academic stage progression action (`mark_stage_completed`,
+ * `advance_to_next_stage`, or `correct_progression_stage`), enforces zero financial mutation,
+ * validates commercial enrolment boundaries (`REQUIRES_ADMIN_ENROLLMENT`), and records an
+ * immutable audit entry in `studentProgressionHistory`.
+ */
+export async function recordTutorStageProgression(input: {
+  action: 'mark_stage_completed' | 'advance_to_next_stage' | 'correct_progression_stage';
+  studentId: string;
+  studentName: string;
+  sourceCollection?: 'students' | 'individualStudents';
+  schoolId?: string | null;
+  parentId?: string | null;
+  stageProgramId: string;
+  nextStageProgramId?: string | null;
+  previousStageId?: string | null;
+  enrolledRootProgramIds?: string[];
+  notes?: string;
+  evidenceReference?: string;
+  completionDate?: string;
+  autoAdvanceToNext?: boolean;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'tutor' | 'admin';
+  authToken?: string | null;
+  programsMap: Map<string, ProgramRecord>;
+}): Promise<{
+  ok: boolean;
+  code?: string;
+  error?: string;
+  currentStageProgramId?: string;
+  currentStageTitle?: string;
+  historyRecord?: StudentProgressionHistoryEntry;
+}> {
+  const targetStage = input.programsMap.get(input.stageProgramId);
+  if (!targetStage) {
+    return {
+      ok: false,
+      code: 'STAGE_NOT_FOUND',
+      error: 'Selected programme stage could not be found.',
+    };
+  }
+
+  const nextStage = input.nextStageProgramId
+    ? input.programsMap.get(input.nextStageProgramId) || null
+    : null;
+  const effectiveTargetForScopeCheck =
+    input.action === 'advance_to_next_stage' && nextStage ? nextStage : targetStage;
+  const targetRoot = getRootProgram(effectiveTargetForScopeCheck.id, input.programsMap);
+  const targetRootId = targetRoot?.id || effectiveTargetForScopeCheck.rootProgramId || effectiveTargetForScopeCheck.id;
+
+  // Enforce commercial enrolment boundary for tutors
+  if (
+    input.actorRole === 'tutor' &&
+    Array.isArray(input.enrolledRootProgramIds) &&
+    input.enrolledRootProgramIds.length > 0
+  ) {
+    const enrolledRootSet = new Set(
+      input.enrolledRootProgramIds
+        .map((id) => getRootProgram(id, input.programsMap)?.id || id)
+        .filter(Boolean)
+    );
+    if (!enrolledRootSet.has(targetRootId)) {
+      return {
+        ok: false,
+        code: 'REQUIRES_ADMIN_ENROLLMENT',
+        error: `Advancing to "${effectiveTargetForScopeCheck.title}" requires enrolment in "${
+          targetRoot?.title || effectiveTargetForScopeCheck.title
+        }". Please request administrative programme enrolment or billing approval.`,
+      };
+    }
+  }
+
+  // Try server-authoritative Netlify function first when authToken is present
+  if (input.authToken) {
+    try {
+      const res = await fetch('/.netlify/functions/tutor-progression', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${input.authToken}`,
+        },
+        body: JSON.stringify({
+          action: input.action,
+          studentId: input.studentId,
+          sourceCollection: input.sourceCollection || 'students',
+          stageProgramId: input.stageProgramId,
+          nextStageProgramId: input.nextStageProgramId || undefined,
+          notes: input.notes || '',
+          evidenceReference: input.evidenceReference || '',
+          completionDate: input.completionDate || new Date().toISOString(),
+          autoAdvanceToNext: Boolean(input.autoAdvanceToNext),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) {
+        return {
+          ok: true,
+          currentStageProgramId: data.currentStageProgramId,
+          currentStageTitle: data.currentStageTitle,
+          historyRecord: data.historyRecord,
+        };
+      }
+      if (data?.code === 'REQUIRES_ADMIN_ENROLLMENT' || data?.code === 'PREREQUISITE_NOT_MET' || data?.code === 'SEQUENTIAL_ORDER_VIOLATION') {
+        return {
+          ok: false,
+          code: data.code,
+          error: data.error || 'Stage transition is not eligible.',
+        };
+      }
+    } catch {
+      // Fallback to client Firestore when Netlify function is offline in local dev
+    }
+  }
+
+  // Client Firestore execution (strictly academic fields only — zero financial mutation)
+  const nowIso = new Date().toISOString();
+  const completionDate = input.completionDate || nowIso;
+
+  if (input.action === 'mark_stage_completed' || input.action === 'advance_to_next_stage') {
+    await updateStudentUnitProgress({
+      studentId: input.studentId,
+      program: targetStage,
+      programsMap: input.programsMap,
+      progress: 100,
+      selfProgress: 100,
+      status: 'COMPLETED',
+      tutorNotes: input.notes || '',
+      evidenceReference: input.evidenceReference || '',
+      isManualOverride: true,
+      actorUid: input.actorUid,
+      actorName: input.actorName,
+    });
+  }
+
+  if (nextStage && (input.action === 'advance_to_next_stage' || input.autoAdvanceToNext)) {
+    await updateStudentUnitProgress({
+      studentId: input.studentId,
+      program: nextStage,
+      programsMap: input.programsMap,
+      progress: 10,
+      selfProgress: 10,
+      status: 'CURRENT',
+      tutorNotes: input.notes || `Advanced to ${nextStage.title}`,
+      isManualOverride: true,
+      actorUid: input.actorUid,
+      actorName: input.actorName,
+    });
+  }
+
+  const resolvedNewStage = nextStage || targetStage;
+  const previousStageProg = input.previousStageId
+    ? input.programsMap.get(input.previousStageId) || null
+    : targetStage;
+
+  // Update ONLY academic stage pointers on student doc (NEVER financial fields)
+  const academicStudentPatch: Record<string, any> = {
+    currentStageProgramId: resolvedNewStage.id,
+    currentStageTitle: resolvedNewStage.title,
+    lastProgressionUpdatedAt: nowIso,
+    lastProgressionUpdatedByUid: input.actorUid,
+    lastProgressionUpdatedByName: input.actorName,
+  };
+
+  const dbs = getAllClientDatabases();
+  const colName = input.sourceCollection || 'students';
+  const historyId = `${input.studentId}_${Date.now()}`;
+  const actionType: TutorProgressionActionType =
+    input.action === 'correct_progression_stage'
+      ? 'ADMIN_CORRECTION'
+      : input.action === 'advance_to_next_stage'
+      ? 'ADVANCE_TO_NEXT_STAGE'
+      : 'MARK_STAGE_COMPLETED';
+
+  const historyRecord: StudentProgressionHistoryEntry = {
+    id: historyId,
+    studentId: input.studentId,
+    studentName: input.studentName || 'Learner',
+    studentSourceCollection: colName,
+    schoolId: input.schoolId || null,
+    parentId: input.parentId || null,
+    rootProgramId: targetRootId,
+    rootProgramName: targetRoot?.title || targetStage.title,
+    previousStageId: previousStageProg?.id || null,
+    previousStageName: previousStageProg?.title || null,
+    newStageId: resolvedNewStage.id,
+    newStageName: resolvedNewStage.title,
+    actionType,
+    completionDate,
+    tutorId: input.actorUid,
+    tutorName: input.actorName,
+    actorRole: input.actorRole,
+    notes:
+      input.notes ||
+      (actionType === 'MARK_STAGE_COMPLETED'
+        ? `Marked "${targetStage.title}" as completed.`
+        : `Advanced learner to "${resolvedNewStage.title}".`),
+    evidenceReference: input.evidenceReference || null,
+    createdAt: nowIso,
+  };
+
+  await Promise.all(
+    dbs.flatMap((database: Firestore) => [
+      setDoc(doc(database, colName, input.studentId), academicStudentPatch, { merge: true }).catch(
+        () => null
+      ),
+      setDoc(doc(database, 'studentProgressionHistory', historyId), historyRecord).catch(
+        () => null
+      ),
+    ])
+  );
+
+  return {
+    ok: true,
+    currentStageProgramId: resolvedNewStage.id,
+    currentStageTitle: resolvedNewStage.title,
+    historyRecord,
+  };
+}
+

@@ -56,7 +56,10 @@ const PortalHomeWithBilling: React.FC<{ role: 'student' | 'parent' | 'staff' | '
     <div className="space-y-6">
       {dashboard}
       {role === 'parent' && !hideParentTracks && <ParentLearningTracks />}
-      {role === 'student' && !entitlement?.isLocked && (
+      {role === 'student' &&
+        !entitlement?.isLocked &&
+        !entitlement?.basicHistoricalOnlyMode &&
+        entitlement?.effectiveCapabilities?.hasEdclub !== false && (
         <EdClubLaunchBanner studentName={studentName} studentClass={studentClass} schoolId={schoolId} />
       )}
     </div>

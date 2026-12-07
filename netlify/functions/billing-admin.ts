@@ -39,6 +39,13 @@ import {
   computeManualPaymentRecordAndTransition,
   type ManualPaymentTargetType,
 } from "../../api/_lib/manual-payment-core";
+import {
+  buildSchoolProgrammeSubscriptionId,
+  computeComplimentaryOfferEndDate,
+  evaluateComplimentaryOfferStatus,
+  getLagosCalendarDateKey,
+  normalizeSchoolProgrammeRecord,
+} from "../../api/_lib/school-programme-entitlement";
 import { randomUUID } from "node:crypto";
 
 const tokenFromEvent = (event: any) => {
@@ -193,18 +200,299 @@ export const handler: Handler = async event => {
       return response(200, { updated: true, billing: billingPayload });
     }
 
-    // Update programs undergoing for a school
+    // Update programs undergoing for a school (preserving independent per-programme financial records)
     if (action === "update_school_programs") {
       const schoolId = String(body.schoolId || "").trim();
       if (!schoolId) return response(400, { error: "School ID is required." });
-      const programs = Array.isArray(body.programs) ? body.programs : [];
+      const incomingPrograms = Array.isArray(body.programs) ? body.programs : [];
+      const schoolRef = adminDb.collection("schools").doc(schoolId);
+      const schoolSnap = await schoolRef.get();
+      const existingData = schoolSnap.exists ? schoolSnap.data() || {} : {};
+      const existingPrograms = Array.isArray(existingData.programs) ? existingData.programs : [];
+      const existingById = new Map<string, any>(
+        existingPrograms
+          .filter((p: any) => p && typeof p === "object" && p.id)
+          .map((p: any) => [String(p.id).trim(), p])
+      );
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email);
+      const nowIso = new Date().toISOString();
 
-      await adminDb.collection("schools").doc(schoolId).set({
-        programs,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
+      const mergedPrograms = incomingPrograms.map((rawProg: any, idx: number) => {
+        const progId = String(rawProg?.id || rawProg?.programId || `prog-${Date.now()}-${idx}`).trim();
+        const prev = existingById.get(progId);
+        const preservedFinancial = prev
+          ? {
+              ...(prev.amountPaid !== undefined ? { amountPaid: prev.amountPaid } : {}),
+              ...(prev.remainingBalance !== undefined ? { remainingBalance: prev.remainingBalance } : {}),
+              ...(prev.paymentStatus !== undefined ? { paymentStatus: prev.paymentStatus } : {}),
+              ...(prev.paidThrough !== undefined ? { paidThrough: prev.paidThrough } : {}),
+              ...(prev.lastPaidAt !== undefined ? { lastPaidAt: prev.lastPaidAt } : {}),
+              ...(prev.lastPaymentReference !== undefined ? { lastPaymentReference: prev.lastPaymentReference } : {}),
+              ...(prev.subscriptionId !== undefined ? { subscriptionId: prev.subscriptionId } : {}),
+            }
+          : {};
 
-      return response(200, { updated: true, programs });
+        return {
+          ...preservedFinancial,
+          ...rawProg,
+          id: progId,
+          lifecyclePolicy: rawProg?.lifecyclePolicy === "ONE_OFF" ? "ONE_OFF" : "RENEWABLE",
+          renewalMethod:
+            rawProg?.lifecyclePolicy === "ONE_OFF"
+              ? "MANUAL"
+              : rawProg?.renewalMethod === "AUTOMATIC"
+              ? "AUTOMATIC"
+              : "MANUAL",
+          paymentRequirement: String(rawProg?.paymentRequirement || "").toUpperCase() === "FREE" ? "FREE" : "PAID",
+          subscriptionId: buildSchoolProgrammeSubscriptionId(schoolId, progId),
+        };
+      });
+
+      await schoolRef.set(
+        {
+          programs: mergedPrograms,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+
+      // Sync complimentary / free / fee metadata to canonical per-programme subscription docs without overwriting paid balances
+      for (let i = 0; i < mergedPrograms.length; i++) {
+        const prog = mergedPrograms[i];
+        const norm = normalizeSchoolProgrammeRecord(prog, i, { schoolId });
+        const subRef = adminDb.collection("billingSubscriptions").doc(norm.subscriptionId);
+        const subSnap = await subRef.get().catch(() => null);
+        const existingSub = subSnap && subSnap.exists ? subSnap.data() || {} : null;
+
+        await subRef.set(
+          {
+            id: norm.subscriptionId,
+            accountType: "SCHOOL",
+            accountId: schoolId,
+            accountName: String(existingData.schoolName || existingData.name || "Partner School"),
+            recipientEmail: String(existingData.contactEmail || existingData.email || "") || null,
+            schoolId,
+            programmeId: norm.id,
+            programmeName: norm.name,
+            planId: `school_prog_${norm.id}`,
+            planName: norm.name,
+            billingResponsibility: norm.paymentRequirement === "FREE" || norm.complimentaryEvaluation.isActiveComplimentary ? "COMPLIMENTARY" : "SCHOOL",
+            amount: norm.standardFee,
+            amountPaid: existingSub ? Number(existingSub.amountPaid ?? norm.amountPaid) : norm.amountPaid,
+            remainingBalance: existingSub
+              ? norm.paymentRequirement === "FREE" || norm.complimentaryEvaluation.isActiveComplimentary
+                ? 0
+                : Math.max(0, norm.standardFee - Number(existingSub.amountPaid ?? 0))
+              : norm.remainingBalance,
+            lifecyclePolicy: norm.lifecyclePolicy,
+            renewalMethod: norm.renewalMethod,
+            paymentRequirement: norm.paymentRequirement,
+            complimentaryOffer: norm.complimentaryOffer,
+            billingCycle: norm.billingFrequency,
+            currency: "NGN",
+            ...(existingSub?.status ? {} : { status: norm.paymentRequirement === "FREE" || norm.complimentaryEvaluation.isActiveComplimentary ? "EXEMPT" : "ACTIVE" }),
+            updatedAt: nowIso,
+            updatedBy: decoded.uid,
+            updatedByName: actorName,
+          },
+          { merge: true }
+        );
+      }
+
+      return response(200, { updated: true, programs: mergedPrograms });
+    }
+
+    if (action === "configure_school_programme_complimentary_offer") {
+      const schoolId = String(body.schoolId || "").trim();
+      const programId = String(body.programId || "").trim();
+      if (!schoolId || !programId) {
+        return response(400, { error: "schoolId and programId are required." });
+      }
+      const schoolRef = adminDb.collection("schools").doc(schoolId);
+      const schoolSnap = await schoolRef.get();
+      if (!schoolSnap.exists) return response(404, { error: "School was not found." });
+      const schoolData = schoolSnap.data() || {};
+      const programs = Array.isArray(schoolData.programs) ? [...schoolData.programs] : [];
+      const targetIndex = programs.findIndex(
+        (p: any) => p && typeof p === "object" && String(p.id || p.programId || "").trim() === programId
+      );
+      if (targetIndex === -1) {
+        return response(404, { error: "Assigned school programme was not found." });
+      }
+
+      const targetProg = programs[targetIndex];
+      const startDate = String(body.startDate || getLagosCalendarDateKey(new Date())).trim();
+      const durationMonths = body.durationMonths !== undefined && body.durationMonths !== null
+        ? Math.max(1, Number(body.durationMonths))
+        : 3;
+      const durationUnit = String(body.durationUnit || "MONTHS").toUpperCase() === "DAYS" ? "DAYS" : "MONTHS";
+      const endDate = String(
+        body.endDate || computeComplimentaryOfferEndDate(startDate, durationMonths, durationUnit)
+      ).trim();
+
+      if (!endDate || endDate < startDate) {
+        return response(400, { error: "Complimentary offer endDate must be on or after startDate." });
+      }
+
+      const preservedStandardFee = Math.max(
+        0,
+        Number(
+          body.standardFee ??
+            targetProg.standardFee ??
+            targetProg.baseFee ??
+            targetProg.amountPerHead ??
+            0
+        )
+      );
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email);
+      const nowIso = new Date().toISOString();
+      const reason = String(body.reason || "Administrative complimentary grant").trim();
+
+      const offerPayload = {
+        enabled: true,
+        offerType: ["TEMPORARY_COMPLIMENTARY", "PROMOTIONAL_TRIAL", "SCHOLARSHIP_GRANT"].includes(
+          String(body.offerType || "").toUpperCase()
+        )
+          ? String(body.offerType).toUpperCase()
+          : "TEMPORARY_COMPLIMENTARY",
+        startDate,
+        endDate,
+        durationMonths,
+        durationUnit,
+        standardFee: preservedStandardFee,
+        complimentaryFee: 0,
+        reason,
+        schoolId,
+        programId,
+        grantedByUid: decoded.uid,
+        grantedByName: actorName,
+        createdAt: targetProg.complimentaryOffer?.createdAt || nowIso,
+        updatedAt: nowIso,
+        revokedAt: null,
+        revokedByUid: null,
+        revokeReason: null,
+      };
+
+      const subId = buildSchoolProgrammeSubscriptionId(schoolId, programId);
+      programs[targetIndex] = {
+        ...targetProg,
+        standardFee: preservedStandardFee,
+        complimentaryOffer: offerPayload,
+        subscriptionId: subId,
+      };
+
+      await schoolRef.set({ programs, updatedAt: nowIso }, { merge: true });
+      await adminDb.collection("billingSubscriptions").doc(subId).set(
+        {
+          id: subId,
+          accountType: "SCHOOL",
+          accountId: schoolId,
+          schoolId,
+          programmeId: programId,
+          programmeName: String(targetProg.name || programId),
+          amount: preservedStandardFee,
+          remainingBalance: 0,
+          complimentaryOffer: offerPayload,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+
+      await adminDb.collection("adminAuditLogs").add({
+        action: "SCHOOL_PROGRAMME_COMPLIMENTARY_GRANTED",
+        actorUid: decoded.uid,
+        actorEmail: email,
+        actorName,
+        schoolId,
+        programId,
+        programName: String(targetProg.name || programId),
+        offer: offerPayload,
+        createdAt: nowIso,
+      });
+
+      const evaluation = evaluateComplimentaryOfferStatus(offerPayload as any, preservedStandardFee);
+      return response(200, { updated: true, schoolId, programId, offer: offerPayload, evaluation });
+    }
+
+    if (action === "revoke_school_programme_complimentary_offer") {
+      const schoolId = String(body.schoolId || "").trim();
+      const programId = String(body.programId || "").trim();
+      const reason = String(body.reason || "Administrative revocation of complimentary offer").trim();
+      if (!schoolId || !programId) {
+        return response(400, { error: "schoolId and programId are required." });
+      }
+      const schoolRef = adminDb.collection("schools").doc(schoolId);
+      const schoolSnap = await schoolRef.get();
+      if (!schoolSnap.exists) return response(404, { error: "School was not found." });
+      const schoolData = schoolSnap.data() || {};
+      const programs = Array.isArray(schoolData.programs) ? [...schoolData.programs] : [];
+      const targetIndex = programs.findIndex(
+        (p: any) => p && typeof p === "object" && String(p.id || p.programId || "").trim() === programId
+      );
+      if (targetIndex === -1) {
+        return response(404, { error: "Assigned school programme was not found." });
+      }
+
+      const targetProg = programs[targetIndex];
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email);
+      const nowIso = new Date().toISOString();
+      const subId = buildSchoolProgrammeSubscriptionId(schoolId, programId);
+
+      const updatedOffer = targetProg.complimentaryOffer
+        ? {
+            ...targetProg.complimentaryOffer,
+            enabled: false,
+            revokedAt: nowIso,
+            revokedByUid: decoded.uid,
+            revokeReason: reason,
+            updatedAt: nowIso,
+          }
+        : null;
+
+      programs[targetIndex] = {
+        ...targetProg,
+        complimentaryOffer: updatedOffer,
+        subscriptionId: subId,
+      };
+      const norm = normalizeSchoolProgrammeRecord(programs[targetIndex], targetIndex, { schoolId });
+
+      await schoolRef.set({ programs, updatedAt: nowIso }, { merge: true });
+      await adminDb.collection("billingSubscriptions").doc(subId).set(
+        {
+          id: subId,
+          accountType: "SCHOOL",
+          accountId: schoolId,
+          schoolId,
+          programmeId: programId,
+          complimentaryOffer: updatedOffer,
+          amount: norm.standardFee,
+          remainingBalance: norm.remainingBalance,
+          status: norm.paymentStatus === "PAID" ? "ACTIVE" : norm.paymentStatus === "PARTIALLY_PAID" ? "PARTIALLY_PAID" : "PENDING",
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+
+      await adminDb.collection("adminAuditLogs").add({
+        action: "SCHOOL_PROGRAMME_COMPLIMENTARY_REVOKED",
+        actorUid: decoded.uid,
+        actorEmail: email,
+        actorName,
+        schoolId,
+        programId,
+        programName: String(targetProg.name || programId),
+        reason,
+        resumedStandardFee: norm.standardFee,
+        createdAt: nowIso,
+      });
+
+      return response(200, {
+        updated: true,
+        schoolId,
+        programId,
+        resumedStandardFee: norm.standardFee,
+        remainingBalance: norm.remainingBalance,
+      });
     }
 
     // Set custom billing for a Parent or direct Student
@@ -770,7 +1058,188 @@ export const handler: Handler = async event => {
         }
 
         if (targetType === "SCHOOL") {
+          const requestedProgramId = String(body.programId || body.programmeId || "").trim();
           const schoolRef = adminDb.collection("schools").doc(targetId);
+
+          if (requestedProgramId) {
+            const subId = buildSchoolProgrammeSubscriptionId(targetId, requestedProgramId);
+            const subRef = adminDb.collection("billingSubscriptions").doc(subId);
+            const [schoolSnap, subSnap, studSnap, indSnap] = await Promise.all([
+              transaction.get(schoolRef),
+              transaction.get(subRef),
+              transaction.get(adminDb.collection("students").where("schoolId", "==", targetId)),
+              transaction.get(adminDb.collection("individualStudents").where("schoolId", "==", targetId)),
+            ]);
+            if (!schoolSnap.exists) throw new Error("SCHOOL_NOT_FOUND");
+            const sData = schoolSnap.data() || {};
+            const programs = Array.isArray(sData.programs) ? [...sData.programs] : [];
+            const progIndex = programs.findIndex(
+              (p: any) => p && typeof p === "object" && String(p.id || p.programId || "").trim() === requestedProgramId
+            );
+            if (progIndex === -1) throw new Error("SCHOOL_PROGRAMME_NOT_FOUND");
+
+            const rawProg = programs[progIndex];
+            const cadetIds = new Set<string>();
+            studSnap.docs.forEach((d) => cadetIds.add(d.id));
+            indSnap.docs.forEach((d) => cadetIds.add(d.id));
+            const billableCount =
+              rawProg.billingModel === "per_head"
+                ? Math.max(0, cadetIds.size + Number(rawProg.studentAdjustment || 0))
+                : 0;
+            const existingSub = subSnap.exists ? subSnap.data() || {} : null;
+            const normalizedProg = normalizeSchoolProgrammeRecord(rawProg, progIndex, {
+              schoolId: targetId,
+              billableStudentCount: billableCount,
+              canonicalSubDoc: existingSub,
+            });
+
+            if (normalizedProg.paymentRequirement === "FREE") {
+              throw new Error("CANNOT_RECORD_PAYMENT_FOR_FREE_PROGRAMME");
+            }
+            if (normalizedProg.complimentaryEvaluation.isActiveComplimentary) {
+              throw new Error("CANNOT_RECORD_PAYMENT_FOR_COMPLIMENTARY_PROGRAMME");
+            }
+
+            const contractAmount = Number(
+              body.contractAmount || normalizedProg.standardFee || payAmount
+            );
+            const priorPaid = Number(normalizedProg.amountPaid || 0);
+            const durationWeeks = resolvePlanDurationWeeks({
+              durationWeeks: body.durationWeeks || existingSub?.durationWeeks,
+              cycle: body.cycle || normalizedProg.billingFrequency || "termly",
+              fallbackWeeks: 12,
+            });
+            const schoolName = String(sData.schoolName || sData.name || "Partner School");
+            const schoolEmail = String(sData.contactEmail || sData.email || body.email || "");
+
+            const computed = computeManualPaymentRecordAndTransition({
+              targetType: "SCHOOL",
+              targetId,
+              accountName: schoolName,
+              recipientEmail: schoolEmail,
+              schoolId: targetId,
+              programmeId: requestedProgramId,
+              programmeName: normalizedProg.name,
+              subscriptionId: subId,
+              feeItemId,
+              billingCycleId,
+              billingResponsibility: "SCHOOL",
+              accountType: "SCHOOL",
+              planId: `school_prog_${requestedProgramId}`,
+              planName: `${schoolName} — ${normalizedProg.name}`,
+              amount: payAmount,
+              contractAmount,
+              priorAmountPaid: priorPaid,
+              paymentMethod,
+              paymentDate: paymentDateIso,
+              reference,
+              notes,
+              proofUrl,
+              cycle: body.cycle || normalizedProg.billingFrequency || (durationWeeks >= 12 ? "termly" : "monthly"),
+              durationWeeks,
+              existingPeriodEndAt: existingSub?.currentPeriodEndAt || normalizedProg.paidThrough || normalizedProg.nextDueDate,
+              existingGraceEndsAt: existingSub?.graceEndsAt || null,
+              overrideEffectiveStartAt,
+              verifiedByUid: decoded.uid,
+              verifiedByName: actorName,
+              verifiedByEmail: email,
+            });
+
+            transaction.create(paymentRef, {
+              ...computed.paymentRecord,
+              schoolProgrammeAllocations: [
+                {
+                  programId: requestedProgramId,
+                  programName: normalizedProg.name,
+                  subscriptionId: subId,
+                  amountAllocated: payAmount,
+                  contractAmount,
+                  cumulativePaid: computed.cumulativePaid,
+                  remainingBalance: computed.remainingBalance,
+                  paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+                },
+              ],
+            });
+
+            transaction.set(
+              subRef,
+              {
+                ...buildCanonicalSubscriptionWritePayload({
+                  id: subId,
+                  accountType: "SCHOOL",
+                  accountId: targetId,
+                  accountName: schoolName,
+                  recipientEmail: schoolEmail || null,
+                  schoolId: targetId,
+                  programmeId: requestedProgramId,
+                  programmeName: normalizedProg.name,
+                  billingResponsibility: "SCHOOL",
+                  status: computed.subscriptionPatch.status,
+                  planId: `school_prog_${requestedProgramId}`,
+                  planName: normalizedProg.name,
+                  amount: computed.subscriptionPatch.amount,
+                  amountPaid: computed.subscriptionPatch.amountPaid,
+                  remainingBalance: computed.subscriptionPatch.remainingBalance,
+                  currency: "NGN",
+                  billingCycle: durationWeeks >= 12 ? "termly" : "monthly",
+                  durationWeeks,
+                  currentPeriodStartAt: computed.subscriptionPatch.currentPeriodStartAt,
+                  currentPeriodEndAt: computed.subscriptionPatch.currentPeriodEndAt,
+                  nextDueAt: computed.subscriptionPatch.nextDueAt,
+                  graceEndsAt: computed.subscriptionPatch.graceEndsAt,
+                  lastSuccessfulPaymentAt: computed.subscriptionPatch.lastSuccessfulPaymentAt,
+                  lastPaymentReference: reference,
+                }),
+                onboardingStatus: computed.accessUnlocked ? "ACTIVE" : "APPROVED_AWAITING_PAYMENT",
+                initialPaymentRequired: !computed.accessUnlocked,
+              },
+              { merge: true }
+            );
+
+            // Mutate ONLY the target programme entry; leave all other school programmes untouched
+            programs[progIndex] = {
+              ...rawProg,
+              subscriptionId: subId,
+              amountPaid: computed.cumulativePaid,
+              remainingBalance: computed.remainingBalance,
+              paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+              paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+              nextDueDate: computed.subscriptionPatch.nextDueAt,
+              nextBillingDueDate: computed.subscriptionPatch.nextDueAt,
+              lastPaidAt: paymentDateIso,
+              lastPaymentReference: reference,
+            };
+
+            transaction.set(
+              schoolRef,
+              {
+                programs,
+                ...(computed.accessUnlocked
+                  ? {
+                      status: "ACTIVE",
+                      onboardingStatus: "ACTIVE",
+                      partnershipStatus: "ACTIVE",
+                    }
+                  : {}),
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+
+            notifyUid = String(sData.adminUid || sData.userId || targetId);
+            notifyEmail = schoolEmail;
+            notifyBody = `A manual payment of ₦${payAmount.toLocaleString()} (ref: ${reference}) for ${schoolName} — ${normalizedProg.name} has been verified.${computed.isPartial ? ` Remaining balance: ₦${computed.remainingBalance.toLocaleString()}.` : ` Paid through ${formatLagosDate(computed.subscriptionPatch.nextDueAt) || "next cycle"}.`}`;
+            resultSummary = {
+              reference,
+              programId: requestedProgramId,
+              programName: normalizedProg.name,
+              subscriptionId: subId,
+              status: computed.subscriptionPatch.status,
+              accessUnlocked: computed.accessUnlocked,
+              remainingBalance: computed.remainingBalance,
+              nextDueAt: computed.subscriptionPatch.nextDueAt,
+            };
+          } else {
           const subId = `school_${targetId}`;
           const subRef = adminDb.collection("billingSubscriptions").doc(subId);
           const [schoolSnap, subSnap] = await Promise.all([
@@ -927,6 +1396,7 @@ export const handler: Handler = async event => {
             remainingBalance: computed.remainingBalance,
             nextDueAt: computed.subscriptionPatch.nextDueAt,
           };
+          }
         } else if (targetType === "PROGRAMME_ENROLLMENT") {
           const enrollRef = adminDb.collection("programme_enrollments").doc(targetId);
           const subId = `prog_enr_${targetId}`;
@@ -1643,12 +2113,12 @@ export const handler: Handler = async event => {
       };
 
       const reminders = remindersSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+        .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
         .sort((a: any, b: any) => String(b.lastAttemptAt || b.sentAt || "").localeCompare(String(a.lastAttemptAt || a.sentAt || "")))
         .slice(0, 60);
 
       const auditLogs = auditSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+        .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
         .sort((a: any, b: any) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
         .slice(0, 80);
 
@@ -2076,6 +2546,12 @@ export const handler: Handler = async event => {
     }
     if (code === "PROGRAMME_ENROLLMENT_NOT_FOUND") {
       return response(404, { error: "Programme enrolment record was not found." });
+    }
+    if (code === "SCHOOL_PROGRAMME_NOT_FOUND") {
+      return response(404, { error: "Selected school programme was not found." });
+    }
+    if (code === "CANNOT_RECORD_PAYMENT_FOR_FREE_PROGRAMME" || code === "CANNOT_RECORD_PAYMENT_FOR_COMPLIMENTARY_PROGRAMME") {
+      return response(400, { error: "Payments cannot be recorded against permanently free or actively complimentary school programmes." });
     }
     if (code === "PREVIOUS_TUTOR_INSUFFICIENT_BALANCE_FOR_REASSIGNMENT") {
       return response(409, { error: "Cannot reassign tutor wallet allocation because the previous tutor has already withdrawn those funds." });

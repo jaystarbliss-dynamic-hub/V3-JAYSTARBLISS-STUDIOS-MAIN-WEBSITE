@@ -26,7 +26,54 @@ export interface ProgramPriceConfig {
   label?: string;
 }
 
+export type ProgramPaymentRequirement = 'FREE' | 'PAID';
 export type ProgramBillingType = 'ONE_TIME' | 'RECURRING';
+export type ProgramLifecyclePolicy = 'ONE_OFF' | 'RENEWABLE';
+export type ProgramRenewalMethod = 'MANUAL' | 'AUTOMATIC';
+export type ComplimentaryOfferType =
+  | 'TEMPORARY_COMPLIMENTARY'
+  | 'PROMOTIONAL_TRIAL'
+  | 'SCHOLARSHIP_GRANT';
+export type ComplimentaryOfferStatus =
+  | 'UNCONFIGURED'
+  | 'UPCOMING'
+  | 'ACTIVE'
+  | 'EXPIRED'
+  | 'REVOKED';
+
+export interface ComplimentaryOfferConfig {
+  enabled: boolean;
+  offerType: ComplimentaryOfferType;
+  startDate: string;
+  endDate: string;
+  durationMonths?: number | null;
+  durationUnit?: 'MONTHS' | 'DAYS' | null;
+  standardFee: number;
+  complimentaryFee: number;
+  reason?: string;
+  schoolId?: string | null;
+  programId?: string | null;
+  grantedByUid?: string | null;
+  grantedByName?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  revokedAt?: string | null;
+  revokedByUid?: string | null;
+  revokeReason?: string | null;
+}
+
+export interface ComplimentaryOfferEvaluation {
+  status: ComplimentaryOfferStatus;
+  isActiveComplimentary: boolean;
+  standardFee: number;
+  effectivePayableFee: number;
+  startDate: string | null;
+  endDate: string | null;
+  resumesStandardBillingOn: string | null;
+  daysRemaining: number | null;
+  offerType: ComplimentaryOfferType | null;
+  reason: string | null;
+}
 
 export type PaystackBillingInterval =
   | 'daily'
@@ -39,6 +86,8 @@ export type PaystackBillingInterval =
 export interface ProgramStructuredPricingConfig {
   paymentRequirement: 'FREE' | 'PAID';
   billingType: ProgramBillingType;
+  lifecyclePolicy?: ProgramLifecyclePolicy;
+  renewalMethod?: ProgramRenewalMethod;
   currency: string;
   amount: number;
   amountMinorUnits: number;
@@ -180,6 +229,186 @@ export function formatProgramBillingSummary(program: Partial<ProgramRecord>): {
   };
 }
 
+/**
+ * Converts a Date or date string to YYYY-MM-DD in Africa/Lagos timezone (UTC+1).
+ */
+export function getLagosCalendarDateKey(input: Date | string | number | null | undefined): string {
+  if (input === null || input === undefined || input === '') return '';
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(d.getTime())) return '';
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Computes an end date (YYYY-MM-DD) from a start date + durationMonths or durationDays.
+ */
+export function computeComplimentaryOfferEndDate(
+  startDateStr: string,
+  durationValue: number,
+  durationUnit: 'MONTHS' | 'DAYS' = 'MONTHS'
+): string {
+  const startKey = getLagosCalendarDateKey(startDateStr) || getLagosCalendarDateKey(new Date());
+  const [y, m, d] = startKey.split('-').map(Number);
+  if (!y || !m || !d || !Number.isFinite(durationValue) || durationValue <= 0) {
+    return startKey;
+  }
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  if (durationUnit === 'DAYS') {
+    dt.setUTCDate(dt.getUTCDate() + Math.round(durationValue));
+  } else {
+    dt.setUTCMonth(dt.getUTCMonth() + Math.round(durationValue));
+  }
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Evaluates a time-limited complimentary offer in Africa/Lagos timezone.
+ * - Preserves standardFee while returning effectivePayableFee = 0 during the active window.
+ * - Automatically transitions to EXPIRED and restores effectivePayableFee = standardFee
+ *   as soon as the end date passes in Africa/Lagos.
+ */
+export function evaluateComplimentaryOfferStatus(
+  offer: Partial<ComplimentaryOfferConfig> | null | undefined,
+  fallbackStandardFee: number = 0,
+  nowInput: Date | string | number = new Date()
+): ComplimentaryOfferEvaluation {
+  const standardFee = Math.max(
+    0,
+    Number(offer?.standardFee ?? fallbackStandardFee ?? 0) || 0
+  );
+
+  if (!offer) {
+    return {
+      status: 'UNCONFIGURED',
+      isActiveComplimentary: false,
+      standardFee,
+      effectivePayableFee: standardFee,
+      startDate: null,
+      endDate: null,
+      resumesStandardBillingOn: null,
+      daysRemaining: null,
+      offerType: null,
+      reason: null,
+    };
+  }
+
+  const offerType: ComplimentaryOfferType =
+    offer.offerType === 'PROMOTIONAL_TRIAL' || offer.offerType === 'SCHOLARSHIP_GRANT'
+      ? offer.offerType
+      : 'TEMPORARY_COMPLIMENTARY';
+  const startKey = getLagosCalendarDateKey(offer.startDate);
+  let endKey = getLagosCalendarDateKey(offer.endDate);
+  if (!endKey && startKey && Number(offer.durationMonths) > 0) {
+    endKey = computeComplimentaryOfferEndDate(
+      startKey,
+      Number(offer.durationMonths),
+      offer.durationUnit === 'DAYS' ? 'DAYS' : 'MONTHS'
+    );
+  }
+
+  if (offer.revokedAt) {
+    return {
+      status: 'REVOKED',
+      isActiveComplimentary: false,
+      standardFee,
+      effectivePayableFee: standardFee,
+      startDate: startKey || null,
+      endDate: endKey || null,
+      resumesStandardBillingOn: getLagosCalendarDateKey(offer.revokedAt) || null,
+      daysRemaining: 0,
+      offerType,
+      reason: offer.revokeReason || offer.reason || null,
+    };
+  }
+
+  if (!offer.enabled || !startKey || !endKey) {
+    return {
+      status: 'UNCONFIGURED',
+      isActiveComplimentary: false,
+      standardFee,
+      effectivePayableFee: standardFee,
+      startDate: startKey || null,
+      endDate: endKey || null,
+      resumesStandardBillingOn: endKey || null,
+      daysRemaining: null,
+      offerType,
+      reason: offer.reason || null,
+    };
+  }
+
+  const nowKey = getLagosCalendarDateKey(nowInput) || getLagosCalendarDateKey(new Date());
+  const parseKeyMs = (key: string) => {
+    const [yy, mm, dd] = key.split('-').map(Number);
+    return Date.UTC(yy, (mm || 1) - 1, dd || 1);
+  };
+  const nowMs = parseKeyMs(nowKey);
+  const startMs = parseKeyMs(startKey);
+  const endMs = parseKeyMs(endKey);
+
+  // Day after endDate is when standard billing resumes
+  const resumeDt = new Date(endMs + 24 * 60 * 60 * 1000);
+  const resumesStandardBillingOn = resumeDt.toISOString().slice(0, 10);
+
+  if (nowMs < startMs) {
+    const daysUntilStart = Math.max(0, Math.round((startMs - nowMs) / 86400000));
+    return {
+      status: 'UPCOMING',
+      isActiveComplimentary: false,
+      standardFee,
+      effectivePayableFee: standardFee,
+      startDate: startKey,
+      endDate: endKey,
+      resumesStandardBillingOn,
+      daysRemaining: daysUntilStart,
+      offerType,
+      reason: offer.reason || null,
+    };
+  }
+
+  if (nowMs <= endMs) {
+    const daysRemaining = Math.max(0, Math.round((endMs - nowMs) / 86400000));
+    return {
+      status: 'ACTIVE',
+      isActiveComplimentary: true,
+      standardFee,
+      effectivePayableFee: 0,
+      startDate: startKey,
+      endDate: endKey,
+      resumesStandardBillingOn,
+      daysRemaining,
+      offerType,
+      reason: offer.reason || null,
+    };
+  }
+
+  return {
+    status: 'EXPIRED',
+    isActiveComplimentary: false,
+    standardFee,
+    effectivePayableFee: standardFee,
+    startDate: startKey,
+    endDate: endKey,
+    resumesStandardBillingOn,
+    daysRemaining: 0,
+    offerType,
+    reason: offer.reason || null,
+  };
+}
+
+export type ProgramProgressionRule = 'sequential' | 'flexible';
+
 export interface ProgramRecord {
   id: string;
   title: string;
@@ -203,6 +432,7 @@ export interface ProgramRecord {
   whoIsItFor: string;
   tools: string[];
   hasEdclub: boolean;
+  hasCodingLab?: boolean;
   isGeneralProgram: boolean;
   hasResources: boolean;
   hasAssessments: boolean;
@@ -240,13 +470,16 @@ export interface ProgramRecord {
     | 'graphic-design'
     | null;
   prerequisiteProgramIds: string[];
-  progressionRule: 'sequential' | 'flexible';
+  progressionRule: ProgramProgressionRule;
   isRequired: boolean;
   deliveryOptions: ProgramDeliveryOption[];
   publicGroupPricing: ProgramPriceConfig | null;
   privateMentorshipPricing: ProgramPriceConfig | null;
   pricingConfig: ProgramStructuredPricingConfig;
   enrollmentControls: ProgramEnrollmentControls;
+  lifecyclePolicy: ProgramLifecyclePolicy;
+  renewalMethod: ProgramRenewalMethod;
+  complimentaryOffer?: ComplimentaryOfferConfig | null;
   lessonsCount?: number;
   publishedAt?: any;
   isHot?: boolean;
@@ -1156,6 +1389,92 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
         : true,
   };
 
+  const rawLifecyclePolicy = String(
+    raw.lifecyclePolicy || rawPricingCfg.lifecyclePolicy || ''
+  )
+    .trim()
+    .toUpperCase();
+  const resolvedLifecyclePolicy: ProgramLifecyclePolicy =
+    rawLifecyclePolicy === 'ONE_OFF'
+      ? 'ONE_OFF'
+      : rawLifecyclePolicy === 'RENEWABLE'
+      ? 'RENEWABLE'
+      : resolvedBillingType === 'RECURRING'
+      ? 'RENEWABLE'
+      : 'RENEWABLE';
+
+  const rawRenewalMethod = String(
+    raw.renewalMethod || rawPricingCfg.renewalMethod || ''
+  )
+    .trim()
+    .toUpperCase();
+  const resolvedRenewalMethod: ProgramRenewalMethod =
+    resolvedLifecyclePolicy === 'ONE_OFF'
+      ? 'MANUAL'
+      : rawRenewalMethod === 'AUTOMATIC' && resolvedBillingType === 'RECURRING'
+      ? 'AUTOMATIC'
+      : rawRenewalMethod === 'MANUAL'
+      ? 'MANUAL'
+      : resolvedBillingType === 'RECURRING'
+      ? 'AUTOMATIC'
+      : 'MANUAL';
+
+  const rawCompOffer =
+    raw.complimentaryOffer && typeof raw.complimentaryOffer === 'object'
+      ? raw.complimentaryOffer
+      : null;
+  const normalizedComplimentaryOffer: ComplimentaryOfferConfig | null = rawCompOffer
+    ? {
+        enabled: Boolean(rawCompOffer.enabled),
+        offerType:
+          rawCompOffer.offerType === 'PROMOTIONAL_TRIAL' ||
+          rawCompOffer.offerType === 'SCHOLARSHIP_GRANT'
+            ? rawCompOffer.offerType
+            : 'TEMPORARY_COMPLIMENTARY',
+        startDate: String(rawCompOffer.startDate || '').trim(),
+        endDate: String(rawCompOffer.endDate || '').trim(),
+        durationMonths:
+          rawCompOffer.durationMonths !== undefined && rawCompOffer.durationMonths !== null
+            ? Number(rawCompOffer.durationMonths)
+            : null,
+        durationUnit:
+          rawCompOffer.durationUnit === 'DAYS' || rawCompOffer.durationUnit === 'MONTHS'
+            ? rawCompOffer.durationUnit
+            : 'MONTHS',
+        standardFee: Math.max(
+          0,
+          Number(rawCompOffer.standardFee ?? resolvedAmount ?? legacyNumericPrice ?? 0)
+        ),
+        complimentaryFee: 0,
+        reason: String(rawCompOffer.reason || '').trim(),
+        schoolId: rawCompOffer.schoolId ? String(rawCompOffer.schoolId).trim() : null,
+        programId: String(rawCompOffer.programId || id).trim(),
+        grantedByUid: rawCompOffer.grantedByUid ? String(rawCompOffer.grantedByUid).trim() : null,
+        grantedByName: rawCompOffer.grantedByName ? String(rawCompOffer.grantedByName).trim() : null,
+        createdAt: rawCompOffer.createdAt ? String(rawCompOffer.createdAt) : null,
+        updatedAt: rawCompOffer.updatedAt ? String(rawCompOffer.updatedAt) : null,
+        revokedAt: rawCompOffer.revokedAt ? String(rawCompOffer.revokedAt) : null,
+        revokedByUid: rawCompOffer.revokedByUid ? String(rawCompOffer.revokedByUid).trim() : null,
+        revokeReason: rawCompOffer.revokeReason ? String(rawCompOffer.revokeReason).trim() : null,
+      }
+    : null;
+
+  const isTechCategoryOrRoot =
+    matchedRoot?.key === 'technology' ||
+    String(raw.primaryRootKey || '').toLowerCase() === 'technology' ||
+    String(raw.categoryId || '').toUpperCase() === 'DIGITAL_AND_TECHNOLOGY' ||
+    /\b(tech|coding|programming|smart\s*techie|python|javascript|web\s*dev|game\s*dev|robotics)\b/i.test(
+      `${title} ${raw.seriesName || ''} ${raw.programPack || ''}`
+    );
+
+  const hasCodingLab =
+    typeof raw.hasCodingLab === 'boolean'
+      ? raw.hasCodingLab
+      : isTechCategoryOrRoot;
+
+  pricingConfig.lifecyclePolicy = resolvedLifecyclePolicy;
+  pricingConfig.renewalMethod = resolvedRenewalMethod;
+
   return {
     id,
     title,
@@ -1192,6 +1511,7 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
       ? raw.tools.map((t: unknown) => String(t).trim()).filter(Boolean)
       : [],
     hasEdclub: Boolean(raw.hasEdclub ?? raw.hasEdClub ?? false),
+    hasCodingLab,
     isGeneralProgram: Boolean(raw.isGeneralProgram ?? false),
     hasResources: raw.hasResources !== false,
     hasAssessments: raw.hasAssessments !== false,
@@ -1229,6 +1549,9 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
     privateMentorshipPricing,
     pricingConfig,
     enrollmentControls,
+    lifecyclePolicy: resolvedLifecyclePolicy,
+    renewalMethod: resolvedRenewalMethod,
+    complimentaryOffer: normalizedComplimentaryOffer,
     lessonsCount: Number(raw.lessonsCount || curriculum.length || 0),
     publishedAt: raw.publishedAt || null,
     isHot: Boolean(raw.isHot),
@@ -1256,9 +1579,10 @@ export function invalidateProgramsMapCache(): void {
   cachedProgramsMapMemory = null;
   cachedProgramsAt = 0;
   inFlightProgramsPromise = null;
-  if (typeof window !== 'undefined') {
+  const g: any = globalThis;
+  if (typeof g.window !== 'undefined' && g.localStorage) {
     try {
-      localStorage.removeItem(PROGRAMS_CACHE_STORAGE_KEY);
+      g.localStorage.removeItem(PROGRAMS_CACHE_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -1282,13 +1606,14 @@ async function fetchProgramsMapFromFirestore(): Promise<Map<string, ProgramRecor
   if (map.size > 0) {
     cachedProgramsMapMemory = map;
     cachedProgramsAt = Date.now();
-    if (typeof window !== 'undefined') {
+    const g: any = globalThis;
+    if (typeof g.window !== 'undefined' && g.localStorage) {
       try {
         const serialized = JSON.stringify({
           savedAt: cachedProgramsAt,
           entries: Array.from(map.entries()),
         });
-        localStorage.setItem(PROGRAMS_CACHE_STORAGE_KEY, serialized);
+        g.localStorage.setItem(PROGRAMS_CACHE_STORAGE_KEY, serialized);
       } catch {
         // ignore quota errors
       }
@@ -1312,9 +1637,10 @@ export async function fetchAllProgramsMap(forceRefresh = false): Promise<Map<str
     return new Map(cachedProgramsMapMemory);
   }
 
-  if (!forceRefresh && typeof window !== 'undefined') {
+  const g: any = globalThis;
+  if (!forceRefresh && typeof g.window !== 'undefined' && g.localStorage) {
     try {
-      const raw = localStorage.getItem(PROGRAMS_CACHE_STORAGE_KEY);
+      const raw = g.localStorage.getItem(PROGRAMS_CACHE_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as { savedAt?: number; entries?: [string, ProgramRecord][] };
         if (Array.isArray(parsed?.entries) && parsed.entries.length > 0) {
@@ -1443,6 +1769,59 @@ export function getAllDescendants(
   }
 
   return descendants;
+}
+
+export interface ProgramHierarchyIndex {
+  byId: Map<string, ProgramRecord>;
+  all: ProgramRecord[];
+}
+
+export function buildProgramHierarchyIndex(
+  programsInput: Iterable<ProgramRecord>
+): ProgramHierarchyIndex {
+  const byId = new Map<string, ProgramRecord>();
+  const all: ProgramRecord[] = [];
+  for (const p of programsInput) {
+    if (!p || !p.id) continue;
+    byId.set(p.id, p);
+    all.push(p);
+  }
+  return { byId, all };
+}
+
+export function getRootCategoryId(
+  programId: string,
+  index: ProgramHierarchyIndex
+): string {
+  const cleanId = String(programId || '').trim();
+  if (!cleanId) return '';
+  const prog = index.byId.get(cleanId);
+  if (!prog) return '';
+  const root = getRootProgram(cleanId, index.byId);
+  if (root && root.id) {
+    if (!root.parentProgramId && root.rootProgramId && index.byId.has(root.rootProgramId)) {
+      return root.rootProgramId;
+    }
+    return root.id;
+  }
+  return prog.rootProgramId || cleanId;
+}
+
+export function getDescendantStagePrograms(
+  rootProgramId: string,
+  index: ProgramHierarchyIndex
+): ProgramRecord[] {
+  const cleanRoot = String(rootProgramId || '').trim();
+  if (!cleanRoot) return [];
+  const descendants = getAllDescendants(cleanRoot, index.all);
+  const stages = descendants.filter((p) => !p.isArchived && p.nodeType !== 'CONTAINER');
+  const list = stages.length > 0 ? stages : descendants.filter((p) => !p.isArchived);
+  return list.sort(
+    (a, b) =>
+      (a.stageNumber || 0) - (b.stageNumber || 0) ||
+      (a.sortOrder || 0) - (b.sortOrder || 0) ||
+      a.title.localeCompare(b.title)
+  );
 }
 
 export type ProgramBreadcrumbsResult = ProgramRecord[] & {

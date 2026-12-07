@@ -147,19 +147,22 @@ export async function fetchStudentCodingLabHubData(params: {
 }): Promise<CodingLabStudentHubData> {
   const { uid, schoolId, studentClass } = params;
 
+  const isGuest = !uid || uid === 'guest_trial';
   const [progressSnap, completedSnap, importedLevelsSnap, customChallengesSnap, pathsSnap] =
     await Promise.all([
-      getDoc(doc(db, 'codingLabProgress', uid)).catch(() => null),
-      getDocs(collection(db, 'codingLabProgress', uid, 'completedLevels')).catch(() => null),
+      isGuest ? Promise.resolve(null) : getDoc(doc(db, 'codingLabProgress', uid)).catch(() => null),
+      isGuest ? Promise.resolve(null) : getDocs(collection(db, 'codingLabProgress', uid, 'completedLevels')).catch(() => null),
       getDocs(
         query(collection(db, 'codingLabLevels'), where('published', '==', true), limit(150))
       ).catch(() => null),
       getDocs(
         query(collection(db, 'codingLabChallenges'), where('published', '==', true), limit(100))
       ).catch(() => null),
-      getDocs(
-        query(collection(db, 'codingLabLearningPaths'), where('published', '==', true), limit(60))
-      ).catch(() => null),
+      isGuest
+        ? Promise.resolve(null)
+        : getDocs(
+            query(collection(db, 'codingLabLearningPaths'), where('published', '==', true), limit(60))
+          ).catch(() => null),
     ]);
 
   // Merge built-in 3,000 levels with any admin-imported Firestore levels (without duplicating IDs)
@@ -309,7 +312,7 @@ export async function fetchStudentCodingLabHubData(params: {
   const firestoreIdsCount = Array.isArray(savedProgress?.completedLevelIds)
     ? savedProgress!.completedLevelIds.length
     : 0;
-  if (completedIds.length > firestoreIdsCount) {
+  if (!isGuest && completedIds.length > firestoreIdsCount) {
     void setDoc(
       doc(db, 'codingLabProgress', uid),
       {
@@ -331,9 +334,11 @@ export async function fetchStudentCodingLabHubData(params: {
 
   // Load Coding Lab assigned tasks from `assignments`
   const assignedTasks: CodingLabStudentHubData['assignedTasks'] = [];
-  const assignmentsSnap = await getDocs(
-    query(collection(db, 'assignments'), where('studentId', '==', uid), limit(40))
-  ).catch(() => null);
+  const assignmentsSnap = isGuest
+    ? null
+    : await getDocs(
+        query(collection(db, 'assignments'), where('studentId', '==', uid), limit(40))
+      ).catch(() => null);
 
   if (assignmentsSnap) {
     for (const d of assignmentsSnap.docs) {
@@ -379,14 +384,17 @@ async function persistVerifiedRunClientSide(params: {
   const nowIso = new Date().toISOString();
   const runId = `clgrun_${uid.slice(0, 8)}_${Date.now()}`;
 
+  const isGuest = !uid || uid === 'guest_trial';
   const localBackup = readLocalCodingLabBackup(uid);
   const progressRef = doc(db, 'codingLabProgress', uid);
   const levelCompRef = doc(db, 'codingLabProgress', uid, 'completedLevels', level.id);
 
-  const [progressSnap, levelCompSnap] = await Promise.all([
-    getDoc(progressRef).catch(() => null),
-    getDoc(levelCompRef).catch(() => null),
-  ]);
+  const [progressSnap, levelCompSnap] = isGuest
+    ? [null, null]
+    : await Promise.all([
+        getDoc(progressRef).catch(() => null),
+        getDoc(levelCompRef).catch(() => null),
+      ]);
 
   const prevProgress = (progressSnap?.exists() ? progressSnap.data() : null) as
     | Partial<StudentCodingLabProgressSummary>
@@ -473,12 +481,14 @@ async function persistVerifiedRunClientSide(params: {
   });
 
   // Save directly to Firestore (permitted by firestore.rules for owner, staff, and admin)
-  await Promise.all([
-    setDoc(progressRef, updatedProgress, { merge: true }).catch(() => null),
-    execution.passed && updatedCompMap[level.id]
-      ? setDoc(levelCompRef, updatedCompMap[level.id], { merge: true }).catch(() => null)
-      : Promise.resolve(null),
-  ]);
+  if (!isGuest) {
+    await Promise.all([
+      setDoc(progressRef, updatedProgress, { merge: true }).catch(() => null),
+      execution.passed && updatedCompMap[level.id]
+        ? setDoc(levelCompRef, updatedCompMap[level.id], { merge: true }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+  }
 
   return {
     runId,
@@ -502,7 +512,7 @@ export async function verifyAndRecordGameRun(params: {
   xpAwarded: number;
   progress: StudentCodingLabProgressSummary;
 }> {
-  const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || 'guest_trial';
   const levelDef =
     params.challengeSnapshot ||
     getBuiltinLevelById(params.levelId) ||
@@ -511,18 +521,21 @@ export async function verifyAndRecordGameRun(params: {
   const deterministicExecution = executeCodingLabProgram(levelDef, params.compiledAst);
 
   // Persist directly to Firestore + localStorage first so student/teacher progress is guaranteed saved
-  let clientSaved: {
-    runId: string;
-    xpAwarded: number;
-    progress: StudentCodingLabProgressSummary;
-  } | null = null;
-  if (uid) {
-    clientSaved = await persistVerifiedRunClientSide({
-      uid,
-      level: levelDef,
+  const clientSaved = await persistVerifiedRunClientSide({
+    uid,
+    level: levelDef,
+    execution: deterministicExecution,
+    heroStyle: params.heroStyle,
+  });
+
+  if (uid === 'guest_trial') {
+    return {
+      runId: clientSaved.runId,
+      integrityHash: `guest_${clientSaved.runId}`,
       execution: deterministicExecution,
-      heroStyle: params.heroStyle,
-    });
+      xpAwarded: clientSaved.xpAwarded,
+      progress: clientSaved.progress,
+    };
   }
 
   try {

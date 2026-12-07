@@ -19,7 +19,6 @@ const Navbar: React.FC = () => {
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [mobileExpanded, setMobileExpanded] = useState<Record<string, boolean>>({
     programs: false,
-    portfolio: false,
     resources: false
   });
   
@@ -212,60 +211,13 @@ const Navbar: React.FC = () => {
                 Services
               </Link>
 
-              {/* Portfolio with Dropdown */}
-              <div 
-                className="relative flex items-center"
-                onMouseEnter={() => handleMouseEnter('portfolio')}
-                onMouseLeave={handleMouseLeave}
+              {/* Portfolio */}
+              <Link 
+                to="/portfolio"
+                className={navLinkClass(location.pathname.startsWith('/portfolio') || location.pathname.startsWith('/coding-game'))}
               >
-                <Link 
-                  to="/portfolio"
-                  className={navLinkClass(location.pathname.startsWith('/portfolio') || location.pathname.startsWith('/magic-particles'))}
-                >
-                  <span>Portfolio</span>
-                  <ChevronDown 
-                    size={13} 
-                    className={`transition-transform duration-200 shrink-0 ${activeDropdown === 'portfolio' ? 'rotate-180 text-brand-red' : 'opacity-70'}`} 
-                  />
-                </Link>
-
-                {/* Portfolio Dropdown Menu */}
-                {activeDropdown === 'portfolio' && (
-                  <div 
-                    className="absolute top-full left-0 w-72 pt-2 z-50 animate-in fade-in slide-in-from-top-1 duration-150"
-                  >
-                    <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/60 dark:border-white/10 p-3 space-y-1">
-                      <div className="px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                        Showcase &amp; Playgrounds
-                      </div>
-                      
-                      <Link 
-                        to="/portfolio" 
-                        className="block px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors group"
-                      >
-                        <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-brand-red">Kids Corner &amp; Arcade</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Interactive games built by young student coders</div>
-                      </Link>
-
-                      <Link 
-                        to="/portfolio" 
-                        className="block px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors group"
-                      >
-                        <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-brand-red">Organisation Solutions</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Enterprise platforms, LMS, and institutional tools</div>
-                      </Link>
-
-                      <Link 
-                        to="/magic-particles" 
-                        className="block px-3 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors group"
-                      >
-                        <div className="text-xs font-bold text-slate-900 dark:text-white group-hover:text-brand-red">Magic 3D Particles Lab</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Real-time Three.js gesture &amp; particle simulation</div>
-                      </Link>
-                    </div>
-                  </div>
-                )}
-              </div>
+                Portfolio
+              </Link>
 
               {/* Resources with Dropdown */}
               <div 
@@ -528,30 +480,18 @@ const Navbar: React.FC = () => {
                 <span>Services</span>
               </Link>
 
-              {/* Portfolio (Accordion) */}
-              <div className="rounded-xl overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => toggleMobileSubmenu('portfolio')}
-                  className="w-full py-3 px-3 flex items-center justify-between text-base font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-xl transition-colors"
-                >
-                  <span>Portfolio</span>
-                  <ChevronDown size={16} className={`transition-transform duration-200 ${mobileExpanded.portfolio ? 'rotate-180 text-brand-red' : 'text-slate-400'}`} />
-                </button>
-                {mobileExpanded.portfolio && (
-                  <div className="pl-3 pr-2 py-2 space-y-1 bg-slate-50/70 dark:bg-slate-900/60 rounded-xl my-1 border border-slate-100 dark:border-slate-800">
-                    <Link to="/portfolio" onClick={() => setMobileMenuOpen(false)} className="block px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-brand-red">
-                      Kids Corner &amp; Arcade Games
-                    </Link>
-                    <Link to="/portfolio" onClick={() => setMobileMenuOpen(false)} className="block px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-brand-red">
-                      Organisation Case Studies
-                    </Link>
-                    <Link to="/magic-particles" onClick={() => setMobileMenuOpen(false)} className="block px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-brand-red">
-                      Magic 3D Particles Playground
-                    </Link>
-                  </div>
-                )}
-              </div>
+              {/* Portfolio */}
+              <Link 
+                to="/portfolio"
+                onClick={() => setMobileMenuOpen(false)}
+                className={`flex items-center justify-between py-3 px-3 rounded-xl text-base font-bold transition-colors ${
+                  location.pathname.startsWith('/portfolio') || location.pathname.startsWith('/coding-game')
+                    ? 'bg-brand-red/10 text-brand-red' 
+                    : 'text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900'
+                }`}
+              >
+                <span>Portfolio</span>
+              </Link>
 
               {/* Resources (Accordion) */}
               <div className="rounded-xl overflow-hidden">

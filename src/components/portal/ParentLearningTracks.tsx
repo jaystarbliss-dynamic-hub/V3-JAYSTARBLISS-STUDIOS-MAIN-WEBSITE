@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { auth } from '../../lib/firebase';
+import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import {
   BookOpen,
   CheckCircle2,
@@ -24,7 +26,9 @@ import {
   type StudentUnitProgressRecord,
   type PriorLearningRecognitionRecord,
   type PriorLearningRecognitionType,
+  type StudentProgressionHistoryEntry,
   calculateStudentPathwayProgress,
+  fetchStudentProgressionHistory,
   fetchStudentProgressRecords,
   fetchStudentPriorLearningRecognitions,
   submitPriorLearningRecognition,
@@ -37,12 +41,16 @@ interface Props {
 const EMPTY_STUDENTS: any[] = [];
 
 export const ParentLearningTracks: React.FC<Props> = ({ students = EMPTY_STUDENTS }) => {
+  const { entitlement, isChildLocked } = useSubscriptionEntitlement();
   const [programsMap, setProgramsMap] = useState<Map<string, ProgramRecord>>(new Map());
   const [progressByStudent, setProgressByStudent] = useState<
     Record<string, StudentUnitProgressRecord[]>
   >({});
   const [priorByStudent, setPriorByStudent] = useState<
     Record<string, PriorLearningRecognitionRecord[]>
+  >({});
+  const [historyByStudent, setHistoryByStudent] = useState<
+    Record<string, StudentProgressionHistoryEntry[]>
   >({});
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
@@ -69,23 +77,28 @@ export const ParentLearningTracks: React.FC<Props> = ({ students = EMPTY_STUDENT
       const progMap = await fetchAllProgramsMap();
       setProgramsMap(progMap);
 
+      const token = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
       const progMapByStudent: Record<string, StudentUnitProgressRecord[]> = {};
       const priorMapByStudent: Record<string, PriorLearningRecognitionRecord[]> = {};
+      const historyMapByStudent: Record<string, StudentProgressionHistoryEntry[]> = {};
 
       await Promise.all(
         students.map(async (s) => {
           if (!s?.id) return;
-          const [pDocs, prDocs] = await Promise.all([
+          const [pDocs, prDocs, hDocs] = await Promise.all([
             fetchStudentProgressRecords(s.id),
             fetchStudentPriorLearningRecognitions(s.id),
+            fetchStudentProgressionHistory(s.id, token).catch(() => []),
           ]);
           progMapByStudent[s.id] = pDocs;
           priorMapByStudent[s.id] = prDocs;
+          historyMapByStudent[s.id] = hDocs;
         })
       );
 
       setProgressByStudent(progMapByStudent);
       setPriorByStudent(priorMapByStudent);
+      setHistoryByStudent(historyMapByStudent);
 
       // Default expand all nodes so parents can immediately inspect branches
       const allIds = new Set<string>();
@@ -365,6 +378,11 @@ export const ParentLearningTracks: React.FC<Props> = ({ students = EMPTY_STUDENT
             progressRecords: progressByStudent[student.id] || [],
             priorLearningRecords: priorByStudent[student.id] || [],
           });
+          const childLocked = isChildLocked(student.id);
+          const childEntitlement = (entitlement?.affectedChildren || []).find(
+            (c) => c.childId === student.id
+          );
+          const childHistory = historyByStudent[student.id] || [];
 
           return (
             <div
@@ -380,6 +398,19 @@ export const ParentLearningTracks: React.FC<Props> = ({ students = EMPTY_STUDENT
                     <span className="text-xs font-semibold text-brand-red tabular-nums">
                       Overall Pathway: {summary.overallProgress}% Complete
                     </span>
+                    {childLocked ? (
+                      <Link
+                        to={`/portal/parent/payments?childId=${encodeURIComponent(student.id)}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#B91C1C] text-white text-[11px] font-bold hover:bg-red-800 transition-colors"
+                      >
+                        <Lock size={10} />
+                        Payment Due — Pay for Child
+                      </Link>
+                    ) : childEntitlement?.basicHistoricalOnlyMode ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold">
+                        Historical / Completed
+                      </span>
+                    ) : null}
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
                     {summary.completedRequiredUnits} of {summary.totalRequiredUnits} required learning units completed
@@ -417,6 +448,64 @@ export const ParentLearningTracks: React.FC<Props> = ({ students = EMPTY_STUDENT
               ) : (
                 <div className="space-y-2">
                   {summary.rootBranches.map((rootNode) => renderChildBranch(student, rootNode))}
+                </div>
+              )}
+
+              {/* Read-Only Milestone & Progression Timeline (internal tutor/admin notes strictly omitted) */}
+              {childHistory.length > 0 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      Milestone &amp; Progression Timeline
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                      {childHistory.length} event{childHistory.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                    {childHistory.slice(0, 8).map((entry) => {
+                      const actionLabel =
+                        entry.actionType === 'MARK_STAGE_COMPLETED'
+                          ? 'Stage Completed'
+                          : entry.actionType === 'ADVANCE_TO_NEXT_STAGE'
+                            ? 'Stage Advanced'
+                            : 'Stage Updated';
+                      const rawDate = entry.completionDate || entry.createdAt;
+                      const formatted = rawDate
+                        ? new Date(rawDate).toLocaleDateString('en-GB', {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })
+                        : '';
+                      return (
+                        <div
+                          key={entry.id}
+                          className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                        >
+                          <div>
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {entry.newStageName || entry.rootProgramName}
+                            </span>
+                            <span className="mx-1.5 text-slate-400">·</span>
+                            <span className="font-semibold text-brand-red">{actionLabel}</span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              {entry.rootProgramName}
+                              {entry.previousStageName && entry.previousStageName !== entry.newStageName
+                                ? ` · From ${entry.previousStageName}`
+                                : ''}
+                              {entry.tutorName ? ` · Verified by ${entry.tutorName}` : ''}
+                            </span>
+                          </div>
+                          {formatted && (
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                              {formatted}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

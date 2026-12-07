@@ -168,27 +168,50 @@ const AdminPortfolio: React.FC = () => {
             ) : (
               filteredProjects.map((p) => {
                 const isKid = p.portfolioType === 'STUDENT_WORK' || p.portfolioType === 'KIDS_CORNER';
+                const thumb = p.featuredImage || p.imageUrl || p.heroImage || '';
+                const inHero = Boolean(p.featuredInHero || p.isFeatured);
                 return (
                   <tr key={p.id} className="hover:bg-gray-50/60 dark:hover:bg-slate-950/60 transition-colors">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300">
-                          {isKid ? <Gamepad2 size={18} className="text-amber-500" /> : <Briefcase size={18} className="text-brand-red" />}
-                        </div>
+                        {thumb ? (
+                          <img
+                            src={thumb}
+                            alt={p.title}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-12 rounded-lg object-cover bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 shrink-0">
+                            {isKid ? <Gamepad2 size={18} className="text-amber-500" /> : <Briefcase size={18} className="text-brand-red" />}
+                          </div>
+                        )}
                         <div>
-                          <div className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                            {p.title}
-                            {p.isFeatured && (
-                              <span className="px-2 py-0.5 text-[10px] font-extrabold bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-md">
-                                FEATURED
+                          <div className="font-bold text-gray-900 dark:text-white flex flex-wrap items-center gap-2">
+                            <span>{p.title}</span>
+                            {inHero && (
+                              <span className="px-2 py-0.5 text-[10px] font-extrabold bg-brand-red/15 text-brand-red rounded-md">
+                                HERO SLIDE {p.heroOrder ? `#${p.heroOrder}` : ''}
+                              </span>
+                            )}
+                            {Number(p.likes || 0) > 0 && (
+                              <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-500/15 text-rose-500 rounded-md">
+                                ♥ {p.likes}
                               </span>
                             )}
                           </div>
-                          {p.embedUrl && (
-                            <span className="text-[11px] text-purple-600 dark:text-purple-400 font-mono">
-                              Scratch/Web Embed active
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                            {p.embedUrl && (
+                              <span className="text-[11px] text-purple-600 dark:text-purple-400 font-mono">
+                                On-page preview active
+                              </span>
+                            )}
+                            {p.githubUrl && (
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                · GitHub linked
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </td>
@@ -197,19 +220,26 @@ const AdminPortfolio: React.FC = () => {
                       {isKid ? (
                         <div className="space-y-0.5">
                           <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-600 dark:text-amber-400">
-                            <Gamepad2 size={12} /> Kids Corner
+                            <Gamepad2 size={12} /> Student Creation
                           </span>
                           <div className="text-gray-900 dark:text-white font-medium">
-                            {p.studentName || 'Student'} {p.studentAge ? `(Age ${p.studentAge})` : ''}
+                            {p.studentName || p.creator || 'Student'} {p.studentAge ? `(Age ${p.studentAge})` : ''}
                           </div>
+                          {(p.studentType || p.schoolName) && (
+                            <div className="text-xs text-gray-500 dark:text-gray-400">
+                              {p.studentType === 'PRIVATE_STUDENT'
+                                ? 'Private Student'
+                                : p.schoolName || 'School Student'}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-0.5">
                           <span className="inline-flex items-center gap-1 text-xs font-bold text-brand-red">
-                            <Briefcase size={12} /> Organisation
+                            <Briefcase size={12} /> Organisation Solution
                           </span>
                           <div className="text-gray-900 dark:text-white font-medium">
-                            {p.client || 'Internal / B2B'}
+                            {p.client || 'Jaystarbliss Studios'}
                           </div>
                         </div>
                       )}

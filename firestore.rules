@@ -236,7 +236,11 @@ service cloud.firestore {
             'isAdmin','admin','permissions','billing','subscriptionStatus','isExempt',
             'paymentStatus','paidThrough','nextDueDate','lockdownAt','remainingBalance',
             'applicationStatus','agreementStatus','portalAccessStatus','onboardingManaged',
-            'approvedFee','invoiceIssued','approvedProgramId','approvedProgramTitle'
+            'approvedFee','invoiceIssued','approvedProgramId','approvedProgramTitle',
+            'pricingArrangement','agreedFee','billingModel','amountPaid','billingResponsibility',
+            'selfFundedProgramIds','complimentaryOffer','lifecyclePolicy','renewalMethod',
+            'invoiceId','subscriptionId','paystackSubscriptionCode','paystackPlanCode',
+            'customFee','discountAmount','discountPercent','fee','amount','price','tuitionFee'
           ])) ||
         (isAuth() && request.auth.uid == userId &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -279,7 +283,19 @@ service cloud.firestore {
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
       );
-      allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
+      allow create: if isAnyAdmin() ||
+        (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null)) &&
+          !request.resource.data.keys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
+            'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId'
+          ])) ||
+        (isStaffOrTutor() &&
+          !request.resource.data.keys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'billing', 'subscriptionStatus', 'isExempt',
+            'paymentStatus', 'paidThrough', 'nextDueDate', 'lockdownAt', 'remainingBalance',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee'
+          ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
           'billing', 'subscriptionStatus', 'isExempt', 'paidThrough',
@@ -295,7 +311,31 @@ service cloud.firestore {
           (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
         )
       );
-      allow update: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() ||
+      allow update: if isAnyAdmin() ||
+        (isSchoolUser() &&
+          isSameSchool(resource.data.get('schoolId', null)) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'role', 'billing', 'subscriptionStatus', 'isExempt',
+            'lockdownAt', 'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod',
+            'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
+            'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent'
+          ])) ||
+        (isStaffOrTutor() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'schoolId', 'parentId', 'parentUid', 'parentUserId',
+            'isAdmin', 'admin', 'permissions', 'role', 'billing', 'subscriptionStatus', 'isExempt',
+            'lockdownAt', 'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance',
+            'billingResponsibility', 'selfFundedProgramIds',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod', 'feeStatus',
+            'invoiceId', 'invoiceIssued', 'invoiceReference', 'invoiceDueDate',
+            'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode', 'paystackCustomerCode',
+            'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
+            'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
+            'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt'
+          ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
           resource.data.get('userId', '') == request.auth.uid ||
@@ -343,7 +383,19 @@ service cloud.firestore {
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
       );
-      allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
+      allow create: if isAnyAdmin() ||
+        (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null)) &&
+          !request.resource.data.keys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
+            'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId'
+          ])) ||
+        (isStaffOrTutor() &&
+          !request.resource.data.keys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'billing', 'subscriptionStatus', 'isExempt',
+            'paymentStatus', 'paidThrough', 'nextDueDate', 'lockdownAt', 'remainingBalance',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee'
+          ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
           'billing', 'subscriptionStatus', 'isExempt', 'paidThrough',
@@ -359,7 +411,31 @@ service cloud.firestore {
           (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
         )
       );
-      allow update: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() ||
+      allow update: if isAnyAdmin() ||
+        (isSchoolUser() &&
+          isSameSchool(resource.data.get('schoolId', null)) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'isAdmin', 'admin', 'permissions', 'role', 'billing', 'subscriptionStatus', 'isExempt',
+            'lockdownAt', 'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod',
+            'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
+            'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent'
+          ])) ||
+        (isStaffOrTutor() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'schoolId', 'parentId', 'parentUid', 'parentUserId',
+            'isAdmin', 'admin', 'permissions', 'role', 'billing', 'subscriptionStatus', 'isExempt',
+            'lockdownAt', 'paymentStatus', 'paidThrough', 'nextDueDate', 'remainingBalance',
+            'billingResponsibility', 'selfFundedProgramIds',
+            'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
+            'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod', 'feeStatus',
+            'invoiceId', 'invoiceIssued', 'invoiceReference', 'invoiceDueDate',
+            'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode', 'paystackCustomerCode',
+            'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
+            'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
+            'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt'
+          ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
           resource.data.get('userId', '') == request.auth.uid ||
@@ -811,8 +887,24 @@ service cloud.firestore {
       allow update: if isAnyAdmin() || (isTutorOrSuperAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['curriculumPdfUrl','curriculumTitle','curriculumSummary','curriculum','topics','updatedAt']));
     }
     match /services/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
-    match /portfolio/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
-    match /kidsProjects/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
+    match /portfolio/{projectId} {
+      allow read: if true;
+      allow create, delete: if isAnyAdmin();
+      allow update: if isAnyAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'updatedAt']) &&
+        request.resource.data.get('likes', 0) is number &&
+        request.resource.data.get('likes', 0) >= 0
+      );
+    }
+    match /kidsProjects/{projectId} {
+      allow read: if true;
+      allow create, delete: if isAnyAdmin();
+      allow update: if isAnyAdmin() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'updatedAt']) &&
+        request.resource.data.get('likes', 0) is number &&
+        request.resource.data.get('likes', 0) >= 0
+      );
+    }
     match /blog/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /newsCorner/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /faqs/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
@@ -828,11 +920,14 @@ service cloud.firestore {
         isAuth() &&
         isSameSchool(schoolId) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'billing', 'subscriptionStatus', 'isExempt', 'nextDueAt', 'lockdownAt', 'billingCycle'
+          'billing', 'subscriptionStatus', 'isExempt', 'nextDueAt', 'lockdownAt', 'billingCycle',
+          'programs', 'complimentaryOffer', 'onboardingStatus', 'partnershipStatus',
+          'paymentStatus', 'amountPaid', 'remainingBalance', 'manuallyLocked', 'manuallyUnlocked',
+          'override', 'exemption', 'subscriptionId', 'initialPaymentRequired'
         ])
       );
     }
-    match /schoolPrograms/{document=**} { allow read: if true; allow write: if isAnyAdmin() || isSchoolUser(); }
+    match /schoolPrograms/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /classSchedules/{scheduleId} {
       allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
       allow create: if isAnyAdmin() || isStaffOrTutor();
@@ -990,7 +1085,9 @@ service cloud.firestore {
       allow read: if isAnyAdmin() || (
         isAuth() && (
           resource.data.get('studentUid', '') == request.auth.uid ||
-          resource.data.get('payerUid', '') == request.auth.uid
+          resource.data.get('payerUid', '') == request.auth.uid ||
+          resource.data.get('parentId', '') == request.auth.uid ||
+          (resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', '')))
         )
       );
       allow create, update, delete: if isAnyAdmin();
@@ -1130,6 +1227,35 @@ service cloud.firestore {
           'status', 'endedAt', 'endReason', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    match /studentProgressionHistory/{historyId} {
+      allow get, list: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && (
+          resource.data.get('studentId', '') == request.auth.uid ||
+          isOwnLearner(resource.data.get('studentId', '')) ||
+          isParentOfStudent(resource.data.get('studentId', '')) ||
+          resource.data.get('parentId', '') == request.auth.uid ||
+          (userParentId() != null && resource.data.get('parentId', '') == userParentId()) ||
+          (userStudentDocId() != null && resource.data.get('studentId', '') == userStudentDocId())
+        ));
+      allow create: if isAnyAdmin() || (
+        isStaffOrTutor() &&
+        request.resource.data.get('tutorId', '') == request.auth.uid &&
+        request.resource.data.get('actorRole', '') == 'tutor' &&
+        request.resource.data.get('studentId', '') is string &&
+        request.resource.data.get('studentId', '').size() > 0 &&
+        request.resource.data.get('studentId', '').size() <= 140 &&
+        request.resource.data.get('newStageId', '') is string &&
+        request.resource.data.get('newStageId', '').size() > 0 &&
+        request.resource.data.get('newStageId', '').size() <= 140 &&
+        !request.resource.data.keys().hasAny([
+          'approvedFee', 'agreedFee', 'amountPaid', 'remainingBalance',
+          'paymentStatus', 'invoiceId', 'subscriptionId', 'billing', 'pricingArrangement'
+        ])
+      );
+      allow update, delete: if false;
     }
 
     // =========================================================================

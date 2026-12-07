@@ -348,6 +348,36 @@ export const FintechTransactionDetailsModal: React.FC<FintechTransactionDetailsM
             </div>
           </div>
 
+          {/* School Per-Programme Allocation Breakdown (when present) */}
+          {Array.isArray((transaction as any).schoolProgrammeAllocations) &&
+            (transaction as any).schoolProgrammeAllocations.length > 0 && (
+              <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70 rounded-2xl p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-black uppercase tracking-wider text-[10px] text-slate-500 dark:text-slate-400">
+                    Programme Allocation Breakdown ({(transaction as any).schoolProgrammeAllocations.length})
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200 dark:divide-slate-700/60">
+                  {(transaction as any).schoolProgrammeAllocations.map((alloc: any, idx: number) => (
+                    <div key={`${alloc.programId || idx}`} className="py-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          {alloc.programName || alloc.programId}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {alloc.details || 'Institutional Programme'} · Balance After:{' '}
+                          {formatCurrency(alloc.remainingBalanceAfterPayment || 0)}
+                        </div>
+                      </div>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
+                        {formatCurrency(alloc.amountAllocated || 0)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
           {/* Academic Track & Mode Container */}
           <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70 rounded-2xl p-4 divide-y divide-slate-200 dark:divide-slate-700/60 text-xs">
             <div className="pb-3 flex justify-between items-center gap-3">

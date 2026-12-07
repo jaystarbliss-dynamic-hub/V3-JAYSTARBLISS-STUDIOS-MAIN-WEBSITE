@@ -209,13 +209,13 @@ const AdminKidsProjects: React.FC = () => {
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 px-4 py-2 bg-slate-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-medium hover:bg-slate-200 transition-colors"
           >
-            <ExternalLink size={15} /> View Public Kids Corner
+            <ExternalLink size={15} /> View Public Our Projects Page
           </a>
           <button
             onClick={handleOpenCreate}
             className="flex items-center gap-2 bg-amber-500 text-slate-950 font-bold px-4 py-2.5 rounded-xl text-sm hover:bg-amber-400 shadow-md shadow-amber-500/20 transition-all"
           >
-            <Plus size={16} /> Add Kids Project
+            <Plus size={16} /> Add Student Project
           </button>
         </div>
       </div>
@@ -225,17 +225,15 @@ const AdminKidsProjects: React.FC = () => {
         <div className="flex items-center gap-3">
           <Gamepad2 className="text-amber-400 shrink-0" size={20} />
           <p className="text-xs text-slate-300">
-            <strong>Scratch Embeds Tip:</strong> Use embed URLs formatted like <code className="bg-slate-800 px-1.5 py-0.5 rounded text-amber-300 font-mono">https://scratch.mit.edu/projects/[PROJECT_ID]/embed</code> to enable seamless in-browser play!
+            <strong>Live Preview Tip:</strong> Any project uploaded here with a Cloudinary image automatically appears on the <strong>Our Projects</strong> catalog and can be previewed live on the page!
           </p>
         </div>
-        <a 
-          href={getExternalMainWebsiteUrl('/magic-particles')}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-xs text-cyan-400 hover:text-cyan-300 font-bold shrink-0 ml-4 flex items-center gap-1"
+        <Link 
+          to="/admin/portfolio/new"
+          className="text-xs text-amber-400 hover:text-amber-300 font-bold shrink-0 ml-4 flex items-center gap-1"
         >
-          View Magic Particles &rarr;
-        </a>
+          Full Showcase Editor &rarr;
+        </Link>
       </div>
 
       {/* Table of Kids Projects */}

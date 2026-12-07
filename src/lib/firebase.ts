@@ -33,10 +33,11 @@ export const ACTIVE_DB_STORAGE_KEY = "jaystar_active_database_id";
 
 function resolveInitialDatabaseId(): string {
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const saved = window.localStorage.getItem(ACTIVE_DB_STORAGE_KEY)?.trim();
+    const win = (globalThis as any).window;
+    if (win && win.localStorage) {
+      const saved = win.localStorage.getItem(ACTIVE_DB_STORAGE_KEY)?.trim();
       if (saved === LEGACY_NAMED_DATABASE_ID) {
-        window.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, DEFAULT_DATABASE_ID);
+        win.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, DEFAULT_DATABASE_ID);
       }
     }
   } catch {
@@ -55,20 +56,21 @@ export function getActiveDatabaseId(): string {
 
 export function setActiveDatabaseId(_nextDbId: string, reload = true): void {
   const normalized = DEFAULT_DATABASE_ID;
+  const win = (globalThis as any).window;
   try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, normalized);
+    if (win && win.localStorage) {
+      win.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, normalized);
       // Clear cached banner/CMS session keys so the switched database loads fresh state
-      if (window.sessionStorage) {
-        window.sessionStorage.removeItem("jaystar_banner_cache_v1");
-        window.sessionStorage.removeItem("jaystar_marquee_banner_v1");
+      if (win.sessionStorage) {
+        win.sessionStorage.removeItem("jaystar_banner_cache_v1");
+        win.sessionStorage.removeItem("jaystar_marquee_banner_v1");
       }
     }
   } catch {
     // ignore storage errors
   }
-  if (reload && typeof window !== "undefined") {
-    window.location.reload();
+  if (reload && win && win.location) {
+    win.location.reload();
   }
 }
 
@@ -152,6 +154,7 @@ export const getAllClientDatabases = () => [db];
 // Register browserPopupRedirectResolver so signInWithRedirect and getRedirectResult work seamlessly.
 let auth: ReturnType<typeof getAuth>;
 try {
+  const win = (globalThis as any).window;
   auth = initializeAuth(app, {
     persistence: [
       browserLocalPersistence,
@@ -159,7 +162,7 @@ try {
       browserSessionPersistence,
       inMemoryPersistence
     ],
-    ...(typeof window !== "undefined" ? { popupRedirectResolver: browserPopupRedirectResolver } : {})
+    ...(win ? { popupRedirectResolver: browserPopupRedirectResolver } : {})
   });
 } catch {
   auth = getAuth(app);

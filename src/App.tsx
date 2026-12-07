@@ -55,7 +55,6 @@ const RefundPolicy = lazy(() => import("./pages/RefundPolicy"));
 const PrivacyRequest = lazy(() => import("./pages/PrivacyRequest"));
 const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 
-const MagicParticles = lazy(() => import("./pages/MagicParticles"));
 const CodingLabPlaygroundPage = lazy(() => import("./pages/CodingLabPlaygroundPage"));
 const CodingLabAssessmentPage = lazy(() => import("./pages/CodingLabAssessmentPage"));
 const CodingLabStudioPage = lazy(() => import("./pages/portal/CodingLabStudioPage"));
@@ -125,6 +124,7 @@ const AdminSupportCenter = lazy(() => import("./pages/admin/AdminSupportCenter")
 const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReportingCenter"));
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
+import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
 
 const StudentBillingGate = () => {
   const [decision, setDecision] = useState<"checking" | "allow" | "deny">(() => {
@@ -209,6 +209,55 @@ const StudentBillingGate = () => {
   );
 };
 
+const StudentCapabilityGuard: React.FC<{
+  capability: "assessments" | "codingLabAssessment";
+  children: React.ReactNode;
+}> = ({ capability, children }) => {
+  const [status, setStatus] = useState<"checking" | "allow" | "deny">("checking");
+
+  useEffect(() => {
+    let active = true;
+    const verify = async () => {
+      try {
+        const entitlement = await evaluatePortalEntitlementFromFirestore("student");
+        if (!active) return;
+        if (!entitlement) {
+          setStatus("allow");
+          return;
+        }
+        if (entitlement.isLocked || entitlement.basicHistoricalOnlyMode) {
+          setStatus("deny");
+          return;
+        }
+        const caps = entitlement.effectiveCapabilities;
+        if (caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)) {
+          const permitted =
+            capability === "assessments"
+              ? caps.hasAssessments
+              : Boolean(caps.hasCodingLab || caps.hasAssessments);
+          setStatus(permitted ? "allow" : "deny");
+          return;
+        }
+        setStatus("allow");
+      } catch {
+        if (active) setStatus("allow");
+      }
+    };
+    void verify();
+    return () => {
+      active = false;
+    };
+  }, [capability]);
+
+  if (status === "checking") {
+    return <BrandLoader />;
+  }
+  if (status === "deny") {
+    return <Navigate to="/portal/student" replace />;
+  }
+  return <>{children}</>;
+};
+
 const LazyFallback = () => {
   return <BrandLoader />;
 };
@@ -256,8 +305,9 @@ function AnimatedRoutes() {
         <Route path="/services" element={<PageTransition><Services /></PageTransition>} />
         <Route path="/services/:slug" element={<PageTransition><ServiceDetails /></PageTransition>} />
         <Route path="/portfolio" element={<PageTransition><Portfolio /></PageTransition>} />
-        <Route path="/magic-particles" element={<MagicParticles />} />
-        <Route path="/kids-zone/magic" element={<MagicParticles />} />
+        <Route path="/magic-particles" element={<Navigate to="/portfolio" replace />} />
+        <Route path="/kids-zone/magic" element={<Navigate to="/portfolio" replace />} />
+        <Route path="/coding-game" element={<CodingLabPlaygroundPage />} />
         <Route
           path="/coding-lab"
           element={
@@ -274,7 +324,9 @@ function AnimatedRoutes() {
               redirectPath="/portal"
             >
               <RestrictedStudentRouteGuard>
-                <CodingLabAssessmentPage />
+                <StudentCapabilityGuard capability="codingLabAssessment">
+                  <CodingLabAssessmentPage />
+                </StudentCapabilityGuard>
               </RestrictedStudentRouteGuard>
             </ProtectedRoute>
           }
@@ -307,7 +359,9 @@ function AnimatedRoutes() {
               redirectPath="/portal"
             >
               <RestrictedStudentRouteGuard>
-                <StudentExamAttempt />
+                <StudentCapabilityGuard capability="assessments">
+                  <StudentExamAttempt />
+                </StudentCapabilityGuard>
               </RestrictedStudentRouteGuard>
             </ProtectedRoute>
           }

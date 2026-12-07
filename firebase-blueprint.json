@@ -619,6 +619,33 @@
         "submittedAt": { "type": "string" }
       },
       "required": ["assessmentId", "attemptId", "learnerUid", "engineVersion", "integrityHash"]
+    },
+    "StudentProgressionHistory": {
+      "title": "StudentProgressionHistory",
+      "description": "Immutable academic stage progression audit trail authored by authorized tutors or administrators without modifying financial enrolment fields.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "studentSourceCollection": { "type": "string", "enum": ["students", "individualStudents"] },
+        "schoolId": { "type": "string" },
+        "parentId": { "type": "string" },
+        "rootProgramId": { "type": "string" },
+        "rootProgramName": { "type": "string" },
+        "previousStageId": { "type": "string" },
+        "previousStageName": { "type": "string" },
+        "newStageId": { "type": "string" },
+        "newStageName": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["MARK_STAGE_COMPLETED", "ADVANCE_TO_NEXT_STAGE", "UNLOCK_STAGE", "ASSIGN_STAGE", "ADMIN_CORRECTION"] },
+        "completionDate": { "type": "string" },
+        "tutorId": { "type": "string" },
+        "tutorName": { "type": "string" },
+        "actorRole": { "type": "string", "enum": ["tutor", "admin"] },
+        "notes": { "type": "string" },
+        "evidenceReference": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["studentId", "newStageId", "actionType", "tutorId", "actorRole", "createdAt"]
     }
   },
   "firestore": {
@@ -849,6 +876,10 @@
     "codingLabGameSubmissions/{submissionId}": {
       "schema": { "$ref": "#/entities/CodingLabGameSubmission" },
       "description": "Immutable game-v2 Coding Lab assessment submissions with frozen challengeSnapshot and execution rubric results."
+    },
+    "studentProgressionHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/StudentProgressionHistory" },
+      "description": "Immutable tutor and admin academic stage progression audit log isolated from financial billing fields."
     }
   }
 }

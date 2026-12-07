@@ -30,6 +30,7 @@ export const MS_PER_DAY = 24 * 60 * 60 * 1000;
 export type SubscriptionAccountType =
   | "SCHOOL"
   | "SCHOOL_ADMIN"
+  | "SCHOOL_PROGRAMME"
   | "INDIVIDUAL_STUDENT"
   | "PARENT"
   | "PARENT_CHILD"
@@ -130,6 +131,19 @@ export interface BillingSubscriptionRecord {
   updatedAt?: string | null;
 }
 
+export interface EffectivePortalCapabilities {
+  hasResources: boolean;
+  hasAssessments: boolean;
+  hasLiveClasses: boolean;
+  hasCodingLab: boolean;
+  hasEdclub: boolean;
+  activeProgrammeIds: string[];
+  expiredProgrammeIds: string[];
+  hasActiveProgrammes: boolean;
+  hasOnlyExpiredProgrammes: boolean;
+  basicHistoricalOnlyMode: boolean;
+}
+
 export interface ChildEntitlementSummary {
   childId: string;
   childName: string;
@@ -147,6 +161,9 @@ export interface ChildEntitlementSummary {
   graceDaysRemaining: number;
   daysUntilDue: number | null;
   feeItemId?: string | null;
+  lifecyclePolicy?: "ONE_OFF" | "RENEWABLE";
+  basicHistoricalOnlyMode?: boolean;
+  effectiveCapabilities?: EffectivePortalCapabilities;
 }
 
 export interface SelfFundedProgrammeEntitlement {
@@ -162,6 +179,9 @@ export interface SelfFundedProgrammeEntitlement {
   lockReasonLabel?: string | null;
   userFacingMessage?: string | null;
   canPay?: boolean;
+  lifecyclePolicy?: "ONE_OFF" | "RENEWABLE";
+  isExpiredOneOff?: boolean;
+  capabilities?: Partial<EffectivePortalCapabilities>;
 }
 
 export type PortalNextActionType =
@@ -221,6 +241,10 @@ export interface PortalEntitlementResult {
   allChildrenLocked: boolean;
   lockedChildIds: string[];
   selfFundedProgrammes: SelfFundedProgrammeEntitlement[];
+  basicHistoricalOnlyMode?: boolean;
+  hasActiveProgrammes?: boolean;
+  hasOnlyExpiredProgrammes?: boolean;
+  effectiveCapabilities?: EffectivePortalCapabilities;
   evaluatedAtIso: string;
 }
 
@@ -996,15 +1020,368 @@ export function buildRoleLockdownCopy(params: {
   };
 }
 
+export interface LearnerProgrammeCapabilitySource {
+  programmeId: string;
+  programmeName?: string;
+  isActive: boolean;
+  isExpired?: boolean;
+  isExpiredOneOff?: boolean;
+  lifecyclePolicy?: "ONE_OFF" | "RENEWABLE";
+  hasResources?: boolean;
+  hasAssessments?: boolean;
+  hasLiveClasses?: boolean;
+  hasCodingLab?: boolean;
+  hasEdclub?: boolean;
+}
+
+export function resolveProgrammeCapabilityFlags(input: {
+  programmeId?: string | null;
+  programmeName?: string | null;
+  programDoc?: Record<string, any> | null;
+  enrollmentDoc?: Record<string, any> | null;
+}): {
+  hasResources: boolean;
+  hasAssessments: boolean;
+  hasLiveClasses: boolean;
+  hasCodingLab: boolean;
+  hasEdclub: boolean;
+} {
+  const prog = input.programDoc || {};
+  const enr = input.enrollmentDoc || {};
+  const title = String(
+    prog.title || prog.name || input.programmeName || enr.programTitle || enr.programName || ""
+  ).trim();
+  const rootKey = String(prog.primaryRootKey || enr.primaryRootKey || "").trim().toLowerCase();
+  const categoryId = String(prog.categoryId || enr.categoryId || "").trim().toUpperCase();
+
+  const hasResources =
+    typeof prog.hasResources === "boolean"
+      ? prog.hasResources
+      : typeof enr.hasResources === "boolean"
+      ? enr.hasResources
+      : true;
+  const hasAssessments =
+    typeof prog.hasAssessments === "boolean"
+      ? prog.hasAssessments
+      : typeof enr.hasAssessments === "boolean"
+      ? enr.hasAssessments
+      : true;
+  const hasLiveClasses =
+    typeof prog.hasLiveClasses === "boolean"
+      ? prog.hasLiveClasses
+      : typeof enr.hasLiveClasses === "boolean"
+      ? enr.hasLiveClasses
+      : true;
+  const hasEdclub = Boolean(
+    prog.hasEdclub ??
+      prog.hasEdClub ??
+      enr.hasEdclub ??
+      enr.hasEdClub ??
+      enr.edClub ??
+      /\b(digital\s*literacy|typing|keyboard|ed\s*club|edclub)\b/i.test(title)
+  );
+
+  let hasCodingLab: boolean;
+  if (typeof prog.hasCodingLab === "boolean") {
+    hasCodingLab = prog.hasCodingLab;
+  } else if (typeof enr.hasCodingLab === "boolean") {
+    hasCodingLab = enr.hasCodingLab;
+  } else {
+    const isExplicitDigitalLiteracyOnly =
+      /\b(digital\s*literacy|typing|keyboard|ed\s*club|edclub)\b/i.test(title) &&
+      !/\b(coding|programming|smart\s*techie|python|javascript|web\s*dev|game\s*dev|robotics)\b/i.test(title);
+    if (isExplicitDigitalLiteracyOnly) {
+      hasCodingLab = false;
+    } else {
+      hasCodingLab =
+        rootKey === "technology" ||
+        categoryId === "DIGITAL_AND_TECHNOLOGY" ||
+        /\b(tech|coding|programming|smart\s*techie|python|javascript|web\s*dev|game\s*dev|robotics)\b/i.test(
+          `${title} ${prog.seriesName || ""} ${prog.programPack || ""}`
+        );
+    }
+  }
+
+  return {
+    hasResources,
+    hasAssessments,
+    hasLiveClasses,
+    hasCodingLab,
+    hasEdclub,
+  };
+}
+
+export function resolveLearnerProgrammeCapabilityEntry(input: {
+  programmeId: string;
+  programmeName?: string;
+  programDoc?: Record<string, any> | null;
+  enrollmentDoc?: Record<string, any> | null;
+  subscription?: Partial<BillingSubscriptionRecord> | null;
+  evaluated?: Partial<EvaluatedSubscriptionResult> | null;
+  now?: Date;
+}): LearnerProgrammeCapabilitySource {
+  const now = input.now || new Date();
+  const prog = input.programDoc || {};
+  const enr = input.enrollmentDoc || {};
+  const sub = input.subscription || {};
+  const ev = input.evaluated || {};
+  const nowKey = getLagosDateKey(now);
+
+  const caps = resolveProgrammeCapabilityFlags({
+    programmeId: input.programmeId,
+    programmeName: input.programmeName,
+    programDoc: prog,
+    enrollmentDoc: enr,
+  });
+
+  const rawLifecycle = String(
+    enr.lifecyclePolicy ||
+      prog.lifecyclePolicy ||
+      prog.pricingConfig?.lifecyclePolicy ||
+      (sub as any).lifecyclePolicy ||
+      ""
+  )
+    .trim()
+    .toUpperCase();
+  const lifecyclePolicy: "ONE_OFF" | "RENEWABLE" =
+    rawLifecycle === "ONE_OFF" ? "ONE_OFF" : "RENEWABLE";
+
+  const enrStatus = String(enr.enrollmentStatus || enr.status || "").trim().toUpperCase();
+  const subStatus = String(ev.status || sub.status || "").trim().toUpperCase();
+  const remainingBalance = Math.max(
+    0,
+    Number(enr.remainingBalance ?? sub.remainingBalance ?? ev.amountDue ?? 0) || 0
+  );
+
+  // Check active complimentary window (Africa/Lagos)
+  const compOffer = (enr.complimentaryOffer || prog.complimentaryOffer || (sub as any).complimentaryOffer) as
+    | Record<string, any>
+    | null
+    | undefined;
+  let isActiveComplimentary = false;
+  if (compOffer && compOffer.enabled && !compOffer.revokedAt) {
+    const startKey = getLagosDateKey(compOffer.startDate);
+    const endKey = getLagosDateKey(compOffer.endDate);
+    if (startKey && endKey && nowKey >= startKey && nowKey <= endKey) {
+      isActiveComplimentary = true;
+    }
+  }
+
+  const isFree =
+    String(enr.paymentRequirement || prog.pricingConfig?.paymentRequirement || "").toUpperCase() === "FREE" ||
+    prog.enrollmentControls?.paymentRequired === false ||
+    enr.paymentRequired === false ||
+    Boolean(sub.isComplimentary) ||
+    Boolean(ev.isExempt);
+
+  const periodEndDate = parseDateSafe(
+    enr.currentPeriodEndAt ||
+      enr.paidThrough ||
+      enr.endDate ||
+      sub.currentPeriodEndAt ||
+      sub.nextDueAt
+  );
+  const periodEndKey = periodEndDate ? getLagosDateKey(periodEndDate) : "";
+  const isPeriodEnded = Boolean(periodEndKey && nowKey > periodEndKey);
+  const isExplicitlyCompleted =
+    enrStatus === "COMPLETED" ||
+    subStatus === "COMPLETED" ||
+    Boolean(enr.completedAt) ||
+    Boolean((sub as any).completedAt);
+
+  const isExpiredOneOff =
+    lifecyclePolicy === "ONE_OFF" &&
+    (isExplicitlyCompleted || isPeriodEnded) &&
+    (remainingBalance <= 0 || isFree || isActiveComplimentary);
+
+  const isLockedOrCancelled =
+    Boolean(ev.isLocked) ||
+    subStatus === "LOCKED" ||
+    subStatus === "SUSPENDED" ||
+    subStatus === "CANCELLED" ||
+    enrStatus === "EXPIRED" ||
+    enrStatus === "CANCELLED";
+
+  const isExpiredRenewable =
+    lifecyclePolicy === "RENEWABLE" &&
+    !isFree &&
+    !isActiveComplimentary &&
+    !ev.inGracePeriod &&
+    !ev.hasActiveOverride &&
+    isPeriodEnded &&
+    remainingBalance > 0;
+
+  const isExpired = isExpiredOneOff || isLockedOrCancelled || isExpiredRenewable;
+  const isPendingOrUnapproved =
+    enrStatus === "PENDING_APPROVAL" ||
+    enrStatus === "UNDER_REVIEW" ||
+    enrStatus === "REJECTED" ||
+    enrStatus === "AWAITING_PAYMENT";
+  const isActive = !isExpired && !isPendingOrUnapproved;
+
+  return {
+    programmeId: input.programmeId,
+    programmeName: input.programmeName || String(prog.title || enr.programTitle || "Programme"),
+    isActive,
+    isExpired,
+    isExpiredOneOff,
+    lifecyclePolicy,
+    ...caps,
+  };
+}
+
+/**
+ * Resolves the union of capabilities across all currently active programmes for a learner.
+ * Also detects when a learner has ONLY expired or completed programmes (`basicHistoricalOnlyMode: true`),
+ * allowing basic dashboard, completed history, certificates, billing, and profile access while
+ * restricting active programme-dependent tools.
+ */
+export function resolveLearnerCapabilityUnion(
+  programmes: LearnerProgrammeCapabilitySource[]
+): EffectivePortalCapabilities {
+  const active = programmes.filter((p) => p.isActive);
+  const expired = programmes.filter((p) => !p.isActive && Boolean(p.isExpired));
+
+  const hasActiveProgrammes = active.length > 0;
+  const hasOnlyExpiredProgrammes = !hasActiveProgrammes && expired.length > 0;
+
+  if (!hasActiveProgrammes && expired.length === 0) {
+    // Default permissive fallback when no programme capability records were enumerated
+    return {
+      hasResources: true,
+      hasAssessments: true,
+      hasLiveClasses: true,
+      hasCodingLab: false,
+      hasEdclub: false,
+      activeProgrammeIds: [],
+      expiredProgrammeIds: [],
+      hasActiveProgrammes: false,
+      hasOnlyExpiredProgrammes: false,
+      basicHistoricalOnlyMode: false,
+    };
+  }
+
+  return {
+    hasResources: active.some((p) => p.hasResources !== false),
+    hasAssessments: active.some((p) => p.hasAssessments !== false),
+    hasLiveClasses: active.some((p) => p.hasLiveClasses !== false),
+    hasCodingLab: active.some((p) => Boolean(p.hasCodingLab)),
+    hasEdclub: active.some((p) => Boolean(p.hasEdclub)),
+    activeProgrammeIds: active.map((p) => p.programmeId).filter(Boolean),
+    expiredProgrammeIds: expired.map((p) => p.programmeId).filter(Boolean),
+    hasActiveProgrammes,
+    hasOnlyExpiredProgrammes,
+    basicHistoricalOnlyMode: hasOnlyExpiredProgrammes,
+  };
+}
+
+/**
+ * Determines whether a specific route is allowed by the learner's effective programme capabilities
+ * and expired-only mode (`basicHistoricalOnlyMode`).
+ */
+export function isPortalRouteAllowedByCapabilities(
+  pathname: string,
+  entitlement: Pick<PortalEntitlementResult, "role" | "basicHistoricalOnlyMode" | "effectiveCapabilities">
+): boolean {
+  if (entitlement.role === "admin" || entitlement.role === "staff") {
+    return true;
+  }
+
+  const clean = pathname.replace(/\/+$/, "").toLowerCase();
+  const caps = entitlement.effectiveCapabilities;
+  const isBasicHistoricalOnly = Boolean(
+    entitlement.basicHistoricalOnlyMode || caps?.basicHistoricalOnlyMode
+  );
+
+  // In basic/historical-only mode (all enrolled programmes expired/completed), preserve basic & historical areas
+  if (isBasicHistoricalOnly) {
+    if (entitlement.role === "student") {
+      return (
+        clean === "/portal/student" ||
+        clean === "/portal/student/courses" ||
+        clean === "/portal/student/payments" ||
+        clean === "/portal/student/billing" ||
+        clean === "/portal/student/achievements" ||
+        clean === "/portal/student/agreements" ||
+        clean === "/portal/student/support" ||
+        clean === "/portal/student/settings"
+      );
+    }
+    if (entitlement.role === "parent") {
+      return (
+        clean === "/portal/parent" ||
+        clean === "/portal/parent/courses" ||
+        clean === "/portal/parent/learning-tracks" ||
+        clean === "/portal/parent/payments" ||
+        clean === "/portal/parent/achievements" ||
+        clean === "/portal/parent/agreements" ||
+        clean === "/portal/parent/support" ||
+        clean === "/portal/parent/settings"
+      );
+    }
+    if (entitlement.role === "school") {
+      return (
+        clean === "/portal/school" ||
+        clean === "/portal/school/payments" ||
+        clean === "/portal/school/agreements" ||
+        clean === "/portal/school/support" ||
+        clean === "/portal/school/settings" ||
+        clean === "/portal/school/partnership"
+      );
+    }
+  }
+
+  if (!caps || (!caps.hasActiveProgrammes && !caps.hasOnlyExpiredProgrammes)) {
+    return true;
+  }
+
+  if (clean.startsWith("/coding-lab") || clean.includes("/coding-lab")) {
+    return caps.hasCodingLab;
+  }
+  if (clean.includes("/edge-club")) {
+    return caps.hasEdclub;
+  }
+  if (
+    clean.includes("/live-classrooms") ||
+    clean.includes("/live-classes") ||
+    clean.includes("/class-schedules") ||
+    clean.includes("/schedules") ||
+    clean.includes("/calendar")
+  ) {
+    return caps.hasLiveClasses;
+  }
+  if (
+    clean.includes("/assessments") ||
+    clean.includes("/exams") ||
+    clean.includes("/assignments") ||
+    clean.includes("/examinations")
+  ) {
+    return caps.hasAssessments;
+  }
+  if (clean.includes("/resources")) {
+    return caps.hasResources;
+  }
+
+  return true;
+}
+
 /**
  * Determines which portal routes remain accessible during lockdown for each role.
  * Everything not explicitly permitted is locked at both nav and direct URL levels.
  */
 export function isPortalRouteAllowedDuringLockdown(pathname: string, entitlement: PortalEntitlementResult): boolean {
-  if (!entitlement.isLocked) return true;
+  if (!entitlement.isLocked) {
+    return isPortalRouteAllowedByCapabilities(pathname, entitlement);
+  }
   if (entitlement.role === "admin" || entitlement.role === "staff") return true;
 
   const clean = pathname.replace(/\/+$/, "").toLowerCase();
+
+  // If the student is only in basicHistoricalOnlyMode (expired one-off programme, no active unpaid lock),
+  // preserve completed learning history, achievements/certificates, billing center, dashboard, support, settings.
+  if (entitlement.basicHistoricalOnlyMode && !entitlement.hasPaymentRestriction && !entitlement.hasNonPaymentRestriction) {
+    return isPortalRouteAllowedByCapabilities(pathname, entitlement);
+  }
 
   if (entitlement.role === "school") {
     return (

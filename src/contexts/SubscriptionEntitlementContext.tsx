@@ -2,8 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import type { PortalEntitlementResult } from '../../api/_lib/subscription-core';
-import { isPortalRouteAllowedDuringLockdown } from '../../api/_lib/subscription-core';
+import type { EffectivePortalCapabilities, PortalEntitlementResult } from '../../api/_lib/subscription-core';
+import {
+  isPortalRouteAllowedByCapabilities,
+  isPortalRouteAllowedDuringLockdown,
+} from '../../api/_lib/subscription-core';
 import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
 import { isMasqueradingActive } from '../utils/impersonation';
 import { getPortalCache, setPortalCache } from '../lib/portalDataCache';
@@ -17,24 +20,35 @@ export function triggerEntitlementRefresh(): void {
   }
 }
 
+type CapabilityFlagKey = keyof Pick<
+  EffectivePortalCapabilities,
+  'hasResources' | 'hasAssessments' | 'hasLiveClasses' | 'hasCodingLab' | 'hasEdclub'
+>;
+
 interface SubscriptionEntitlementContextValue {
   entitlement: PortalEntitlementResult | null;
+  capabilities: EffectivePortalCapabilities | null;
+  basicHistoricalOnlyMode: boolean;
   loading: boolean;
   error: string | null;
   refreshEntitlement: () => Promise<PortalEntitlementResult | null>;
   isRouteAllowed: (pathname: string) => boolean;
   isNavPathLocked: (path: string) => boolean;
   isChildLocked: (childId: string) => boolean;
+  hasCapability: (key: CapabilityFlagKey) => boolean;
 }
 
 const SubscriptionEntitlementContext = createContext<SubscriptionEntitlementContextValue>({
   entitlement: null,
+  capabilities: null,
+  basicHistoricalOnlyMode: false,
   loading: false,
   error: null,
   refreshEntitlement: async () => null,
   isRouteAllowed: () => true,
   isNavPathLocked: () => false,
   isChildLocked: () => false,
+  hasCapability: () => true,
 });
 
 export const SubscriptionEntitlementProvider: React.FC<{
@@ -218,26 +232,27 @@ export const SubscriptionEntitlementProvider: React.FC<{
 
   const isRouteAllowed = useCallback(
     (pathname: string) => {
-      if (!entitlement || !entitlement.isLocked) return true;
+      if (!entitlement) return true;
+      if (entitlement.role === 'admin' || entitlement.role === 'staff') return true;
       // For parents with multiple children where at least one child is still active,
-      // allow navigation so the paid child's views remain usable (while locked child data is filtered server-side)
+      // apply union capability gating so active children remain usable while expired-only/capability restrictions hold.
       if (entitlement.role === 'parent' && !entitlement.allChildrenLocked) {
-        return true;
+        return isPortalRouteAllowedByCapabilities(pathname, entitlement);
       }
-      return isPortalRouteAllowedDuringLockdown(pathname, entitlement);
+      if (entitlement.isLocked) {
+        return isPortalRouteAllowedDuringLockdown(pathname, entitlement);
+      }
+      return isPortalRouteAllowedByCapabilities(pathname, entitlement);
     },
     [entitlement]
   );
 
   const isNavPathLocked = useCallback(
     (path: string) => {
-      if (!entitlement || !entitlement.isLocked) return false;
-      if (entitlement.role === 'parent' && !entitlement.allChildrenLocked) {
-        return false;
-      }
-      return !isPortalRouteAllowedDuringLockdown(path, entitlement);
+      if (!entitlement) return false;
+      return !isRouteAllowed(path);
     },
-    [entitlement]
+    [entitlement, isRouteAllowed]
   );
 
   const isChildLocked = useCallback(
@@ -248,17 +263,48 @@ export const SubscriptionEntitlementProvider: React.FC<{
     [entitlement]
   );
 
+  const capabilities = entitlement?.effectiveCapabilities ?? null;
+  const basicHistoricalOnlyMode = Boolean(
+    entitlement?.basicHistoricalOnlyMode || entitlement?.effectiveCapabilities?.basicHistoricalOnlyMode
+  );
+
+  const hasCapability = useCallback(
+    (key: CapabilityFlagKey) => {
+      if (!entitlement || entitlement.role === 'admin' || entitlement.role === 'staff') return true;
+      if (entitlement.isLocked) return false;
+      if (basicHistoricalOnlyMode) return false;
+      const caps = entitlement.effectiveCapabilities;
+      if (!caps || (!caps.hasActiveProgrammes && !caps.hasOnlyExpiredProgrammes)) return true;
+      return Boolean(caps[key]);
+    },
+    [entitlement, basicHistoricalOnlyMode]
+  );
+
   const value = useMemo(
     () => ({
       entitlement,
+      capabilities,
+      basicHistoricalOnlyMode,
       loading,
       error,
       refreshEntitlement: fetchEntitlement,
       isRouteAllowed,
       isNavPathLocked,
       isChildLocked,
+      hasCapability,
     }),
-    [entitlement, loading, error, fetchEntitlement, isRouteAllowed, isNavPathLocked, isChildLocked]
+    [
+      entitlement,
+      capabilities,
+      basicHistoricalOnlyMode,
+      loading,
+      error,
+      fetchEntitlement,
+      isRouteAllowed,
+      isNavPathLocked,
+      isChildLocked,
+      hasCapability,
+    ]
   );
 
   return (

@@ -25,6 +25,8 @@ import {
   type ProgramDeliveryOption,
   type ProgramBillingType,
   type PaystackBillingInterval,
+  type ProgramLifecyclePolicy,
+  type ProgramRenewalMethod,
   PAYSTACK_BILLING_INTERVALS,
   normalizePaystackBillingInterval,
   fetchAllProgramsMap,
@@ -35,6 +37,7 @@ import {
   resolveProgramCanonicalRoot,
   executeBranchMove,
   slugifyTitle,
+  computeComplimentaryOfferEndDate,
 } from '../../lib/programHierarchy';
 
 const AdminProgramForm: React.FC = () => {
@@ -67,6 +70,7 @@ const AdminProgramForm: React.FC = () => {
     curriculum: [] as string[],
     learningObjectives: [] as string[],
     hasEdclub: false,
+    hasCodingLab: true,
     hasResources: true,
     hasAssessments: true,
     hasLiveClasses: true,
@@ -97,6 +101,8 @@ const AdminProgramForm: React.FC = () => {
     // Structured Pricing, Paystack Subscription & Application Controls
     paymentRequired: true,
     billingType: 'ONE_TIME' as ProgramBillingType,
+    lifecyclePolicy: 'ONE_OFF' as ProgramLifecyclePolicy,
+    renewalMethod: 'MANUAL' as ProgramRenewalMethod,
     billingInterval: 'monthly' as PaystackBillingInterval,
     setupFee: 0,
     billingCycleCount: '',
@@ -108,6 +114,12 @@ const AdminProgramForm: React.FC = () => {
     requiresAgreement: false,
     allowApplications: true,
     allowAdminPriceOverride: true,
+    // Part 6: Time-Limited Complimentary Offer (Global Programme Offer)
+    complimentaryOfferEnabled: false,
+    complimentaryOfferStartDate: new Date().toISOString().slice(0, 10),
+    complimentaryOfferDurationMonths: 1,
+    complimentaryOfferEndDate: '',
+    complimentaryOfferReason: '',
     isHot: false,
     isLimitedTime: false,
     sessionStartAt: '',
@@ -205,6 +217,35 @@ const AdminProgramForm: React.FC = () => {
                 rawData.pricingConfig?.billingType ||
                 norm?.pricingConfig?.billingType ||
                 'ONE_TIME',
+              lifecyclePolicy:
+                (rawData.lifecyclePolicy as ProgramLifecyclePolicy) ||
+                norm?.lifecyclePolicy ||
+                (rawData.pricingConfig?.billingType === 'RECURRING' ? 'RENEWABLE' : 'ONE_OFF'),
+              renewalMethod:
+                (rawData.renewalMethod as ProgramRenewalMethod) ||
+                norm?.renewalMethod ||
+                (rawData.pricingConfig?.billingType === 'RECURRING' ? 'AUTOMATIC' : 'MANUAL'),
+              hasCodingLab:
+                typeof rawData.hasCodingLab === 'boolean'
+                  ? rawData.hasCodingLab
+                  : norm?.hasCodingLab ?? true,
+              complimentaryOfferEnabled: Boolean(
+                rawData.complimentaryOffer?.enabled ?? norm?.complimentaryOffer?.enabled ?? false
+              ),
+              complimentaryOfferStartDate:
+                rawData.complimentaryOffer?.startDate ||
+                norm?.complimentaryOffer?.startDate ||
+                new Date().toISOString().slice(0, 10),
+              complimentaryOfferDurationMonths:
+                Number(
+                  rawData.complimentaryOffer?.durationMonths ??
+                    norm?.complimentaryOffer?.durationMonths ??
+                    1
+                ) || 1,
+              complimentaryOfferEndDate:
+                rawData.complimentaryOffer?.endDate || norm?.complimentaryOffer?.endDate || '',
+              complimentaryOfferReason:
+                rawData.complimentaryOffer?.reason || norm?.complimentaryOffer?.reason || '',
               billingInterval:
                 normalizePaystackBillingInterval(
                   rawData.pricingConfig?.billingInterval ||
@@ -477,6 +518,37 @@ const AdminProgramForm: React.FC = () => {
           billingCycle: formData.privateMentorshipBillingCycle || 'Per Month / 1-on-1',
           label: 'Private 1-on-1 Mentorship',
         },
+        lifecyclePolicy: formData.lifecyclePolicy || 'ONE_OFF',
+        renewalMethod:
+          formData.lifecyclePolicy === 'ONE_OFF'
+            ? 'MANUAL'
+            : formData.billingType === 'RECURRING'
+            ? formData.renewalMethod || 'AUTOMATIC'
+            : 'MANUAL',
+        hasCodingLab: Boolean(formData.hasCodingLab),
+        complimentaryOffer: formData.complimentaryOfferEnabled
+          ? {
+              enabled: true,
+              offerType: 'GLOBAL_PROGRAMME' as const,
+              startDate:
+                formData.complimentaryOfferStartDate || new Date().toISOString().slice(0, 10),
+              endDate:
+                formData.complimentaryOfferEndDate ||
+                computeComplimentaryOfferEndDate(
+                  formData.complimentaryOfferStartDate || new Date().toISOString().slice(0, 10),
+                  Number(formData.complimentaryOfferDurationMonths) || 1
+                ),
+              durationMonths: Math.max(1, Number(formData.complimentaryOfferDurationMonths) || 1),
+              durationUnit: 'MONTHS' as const,
+              standardFee: Math.max(0, pubAmount),
+              complimentaryFee: 0 as const,
+              reason:
+                String(formData.complimentaryOfferReason || '').trim() ||
+                'Complimentary introductory access window',
+              programId: targetId,
+              updatedAt: nowIso,
+            }
+          : null,
         pricingConfig: {
           paymentRequired: Boolean(formData.paymentRequired),
           billingType: formData.paymentRequired ? formData.billingType : 'ONE_TIME',
@@ -1279,6 +1351,190 @@ const AdminProgramForm: React.FC = () => {
                 </div>
               )}
 
+              {/* Part 3: Programme Lifecycle Policy (ONE_OFF vs RENEWABLE) & Renewal Method */}
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
+                  Programme Lifecycle &amp; Renewal Policy
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Lifecycle Policy
+                    </label>
+                    <select
+                      value={formData.lifecyclePolicy}
+                      onChange={(e) => {
+                        const nextPolicy = e.target.value as ProgramLifecyclePolicy;
+                        setFormData((prev) => ({
+                          ...prev,
+                          lifecyclePolicy: nextPolicy,
+                          renewalMethod:
+                            nextPolicy === 'ONE_OFF'
+                              ? 'MANUAL'
+                              : prev.billingType === 'RECURRING'
+                              ? prev.renewalMethod
+                              : 'MANUAL',
+                        }));
+                      }}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                    >
+                      <option value="ONE_OFF">
+                        One-Off / Non-Renewable (Ends after term/duration without auto-renewal)
+                      </option>
+                      <option value="RENEWABLE">
+                        Renewable / Ongoing (Continues across cycles when renewed)
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Renewal Method
+                    </label>
+                    <select
+                      value={formData.renewalMethod}
+                      disabled={
+                        formData.lifecyclePolicy === 'ONE_OFF' ||
+                        formData.billingType !== 'RECURRING'
+                      }
+                      onChange={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          renewalMethod: e.target.value as ProgramRenewalMethod,
+                        }))
+                      }
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white disabled:opacity-50"
+                    >
+                      <option value="MANUAL">
+                        Manual Renewal in Billing Center (No automatic card charge)
+                      </option>
+                      <option value="AUTOMATIC">
+                        Automatic Paystack Subscription Renewal (Requires recurring consent)
+                      </option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Part 6: Time-Limited Complimentary Offer (Preserves Standard Fee) */}
+              {formData.paymentRequired && (
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-300">
+                        Time-Limited Complimentary Offer (Global Programme Window)
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Grants temporary ₦0 complimentary access for a defined period in Africa/Lagos timezone while preserving the standard fee (₦{Number(formData.publicGroupAmount || 0).toLocaleString('en-NG')}) after expiry.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(formData.complimentaryOfferEnabled)}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            complimentaryOfferEnabled: e.target.checked,
+                          }))
+                        }
+                        className="h-4 w-4 accent-emerald-600 rounded"
+                      />
+                      <span>Enable Offer</span>
+                    </label>
+                  </div>
+
+                  {formData.complimentaryOfferEnabled && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Offer Start Date (Africa/Lagos)
+                        </label>
+                        <input
+                          type="date"
+                          value={formData.complimentaryOfferStartDate}
+                          onChange={(e) => {
+                            const start = e.target.value;
+                            const end = computeComplimentaryOfferEndDate(
+                              start,
+                              Number(formData.complimentaryOfferDurationMonths) || 1
+                            );
+                            setFormData((prev) => ({
+                              ...prev,
+                              complimentaryOfferStartDate: start,
+                              complimentaryOfferEndDate: end,
+                            }));
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Complimentary Duration (Months)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={36}
+                          value={formData.complimentaryOfferDurationMonths}
+                          onChange={(e) => {
+                            const months = Math.max(1, Number(e.target.value) || 1);
+                            const end = computeComplimentaryOfferEndDate(
+                              formData.complimentaryOfferStartDate,
+                              months
+                            );
+                            setFormData((prev) => ({
+                              ...prev,
+                              complimentaryOfferDurationMonths: months,
+                              complimentaryOfferEndDate: end,
+                            }));
+                          }}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Offer End Date (Inclusive)
+                        </label>
+                        <input
+                          type="date"
+                          value={
+                            formData.complimentaryOfferEndDate ||
+                            computeComplimentaryOfferEndDate(
+                              formData.complimentaryOfferStartDate,
+                              Number(formData.complimentaryOfferDurationMonths) || 1
+                            )
+                          }
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              complimentaryOfferEndDate: e.target.value,
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                        />
+                      </div>
+                      <div className="md:col-span-3">
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                          Offer Reason / Public Label
+                        </label>
+                        <input
+                          type="text"
+                          value={formData.complimentaryOfferReason}
+                          onChange={(e) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              complimentaryOfferReason: e.target.value,
+                            }))
+                          }
+                          placeholder="e.g. 2-Month Complimentary Partnership Launch Offer"
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Administrative Application & Agreement Controls */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                 {[
@@ -1685,6 +1941,27 @@ const AdminProgramForm: React.FC = () => {
                 </div>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-snug">
                   Enables online tests, logic quizzes, and invigilated exams assigned to this unit.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-900/60 shadow-xs space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-sky-950 dark:text-sky-200">
+                    Coding Lab &amp; Coding Studio Access
+                  </span>
+                  <label className="relative inline-flex items-center cursor-pointer">
+                    <input
+                      type="checkbox"
+                      name="hasCodingLab"
+                      checked={formData.hasCodingLab}
+                      onChange={handleChange}
+                      className="sr-only peer"
+                    />
+                    <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-600"></div>
+                  </label>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-snug">
+                  Grants interactive Coding Lab &amp; 3D Coding Adventures while this programme is active.
                 </p>
               </div>
             </div>

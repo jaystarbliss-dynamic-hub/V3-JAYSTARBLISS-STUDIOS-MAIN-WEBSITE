@@ -706,6 +706,18 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   );
   const onlineStudent = parentEnrolledStudent && studentFeatures.deliveryMode === 'online';
   const physicalStudent = parentEnrolledStudent && studentFeatures.deliveryMode === 'physical';
+  const hasProgrammeCaps = Boolean(
+    entitlement?.effectiveCapabilities &&
+      (entitlement.effectiveCapabilities.hasActiveProgrammes ||
+        entitlement.effectiveCapabilities.hasOnlyExpiredProgrammes)
+  );
+  const showEdClubNav = hasProgrammeCaps
+    ? Boolean(entitlement?.effectiveCapabilities?.hasEdclub && !entitlement?.basicHistoricalOnlyMode)
+    : Boolean(studentFeatures.edClub);
+  const showCodingLabTour =
+    CODING_LAB_CONFIG.enabled &&
+    (!hasProgrammeCaps ||
+      Boolean(entitlement?.effectiveCapabilities?.hasCodingLab && !entitlement?.basicHistoricalOnlyMode));
 
   // Navigation Groups structured by task
   const navGroups: NavGroup[] = (() => {
@@ -804,7 +816,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         { name: 'Learning & Tracks', path: '/portal/student/courses', icon: <GraduationCap size={19} />, desc: 'Curriculum, tracks & discovery', tourId: 'nav-courses' },
         { name: 'Assessments & Work', path: '/portal/student/assessments', icon: <ClipboardCheck size={19} />, desc: 'Assignments, activities, tests & exams', tourId: 'nav-assessments' }
       ];
-      if (studentFeatures.edClub) {
+      if (showEdClubNav) {
         academicItems.push({ name: 'Ed Club', path: '/portal/student/edge-club', icon: <Keyboard size={19} />, desc: 'Keyboarding & speed typing portal', tourId: 'nav-edge-club' });
       }
       if (CODING_LAB_CONFIG.enabled) {
@@ -997,11 +1009,16 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     const active = isItemActive(item.path);
     const locked = isNavPathLocked(item.path);
     const count = item.badgeCount ?? sidebarBadgeCounts[item.path] ?? 0;
+    const capabilityLockedMessage = entitlement?.basicHistoricalOnlyMode
+      ? 'This tool is paused because your previous programme ended. Historical records remain available.'
+      : 'This section requires an active programme with this capability enabled.';
 
     const handleLockedClick = () => {
       toast.error(
-        entitlement?.restrictedClickMessage ||
-          'This section is locked until subscription payment is completed.'
+        entitlement?.isLocked
+          ? entitlement?.restrictedClickMessage ||
+              'This section is locked until subscription payment is completed.'
+          : capabilityLockedMessage
       );
       if (mobile) setMobileMenuOpen(false);
     };
@@ -1009,7 +1026,15 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     if (!mobile && !sidebarExpanded) {
       if (locked) {
         return (
-          <Tooltip content={`${item.name} • Locked until subscription is renewed`} placement="right" delay={150}>
+          <Tooltip
+            content={
+              entitlement?.isLocked
+                ? `${item.name} • Locked until subscription is renewed`
+                : `${item.name} • ${capabilityLockedMessage}`
+            }
+            placement="right"
+            delay={150}
+          >
             <button
               type="button"
               onClick={handleLockedClick}
@@ -1053,7 +1078,18 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
     if (locked) {
       return (
-        <Tooltip content={!mobile ? 'Locked until subscription payment is completed' : undefined} placement="right" delay={200} fullWidth>
+        <Tooltip
+          content={
+            !mobile
+              ? entitlement?.isLocked
+                ? 'Locked until subscription payment is completed'
+                : capabilityLockedMessage
+              : undefined
+          }
+          placement="right"
+          delay={200}
+          fullWidth
+        >
           <button
             type="button"
             onClick={handleLockedClick}
@@ -1425,7 +1461,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               <Loader2 className="animate-spin text-[#14284B] dark:text-slate-200" size={22} />
               <span>Verifying subscription access…</span>
             </div>
-          ) : entitlement?.isLocked && !isRouteAllowed(location.pathname) ? (
+          ) : entitlement && !isRouteAllowed(location.pathname) ? (
             <PortalLockdownView
               entitlement={entitlement}
               restrictedFeatureName={currentPageTitle}
@@ -1453,8 +1489,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           role={role as PortalTourRole}
           studentOriginType={studentOriginType}
           canAccessStudentBilling={studentBillingUnlocked && !parentEnrolledStudent}
-          includeEdClub={Boolean(studentFeatures.edClub)}
-          includeCodingLab={CODING_LAB_CONFIG.enabled}
+          includeEdClub={Boolean(showEdClubNav)}
+          includeCodingLab={showCodingLabTour}
           deliveryMode={studentFeatures.deliveryMode}
           isImpersonating={Boolean(impersonation)}
           forceOpenToken={tourReplayToken}
