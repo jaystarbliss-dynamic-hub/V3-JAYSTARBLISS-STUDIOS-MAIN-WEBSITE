@@ -4,9 +4,9 @@
 
 Configure the following environment variables in your server / Netlify production environment (never expose secret keys in `VITE_*` variables or client-side code):
 
-- `PAYSTACK_PUBLIC_KEY` — Paystack public key (`pk_live_...` in production, `pk_test_...` in staging/test).
-- `PAYSTACK_SECRET_KEY` — Authoritative server-side Paystack secret key (`sk_live_...` in production, `sk_test_...` in staging/test). Used by `paystack-initialize`, `paystack-verify`, `paystack-banks`, and `wallet-withdraw`.
-- `PAYSTACK_WEBHOOK_SECRET` — Server-side secret used to validate Paystack webhook HMAC-SHA512 signatures (`paystack-signature` and `x-paystack-signature`).
+- `PAYSTACK_PUBLIC_KEY` — Paystack public key (`pk_live_...` in production, `pk_test_...` in staging/test). Used strictly for public Paystack client checkout/configuration where applicable.
+- `PAYSTACK_SECRET_KEY` — Authoritative server-side Paystack API secret key (`sk_live_...` in production, `sk_test_...` in staging/test). Used by `paystack-initialize`, `paystack-verify`, `paystack-subscription`, `paystack-banks`, `wallet-withdraw`, and legacy `X-Paystack-Signature` webhook verification. **Never confuse with `PAYSTACK_WEBHOOK_SECRET`.**
+- `PAYSTACK_WEBHOOK_SECRET` — Dedicated Paystack webhook signing secret starting with `whsec_...` (configured in Paystack Dashboard → Settings → API Keys & Webhooks). Used exclusively to verify the new `Paystack-Signature` header (`t=TIMESTAMP,v1=KEY_ID:SIGNATURE`). Always store and pass the **entire** value including its `whsec_` prefix. **Do not put `sk_live_...` here.**
 - `PUBLIC_APP_URL` — Canonical HTTPS origin used to construct payment return URLs.
 
 ### Controlled Financial Data Reset Cutover Variables (Keep Disabled After Cutover)
@@ -66,18 +66,73 @@ Register this HTTPS endpoint in the Paystack Dashboard:
 
 `https://<your-public-domain>/.netlify/functions/paystack-webhook`
 
-1. **HMAC-SHA512 Signature Verification**:
-   - Validates `paystack-signature` using `PAYSTACK_WEBHOOK_SECRET` (or `x-paystack-signature` using `PAYSTACK_WEBHOOK_SECRET || PAYSTACK_SECRET_KEY`) over the exact raw request body bytes via `timingSafeEqual`.
-   - Missing or invalid signatures are rejected immediately with `HTTP 401`.
-2. **Idempotent Event Ledger (`paystackWebhookEvents/{eventKey}`)**:
-   - Every webhook delivery is tracked with `status: 'PROCESSING' | 'PROCESSED' | 'FAILED_RETRYABLE' | 'FAILED_TERMINAL'`, `attemptCount`, `lastAttemptAt`, and `lastError`.
-   - Duplicate deliveries of an already `PROCESSED` event return `HTTP 200` without re-crediting wallets or duplicating receipts.
+### 4.1 Credential Separation
+
+`PAYSTACK_SECRET_KEY` and `PAYSTACK_WEBHOOK_SECRET` are separate credentials with distinct purposes and prefixes:
+
+| Environment Variable | Prefix | Purpose |
+| :--- | :--- | :--- |
+| `PAYSTACK_PUBLIC_KEY` | `pk_live_` / `pk_test_` | Public Paystack key for client-facing checkout metadata |
+| `PAYSTACK_SECRET_KEY` | `sk_live_` / `sk_test_` | Server-side Paystack REST API authentication (`initialize`, `verify`, `banks`, `transfers`) and **legacy** `X-Paystack-Signature` webhook verification |
+| `PAYSTACK_WEBHOOK_SECRET` | `whsec_` | Dedicated webhook signing secret for the **new** `Paystack-Signature` header |
+
+Neither secret is ever logged or returned in HTTP responses.
+
+### 4.2 New `Paystack-Signature` Verification Format
+
+Paystack's current webhook signature header uses the format:
+
+`Paystack-Signature: t=TIMESTAMP,v1=KEY_ID:SIGNATURE`
+
+During signing-secret rotation, Paystack may include multiple `v1` entries in the same header:
+
+`Paystack-Signature: t=TIMESTAMP,v1=KEY_ID_1:SIGNATURE_1,v1=KEY_ID_2:SIGNATURE_2`
+
+Verification rules enforced in `api/_lib/paystack-policy.ts` and `netlify/functions/paystack-webhook.ts`:
+1. **Exact Raw Body First**: The handler reads the exact raw request body bytes (decoding base64 when `event.isBase64Encoded` is true) **before** calling `JSON.parse`.
+2. **Header Parsing**: Parses Unix timestamp `t` and every `v1=KEY_ID:SIGNATURE` entry along with its associated signing key ID.
+3. **300-Second Replay Tolerance**: Rejects timestamps more than `300` seconds in the past or more than `300` seconds in the future.
+4. **HMAC-SHA512 Over `TIMESTAMP + "." + RAW_REQUEST_BODY`**: Computes `HMAC-SHA512` using the **entire** `PAYSTACK_WEBHOOK_SECRET` (including its `whsec_` prefix) as the key over `${TIMESTAMP}.${RAW_REQUEST_BODY}`.
+5. **Multiple `v1` Entries & Constant-Time Comparison**: Evaluates every `v1` signature entry using `crypto.timingSafeEqual` over 64-byte decoded SHA-512 digests and accepts the request if any `v1` entry matches.
+
+### 4.3 Legacy `X-Paystack-Signature` Compatibility & Migration Fallback
+
+To ensure zero-downtime migration while Paystack transitions accounts from legacy webhooks to dedicated signing secrets:
+1. Legacy `X-Paystack-Signature` is verified strictly with `PAYSTACK_SECRET_KEY` (`sk_live_...` / `sk_test_...`) by computing `HMAC-SHA512` over the exact raw request body bytes and comparing via `crypto.timingSafeEqual`.
+2. **Dual-Header Migration Behavior**: If both `Paystack-Signature` and `X-Paystack-Signature` are present on a webhook delivery, `Paystack-Signature` is checked first. If `Paystack-Signature` fails (for example, before `PAYSTACK_WEBHOOK_SECRET` is configured or mid-rotation), the handler still evaluates `X-Paystack-Signature` before rejecting the request.
+3. **Fail-Closed Authentication**: Requests with missing or invalid signatures (on all present headers) are rejected immediately with `HTTP 401` (`Invalid signature`) without revealing verification internals and before any JSON parsing, Firestore lookup, or payment reconciliation runs.
+
+### 4.4 Configuring & Rotating `PAYSTACK_WEBHOOK_SECRET`
+
+**Initial Setup (Production / Live):**
+1. Open **Paystack Dashboard → Settings → API Keys & Webhooks** (Live mode).
+2. Ensure the Live Webhook URL is set to `https://jaystarblissstudios.com/.netlify/functions/paystack-webhook`.
+3. Copy the dedicated **Webhook Signing Secret** (`whsec_...`) — keep the `whsec_` prefix intact.
+4. In **Netlify → Site configuration → Environment variables**, set:
+   - `PAYSTACK_PUBLIC_KEY=pk_live_...`
+   - `PAYSTACK_SECRET_KEY=sk_live_...`
+   - `PAYSTACK_WEBHOOK_SECRET=whsec_...`
+5. Trigger a redeploy so the live Netlify Functions pick up the new environment variable, then confirm in Firestore `paystackWebhookEvents` that incoming deliveries record `signatureHeaderUsed: "paystack-signature"` and `signatureMethod: "v1"`.
+
+**Zero-Downtime Secret Rotation:**
+1. In Paystack Dashboard, initiate webhook signing secret rotation (Paystack signs deliveries with multiple `v1=KEY_ID:SIGNATURE` entries during the overlap window, or also sends `X-Paystack-Signature` while legacy headers remain enabled).
+2. Copy the newly generated `whsec_...` secret (including the `whsec_` prefix).
+3. Update `PAYSTACK_WEBHOOK_SECRET` in Netlify Environment Variables and redeploy.
+4. Confirm in `paystackWebhookEvents` that new deliveries verify under `signatureMethod: "v1"` with the new `signatureKeyId`.
+5. Once verified, revoke or expire the previous signing secret in the Paystack Dashboard.
+
+### 4.5 Idempotent Event Ledger & Handled Events
+
+1. **Idempotent Event Ledger (`paystackWebhookEvents/{eventKey}`)**:
+   - Every authenticated webhook delivery is tracked with `status: 'PROCESSING' | 'PROCESSED' | 'FAILED_RETRYABLE' | 'FAILED_TERMINAL'`, `signatureHeaderUsed`, `signatureMethod`, `signatureKeyId`, `signatureTimestamp`, `attemptCount`, `lastAttemptAt`, and `lastError`.
+   - Duplicate deliveries of an already `PROCESSED` event increment `duplicateDeliveryCount` and return `HTTP 200` without re-crediting wallets, re-activating enrolments, or duplicating receipts.
    - Transient infrastructure failures return `HTTP 500` (`FAILED_RETRYABLE`) so Paystack retries automatically.
    - Permanent validation mismatches (amount/currency/environment/owner mismatch) are logged to `treasuryLogs`, marked `FAILED_TERMINAL`, and acknowledged with `HTTP 200`.
-3. **Events Handled**:
-   - `charge.success` — Reconciles payment, activates subscription/enrolment, updates `paystackPaymentAttempts/{reference}`, and records `payments/{reference}`.
+2. **Events Handled**:
+   - `charge.success` — Reconciles payment after all existing amount, currency, reference, ownership, and environment integrity checks, activates subscription/enrolment, updates `paystackPaymentAttempts/{reference}`, and records `payments/{reference}`.
    - `charge.reversed` / `refund.processed` — Marks `payments/{reference}` and `paystackPaymentAttempts/{reference}` as `REVERSED`, re-locks the linked subscription/enrolment, and logs a financial review alert in `treasuryLogs`.
    - `charge.failed` / `charge.abandoned` — Updates `paystackPaymentAttempts/{reference}` without creating a `payments` record.
+   - `subscription.create` / `invoice.create` / `invoice.update` / `invoice.payment_failed` / `subscription.not_renew` / `subscription.disable` — Updates isolated per-programme recurring billing state and notifications.
    - `transfer.success` / `transfer.failed` / `transfer.reversed` — Reconciles staff wallet payouts in `walletWithdrawals` and `staffWallets`.
 
 ---
@@ -97,4 +152,4 @@ Before switching from Paystack test keys (`sk_test_`) to live keys (`sk_live_`),
    - Writes a permanent audit log in `financialResetAuditLogs/{operationId}` and sets the single-execution cutover lock in `systemSettings/financialCutoverReset`.
 4. Immediately after cutover reset completes:
    - Set `ALLOW_PRODUCTION_FINANCIAL_RESET=false`.
-   - Replace `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_SECRET_KEY`, and `PAYSTACK_WEBHOOK_SECRET` with live Paystack credentials (`pk_live_...`, `sk_live_...`).
+   - Replace `PAYSTACK_PUBLIC_KEY` (`pk_live_...`), `PAYSTACK_SECRET_KEY` (`sk_live_...`), and `PAYSTACK_WEBHOOK_SECRET` (`whsec_...`) with live Paystack credentials.

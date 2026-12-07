@@ -516,6 +516,32 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["studentDocId", "active"]
+    },
+    "PaystackPaymentAttempt": {
+      "title": "PaystackPaymentAttempt",
+      "description": "Server-initialized Paystack payment attempt tracking document used for verification and idempotency.",
+      "type": "object",
+      "properties": {
+        "reference": { "type": "string" },
+        "status": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "payerUid": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["reference", "status"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Superadmin-managed internal system state documents such as financial cutover reset metadata.",
+      "type": "object",
+      "properties": {
+        "executed": { "type": "boolean" },
+        "operationId": { "type": "string" },
+        "activeProjectId": { "type": "string" },
+        "executedByUid": { "type": "string" },
+        "executedAt": { "type": "string" }
+      }
     }
   },
   "firestore": {
@@ -702,6 +728,14 @@
     "studentAccessIndex/{codeHash}": {
       "schema": { "$ref": "#/entities/StudentAccessIndexEntry" },
       "description": "Zero-PII split-collection index keyed strictly by SHA-256(accessCode) for single-document student portal login verification (no collection listing)."
+    },
+    "paystackPaymentAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PaystackPaymentAttempt" },
+      "description": "Server-authoritative Paystack payment initialization attempts (read by admins, deletable only by Superadmin during test financial reset)."
+    },
+    "systemSettings/{docId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Superadmin system configuration and cutover metadata."
     }
   }
 }

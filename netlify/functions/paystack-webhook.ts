@@ -59,78 +59,127 @@ function buildWebhookEventKey(eventType: string, data: Record<string, any>): str
   return `${cleanEvent}__${rawIdentifier}`.slice(0, 180);
 }
 
-export const handler: Handler = async (event) => {
-  if (event.httpMethod !== "POST") return json(405, "Method Not Allowed");
+export interface PaystackWebhookHandlerDeps {
+  db?: typeof adminDb;
+  reconcileSuccessfulCharge?: typeof reconcileSuccessfulCharge;
+  reconcileReversedCharge?: typeof reconcileReversedCharge;
+  recordPaymentAttemptVerificationState?: typeof recordPaymentAttemptVerificationState;
+  createPortalNotification?: typeof createPortalNotification;
+  getEnv?: (key: "PAYSTACK_WEBHOOK_SECRET" | "PAYSTACK_SECRET_KEY") => string | undefined;
+  now?: () => Date;
+}
 
-  const rawBody = event.isBase64Encoded
-    ? Buffer.from(event.body || "", "base64").toString("utf8")
-    : event.body || "";
-
-  const signatureCheck = verifyPaystackWebhookSignature({
-    rawBody,
-    headers: (event.headers || {}) as Record<string, string | undefined>,
-    webhookSecret: process.env.PAYSTACK_WEBHOOK_SECRET,
-    secretKey: process.env.PAYSTACK_SECRET_KEY,
-  });
-
-  if (!signatureCheck.valid) {
-    return json(401, "Invalid signature");
-  }
-
-  let payload: Record<string, any>;
-  try {
-    payload = JSON.parse(rawBody || "{}");
-  } catch {
-    return json(400, "Malformed JSON payload");
-  }
-
-  const eventType = String(payload.event || "").trim();
-  const data = payload.data && typeof payload.data === "object" ? payload.data : {};
-  const reference = String(data.reference || "").trim();
-  const eventKey = buildWebhookEventKey(eventType, data);
-  const webhookEventRef = adminDb.collection("paystackWebhookEvents").doc(eventKey);
-  const nowIso = new Date().toISOString();
-
-  try {
-    // Check if this webhook event was already processed
-    const existingEventSnap = await webhookEventRef.get().catch(() => null);
-    if (existingEventSnap?.exists) {
-      const existingEvent = existingEventSnap.data() || {};
-      if (String(existingEvent.status || "").toUpperCase() === "PROCESSED") {
-        await webhookEventRef
-          .set(
-            {
-              duplicateDeliveryCount: FieldValue.increment(1),
-              lastDuplicateReceivedAt: nowIso,
-            },
-            { merge: true }
-          )
-          .catch(() => undefined);
-        return json(200, "Event already processed");
+function collectWebhookHeaders(
+  headers?: Record<string, string | undefined> | null,
+  multiValueHeaders?: Record<string, string[] | undefined> | null
+): Record<string, string | string[] | undefined> {
+  const merged: Record<string, string | string[] | undefined> = {};
+  if (multiValueHeaders) {
+    for (const [key, values] of Object.entries(multiValueHeaders)) {
+      if (Array.isArray(values) && values.length > 0) {
+        merged[key.toLowerCase()] = values;
       }
     }
+  }
+  if (headers) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (typeof value === "string" && value.trim()) {
+        merged[key.toLowerCase()] = value;
+      }
+    }
+  }
+  return merged;
+}
 
-    await webhookEventRef
-      .set(
-        {
-          eventKey,
-          eventType,
-          reference: reference || null,
-          paystackTransactionId: data.id || null,
-          domain: data.domain || null,
-          signatureHeaderUsed: signatureCheck.headerUsed,
-          status: "PROCESSING",
-          attemptCount: FieldValue.increment(1),
-          lastAttemptAt: nowIso,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      )
-      .catch(() => undefined);
+export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = {}): Handler {
+  const db = deps.db || adminDb;
+  const runReconcileSuccessfulCharge = deps.reconcileSuccessfulCharge || reconcileSuccessfulCharge;
+  const runReconcileReversedCharge = deps.reconcileReversedCharge || reconcileReversedCharge;
+  const runRecordAttemptState =
+    deps.recordPaymentAttemptVerificationState || recordPaymentAttemptVerificationState;
+  const runCreatePortalNotification = deps.createPortalNotification || createPortalNotification;
+  const getEnv = deps.getEnv || ((key) => process.env[key]);
+  const getNow = deps.now || (() => new Date());
+
+  return async (event) => {
+    if (event.httpMethod !== "POST") return json(405, "Method Not Allowed");
+
+    // 1. Read the exact raw webhook request body bytes BEFORE parsing JSON.
+    const rawBodyBuffer = event.isBase64Encoded
+      ? Buffer.from(event.body || "", "base64")
+      : Buffer.from(event.body || "", "utf8");
+    const rawBody = rawBodyBuffer.toString("utf8");
+
+    const signatureCheck = verifyPaystackWebhookSignature({
+      rawBody: rawBodyBuffer,
+      headers: collectWebhookHeaders(event.headers, event.multiValueHeaders),
+      webhookSecret: getEnv("PAYSTACK_WEBHOOK_SECRET"),
+      secretKey: getEnv("PAYSTACK_SECRET_KEY"),
+      now: getNow(),
+    });
+
+    if (!signatureCheck.valid) {
+      return json(401, "Invalid signature");
+    }
+
+    let payload: Record<string, any>;
+    try {
+      payload = JSON.parse(rawBody || "{}");
+    } catch {
+      return json(400, "Malformed JSON payload");
+    }
+
+    const eventType = String(payload.event || "").trim();
+    const data = payload.data && typeof payload.data === "object" ? payload.data : {};
+    const reference = String(data.reference || "").trim();
+    const eventKey = buildWebhookEventKey(eventType, data);
+    const webhookEventRef = db.collection("paystackWebhookEvents").doc(eventKey);
+    const nowIso = getNow().toISOString();
+
+    try {
+      // Check if this webhook event was already processed
+      const existingEventSnap = await webhookEventRef.get().catch(() => null);
+      if (existingEventSnap?.exists) {
+        const existingEvent = existingEventSnap.data() || {};
+        if (String(existingEvent.status || "").toUpperCase() === "PROCESSED") {
+          await webhookEventRef
+            .set(
+              {
+                duplicateDeliveryCount: FieldValue.increment(1),
+                lastDuplicateReceivedAt: nowIso,
+              },
+              { merge: true }
+            )
+            .catch(() => undefined);
+          return json(200, "Event already processed");
+        }
+      }
+
+      await webhookEventRef
+        .set(
+          {
+            eventKey,
+            eventType,
+            reference: reference || null,
+            paystackTransactionId: data.id || null,
+            domain: data.domain || null,
+            signatureHeaderUsed: signatureCheck.headerUsed,
+            signatureMethod: signatureCheck.method,
+            signatureKeyId: signatureCheck.keyId || null,
+            signatureTimestamp: signatureCheck.timestamp ?? null,
+            signatureFallbackFromPrimary: Boolean(signatureCheck.fallbackFromPrimary),
+            status: "PROCESSING",
+            attemptCount: FieldValue.increment(1),
+            lastAttemptAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        )
+        .catch(() => undefined);
 
     if (eventType === "charge.success") {
       try {
-        const reconciled = await reconcileSuccessfulCharge(data);
+        const reconciled = await runReconcileSuccessfulCharge(data);
         await webhookEventRef
           .set(
             {
@@ -169,7 +218,7 @@ export const handler: Handler = async (event) => {
           ).trim();
           const renewalEmail = String(data.customer?.email || "").trim().toLowerCase();
           if (renewalPlanCode && renewalEmail && reference) {
-            const matchedSubSnap = await adminDb
+            const matchedSubSnap = await db
               .collection("billingSubscriptions")
               .where("paystackPlanCode", "==", renewalPlanCode)
               .limit(20)
@@ -200,7 +249,7 @@ export const handler: Handler = async (event) => {
                 Date.now() + intervalDays * 86400000
               ).toISOString();
 
-              const canonicalPayRef = adminDb.collection("payments").doc(reference);
+              const canonicalPayRef = db.collection("payments").doc(reference);
               const existingPay = await canonicalPayRef.get().catch(() => null);
               if (!existingPay?.exists) {
                 await canonicalPayRef.set({
@@ -237,7 +286,7 @@ export const handler: Handler = async (event) => {
                   { merge: true }
                 );
                 if (enrId) {
-                  await adminDb
+                  await db
                     .collection("programme_enrollments")
                     .doc(enrId)
                     .set(
@@ -256,7 +305,7 @@ export const handler: Handler = async (event) => {
                     );
                 }
                 if (subData.accountId) {
-                  await createPortalNotification({
+                  await runCreatePortalNotification({
                     recipientId: String(subData.accountId),
                     email: undefined,
                     title: `Subscription Renewed: ${subData.programmeName || "Programme"}`,
@@ -286,7 +335,7 @@ export const handler: Handler = async (event) => {
         if (isTerminalValidationMismatch) {
           // Terminal validation mismatch (e.g. amount, currency, owner, or environment mismatch):
           // Log to treasuryLogs for audit review and acknowledge with 200 so Paystack does not retry forever.
-          await adminDb
+          await db
             .collection("treasuryLogs")
             .add({
               type: "PAYSTACK_WEBHOOK_VALIDATION_REJECTED",
@@ -317,7 +366,7 @@ export const handler: Handler = async (event) => {
         data.subscription_code || data.subscription?.subscription_code || ""
       ).trim();
       if (subCode) {
-        const byCode = await adminDb
+        const byCode = await db
           .collection("billingSubscriptions")
           .where("paystackSubscriptionCode", "==", subCode)
           .limit(1)
@@ -330,7 +379,7 @@ export const handler: Handler = async (event) => {
       ).trim();
       const customerEmail = String(data.customer?.email || "").trim().toLowerCase();
       if (planCode && customerEmail) {
-        const byPlan = await adminDb
+        const byPlan = await db
           .collection("billingSubscriptions")
           .where("paystackPlanCode", "==", planCode)
           .limit(20)
@@ -370,7 +419,7 @@ export const handler: Handler = async (event) => {
           { merge: true }
         );
         if (enrId) {
-          await adminDb
+          await db
             .collection("programme_enrollments")
             .doc(enrId)
             .set(
@@ -401,7 +450,7 @@ export const handler: Handler = async (event) => {
         const invCode = String(data.invoice_code || data.id || `inv_cyc_${Date.now()}`).trim();
         const amountNaira = Math.round(Number(data.amount || 0)) / 100;
         const paid = Boolean(data.paid);
-        await adminDb
+        await db
           .collection("invoices")
           .doc(`ps_${invCode}`)
           .set(
@@ -444,7 +493,7 @@ export const handler: Handler = async (event) => {
         const graceEndsIso = new Date(Date.now() + graceDays * 86400000).toISOString();
 
         // Update ONLY this programme's invoice, subscription, and enrolment (never touch other active programmes!)
-        await adminDb
+        await db
           .collection("invoices")
           .doc(`ps_${invCode}`)
           .set(
@@ -473,7 +522,7 @@ export const handler: Handler = async (event) => {
         );
 
         if (enrId) {
-          await adminDb
+          await db
             .collection("programme_enrollments")
             .doc(enrId)
             .set(
@@ -490,7 +539,7 @@ export const handler: Handler = async (event) => {
         }
 
         if (subData.accountId) {
-          await createPortalNotification({
+          await runCreatePortalNotification({
             recipientId: String(subData.accountId),
             email: undefined,
             title: `Renewal Payment Failed: ${subData.programmeName || "Programme"}`,
@@ -521,7 +570,7 @@ export const handler: Handler = async (event) => {
           { merge: true }
         );
         if (enrId) {
-          await adminDb
+          await db
             .collection("programme_enrollments")
             .doc(enrId)
             .set(
@@ -545,7 +594,7 @@ export const handler: Handler = async (event) => {
         eventType === "refund.processed" && data.transaction_reference
           ? { ...data, reference: data.transaction_reference, status: "reversed" }
           : { ...data, status: "reversed" };
-      await reconcileReversedCharge(txPayload, "paystack_webhook");
+      await runReconcileReversedCharge(txPayload, "paystack_webhook");
       await webhookEventRef
         .set(
           {
@@ -562,7 +611,7 @@ export const handler: Handler = async (event) => {
 
     if (eventType === "charge.failed" || eventType === "charge.abandoned") {
       if (reference) {
-        await recordPaymentAttemptVerificationState({
+        await runRecordAttemptState({
           reference,
           txData: {
             ...data,
@@ -590,7 +639,7 @@ export const handler: Handler = async (event) => {
       const transferReference = String(transfer.reference || "").trim();
       if (!transferReference) return json(200, "Event acknowledged");
 
-      const withdrawalQuery = await adminDb
+      const withdrawalQuery = await db
         .collection("walletWithdrawals")
         .where("transferReference", "==", transferReference)
         .limit(1)
@@ -614,11 +663,11 @@ export const handler: Handler = async (event) => {
       const outerWithdrawal = withdrawalDoc.data() || {};
       const staffId = String(outerWithdrawal.staffId || "");
       const amount = Number(outerWithdrawal.amount || 0);
-      const walletRef = adminDb.collection("staffWallets").doc(staffId);
+      const walletRef = db.collection("staffWallets").doc(staffId);
       const success = eventType === "transfer.success";
       let updatedInTx = false;
 
-      await adminDb.runTransaction(async (transaction) => {
+      await db.runTransaction(async (transaction) => {
         const [freshWithdrawalSnap, walletSnap] = await Promise.all([
           transaction.get(withdrawalDoc.ref),
           transaction.get(walletRef),
@@ -655,7 +704,7 @@ export const handler: Handler = async (event) => {
       });
 
       if (updatedInTx && staffId) {
-        await createPortalNotification({
+        await runCreatePortalNotification({
           recipientId: staffId,
           email: undefined,
           title: success ? "Wallet withdrawal paid" : "Wallet withdrawal failed",
@@ -708,4 +757,8 @@ export const handler: Handler = async (event) => {
       .catch(() => undefined);
     return json(500, "Webhook processing failed");
   }
-};
+  };
+}
+
+export const handler: Handler = createPaystackWebhookHandler();
+

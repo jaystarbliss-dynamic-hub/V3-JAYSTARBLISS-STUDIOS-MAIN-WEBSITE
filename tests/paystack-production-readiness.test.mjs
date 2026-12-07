@@ -17,11 +17,15 @@ import {
   verifyPaystackWebhookSignature,
 } from "../api/_lib/paystack-policy.ts";
 import {
+  EMBEDDED_FIELD_RESET_COLLECTIONS,
+  PAYMENT_NOTIFICATION_TYPES,
   PRESERVED_COLLECTIONS,
   PRESERVED_CONFIG_DOCS,
   RESET_CONFIRMATION_PHRASE,
   TARGET_FINANCIAL_COLLECTIONS,
+  buildCleanStaffWalletResetPayload,
   computePreviewSignature,
+  hasNonZeroStaffWalletData,
   stripTestPaymentFieldsFromBillingObject,
   stripTestPaymentFieldsFromProgrammeEnrollment,
   stripTestPaymentFieldsFromSubscription,
@@ -342,9 +346,11 @@ test("H2: Unique transaction reference format (JDH-YYYYMMDD-<TOKEN>), 1,000-refe
 // ============================================================================
 // H3. WEBHOOK SIGNATURE & SECURITY TESTS
 // ============================================================================
-test("H3: Webhook HMAC-SHA512 signature verification (paystack-signature, x-paystack-signature, invalid & missing)", () => {
+test("H3: Webhook HMAC-SHA512 signature verification (Paystack-Signature v1, legacy X-Paystack-Signature, fallback, invalid & missing)", () => {
   const webhookSecret = "whsec_live_super_secret_key_999";
   const secretKey = "sk_live_fallback_secret_key_111";
+  const nowSeconds = 1770000000;
+  const nowDate = new Date(nowSeconds * 1000);
   const rawBody = JSON.stringify({
     event: "charge.success",
     data: {
@@ -357,44 +363,54 @@ test("H3: Webhook HMAC-SHA512 signature verification (paystack-signature, x-pays
     },
   });
 
-  const validPrimarySig = createHmac("sha512", webhookSecret).update(rawBody, "utf8").digest("hex");
+  const validV1Digest = createHmac("sha512", webhookSecret)
+    .update(`${nowSeconds}.${rawBody}`, "utf8")
+    .digest("hex");
+  const validPrimaryHeader = `t=${nowSeconds},v1=key_live_1:${validV1Digest}`;
   const validLegacySig = createHmac("sha512", secretKey).update(rawBody, "utf8").digest("hex");
 
-  // 1. Valid paystack-signature verified with PAYSTACK_WEBHOOK_SECRET
+  // 1. Valid Paystack-Signature (t=TIMESTAMP,v1=KEY_ID:SIGNATURE) verified with PAYSTACK_WEBHOOK_SECRET
   const checkPrimary = verifyPaystackWebhookSignature({
     rawBody,
-    headers: { "paystack-signature": validPrimarySig },
+    headers: { "paystack-signature": validPrimaryHeader },
     webhookSecret,
     secretKey,
+    now: nowDate,
   });
   assert.equal(checkPrimary.valid, true);
   assert.equal(checkPrimary.headerUsed, "paystack-signature");
+  assert.equal(checkPrimary.method, "v1");
+  assert.equal(checkPrimary.keyId, "key_live_1");
 
-  // 2. Valid x-paystack-signature fallback verified with PAYSTACK_SECRET_KEY
+  // 2. Valid legacy x-paystack-signature fallback verified with PAYSTACK_SECRET_KEY
   const checkLegacy = verifyPaystackWebhookSignature({
     rawBody,
     headers: { "x-paystack-signature": validLegacySig },
     webhookSecret,
     secretKey,
+    now: nowDate,
   });
   assert.equal(checkLegacy.valid, true);
   assert.equal(checkLegacy.headerUsed, "x-paystack-signature");
+  assert.equal(checkLegacy.method, "legacy");
 
   // 3. Invalid signature rejected
   const checkInvalid = verifyPaystackWebhookSignature({
     rawBody,
-    headers: { "paystack-signature": "0000invalidhexsignature0000" },
+    headers: { "paystack-signature": `t=${nowSeconds},v1=key_live_1:${"0".repeat(128)}` },
     webhookSecret,
     secretKey,
+    now: nowDate,
   });
   assert.equal(checkInvalid.valid, false);
 
   // 4. Tampered body rejected
   const checkTampered = verifyPaystackWebhookSignature({
     rawBody: rawBody.replace("7500000", "1000"),
-    headers: { "paystack-signature": validPrimarySig },
+    headers: { "paystack-signature": validPrimaryHeader },
     webhookSecret,
     secretKey,
+    now: nowDate,
   });
   assert.equal(checkTampered.valid, false);
 
@@ -404,6 +420,7 @@ test("H3: Webhook HMAC-SHA512 signature verification (paystack-signature, x-pays
     headers: {},
     webhookSecret,
     secretKey,
+    now: nowDate,
   });
   assert.equal(checkMissing.valid, false);
   assert.equal(checkMissing.headerUsed, "none");
@@ -568,6 +585,7 @@ test("Part F: Controlled Test Financial Data Reset enforces project ID match, si
   // All required financial collections are targeted for deletion
   for (const col of [
     "payments",
+    "invoices",
     "walletWithdrawals",
     "withdrawals",
     "tutorSettlements",
@@ -575,6 +593,7 @@ test("Part F: Controlled Test Financial Data Reset enforces project ID match, si
     "subscriptionReminders",
     "paystackPaymentAttempts",
     "paystackWebhookEvents",
+    "paystackPlans",
     "financialResetBackups",
   ]) {
     assert.equal(
@@ -588,6 +607,36 @@ test("Part F: Controlled Test Financial Data Reset enforces project ID match, si
       `${col} must not be in PRESERVED_COLLECTIONS`
     );
   }
+
+  // Both snake_case and camelCase enrollment request collections are covered
+  assert.equal(EMBEDDED_FIELD_RESET_COLLECTIONS.includes("enrollment_requests"), true);
+  assert.equal(EMBEDDED_FIELD_RESET_COLLECTIONS.includes("enrollmentRequests"), true);
+
+  // Payment, wallet, and renewal alert notifications are covered
+  for (const notifType of [
+    "PAYMENT_CONFIRMED",
+    "WALLET_CREDIT",
+    "WALLET_WITHDRAWAL",
+    "SUBSCRIPTION_RENEWED",
+    "TUTOR_ALLOCATION",
+  ]) {
+    assert.equal(PAYMENT_NOTIFICATION_TYPES.has(notifType), true, `Expected ${notifType} in PAYMENT_NOTIFICATION_TYPES`);
+  }
+
+  // Tutor wallet zeroing detects any residual balance or payout history and resets everything to 0
+  assert.equal(hasNonZeroStaffWalletData({ availableBalance: 0, lifetimeEarned: 0, totalWithdrawn: 0 }), false);
+  assert.equal(hasNonZeroStaffWalletData({ availableBalance: 0, totalWithdrawn: 45000 }), true);
+  assert.equal(hasNonZeroStaffWalletData({ availableBalance: 0, lastCreditAt: "2026-11-10T10:00:00Z" }), true);
+  const walletReset = buildCleanStaffWalletResetPayload("FRST-TEST-1", "2026-12-07T00:00:00Z");
+  assert.equal(walletReset.availableBalance, 0);
+  assert.equal(walletReset.reservedBalance, 0);
+  assert.equal(walletReset.lifetimeEarned, 0);
+  assert.equal(walletReset.pendingPayoutBalance, 0);
+  assert.equal(walletReset.totalWithdrawn, 0);
+  assert.equal(walletReset.lastCreditAt, null);
+  assert.equal(walletReset.lastPayoutAt, null);
+  assert.deepEqual(walletReset.transactions, []);
+  assert.deepEqual(walletReset.payoutHistory, []);
 
   // Production environment without ALLOW_PRODUCTION_FINANCIAL_RESET=true is blocked
   const blockedProdWithoutFlag = validateResetEnvironmentGuard({
@@ -716,12 +765,17 @@ test("Part F: Controlled Test Financial Data Reset enforces project ID match, si
     status: "ACTIVE",
     lastSuccessfulPaymentAt: "2026-11-01T10:00:00Z",
     lastPaymentReference: "TEST_REF_001",
+    paystackPlanCode: "PLN_test_123",
+    paystackSubscriptionCode: "SUB_test_456",
   });
   assert.equal(resetSub.status, "LOCKED");
+  assert.equal(resetSub.subscriptionStatus, "LOCKED");
   assert.notEqual(resetSub.status, "ACTIVE");
   assert.equal(resetSub.amountPaid, 0);
   assert.equal(resetSub.remainingBalance, 350000);
   assert.equal(resetSub.lastPaymentReference, null);
+  assert.equal(resetSub.paystackPlanCode, null);
+  assert.equal(resetSub.paystackSubscriptionCode, null);
 
   // Exempt subscription remains EXEMPT
   const resetExemptSub = stripTestPaymentFieldsFromSubscription({
@@ -740,12 +794,21 @@ test("Part F: Controlled Test Financial Data Reset enforces project ID match, si
     remainingBalance: 0,
     paymentStatus: "PAID",
     enrollmentStatus: "ACTIVE",
+    applicationStatus: "active",
+    invoiceId: "inv_test_1",
+    invoiceStatus: "PAID",
+    paystackPlanCode: "PLN_test_123",
+    paystackSubscriptionCode: "SUB_test_456",
     lastPaymentReference: "TEST_REF_002",
   });
   assert.equal(resetActiveEnr.enrollmentStatus, "APPROVED_AWAITING_PAYMENT");
+  assert.equal(resetActiveEnr.applicationStatus, "awaiting_payment");
   assert.equal(resetActiveEnr.paymentStatus, "UNPAID");
   assert.equal(resetActiveEnr.amountPaid, 0);
   assert.equal(resetActiveEnr.remainingBalance, 85000);
+  assert.equal(resetActiveEnr.invoiceId, null);
+  assert.equal(resetActiveEnr.paystackPlanCode, null);
+  assert.equal(resetActiveEnr.paystackSubscriptionCode, null);
 
   const resetPendingEnr = stripTestPaymentFieldsFromProgrammeEnrollment({
     approvedFee: 85000,

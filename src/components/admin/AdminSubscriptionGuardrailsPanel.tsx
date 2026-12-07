@@ -1163,7 +1163,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                     Controlled Test Financial Data Reset (Superadmin Two-Stage Safeguard)
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-200 leading-relaxed">
-                    Stage A inspects your active Firebase project and lists every financial transaction, derived wallet balance, and embedded payment history field without modifying Firestore. Stage B is strictly blocked unless the server verifies <code className="font-mono font-bold">EXPECTED_TEST_FIREBASE_PROJECT_ID</code> + <code className="font-mono font-bold">ALLOW_TEST_FINANCIAL_RESET=true</code>, saves a recoverable backup snapshot, and receives the exact confirmation phrase. Users, schools, students, programmes, schedules, assessments, and <code className="font-mono">payment_config/settings</code> are NEVER deleted.
+                    Stage A inspects your active Firebase database (<code className="font-mono font-bold">payments</code>, <code className="font-mono font-bold">invoices</code>, <code className="font-mono font-bold">staffWallets</code>, <code className="font-mono font-bold">walletWithdrawals</code>, <code className="font-mono font-bold">withdrawals</code>, <code className="font-mono font-bold">tutorSettlements</code>, <code className="font-mono font-bold">treasuryLogs</code>, <code className="font-mono font-bold">paystackPlans</code>, payment notifications, and embedded payment fields) without modifying Firestore. Stage B saves or downloads a full JSON backup snapshot before clearing every test payment and resetting tutor balances to ₦0. Users, schools, students, programmes, schedules, assessments, tutor bank profiles, and <code className="font-mono">payment_config/settings</code> are NEVER deleted.
                   </p>
                 </div>
               </div>
@@ -1191,7 +1191,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                       </span>
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-300">
-                      Environment: {dryRunInventory.environmentLabel} • Preview Signature:{' '}
+                      Mode: {dryRunInventory.environmentLabel} • Preview Signature:{' '}
                       <code className="font-mono font-bold">{dryRunInventory.previewSignature}</code>
                     </p>
                   </div>
@@ -1203,7 +1203,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                     }`}
                   >
                     {dryRunInventory.guard?.allowed ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-                    {dryRunInventory.guard?.allowed ? 'Test Environment Verified' : 'Stage B Guard Locked (Fail-Closed)'}
+                    {dryRunInventory.guard?.allowed ? 'Superadmin Reset Ready' : 'Stage B Guard Locked (Fail-Closed)'}
                   </span>
                 </div>
 
@@ -1272,7 +1272,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                 {/* Stage B Execution Section */}
                 <div className="p-6 space-y-3 bg-slate-50/60 dark:bg-[#14284B]/40">
                   <p className="text-xs font-bold text-[#14284B] dark:text-white">
-                    Stage B: Execute Controlled Test Financial Reset (External Private Backup Verified Before Deletion)
+                    Stage B: Execute Clean-Slate Financial Reset (Backup Verified / Downloaded Before Deletion)
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <input
@@ -1311,11 +1311,21 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                 </div>
 
                 {resetResult && (
-                  <div className="px-6 py-4 bg-[#14284B] text-white text-xs">
+                  <div className="px-6 py-4 bg-[#14284B] text-white text-xs space-y-1.5">
                     <p className="font-bold">Reset Executed Successfully — Operation ID: {resetResult.operationId}</p>
-                    <p className="mt-1 text-slate-200">
-                      External Backup File: {resetResult.backupFilePath || resetResult.backupDocId} • SHA-256: {String(resetResult.backupSha256 || '').slice(0, 16)}… • Zeroed Wallets: {resetResult.zeroedWallets}
+                    <p className="text-slate-200">
+                      Backup: {resetResult.backupFilePath || resetResult.backupDocId} • SHA-256: {String(resetResult.backupSha256 || '').slice(0, 16)}… • Zeroed Wallets: {resetResult.zeroedWallets}
                     </p>
+                    {resetResult.skippedServerOnlyCollections &&
+                      Object.keys(resetResult.skippedServerOnlyCollections).length > 0 && (
+                        <p className="text-slate-300 text-[11px]">
+                          Internal server-only logs untouched in browser mode:{' '}
+                          {Object.entries(resetResult.skippedServerOnlyCollections)
+                            .map(([col, info]: [string, any]) => `${col} (${info.count})`)
+                            .join(', ')}{' '}
+                          — these are not shown to students, parents, schools, or tutors.
+                        </p>
+                      )}
                   </div>
                 )}
 

@@ -16,6 +16,7 @@ export const PREVIEW_SIGNATURE_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
 
 export const TARGET_FINANCIAL_COLLECTIONS = [
   "payments",
+  "invoices",
   "walletWithdrawals",
   "withdrawals",
   "tutorSettlements",
@@ -23,6 +24,7 @@ export const TARGET_FINANCIAL_COLLECTIONS = [
   "subscriptionReminders",
   "paystackPaymentAttempts",
   "paystackWebhookEvents",
+  "paystackPlans",
   "financialResetBackups",
 ] as const;
 
@@ -36,6 +38,7 @@ export const EMBEDDED_FIELD_RESET_COLLECTIONS = [
   "students",
   "programme_enrollments",
   "enrollment_requests",
+  "enrollmentRequests",
   "billingSubscriptions",
 ] as const;
 
@@ -44,8 +47,15 @@ export const PAYMENT_NOTIFICATION_TYPES = new Set([
   "PAYMENT_RECEIVED_ADMIN",
   "STUDENT_PAYMENT",
   "PROGRAMME_PAYMENT_CONFIRMED",
+  "WALLET_CREDIT",
+  "WALLET_WITHDRAWAL",
   "WALLET_WITHDRAWAL_PAID",
   "WALLET_WITHDRAWAL_FAILED",
+  "SUBSCRIPTION_RENEWED",
+  "SUBSCRIPTION_PAYMENT_FAILED",
+  "PAYMENT_REVERSED",
+  "PAYMENT_REFUNDED",
+  "TUTOR_ALLOCATION",
 ]);
 
 /**
@@ -347,6 +357,7 @@ export function stripTestPaymentFieldsFromSubscription(
     remainingBalance: isExempt ? 0 : contractAmount,
     initialPaymentRequired: !isExempt,
     status: isExempt ? "EXEMPT" : "LOCKED",
+    subscriptionStatus: isExempt ? "EXEMPT" : "LOCKED",
     lastSuccessfulPaymentAt: null,
     lastPaidAt: null,
     lastPaymentReference: null,
@@ -354,8 +365,16 @@ export function stripTestPaymentFieldsFromSubscription(
     currentPeriodStartAt: null,
     currentPeriodEndAt: null,
     paidThrough: null,
+    nextDueAt: null,
+    graceEndsAt: null,
+    lastFailedPaymentAt: null,
     lastReminderSentAt: null,
     lockdownActivatedAt: null,
+    paystackPlanCode: null,
+    paystackSubscriptionCode: null,
+    paystackEmailToken: null,
+    paystackCustomerCode: null,
+    cancelAtPeriodEnd: false,
     paymentHistory: [],
   };
 }
@@ -375,17 +394,74 @@ export function stripTestPaymentFieldsFromProgrammeEnrollment(
   const resetStatus = ["PENDING_ADMIN_REVIEW", "REJECTED", "CANCELLED"].includes(currentStatus)
     ? currentStatus
     : "APPROVED_AWAITING_PAYMENT";
+  const currentAppStatus = String(enrollment.applicationStatus || "").toLowerCase();
+  const resetAppStatus =
+    currentAppStatus === "active" ? "awaiting_payment" : enrollment.applicationStatus ?? null;
 
   return {
     amountPaid: 0,
     remainingBalance: approvedFee > 0 ? approvedFee : 0,
     paymentStatus: "UNPAID",
     enrollmentStatus: resetStatus,
+    ...(resetAppStatus !== null ? { applicationStatus: resetAppStatus } : {}),
+    invoiceId: null,
+    invoiceStatus: null,
+    subscriptionStatus: null,
+    paystackPlanCode: null,
+    paystackSubscriptionCode: null,
+    paystackEmailToken: null,
+    paystackCustomerCode: null,
+    cancelAtPeriodEnd: false,
     paidThrough: null,
     nextDueDate: null,
     lastPaymentReference: null,
     lastPaidAt: null,
     paymentHistory: [],
+  };
+}
+
+/**
+ * Checks whether a `staffWallets` document contains any non-zero balance, earned total,
+ * withdrawal total, or residual payout history that must be cleared for a clean slate.
+ */
+export function hasNonZeroStaffWalletData(wallet: Record<string, any> | null | undefined): boolean {
+  if (!wallet || typeof wallet !== "object") return false;
+  return (
+    Number(wallet.availableBalance || 0) !== 0 ||
+    Number(wallet.reservedBalance || 0) !== 0 ||
+    Number(wallet.lifetimeEarned || 0) !== 0 ||
+    Number(wallet.pendingPayoutBalance || 0) !== 0 ||
+    Number(wallet.totalWithdrawn || 0) !== 0 ||
+    Number(wallet.balance || 0) !== 0 ||
+    Number(wallet.totalEarned || 0) !== 0 ||
+    Number(wallet.pendingBalance || 0) !== 0 ||
+    Boolean(wallet.lastCreditAt || wallet.lastPayoutAt || wallet.lastWithdrawalAt) ||
+    (Array.isArray(wallet.transactions) && wallet.transactions.length > 0) ||
+    (Array.isArray(wallet.payoutHistory) && wallet.payoutHistory.length > 0)
+  );
+}
+
+/**
+ * Returns the clean-slate balance reset payload for a `staffWallets` document
+ * while preserving the tutor's verified bank payout profile fields.
+ */
+export function buildCleanStaffWalletResetPayload(operationId: string, nowIso: string): Record<string, any> {
+  return {
+    availableBalance: 0,
+    reservedBalance: 0,
+    lifetimeEarned: 0,
+    pendingPayoutBalance: 0,
+    totalWithdrawn: 0,
+    balance: 0,
+    totalEarned: 0,
+    pendingBalance: 0,
+    lastCreditAt: null,
+    lastPayoutAt: null,
+    lastWithdrawalAt: null,
+    transactions: [],
+    payoutHistory: [],
+    lastResetOperationId: operationId,
+    updatedAt: nowIso,
   };
 }
 

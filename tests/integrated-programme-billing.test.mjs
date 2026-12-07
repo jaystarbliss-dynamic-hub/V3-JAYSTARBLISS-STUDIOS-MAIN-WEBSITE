@@ -362,8 +362,10 @@ test('Test 6: Recurring programme billing normalizes Paystack intervals, attache
   assert.equal(recurringPayload.metadata.paystackPlanCode, 'PLN_jbs_monthly_25000');
   assert.equal(recurringPayload.amount, 2500000);
 
-  // Verify HMAC-SHA512 webhook signature verification
-  const secret = 'whsec_test_jaystarbliss_local_key';
+  // Verify HMAC-SHA512 webhook signature verification (new Paystack-Signature v1 + legacy X-Paystack-Signature)
+  const webhookSecret = 'whsec_test_jaystarbliss_local_key';
+  const apiSecretKey = 'sk_test_jaystarbliss_local_key';
+  const nowSeconds = 1770000000;
   const rawBody = JSON.stringify({
     event: 'invoice.payment_failed',
     data: {
@@ -371,18 +373,37 @@ test('Test 6: Recurring programme billing normalizes Paystack intervals, attache
       customer: { email: 'subscriber@example.com' },
     },
   });
-  const validSig = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
-  const validCheck = verifyPaystackWebhookSignature({
+  const validV1Sig = crypto
+    .createHmac('sha512', webhookSecret)
+    .update(`${nowSeconds}.${rawBody}`)
+    .digest('hex');
+  const validNewCheck = verifyPaystackWebhookSignature({
     rawBody,
-    headers: { 'x-paystack-signature': validSig },
-    webhookSecret: secret,
+    headers: { 'paystack-signature': `t=${nowSeconds},v1=key_test_1:${validV1Sig}` },
+    webhookSecret,
+    secretKey: apiSecretKey,
+    nowSeconds,
   });
-  assert.equal(validCheck.valid, true);
+  assert.equal(validNewCheck.valid, true);
+  assert.equal(validNewCheck.method, 'v1');
+
+  const validLegacySig = crypto.createHmac('sha512', apiSecretKey).update(rawBody).digest('hex');
+  const validLegacyCheck = verifyPaystackWebhookSignature({
+    rawBody,
+    headers: { 'x-paystack-signature': validLegacySig },
+    webhookSecret,
+    secretKey: apiSecretKey,
+    nowSeconds,
+  });
+  assert.equal(validLegacyCheck.valid, true);
+  assert.equal(validLegacyCheck.method, 'legacy');
 
   const forgedCheck = verifyPaystackWebhookSignature({
     rawBody,
     headers: { 'x-paystack-signature': '00'.repeat(64) },
-    webhookSecret: secret,
+    webhookSecret,
+    secretKey: apiSecretKey,
+    nowSeconds,
   });
   assert.equal(forgedCheck.valid, false);
 });

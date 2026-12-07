@@ -11,7 +11,9 @@ import {
   PRESERVED_COLLECTIONS,
   PRESERVED_CONFIG_DOCS,
   TARGET_FINANCIAL_COLLECTIONS,
+  buildCleanStaffWalletResetPayload,
   computePreviewSignature,
+  hasNonZeroStaffWalletData,
   stripTestPaymentFieldsFromBillingObject,
   stripTestPaymentFieldsFromProgrammeEnrollment,
   stripTestPaymentFieldsFromSubscription,
@@ -127,13 +129,17 @@ async function scanInventory(): Promise<{
         action: "DELETE_DOCUMENTS",
         docs: entries.map((e) => e.data),
         notes:
-          colName === "paystackPaymentAttempts"
+          colName === "invoices"
+            ? "Programme and recurring billing invoices & receipt references"
+            : colName === "paystackPlans"
+            ? "Cached Paystack test recurring plan codes (recreated cleanly under live keys)"
+            : colName === "paystackPaymentAttempts"
             ? "Pre-reserved Paystack checkout attempt lifecycle records"
             : colName === "paystackWebhookEvents"
             ? "Paystack webhook delivery & idempotency state records"
             : colName === "financialResetBackups"
             ? "Legacy in-Firestore backup snapshots (migrated to external private backup)"
-            : "Test transaction / payout / reminder history documents",
+            : "Test transaction / payout / settlement / reminder history documents",
       })
     );
   }
@@ -150,28 +156,21 @@ async function scanInventory(): Promise<{
       collection: "notifications (payment alerts only)",
       action: "DELETE_DOCUMENTS",
       docs: paymentNotifications.map((e) => e.data),
-      notes: "Deletes only test payment/withdrawal notifications while preserving non-payment notifications",
+      notes: "Deletes only test payment/wallet/withdrawal/renewal notifications while preserving non-payment notifications",
     })
   );
 
   // 2. Derived wallet balances (zeroed, preserving payout bank metadata)
   for (const colName of DERIVED_BALANCE_COLLECTIONS) {
     const allWalletDocs = await scanCollectionPaginated(colName);
-    const affected = allWalletDocs.filter(
-      (e) =>
-        Number(e.data.availableBalance || 0) !== 0 ||
-        Number(e.data.reservedBalance || 0) !== 0 ||
-        Number(e.data.lifetimeEarned || 0) !== 0 ||
-        Number(e.data.pendingPayoutBalance || 0) !== 0 ||
-        Number(e.data.totalWithdrawn || 0) !== 0
-    );
+    const affected = allWalletDocs.filter((e) => hasNonZeroStaffWalletData(e.data));
     rawDocsByCollection[colName] = affected;
     collections.push(
       summarizeCollectionDocs({
         collection: colName,
         action: "RESET_DERIVED_BALANCES",
         docs: affected.map((e) => e.data),
-        notes: "Zeroes availableBalance, reservedBalance, lifetimeEarned while preserving tutor payout profile",
+        notes: "Zeroes availableBalance, reservedBalance, lifetimeEarned, pendingPayoutBalance, totalWithdrawn while preserving tutor bank profile",
       })
     );
   }
@@ -202,6 +201,8 @@ async function scanInventory(): Promise<{
       collection: "schools",
       predicate: (d) =>
         hasEmbeddedBillingSettlement(d) ||
+        Number(d.amountPaid || 0) > 0 ||
+        Boolean(d.lastPaidAt || d.paidAt || d.lastPaymentReference || d.paidThrough) ||
         String(d.paymentStatus || "").toUpperCase() === "PAID" ||
         String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID",
       notes:
@@ -222,26 +223,38 @@ async function scanInventory(): Promise<{
     {
       collection: "individualStudents",
       predicate: (d) =>
+        hasEmbeddedBillingSettlement(d) ||
         Boolean(
           d.lastPaidAt ||
+            d.paidAt ||
             d.lastPaymentReference ||
+            d.paymentReference ||
+            d.invoiceIssued ||
+            d.invoiceReference ||
             Number(d.amountPaid || 0) > 0 ||
             d.paidThrough ||
-            String(d.paymentStatus || "").toUpperCase() === "PAID"
+            String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID"
         ),
-      notes: "Clears test payment timestamps/references while preserving student accounts & classes",
+      notes: "Clears test payment timestamps/references/balances while preserving student accounts & classes",
     },
     {
       collection: "students",
       predicate: (d) =>
+        hasEmbeddedBillingSettlement(d) ||
         Boolean(
           d.lastPaidAt ||
+            d.paidAt ||
             d.lastPaymentReference ||
+            d.paymentReference ||
+            d.invoiceIssued ||
+            d.invoiceReference ||
             Number(d.amountPaid || 0) > 0 ||
             d.paidThrough ||
-            String(d.paymentStatus || "").toUpperCase() === "PAID"
+            String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID"
         ),
-      notes: "Clears test payment timestamps/references while preserving student accounts & classes",
+      notes: "Clears test payment timestamps/references/balances while preserving student accounts & classes",
     },
     {
       collection: "programme_enrollments",
@@ -249,9 +262,13 @@ async function scanInventory(): Promise<{
         Boolean(
           d.lastPaidAt ||
             d.lastPaymentReference ||
+            d.invoiceId ||
+            d.paystackPlanCode ||
+            d.paystackSubscriptionCode ||
             Number(d.amountPaid || 0) > 0 ||
             String(d.paymentStatus || "").toUpperCase() === "PAID" ||
             String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID" ||
+            String(d.enrollmentStatus || "").toUpperCase() === "ACTIVE" ||
             (Array.isArray(d.paymentHistory) && d.paymentHistory.length > 0)
         ),
       notes:
@@ -263,16 +280,32 @@ async function scanInventory(): Promise<{
         Boolean(
           d.paymentReference ||
             String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID" ||
             d.paidAt
         ),
       notes: "Clears test paymentReference/paymentStatus while preserving enrolment request records",
+    },
+    {
+      collection: "enrollmentRequests",
+      predicate: (d) =>
+        Boolean(
+          d.paymentReference ||
+            String(d.paymentStatus || "").toUpperCase() === "PAID" ||
+            String(d.paymentStatus || "").toUpperCase() === "PARTIALLY_PAID" ||
+            d.paidAt
+        ),
+      notes: "Clears test paymentReference/paymentStatus on camelCase enrollmentRequests",
     },
     {
       collection: "billingSubscriptions",
       predicate: (d) =>
         Boolean(
           d.lastSuccessfulPaymentAt ||
+            d.lastPaidAt ||
             d.lastPaymentReference ||
+            d.paymentReference ||
+            d.paystackPlanCode ||
+            d.paystackSubscriptionCode ||
             Number(d.amountPaid || 0) > 0 ||
             (!d.exemption?.exempt &&
               !d.exempt &&
@@ -563,15 +596,7 @@ export const handler: Handler = async (event) => {
         for (const item of slice) {
           batch.set(
             adminDb.collection("staffWallets").doc(item.id),
-            {
-              availableBalance: 0,
-              reservedBalance: 0,
-              lifetimeEarned: 0,
-              pendingPayoutBalance: 0,
-              totalWithdrawn: 0,
-              lastResetOperationId: operationId,
-              updatedAt: nowIso,
-            },
+            buildCleanStaffWalletResetPayload(operationId, nowIso),
             { merge: true }
           );
         }
@@ -607,6 +632,11 @@ export const handler: Handler = async (event) => {
             adminDb.collection("schools").doc(item.id),
             {
               ...(cleanedBilling ? { billing: cleanedBilling } : {}),
+              amountPaid: 0,
+              lastPaidAt: null,
+              paidAt: null,
+              lastPaymentReference: null,
+              paidThrough: null,
               paymentStatus: isExempt ? "EXEMPT" : "UNPAID",
               onboardingStatus: nextOnboardingStatus,
               updatedAt: nowIso,
@@ -642,15 +672,22 @@ export const handler: Handler = async (event) => {
         for (let i = 0; i < docs.length; i += BATCH_LIMIT) {
           const batch = adminDb.batch();
           for (const item of docs.slice(i, i + BATCH_LIMIT)) {
+            const cleanedBilling = stripTestPaymentFieldsFromBillingObject(item.data.billing);
             batch.set(
               adminDb.collection(colName).doc(item.id),
               {
+                ...(cleanedBilling ? { billing: cleanedBilling } : {}),
                 amountPaid: 0,
                 remainingBalance: Number(item.data.tuitionFee ?? item.data.fee ?? 0),
                 paymentStatus: "UNPAID",
                 lastPaidAt: null,
+                paidAt: null,
                 lastPaymentReference: null,
+                paymentReference: null,
                 paidThrough: null,
+                invoiceIssued: false,
+                invoiceReference: null,
+                paymentHistory: [],
                 updatedAt: nowIso,
               },
               { merge: true }
@@ -678,24 +715,26 @@ export const handler: Handler = async (event) => {
       }
       cleanedEmbeddedCounts.programme_enrollments = enrollDocs.length;
 
-      const reqDocs = rawDocsByCollection["embedded:enrollment_requests"] || [];
-      for (let i = 0; i < reqDocs.length; i += BATCH_LIMIT) {
-        const batch = adminDb.batch();
-        for (const item of reqDocs.slice(i, i + BATCH_LIMIT)) {
-          batch.set(
-            adminDb.collection("enrollment_requests").doc(item.id),
-            {
-              paymentReference: null,
-              paymentStatus: "UNPAID",
-              paidAt: null,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
+      for (const reqColName of ["enrollment_requests", "enrollmentRequests"] as const) {
+        const reqDocs = rawDocsByCollection[`embedded:${reqColName}`] || [];
+        for (let i = 0; i < reqDocs.length; i += BATCH_LIMIT) {
+          const batch = adminDb.batch();
+          for (const item of reqDocs.slice(i, i + BATCH_LIMIT)) {
+            batch.set(
+              adminDb.collection(reqColName).doc(item.id),
+              {
+                paymentReference: null,
+                paymentStatus: "UNPAID",
+                paidAt: null,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+          }
+          await batch.commit();
         }
-        await batch.commit();
+        cleanedEmbeddedCounts[reqColName] = reqDocs.length;
       }
-      cleanedEmbeddedCounts.enrollment_requests = reqDocs.length;
 
       const subDocs = rawDocsByCollection["embedded:billingSubscriptions"] || [];
       for (let i = 0; i < subDocs.length; i += BATCH_LIMIT) {

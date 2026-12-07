@@ -678,81 +678,420 @@ export function extractPolicyAuditFromMetadata(
   };
 }
 
-/**
- * Verifies a Paystack webhook HMAC-SHA512 signature over the exact raw request body.
- * - Prefers `paystack-signature` verified with `PAYSTACK_WEBHOOK_SECRET` (or `PAYSTACK_SECRET_KEY` when `PAYSTACK_WEBHOOK_SECRET` is not set).
- * - Maintains compatibility with `x-paystack-signature` verified with `PAYSTACK_WEBHOOK_SECRET || PAYSTACK_SECRET_KEY`.
- * - Uses constant-time comparison (`timingSafeEqual`) and never logs secrets.
- */
-export function verifyPaystackWebhookSignature(params: {
-  rawBody: string;
-  headers?: Record<string, string | undefined>;
-  webhookSecret?: string;
-  secretKey?: string;
-}): {
+export const PAYSTACK_WEBHOOK_TOLERANCE_SECONDS = 300;
+
+const SHA512_HEX_REGEX = /^[0-9a-fA-F]{128}$/;
+const MAX_PARSED_V1_SIGNATURES = 32;
+
+export interface ParsedPaystackV1Signature {
+  keyId: string;
+  signature: string;
+}
+
+export interface ParsedPaystackSignatureHeader {
+  validFormat: boolean;
+  timestamp: number | null;
+  timestampRaw: string | null;
+  v1Signatures: ParsedPaystackV1Signature[];
+  error?: string;
+}
+
+export interface PaystackWebhookVerificationResult {
   valid: boolean;
   headerUsed: "paystack-signature" | "x-paystack-signature" | "none";
+  method: "v1" | "legacy" | "none";
+  keyId?: string;
+  timestamp?: number;
+  fallbackFromPrimary?: boolean;
+  reason?: string;
+}
+
+function timingSafeHexDigestEqual(providedHex: string, expectedDigest: Buffer): boolean {
+  if (!SHA512_HEX_REGEX.test(providedHex)) return false;
+  const providedBuf = Buffer.from(providedHex, "hex");
+  if (providedBuf.length !== expectedDigest.length) return false;
+  return timingSafeEqual(providedBuf, expectedDigest);
+}
+
+/**
+ * Parses Paystack's dedicated webhook signature header:
+ * `Paystack-Signature: t=TIMESTAMP,v1=KEY_ID:SIGNATURE[,v1=KEY_ID_2:SIGNATURE_2]`
+ */
+export function parsePaystackSignatureHeader(headerValue: unknown): ParsedPaystackSignatureHeader {
+  const raw = typeof headerValue === "string" ? headerValue.trim() : "";
+  if (!raw) {
+    return {
+      validFormat: false,
+      timestamp: null,
+      timestampRaw: null,
+      v1Signatures: [],
+      error: "Paystack-Signature header is empty.",
+    };
+  }
+
+  const segments = raw.split(",");
+  let timestamp: number | null = null;
+  let timestampRaw: string | null = null;
+  const v1Signatures: ParsedPaystackV1Signature[] = [];
+
+  for (const segment of segments) {
+    const trimmed = segment.trim();
+    if (!trimmed) {
+      return {
+        validFormat: false,
+        timestamp: null,
+        timestampRaw: null,
+        v1Signatures: [],
+        error: "Malformed empty segment in Paystack-Signature header.",
+      };
+    }
+
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx <= 0 || eqIdx === trimmed.length - 1) {
+      return {
+        validFormat: false,
+        timestamp: null,
+        timestampRaw: null,
+        v1Signatures: [],
+        error: "Malformed key=value pair in Paystack-Signature header.",
+      };
+    }
+
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim();
+
+    if (key === "t") {
+      if (timestampRaw !== null) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Duplicate timestamp (t) in Paystack-Signature header.",
+        };
+      }
+      if (!/^\d+$/.test(val)) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Invalid timestamp (t) format in Paystack-Signature header.",
+        };
+      }
+      const parsedTs = Number.parseInt(val, 10);
+      if (!Number.isSafeInteger(parsedTs) || parsedTs <= 0) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Timestamp (t) out of range in Paystack-Signature header.",
+        };
+      }
+      timestamp = parsedTs;
+      timestampRaw = val;
+    } else if (key === "v1") {
+      if (v1Signatures.length >= MAX_PARSED_V1_SIGNATURES) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Too many v1 signature entries in Paystack-Signature header.",
+        };
+      }
+      const colonIdx = val.indexOf(":");
+      if (colonIdx <= 0 || colonIdx === val.length - 1) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Invalid v1 entry format; expected KEY_ID:SIGNATURE.",
+        };
+      }
+      const keyId = val.slice(0, colonIdx).trim();
+      const signature = val.slice(colonIdx + 1).trim();
+      if (!keyId || !signature || /\s/.test(keyId) || /\s/.test(signature)) {
+        return {
+          validFormat: false,
+          timestamp: null,
+          timestampRaw: null,
+          v1Signatures: [],
+          error: "Invalid key ID or signature token in v1 entry.",
+        };
+      }
+      v1Signatures.push({ keyId, signature });
+    }
+  }
+
+  if (timestamp === null || !timestampRaw) {
+    return {
+      validFormat: false,
+      timestamp: null,
+      timestampRaw: null,
+      v1Signatures: [],
+      error: "Missing timestamp (t) in Paystack-Signature header.",
+    };
+  }
+
+  if (v1Signatures.length === 0) {
+    return {
+      validFormat: false,
+      timestamp: null,
+      timestampRaw: null,
+      v1Signatures: [],
+      error: "Missing v1 signature entry in Paystack-Signature header.",
+    };
+  }
+
+  return {
+    validFormat: true,
+    timestamp,
+    timestampRaw,
+    v1Signatures,
+  };
+}
+
+function verifyNewPaystackSignature(params: {
+  headerValue: string;
+  rawBodyBuffer: Buffer;
+  webhookSecret: string;
+  nowSeconds: number;
+  toleranceSeconds: number;
+}): {
+  valid: boolean;
+  keyId?: string;
+  timestamp?: number;
   reason?: string;
 } {
+  const parsed = parsePaystackSignatureHeader(params.headerValue);
+  if (!parsed.validFormat || parsed.timestamp === null || !parsed.timestampRaw) {
+    return {
+      valid: false,
+      reason: parsed.error || "Invalid Paystack-Signature header format.",
+    };
+  }
+
+  const webhookSecret = params.webhookSecret;
+  if (!webhookSecret) {
+    return {
+      valid: false,
+      reason: "PAYSTACK_WEBHOOK_SECRET is not configured on the server.",
+    };
+  }
+
+  if (!webhookSecret.startsWith("whsec_")) {
+    return {
+      valid: false,
+      reason: "PAYSTACK_WEBHOOK_SECRET must be a Paystack webhook signing secret starting with whsec_.",
+    };
+  }
+
+  const deltaSeconds = params.nowSeconds - parsed.timestamp;
+  if (deltaSeconds > params.toleranceSeconds) {
+    return {
+      valid: false,
+      reason: "Webhook signature timestamp is outside the permitted tolerance (expired).",
+    };
+  }
+  if (deltaSeconds < -params.toleranceSeconds) {
+    return {
+      valid: false,
+      reason: "Webhook signature timestamp is outside the permitted future tolerance.",
+    };
+  }
+
+  const expectedDigest = createHmac("sha512", webhookSecret)
+    .update(`${parsed.timestampRaw}.`, "utf8")
+    .update(params.rawBodyBuffer)
+    .digest();
+
+  let matchedKeyId: string | null = null;
+  for (const entry of parsed.v1Signatures) {
+    if (timingSafeHexDigestEqual(entry.signature, expectedDigest)) {
+      if (matchedKeyId === null) {
+        matchedKeyId = entry.keyId;
+      }
+    }
+  }
+
+  if (matchedKeyId !== null) {
+    return {
+      valid: true,
+      keyId: matchedKeyId,
+      timestamp: parsed.timestamp,
+    };
+  }
+
+  return {
+    valid: false,
+    reason: "Paystack-Signature v1 HMAC-SHA512 verification failed.",
+  };
+}
+
+function verifyLegacyPaystackSignature(params: {
+  headerValue: string;
+  rawBodyBuffer: Buffer;
+  secretKey: string;
+}): {
+  valid: boolean;
+  reason?: string;
+} {
+  const secretKey = params.secretKey;
+  if (!secretKey) {
+    return {
+      valid: false,
+      reason: "PAYSTACK_SECRET_KEY is not configured on the server.",
+    };
+  }
+
+  if (secretKey.startsWith("whsec_")) {
+    return {
+      valid: false,
+      reason: "Legacy X-Paystack-Signature requires PAYSTACK_SECRET_KEY, not PAYSTACK_WEBHOOK_SECRET.",
+    };
+  }
+
+  const expectedDigest = createHmac("sha512", secretKey)
+    .update(params.rawBodyBuffer)
+    .digest();
+
+  if (timingSafeHexDigestEqual(params.headerValue, expectedDigest)) {
+    return { valid: true };
+  }
+
+  return {
+    valid: false,
+    reason: "Legacy X-Paystack-Signature HMAC-SHA512 verification failed.",
+  };
+}
+
+/**
+ * Verifies a Paystack webhook HMAC-SHA512 signature over the exact raw request body.
+ *
+ * Verification strategy (supports zero-downtime migration):
+ * 1. `Paystack-Signature: t=TIMESTAMP,v1=KEY_ID:SIGNATURE`
+ *    - Verified strictly with `PAYSTACK_WEBHOOK_SECRET` (full `whsec_...` secret as HMAC key).
+ *    - Signed message: `${TIMESTAMP}.${RAW_REQUEST_BODY}`.
+ *    - Enforces Paystack's 300-second timestamp tolerance (past and future).
+ *    - Supports multiple `v1` signature entries with constant-time comparison (`timingSafeEqual`).
+ * 2. Legacy `X-Paystack-Signature`
+ *    - Verified strictly with `PAYSTACK_SECRET_KEY` (`sk_live_...` / `sk_test_...`) over exact raw body.
+ *    - If both headers are present and `Paystack-Signature` fails during migration, legacy
+ *      `X-Paystack-Signature` is still evaluated before rejecting the request.
+ *
+ * Never logs either secret or exposes verification internals to callers.
+ */
+export function verifyPaystackWebhookSignature(params: {
+  rawBody: string | Buffer;
+  headers?: Record<string, string | string[] | undefined>;
+  webhookSecret?: string;
+  secretKey?: string;
+  now?: Date | number;
+  nowSeconds?: number;
+  toleranceSeconds?: number;
+}): PaystackWebhookVerificationResult {
   const headers = params.headers || {};
   const normalizedHeaders: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (typeof v === "string" && v.trim()) {
-      normalizedHeaders[k.toLowerCase()] = v.trim();
+    const joined = Array.isArray(v) ? v.filter((item) => typeof item === "string" && item.trim()).join(",") : v;
+    if (typeof joined === "string" && joined.trim()) {
+      normalizedHeaders[k.toLowerCase()] = joined.trim();
     }
   }
 
   const primaryHeaderSig = normalizedHeaders["paystack-signature"] || "";
   const legacyHeaderSig = normalizedHeaders["x-paystack-signature"] || "";
-  const signature = primaryHeaderSig || legacyHeaderSig;
-  const headerUsed: "paystack-signature" | "x-paystack-signature" | "none" = primaryHeaderSig
-    ? "paystack-signature"
-    : legacyHeaderSig
-    ? "x-paystack-signature"
-    : "none";
 
-  if (!signature) {
+  if (!primaryHeaderSig && !legacyHeaderSig) {
     return {
       valid: false,
       headerUsed: "none",
-      reason: "Missing paystack-signature / x-paystack-signature header.",
+      method: "none",
+      reason: "Missing Paystack-Signature and X-Paystack-Signature headers.",
     };
   }
+
+  const rawBodyBuffer = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody
+    : Buffer.from(typeof params.rawBody === "string" ? params.rawBody : "", "utf8");
 
   const webhookSecret = String(params.webhookSecret ?? "").trim();
   const secretKey = String(params.secretKey ?? "").trim();
 
-  const candidateSecrets =
-    headerUsed === "paystack-signature"
-      ? [webhookSecret || secretKey].filter(Boolean)
-      : Array.from(new Set([webhookSecret, secretKey].filter(Boolean)));
+  const nowMs =
+    params.now instanceof Date
+      ? params.now.getTime()
+      : typeof params.now === "number" && Number.isFinite(params.now)
+      ? params.now
+      : Date.now();
+  const nowSeconds =
+    typeof params.nowSeconds === "number" && Number.isFinite(params.nowSeconds)
+      ? Math.floor(params.nowSeconds)
+      : Math.floor(nowMs / 1000);
+  const toleranceSeconds =
+    typeof params.toleranceSeconds === "number" &&
+    Number.isFinite(params.toleranceSeconds) &&
+    params.toleranceSeconds >= 0
+      ? params.toleranceSeconds
+      : PAYSTACK_WEBHOOK_TOLERANCE_SECONDS;
 
-  if (candidateSecrets.length === 0) {
-    return {
-      valid: false,
-      headerUsed,
-      reason: "Paystack webhook secret is not configured on the server.",
-    };
-  }
+  let primaryFailureReason: string | undefined;
 
-  const rawBody = typeof params.rawBody === "string" ? params.rawBody : "";
-  const sigBuf = Buffer.from(signature, "utf8");
+  if (primaryHeaderSig) {
+    const primaryResult = verifyNewPaystackSignature({
+      headerValue: primaryHeaderSig,
+      rawBodyBuffer,
+      webhookSecret,
+      nowSeconds,
+      toleranceSeconds,
+    });
 
-  for (const secret of candidateSecrets) {
-    const computed = createHmac("sha512", secret).update(rawBody, "utf8").digest("hex");
-    const compBuf = Buffer.from(computed, "utf8");
-    if (sigBuf.length === compBuf.length && timingSafeEqual(sigBuf, compBuf)) {
+    if (primaryResult.valid) {
       return {
         valid: true,
-        headerUsed,
+        headerUsed: "paystack-signature",
+        method: "v1",
+        keyId: primaryResult.keyId,
+        timestamp: primaryResult.timestamp,
       };
     }
+
+    primaryFailureReason = primaryResult.reason;
+  }
+
+  let legacyFailureReason: string | undefined;
+
+  if (legacyHeaderSig) {
+    const legacyResult = verifyLegacyPaystackSignature({
+      headerValue: legacyHeaderSig,
+      rawBodyBuffer,
+      secretKey,
+    });
+
+    if (legacyResult.valid) {
+      return {
+        valid: true,
+        headerUsed: "x-paystack-signature",
+        method: "legacy",
+        ...(primaryHeaderSig ? { fallbackFromPrimary: true } : {}),
+      };
+    }
+
+    legacyFailureReason = legacyResult.reason;
   }
 
   return {
     valid: false,
-    headerUsed,
-    reason: "Webhook HMAC-SHA512 signature verification failed.",
+    headerUsed: primaryHeaderSig ? "paystack-signature" : "x-paystack-signature",
+    method: "none",
+    reason:
+      primaryHeaderSig && legacyHeaderSig
+        ? `Both Paystack-Signature and X-Paystack-Signature failed (${primaryFailureReason || "v1 failed"}; ${legacyFailureReason || "legacy failed"}).`
+        : primaryFailureReason || legacyFailureReason || "Webhook HMAC-SHA512 signature verification failed.",
   };
 }
+
 

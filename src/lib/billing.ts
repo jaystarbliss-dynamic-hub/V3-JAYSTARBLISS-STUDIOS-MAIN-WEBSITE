@@ -1,4 +1,5 @@
 import { auth, db } from './firebase';
+import { runSuperadminBrowserFinancialReset } from './financialResetClient';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { 
   collection, doc, getDoc, getDocs, setDoc, updateDoc, 
@@ -602,11 +603,11 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
     path === 'paystack-initialize' ||
     path === 'paystack-verify' ||
     path === 'wallet-withdraw' ||
-    path === 'admin-financial-reset' ||
     action === 'initialize_payment';
   const supportsAdminFirestoreFallback =
     path === 'billing-admin' ||
-    path.includes('billing-admin');
+    path.includes('billing-admin') ||
+    path === 'admin-financial-reset';
 
   try {
     const token = await user.getIdToken();
@@ -690,9 +691,8 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
   }
 
   if (path === 'admin-financial-reset') {
-    throw new Error(
-      'The server-side Controlled Financial Data Reset endpoint (/.netlify/functions/admin-financial-reset) is unavailable. Client-side execution is disabled for safety.'
-    );
+    const fallbackResult = await runSuperadminBrowserFinancialReset(body);
+    return fallbackResult as unknown as T;
   }
 
   if (path === 'student-credential-issue' || path.includes('student-credential-issue')) {

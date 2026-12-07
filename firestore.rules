@@ -998,6 +998,14 @@ service cloud.firestore {
       allow read: if isAnyAdmin();
       allow write: if false;
     }
+    match /paystackPaymentAttempts/{attemptId} {
+      allow read: if isAnyAdmin();
+      allow create, update: if false;
+      allow delete: if isSuperAdmin();
+    }
+    match /systemSettings/{docId} {
+      allow read, write: if isSuperAdmin();
+    }
     match /billingSubscriptions/{subId} {
       allow read: if isAnyAdmin() || (
         isAuth() && (
