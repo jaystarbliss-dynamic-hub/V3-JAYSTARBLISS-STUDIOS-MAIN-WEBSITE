@@ -1,17 +1,26 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
+  buildServerStudentAccessIndexEntry,
+  buildStudentCodeHashes,
+  buildStudentCodeVariants,
+  hasIssuedAccessCode,
   hashStudentAccessCode,
   matchesStudentCredentials,
-  normalizeStudentUsername
+  matchesStudentIdentifier,
+  normalizeStudentUsername,
+  sanitizeLoginInput,
 } from "../api/_lib/student-login-compat.mjs";
 
-const sha256 = value => createHash("sha256").update(value).digest("hex");
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 test("normalizes usernames consistently with old and new login paths", () => {
   assert.equal(normalizeStudentUsername("  @Jane Doe  "), "janedoe");
   assert.equal(normalizeStudentUsername("JANE"), "jane");
+  assert.equal(sanitizeLoginInput("\u200BJBS\u20131234\u20145678\u00A0"), "JBS-1234-5678");
 });
 
 test("accepts the uppercase-normalized hash used by new school onboarding", () => {
@@ -60,12 +69,136 @@ test("rejects a wrong code and never authenticates on username alone", () => {
   assert.equal(matchesStudentCredentials([{ username: "student" }], "student", "student"), false);
 });
 
-test("accepts access codes entered with or without hyphens and spaces", () => {
-  const hashedProfile = { username: "jaystarbliss", accessCodeHash: hashStudentAccessCode("JBS-4829") };
-  assert.equal(matchesStudentCredentials([hashedProfile], "JBS4829", "jaystarbliss"), true);
-  assert.equal(matchesStudentCredentials([hashedProfile], "jbs 4829", "JAYSTARBLISS"), true);
+test("accepts access codes entered with or without hyphens, spaces, or Unicode dashes across JBS and CADET formats", () => {
+  const hashedSingle = { username: "jaystarbliss", accessCodeHash: hashStudentAccessCode("JBS-4829") };
+  assert.equal(matchesStudentCredentials([hashedSingle], "JBS4829", "jaystarbliss"), true);
+  assert.equal(matchesStudentCredentials([hashedSingle], "jbs 4829", "JAYSTARBLISS"), true);
+
+  // JBS-XXXX-XXXX format issued by src/lib/billing.ts
+  const hashedDoubleJbs = { username: "ada01", accessCodeHash: hashStudentAccessCode("JBS-AB12-CD34") };
+  assert.equal(matchesStudentCredentials([hashedDoubleJbs], "JBSAB12CD34", "ada01"), true);
+  assert.equal(matchesStudentCredentials([hashedDoubleJbs], "jbs ab12 cd34", "ada01"), true);
+  assert.equal(matchesStudentCredentials([hashedDoubleJbs], "JBS\u2013AB12\u2013CD34", "ada01"), true);
+
+  // CADET-XXXX-XXX format issued by AdminStudents.tsx
+  const hashedCadet = { username: "tunde99", accessCodeHash: hashStudentAccessCode("CADET-X4K9-721") };
+  assert.equal(matchesStudentCredentials([hashedCadet], "CADETX4K9721", "tunde99"), true);
+  assert.equal(matchesStudentCredentials([hashedCadet], "cadet x4k9 721", "tunde99"), true);
+  assert.equal(matchesStudentCredentials([hashedCadet], "CADET\u2014X4K9\u2014721", "tunde99"), true);
+
+  // Legacy non-crypto lowercase fallback hash stored when crypto.subtle was unavailable
+  const legacyFallbackHash = { username: "legacy01", accessCodeHash: "cadet-x4k9-721" };
+  assert.equal(matchesStudentCredentials([legacyFallbackHash], "CADET-X4K9-721", "legacy01"), true);
+  assert.equal(matchesStudentCredentials([legacyFallbackHash], "cadetx4k9721", "legacy01"), true);
 
   const plainProfile = { username: "JAYSTARBLISS", accessCode: "JBS-4829" };
   assert.equal(matchesStudentCredentials([plainProfile], "jbs4829", "jaystarbliss"), true);
+
+  assert.ok(buildStudentCodeVariants("jbsab12cd34").includes("JBS-AB12-CD34"));
+  assert.ok(buildStudentCodeVariants("cadetx4k9721").includes("CADET-X4K9-721"));
+  assert.ok(buildStudentCodeHashes("jbsab12cd34").includes(hashStudentAccessCode("JBS-AB12-CD34")));
 });
 
+test("matchesStudentIdentifier validates student username, name, email, docId, or code while rejecting unrelated users", () => {
+  const profile = {
+    username: "chidi_okafor",
+    fullName: "Chidi Emmanuel Okafor",
+    email: "chidi.okafor@school.edu.ng",
+    accessCode: "JBS-AB12-CD34",
+  };
+
+  assert.equal(matchesStudentIdentifier([profile], "chidi_okafor", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "chidiokafor", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "@Chidi.Okafor", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "Chidi Okafor", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "chidi", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "chidi.okafor@school.edu.ng", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "doc_123", "doc_123"), true);
+  assert.equal(matchesStudentIdentifier([profile], "JBS-AB12-CD34", "doc_123"), true);
+
+  // Unrelated username must be rejected
+  assert.equal(matchesStudentIdentifier([profile], "someone_else", "doc_123"), false);
+  assert.equal(matchesStudentIdentifier([profile], "ab", "doc_123"), false);
+});
+
+test("hasIssuedAccessCode distinguishes access-code students from password-only individual accounts", () => {
+  assert.equal(hasIssuedAccessCode([{ authMethod: "email_password", onboardingManaged: true }]), false);
+  assert.equal(hasIssuedAccessCode([{ authMethod: "email_password", accessCode: "JBS-1234-5678" }]), true);
+  assert.equal(hasIssuedAccessCode([{ accessCodeHash: hashStudentAccessCode("JBS-1234") }]), true);
+});
+
+test("portal-access-login and SecurePortalLogin preserve indexed code lookup, sibling merge, and accurate error reporting", () => {
+  const rootDir = process.cwd();
+  const fnSrc = fs.readFileSync(path.join(rootDir, "netlify/functions/portal-access-login.ts"), "utf8");
+  const loginSrc = fs.readFileSync(path.join(rootDir, "src/pages/SecurePortalLogin.tsx"), "utf8");
+
+  // Server function queries by access code + hashes, cross-enriches sibling collections, and returns 503 on DB outages
+  assert.match(fnSrc, /buildStudentCodeVariants\(code\)/);
+  assert.match(fnSrc, /buildStudentCodeHashes\(code\)/);
+  assert.match(fnSrc, /matchesStudentIdentifier\(/);
+  assert.match(fnSrc, /siblingCollection/);
+  assert.match(fnSrc, /successfulDbLookups === 0/);
+  assert.match(fnSrc, /DIRECTORY_UNAVAILABLE/);
+  assert.match(fnSrc, /!hasIssuedAccessCode\(allRelatedProfiles\)/);
+  assert.match(fnSrc, /studentOwnershipGuard/);
+
+  // Client surfaces fatal 403/disabled/email-password-required server errors cleanly and checks zero-PII access index
+  assert.match(loginSrc, /sanitizeStudentInput/);
+  assert.match(loginSrc, /lookupStudentAccessIndex/);
+  assert.match(loginSrc, /ACCESS_INDEX_SYNC_REQUIRED/);
+  assert.match(loginSrc, /serverResult\.fatal/);
+});
+
+test("buildServerStudentAccessIndexEntry emits zero-PII SHA-256 hash-keyed entries and blocks personal emails", () => {
+  const entry = buildServerStudentAccessIndexEntry("sch_ada_123", {
+    fullName: "Adaeze Okafor",
+    username: "@Ada_Okafor",
+    email: "ada.personal@gmail.com",
+    authEmail: "ada.personal@gmail.com",
+    phone: "+2348012345678",
+    accessCode: "JBS-AB12-CD34",
+    schoolId: "school_lagos_01",
+    accountStatus: "ACTIVE",
+    portalAccessEnabled: true,
+  });
+
+  assert.ok(entry);
+  assert.ok(entry.codeHashes.includes(hashStudentAccessCode("JBS-AB12-CD34")));
+  assert.ok(entry.codeHashes.includes(sha256("JBSAB12CD34")));
+  assert.equal(entry.payload.studentDocId, "sch_ada_123");
+  assert.equal(entry.payload.usernameHash, sha256("ada_okafor"));
+  assert.ok(entry.payload.identifierHashes.includes(sha256("ada_okafor")));
+  assert.ok(entry.payload.identifierHashes.length <= 6);
+  // Personal email must NEVER leak into zero-PII index
+  assert.equal(entry.payload.authEmail, "");
+  assert.equal(entry.payload.active, true);
+  assert.equal(entry.payload.registrationType, "school");
+
+  const serialized = JSON.stringify(entry.payload);
+  assert.doesNotMatch(serialized, /Adaeze/i);
+  assert.doesNotMatch(serialized, /ada\.personal@gmail\.com/i);
+  assert.doesNotMatch(serialized, /JBS-AB12-CD34/i);
+  assert.doesNotMatch(serialized, /\+2348012345678/);
+
+  // Synthetic auth email IS allowed; disabled status sets active = false
+  const disabledEntry = buildServerStudentAccessIndexEntry("std_456", {
+    username: "cadet02",
+    accessCode: "CADET-X4K9-721",
+    authEmail: "student-xyz@jbs-portal.local",
+    accountStatus: "DISABLED",
+  });
+  assert.ok(disabledEntry);
+  assert.equal(disabledEntry.payload.authEmail, "student-xyz@jbs-portal.local");
+  assert.equal(disabledEntry.payload.active, false);
+});
+
+test("firestore.rules strictly isolates studentAccessIndex with single-doc SHA-256 get and allow list: if false", () => {
+  const rootDir = process.cwd();
+  const rules = fs.readFileSync(path.join(rootDir, "firestore.rules"), "utf8");
+  const idxStart = rules.indexOf("match /studentAccessIndex/{codeHash}");
+  assert.ok(idxStart > 0);
+  const idxBlock = rules.slice(idxStart, idxStart + 420);
+  assert.match(idxBlock, /allow\s+get:\s*if\s+isValidSha256Hash\(codeHash\);/);
+  assert.match(idxBlock, /allow\s+list:\s*if\s+false;/);
+  assert.match(idxBlock, /isValidStudentAccessIndexEntry\(request\.resource\.data\)/);
+});

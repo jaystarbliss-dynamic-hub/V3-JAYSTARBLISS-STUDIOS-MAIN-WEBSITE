@@ -129,6 +129,44 @@ export function classifyError(error: unknown, fallbackMessage?: string): ErrorCl
     };
   }
 
+  // 2b. Student Directory / Sign-in Method Guidance
+  if (
+    rawCode === 'access_index_sync_required' ||
+    rawMessage.includes('requires directory sync')
+  ) {
+    return {
+      category: 'server',
+      code: 'ACCESS_INDEX_SYNC_REQUIRED',
+      userMessage: 'Student access-code sign-in is awaiting directory sync. Please ask your school administrator or tutor to open the Student Management or Credential Center page once to activate student access codes.',
+      recoverable: true,
+    };
+  }
+
+  if (
+    rawCode === 'directory_unavailable' ||
+    rawMessage.includes('unable to reach the directory') ||
+    rawMessage.includes('temporarily unable to reach the directory')
+  ) {
+    return {
+      category: 'server',
+      code: 'DIRECTORY_UNAVAILABLE',
+      userMessage: 'The student sign-in directory is temporarily unavailable. Please try again in a moment or notify your administrator.',
+      recoverable: true,
+    };
+  }
+
+  if (
+    rawCode === 'email_password_required' ||
+    rawMessage.includes('please sign in with your registered email address and password')
+  ) {
+    return {
+      category: 'authentication',
+      code: 'EMAIL_PASSWORD_REQUIRED',
+      userMessage: 'Please sign in using your registered email address and password.',
+      recoverable: true,
+    };
+  }
+
   // 3. Authentication: Credentials, Passwords & Access Codes
   if (
     rawCode === 'auth/invalid-credential' ||
@@ -198,6 +236,45 @@ export function classifyError(error: unknown, fallbackMessage?: string): ErrorCl
       category: 'rate_limit',
       code: rawCode || 'RATE_LIMITED',
       userMessage: 'Too many requests. Please wait a moment before trying again.',
+      recoverable: true,
+    };
+  }
+
+  // 6b. Google OAuth / Redirect Authentication Errors
+  if (
+    rawCode === 'auth/redirect-cancelled-by-user' ||
+    rawCode === 'auth/popup-closed-by-user' ||
+    rawCode === 'auth/cancelled-popup-request' ||
+    rawCode === 'auth/user-cancelled'
+  ) {
+    return {
+      category: 'authentication',
+      code: rawCode,
+      userMessage: 'Google sign-in was cancelled. You can try again whenever you are ready.',
+      recoverable: true,
+    };
+  }
+
+  if (
+    rawCode === 'auth/unauthorized-domain' ||
+    rawCode === 'auth/operation-not-allowed' ||
+    rawCode === 'auth/configuration-not-found' ||
+    rawCode === 'auth/invalid-oauth-client-id' ||
+    rawMessage.includes('redirect_uri_mismatch')
+  ) {
+    return {
+      category: 'authentication',
+      code: rawCode || 'OAUTH_CONFIGURATION_ERROR',
+      userMessage: 'Google sign-in is temporarily unavailable on this domain. Please sign in with your email and password or contact support.',
+      recoverable: true,
+    };
+  }
+
+  if (rawCode === 'auth/account-exists-with-different-credential') {
+    return {
+      category: 'conflict',
+      code: rawCode,
+      userMessage: 'An account already exists for this email address using a different sign-in method. Please sign in with your email and password.',
       recoverable: true,
     };
   }

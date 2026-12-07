@@ -74,9 +74,24 @@ export function setActiveDatabaseId(_nextDbId: string, reload = true): void {
 
 // Note: Do not overwrite window.fetch, as window.fetch is a getter-only property in the preview runtime.
 
+export const DEFAULT_FIREBASE_AUTH_DOMAIN = "jaystarbliss-studios.firebaseapp.com";
+
+export function resolveFirebaseAuthDomain(rawAuthDomain?: string | null): string {
+  const cleaned = String(rawAuthDomain || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "");
+  return cleaned || DEFAULT_FIREBASE_AUTH_DOMAIN;
+}
+
+const envAuthDomain =
+  typeof import.meta !== "undefined"
+    ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+    : "";
+
 const firebaseConfig = {
   apiKey: "AIzaSyD_lq2Z4qBrZZkzYmEMPPMtCKQmfSx2rkY",
-  authDomain: "jaystarbliss-studios.firebaseapp.com",
+  authDomain: resolveFirebaseAuthDomain(envAuthDomain),
   projectId: "jaystarbliss-studios",
   storageBucket: "jaystarbliss-studios.firebasestorage.app",
   messagingSenderId: "885364100276",
@@ -134,7 +149,7 @@ export const getClientDatabases = () => [db];
 export const getAllClientDatabases = () => [db];
 
 // Initialize Auth with multi-tier persistence (localStorage -> indexedDB -> sessionStorage -> memory)
-// Note: browserPopupRedirectResolver is passed on-demand to signInWithPopup to avoid eager COOP window.closed checks
+// Register browserPopupRedirectResolver so signInWithRedirect and getRedirectResult work seamlessly.
 let auth: ReturnType<typeof getAuth>;
 try {
   auth = initializeAuth(app, {
@@ -143,7 +158,8 @@ try {
       indexedDBLocalPersistence,
       browserSessionPersistence,
       inMemoryPersistence
-    ]
+    ],
+    ...(typeof window !== "undefined" ? { popupRedirectResolver: browserPopupRedirectResolver } : {})
   });
 } catch {
   auth = getAuth(app);

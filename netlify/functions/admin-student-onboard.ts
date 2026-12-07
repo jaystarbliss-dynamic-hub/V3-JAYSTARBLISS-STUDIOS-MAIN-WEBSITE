@@ -1,6 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { createHash, randomBytes } from 'node:crypto';
 import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -211,6 +212,22 @@ export const handler: Handler = async (event) => {
 
     await studentRef.set(studentPayload);
     await adminDb.collection('students').doc(studentRef.id).set(studentPayload, { merge: true });
+    const adminAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
+      ...studentPayload,
+      accessCode,
+      authEmail: authUser.email || '',
+    });
+    if (adminAccessIndex) {
+      await Promise.all(
+        adminAccessIndex.codeHashes.map((h) =>
+          adminDb
+            .collection('studentAccessIndex')
+            .doc(h)
+            .set(adminAccessIndex.payload, { merge: true })
+            .catch(() => undefined)
+        )
+      );
+    }
     await adminDb.collection('users').doc(authUser.uid).set({
       email: authUser.email || null,
       name: fullName,

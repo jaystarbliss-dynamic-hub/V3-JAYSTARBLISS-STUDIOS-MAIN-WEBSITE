@@ -25,6 +25,7 @@ import {
 } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
+import { syncStudentAccessIndexEntry, syncStudentsBatchToAccessIndex } from '../../lib/studentAccessIndex';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
 import {
   type ProgramRecord,
@@ -539,6 +540,24 @@ const AdminStudents: React.FC = () => {
       });
 
       setStudents(aggregatedList);
+      void syncStudentsBatchToAccessIndex(
+        db,
+        aggregatedList.map((s) => ({
+          id: s.id,
+          data: {
+            username: s.username,
+            fullName: s.fullName,
+            email: s.email,
+            accessCode: s.accessCode,
+            accessCodeHash: s.accessCodeHash,
+            schoolId: s.schoolId,
+            parentId: s.parentId,
+            isIndependent: s.studentType === 'personal',
+            portalAccessEnabled: s.portalAccessEnabled,
+            accountStatus: s.accountStatus,
+          },
+        }))
+      );
     } catch (error) {
       console.error('Unified student operations load error:', error);
       toast.error(error instanceof Error ? error.message : 'Unable to synchronize student directory.');
@@ -834,6 +853,7 @@ const AdminStudents: React.FC = () => {
           email: form.email.trim().toLowerCase(),
           name: form.fullName.trim(),
         }),
+        syncStudentAccessIndexEntry(db, studentDocRef.id, payload),
       ]);
 
       // Record any Prior-Learning Recognitions verified during onboarding
@@ -941,6 +961,15 @@ const AdminStudents: React.FC = () => {
               setDoc(doc(standbyDb, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null),
             ]
           : []),
+        syncStudentAccessIndexEntry(db, student.id, {
+          ...updatePayload,
+          username: student.username,
+          fullName: student.fullName,
+          email: student.email,
+          schoolId: student.schoolId,
+          parentId: student.parentId,
+          isIndependent: student.studentType === 'personal',
+        }),
       ]);
 
       setCredentials({

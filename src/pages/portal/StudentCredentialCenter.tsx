@@ -33,6 +33,7 @@ import {
 } from '../../lib/academicFallback';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
+import { syncStudentAccessIndexEntry, syncStudentsBatchToAccessIndex } from '../../lib/studentAccessIndex';
 
 type Props = { role: 'staff' | 'school' };
 type Student = {
@@ -277,6 +278,20 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
 
       const loadedList = Array.from(combinedMap.values());
       setStudents(loadedList);
+      void syncStudentsBatchToAccessIndex(
+        db,
+        loadedList.map((st) => ({
+          id: st.id,
+          data: {
+            username: st.username,
+            fullName: st.fullName || st.studentName,
+            accessCode: st.accessCode,
+            schoolId: st.schoolId,
+            portalAccessEnabled: st.portalAccessEnabled,
+            accountStatus: st.accountStatus,
+          },
+        }))
+      );
       setIssued((prev) => {
         const next = { ...prev };
         loadedList.forEach((st) => {
@@ -553,6 +568,11 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             docId: student.id,
             role: 'STUDENT',
             name: String(student.fullName || student.studentName || 'Student'),
+          }),
+          syncStudentAccessIndexEntry(db, student.id, {
+            ...updatePayload,
+            fullName: student.fullName || student.studentName,
+            schoolId: student.schoolId,
           }),
         ]);
 

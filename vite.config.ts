@@ -124,9 +124,35 @@ function netlifyDevFunctionsPlugin() {
             res.end(JSON.stringify({ records: [], fallback: true }));
             return;
           }
-          if (url.includes('portal-access-login')) {
-            res.statusCode = 200;
-            res.end(JSON.stringify({ fallback: true, error: 'Direct resolver active' }));
+          if (url.includes('portal-access-login') && req.method === 'POST') {
+            const chunks: Buffer[] = [];
+            req.on('data', (chunk: Buffer) => chunks.push(chunk));
+            req.on('end', async () => {
+              const rawBody = Buffer.concat(chunks).toString('utf8');
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 4500);
+              try {
+                const upstream = await fetch(
+                  'https://jaystarblissstudios.com/.netlify/functions/portal-access-login',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: rawBody,
+                    signal: controller.signal,
+                  }
+                );
+                clearTimeout(timer);
+                const text = await upstream.text();
+                res.statusCode = upstream.status;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(text || JSON.stringify({ fallback: true, error: 'Direct resolver active' }));
+              } catch {
+                clearTimeout(timer);
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ fallback: true, error: 'Direct resolver active' }));
+              }
+            });
             return;
           }
           if (url.includes('examination-passcode') || url.includes('examination-attempt')) {

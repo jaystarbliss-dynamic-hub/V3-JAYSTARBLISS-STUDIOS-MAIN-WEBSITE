@@ -106,7 +106,7 @@ export function logBannerDiagnostic(
     console.error(prefix, details);
   } else if (level === 'warn') {
     console.warn(prefix, details);
-  } else {
+  } else if (typeof window !== 'undefined' && (window as any).__JBS_DEBUG_BANNERS__ === true) {
     console.info(prefix, details);
   }
 

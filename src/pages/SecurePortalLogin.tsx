@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { School, GraduationCap, Users, Mail, Lock, Eye, EyeOff, UserCheck, ShieldCheck, ArrowLeft } from 'lucide-react';
 import { 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword,
   GoogleAuthProvider, 
-  signInWithPopup, 
+  signInWithRedirect,
+  getRedirectResult,
   signInWithCustomToken, 
-  browserPopupRedirectResolver, 
   signOut, 
-  sendPasswordResetEmail 
+  sendPasswordResetEmail,
+  type User
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, collection, query, where, limit, getDocs } from 'firebase/firestore';
 import { auth, db, getStandbyFirestore } from '../lib/firebase';
@@ -22,6 +23,7 @@ import { useStandalonePWA } from '../utils/pwa';
 import portalWallpaper from '../assets/jdi login bg.png';
 import { getFriendlyErrorMessage, logInternalDiagnostic } from '../utils/friendlyErrors';
 import { reconcileParentAndChildrenAccount } from '../lib/usernameRegistry';
+import { lookupStudentAccessIndex } from '../lib/studentAccessIndex';
 import {
   buildPortalProgramExplorePath,
   buildRegisterProgramUrl,
@@ -30,6 +32,12 @@ import {
   savePortalReturnDestination,
   validateSameOriginReturnPath,
 } from '../lib/sharing';
+import {
+  clearGoogleRedirectContext,
+  mapGoogleRedirectAuthError,
+  readGoogleRedirectContext,
+  saveGoogleRedirectContext,
+} from '../lib/googleAuthRedirect';
 import './Portal.css';
 import './SecurePortalTheme.css';
 
@@ -118,11 +126,20 @@ const SecurePortalLogin: React.FC = () => {
 
   const resolvePostLoginRoute = (
     role: 'student' | 'parent',
-    studentType?: string
+    studentType?: string,
+    overrideContext?: {
+      returnTo?: string | null;
+      programId?: string | null;
+      programSlug?: string | null;
+    }
   ): string => {
     const isParentManagedChild = role === 'student' && studentType === 'parent';
+    const effectiveProgramId = overrideContext?.programId ?? queryProgramId;
+    const effectiveProgramSlug = overrideContext?.programSlug ?? queryProgramSlug;
     const safeReturn =
-      validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination();
+      validateSameOriginReturnPath(overrideContext?.returnTo) ||
+      validateSameOriginReturnPath(rawReturnTo) ||
+      readPortalReturnDestination();
     clearPortalReturnDestination();
     if (safeReturn) {
       if (
@@ -136,8 +153,8 @@ const SecurePortalLogin: React.FC = () => {
       if (role === 'parent' && safeReturn.startsWith('/portal/student/courses')) {
         return buildPortalProgramExplorePath({
           role: 'parent',
-          programId: queryProgramId,
-          programSlug: queryProgramSlug,
+          programId: effectiveProgramId,
+          programSlug: effectiveProgramSlug,
         });
       }
       if (role === 'student' && safeReturn.startsWith('/portal/student')) {
@@ -147,11 +164,11 @@ const SecurePortalLogin: React.FC = () => {
         return safeReturn;
       }
     }
-    if (!isParentManagedChild && (queryProgramId || queryProgramSlug)) {
+    if (!isParentManagedChild && (effectiveProgramId || effectiveProgramSlug)) {
       return buildPortalProgramExplorePath({
         role,
-        programId: queryProgramId,
-        programSlug: queryProgramSlug,
+        programId: effectiveProgramId,
+        programSlug: effectiveProgramSlug,
       });
     }
     return role === 'parent' ? '/portal/parent' : '/portal/student';
@@ -164,38 +181,93 @@ const SecurePortalLogin: React.FC = () => {
     applyProgram: queryProgramId,
     returnTo: validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination(),
   });
-  const [portalMode, setPortalMode] = useState<PortalMode>('institute');
-  const [instituteTab, setInstituteTab] = useState<InstituteRole>('student');
+  const initialRedirectContextRef = useRef(readGoogleRedirectContext());
+  const redirectHandledRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const [portalMode, setPortalMode] = useState<PortalMode>(
+    () => initialRedirectContextRef.current?.portalMode || 'institute'
+  );
+  const [instituteTab, setInstituteTab] = useState<InstituteRole>(
+    () => initialRedirectContextRef.current?.instituteTab || 'student'
+  );
   const [identifier, setIdentifier] = useState(''); 
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false); 
   const [rememberMe, setRememberMe] = useState(true);
-  const [loading, setLoading] = useState(false); 
+  const [loading, setLoading] = useState(() => Boolean(initialRedirectContextRef.current)); 
   const [error, setError] = useState('');
 
   const resetFields = () => { setIdentifier(''); setPassword(''); setError(''); };
 
-  const serverAccess = async () => {
+  const sanitizeStudentInput = (value: string) =>
+    String(value || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .trim();
+
+  const serverAccess = async (): Promise<
+    | { ok: true; data: any; user: any }
+    | { ok: false; fatal?: boolean; status?: number; code?: string; error?: string }
+  > => {
     try {
       const response = await fetch('/.netlify/functions/portal-access-login', { 
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ role: 'student', identifier: identifier.trim(), code: password.trim() }) 
+        body: JSON.stringify({
+          role: 'student',
+          identifier: sanitizeStudentInput(identifier),
+          code: sanitizeStudentInput(password),
+        }) 
       });
-      if (!response.ok) return null;
       const data = await response.json().catch(() => ({}));
-      if (!data.customToken) return null;
-      const credential = await signInWithCustomToken(auth, data.customToken); 
-      return { data, user: credential.user };
+      if (response.ok) {
+        if (!data.customToken) {
+          return { ok: false, status: response.status, error: data.error };
+        }
+        const credential = await signInWithCustomToken(auth, data.customToken); 
+        return { ok: true, data, user: credential.user };
+      }
+
+      const serverMsg = String(data.error || '').trim();
+      const serverCode = String(data.code || '').trim();
+      if (
+        response.status === 403 ||
+        response.status === 409 ||
+        serverCode === 'EMAIL_PASSWORD_REQUIRED' ||
+        (response.status === 401 && /disabled|suspended|banned|email address and password/i.test(serverMsg))
+      ) {
+        return {
+          ok: false,
+          fatal: true,
+          status: response.status,
+          code: serverCode || undefined,
+          error: serverMsg || 'Unable to verify student login right now. Please try again shortly.',
+        };
+      }
+
+      return { ok: false, status: response.status, code: serverCode || undefined, error: serverMsg || undefined };
     } catch {
-      return null;
+      return { ok: false };
     }
   };
 
-  const routeManagedAccount = (data: any, user: any) => {
+  const routeManagedAccount = (
+    data: any,
+    user: any,
+    overrideContext?: {
+      returnTo?: string | null;
+      programId?: string | null;
+      programSlug?: string | null;
+    }
+  ) => {
     const role = String(data.role || '').toUpperCase();
-    const safeReturn = validateSameOriginReturnPath(rawReturnTo);
+    const safeReturn =
+      validateSameOriginReturnPath(overrideContext?.returnTo) ||
+      validateSameOriginReturnPath(rawReturnTo) ||
+      readPortalReturnDestination();
     if (['SCHOOL', 'SCHOOL_ADMIN', 'SCHOOLADMIN', 'PARTNER_SCHOOL', 'INSTITUTION'].includes(role)) { 
+      clearPortalReturnDestination();
       storeSession('school', user.uid, data.name || data.schoolName || user.displayName || 'School Partner', { 
         userEmail: user.email || '', 
         schoolId: data.schoolId || user.uid, 
@@ -205,11 +277,13 @@ const SecurePortalLogin: React.FC = () => {
       return; 
     }
     if (role.includes('ADMIN')) { 
+      clearPortalReturnDestination();
       storeSession('super_admin', user.uid, data.name || user.displayName || 'Admin', { userEmail: user.email || '' }); 
       navigate(safeReturn && safeReturn.startsWith('/admin') ? safeReturn : '/admin'); 
       return; 
     }
     if (['STAFF', 'TUTOR', 'INSTRUCTOR', 'FACULTY'].includes(role)) { 
+      clearPortalReturnDestination();
       storeSession('staff', user.uid, data.name || user.displayName || 'Faculty Member', { 
         userEmail: user.email || '', 
         schoolId: data.schoolId || '' 
@@ -229,19 +303,23 @@ const SecurePortalLogin: React.FC = () => {
         schoolId: data.schoolId || '', 
         studentRegistrationType: type 
       }); 
-      navigate(isRestrictedIndividual ? '/portal/student' : resolvePostLoginRoute('student', type)); 
+      navigate(
+        isRestrictedIndividual
+          ? '/portal/student'
+          : resolvePostLoginRoute('student', type, overrideContext)
+      ); 
       return; 
     }
     storeSession('parent', user.uid, data.name || data.schoolName || user.displayName || 'Parent', { 
       userEmail: user.email || '', 
       schoolId: data.schoolId || '' 
     }); 
-    navigate(resolvePostLoginRoute('parent'));
+    navigate(resolvePostLoginRoute('parent', undefined, overrideContext));
   };
 
   const loginStudentWithFallback = async () => {
-    const rawInput = identifier.trim();
-    const inputCode = password.trim();
+    const rawInput = sanitizeStudentInput(identifier);
+    const inputCode = sanitizeStudentInput(password);
     if (!rawInput || !inputCode) {
       throw new Error('Enter your Student Username / Email and Password or Access Code.');
     }
@@ -328,28 +406,201 @@ const SecurePortalLogin: React.FC = () => {
     }
 
     // 1. Try server access-code function for school/parent/legacy students
-    try {
-      const result = await serverAccess();
-      if (result) {
-        const name = result.data.name || rawInput;
-        const type = result.data.isIndependent === true || (!result.data.schoolId && !result.data.parentId)
-          ? 'individual'
-          : result.data.parentId ? 'parent' : 'school';
+    const serverResult = await serverAccess();
+    if (serverResult.ok) {
+      const name = serverResult.data.name || rawInput;
+      const type = serverResult.data.isIndependent === true || (!serverResult.data.schoolId && !serverResult.data.parentId)
+        ? 'individual'
+        : serverResult.data.parentId ? 'parent' : 'school';
 
-        storeSession('student', result.user.uid, name, {
-          studentDocId: result.data.studentDocId || '',
-          studentUsername: result.data.username || '',
-          studentClass: result.data.class || '',
-          schoolId: result.data.schoolId || '',
-          schoolName: result.data.schoolName || '',
-          studentRegistrationType: type
-        });
-        toast.success(`Welcome ${String(name).split(' ')[0]}! Logged in successfully.`);
-        navigate(resolvePostLoginRoute('student', type));
-        return;
+      storeSession('student', serverResult.user.uid, name, {
+        studentDocId: serverResult.data.studentDocId || '',
+        studentUsername: serverResult.data.username || '',
+        studentClass: serverResult.data.class || '',
+        schoolId: serverResult.data.schoolId || '',
+        schoolName: serverResult.data.schoolName || '',
+        studentRegistrationType: type
+      });
+      toast.success(`Welcome ${String(name).split(' ')[0]}! Logged in successfully.`);
+      navigate(resolvePostLoginRoute('student', type));
+      return;
+    }
+    if (serverResult.fatal) {
+      const fatalErr = new Error(serverResult.error || 'Unable to verify student login right now.');
+      if (serverResult.code) (fatalErr as any).code = serverResult.code;
+      if (serverResult.status) (fatalErr as any).statusCode = serverResult.status;
+      throw fatalErr;
+    }
+
+    // 1.5 Zero-PII SHA-256 Access-Index lookup (single-doc get by hash, works under hardened firestore.rules
+    // even when Netlify Firebase Admin credentials are not yet configured or in local preview).
+    const indexMatch = await lookupStudentAccessIndex(db, rawInput, inputCode).catch(() => null);
+    if (indexMatch) {
+      if (indexMatch.entry.active === false) {
+        throw new Error('This student account is currently suspended or disabled. Please contact your instructor.');
       }
-    } catch {
-      // Proceed directly to client resolver for legacy access-code students
+
+      const matchedDocId = indexMatch.entry.studentDocId;
+      const effectiveCode = indexMatch.effectiveCode;
+      const effectiveUserSlug =
+        indexMatch.effectiveIdentifier.toLowerCase().replace(/^@+/, '').replace(/[^a-z0-9._-]/g, '') || 'student';
+      const cleanDocSuffix = matchedDocId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-8) || 'std';
+      const preferredSyntheticEmail =
+        indexMatch.entry.authEmail &&
+        (indexMatch.entry.authEmail.endsWith('.local') ||
+          indexMatch.entry.authEmail.endsWith('@jaystarbliss-studios.firebaseapp.com'))
+          ? indexMatch.entry.authEmail
+          : `student_${effectiveUserSlug}_${cleanDocSuffix}@jaystarbliss-studios.firebaseapp.com`;
+      const effectivePwd = effectiveCode.length >= 6 ? effectiveCode : `${effectiveCode}123456`;
+      const codeTag = indexMatch.codeHash.slice(0, 6);
+      const rotatedSyntheticEmail = `std_${effectiveUserSlug}_${cleanDocSuffix}_${codeTag}@jaystarbliss-studios.firebaseapp.com`;
+
+      const createFreshSyntheticUser = async () => {
+        try {
+          return (await signInWithEmailAndPassword(auth, rotatedSyntheticEmail, effectivePwd)).user;
+        } catch {
+          try {
+            return (await createUserWithEmailAndPassword(auth, rotatedSyntheticEmail, effectivePwd)).user;
+          } catch {
+            const uniqueEmail = `std_${effectiveUserSlug}_${cleanDocSuffix}_${Date.now().toString(36)}@jaystarbliss-studios.firebaseapp.com`;
+            return (await createUserWithEmailAndPassword(auth, uniqueEmail, effectivePwd)).user;
+          }
+        }
+      };
+
+      let indexedAuthUser: User;
+      try {
+        indexedAuthUser = (await signInWithEmailAndPassword(auth, preferredSyntheticEmail, effectivePwd)).user;
+      } catch (signInErr: any) {
+        if (
+          signInErr?.code === 'auth/user-not-found' ||
+          signInErr?.code === 'auth/invalid-credential' ||
+          signInErr?.code === 'auth/invalid-login-credentials'
+        ) {
+          try {
+            indexedAuthUser = (await createUserWithEmailAndPassword(auth, preferredSyntheticEmail, effectivePwd)).user;
+          } catch {
+            indexedAuthUser = await createFreshSyntheticUser();
+          }
+        } else {
+          indexedAuthUser = await createFreshSyntheticUser();
+        }
+      }
+
+      // Ensure users/{uid} exists with studentDocId so firestore.rules userStudentDocId() grants immediate read access
+      let existingUserSnap = await getDoc(doc(db, 'users', indexedAuthUser.uid)).catch(() => null);
+      if (existingUserSnap?.exists()) {
+        const uData = existingUserSnap.data() || {};
+        const uRole = String(uData.role || '').toUpperCase();
+        const uLinkedId = String(uData.studentDocId || '').trim();
+        const needsFreshUid =
+          (uRole && !['STUDENT', 'SCHOLAR', 'CADET', 'INDIVIDUAL_STUDENT'].includes(uRole)) ||
+          (uLinkedId !== matchedDocId);
+        if (needsFreshUid) {
+          indexedAuthUser = await createFreshSyntheticUser();
+          existingUserSnap = await getDoc(doc(db, 'users', indexedAuthUser.uid)).catch(() => null);
+        }
+      }
+
+      if (!existingUserSnap?.exists()) {
+        await setDoc(doc(db, 'users', indexedAuthUser.uid), {
+          uid: indexedAuthUser.uid,
+          email: indexedAuthUser.email || preferredSyntheticEmail,
+          role: 'STUDENT',
+          studentDocId: matchedDocId,
+          username: effectiveUserSlug,
+          schoolId: indexMatch.entry.schoolId || null,
+          portalAccessEnabled: true,
+          accountStatus: 'ACTIVE',
+          status: 'ACTIVE',
+          updatedAt: serverTimestamp(),
+        }).catch(() => null);
+      }
+
+      // Now authenticated: fetch authoritative student record from students & individualStudents
+      const [stdSnap, indSnap] = await Promise.all([
+        getDoc(doc(db, 'students', matchedDocId)).catch(() => null),
+        getDoc(doc(db, 'individualStudents', matchedDocId)).catch(() => null),
+      ]);
+      const stdFields = stdSnap?.exists() ? (stdSnap.data() as Record<string, any>) : {};
+      const indFields = indSnap?.exists() ? (indSnap.data() as Record<string, any>) : {};
+      const mergedProfile: Record<string, any> = { ...indFields, ...stdFields };
+
+      if (blocked(mergedProfile) || mergedProfile.portalAccessEnabled === false) {
+        await signOut(auth).catch(() => undefined);
+        throw new Error('This student account is currently suspended or disabled. Please contact your instructor.');
+      }
+
+      const resolvedUsername =
+        String(mergedProfile.username || mergedProfile.studentUsername || effectiveUserSlug)
+          .toLowerCase()
+          .replace(/^@+/, '')
+          .replace(/\s+/g, '') || effectiveUserSlug;
+      const studentName =
+        mergedProfile.fullName || mergedProfile.studentName || mergedProfile.name || resolvedUsername;
+      const schoolId = String(
+        mergedProfile.schoolId || mergedProfile.schoolDocId || mergedProfile.school_id || indexMatch.entry.schoolId || ''
+      ).trim();
+      const schoolName = String(mergedProfile.schoolName || mergedProfile.school || '').trim();
+      const classCandidates = [
+        mergedProfile.class,
+        mergedProfile.className,
+        mergedProfile.grade,
+        mergedProfile.classLevel,
+        mergedProfile.level,
+      ]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean);
+      const studentClass =
+        classCandidates.find((c) => !['general', 'none', 'n/a', 'unassigned'].includes(c.toLowerCase())) ||
+        classCandidates[0] ||
+        '';
+      const regType: 'individual' | 'parent' | 'school' =
+        mergedProfile.isIndependent === true || (!schoolId && !mergedProfile.parentId)
+          ? indexMatch.entry.registrationType || 'individual'
+          : mergedProfile.parentId
+          ? 'parent'
+          : 'school';
+
+      storeSession('student', indexedAuthUser.uid, studentName, {
+        studentDocId: matchedDocId,
+        studentUsername: resolvedUsername,
+        studentClass,
+        schoolId,
+        schoolName,
+        studentRegistrationType: regType,
+      });
+
+      // Update non-restricted profile metadata on users/{uid} and link firebaseUid onto student docs
+      await setDoc(
+        doc(db, 'users', indexedAuthUser.uid),
+        {
+          name: studentName,
+          fullName: studentName,
+          username: resolvedUsername,
+          ...(schoolName ? { schoolName } : {}),
+          ...(studentClass ? { class: studentClass, className: studentClass } : {}),
+          portalAccessEnabled: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ).catch(() => null);
+
+      const linkPayload: Record<string, any> = {
+        firebaseUid: indexedAuthUser.uid,
+        userId: indexedAuthUser.uid,
+        portalAccessEnabled: true,
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await Promise.all([
+        ...(stdSnap?.exists() ? [setDoc(doc(db, 'students', matchedDocId), linkPayload, { merge: true }).catch(() => null)] : []),
+        ...(indSnap?.exists() ? [setDoc(doc(db, 'individualStudents', matchedDocId), linkPayload, { merge: true }).catch(() => null)] : []),
+      ]);
+
+      toast.success(`Welcome ${String(studentName).split(' ')[0]}! Logged in successfully.`);
+      navigate(resolvePostLoginRoute('student', regType));
+      return;
     }
 
     // 2. Direct client Firestore lookup & authentication fallback
@@ -515,7 +766,20 @@ const SecurePortalLogin: React.FC = () => {
         );
       }
 
-      const results = await Promise.all(queries.map(q => getDocs(q).catch(() => null)));
+      let totalQueryAttempts = 0;
+      let permissionDeniedQueries = 0;
+      const results = await Promise.all(
+        queries.map((q) => {
+          totalQueryAttempts += 1;
+          return getDocs(q).catch((err: any) => {
+            const errCode = String(err?.code || '').toLowerCase();
+            if (errCode.includes('permission-denied') || errCode.includes('permission_denied')) {
+              permissionDeniedQueries += 1;
+            }
+            return null;
+          });
+        })
+      );
       for (const snap of results) {
         if (snap && !snap.empty) {
           for (const d of snap.docs) {
@@ -523,6 +787,16 @@ const SecurePortalLogin: React.FC = () => {
             addCandidateRecord(d.id, d.data(), isUsersCol);
           }
         }
+      }
+      if (candidateMap.size === 0 && totalQueryAttempts > 0 && permissionDeniedQueries === totalQueryAttempts) {
+        const syncErr = new Error(
+          'Student access-code sign-in requires directory sync or server authentication. Please ask your administrator to open Student Management or Credential Center once to sync student access codes.'
+        );
+        (syncErr as any).code =
+          serverResult.code === 'DIRECTORY_UNAVAILABLE' || serverResult.status === 503
+            ? 'DIRECTORY_UNAVAILABLE'
+            : 'ACCESS_INDEX_SYNC_REQUIRED';
+        throw syncErr;
       }
 
       const [d1, d2] = await Promise.all([
@@ -652,7 +926,11 @@ const SecurePortalLogin: React.FC = () => {
         studentData = resolved.data;
         isMatch = resolved.matchedCode;
       }
-    } catch (lookupErr) {
+    } catch (lookupErr: any) {
+      const lookupCode = String(lookupErr?.code || '');
+      if (lookupCode === 'ACCESS_INDEX_SYNC_REQUIRED' || lookupCode === 'DIRECTORY_UNAVAILABLE') {
+        throw lookupErr;
+      }
       console.warn('Student lookup info:', lookupErr);
     }
 
@@ -805,6 +1083,16 @@ const SecurePortalLogin: React.FC = () => {
         !['STUDENT', 'SCHOLAR', 'CADET', 'INDIVIDUAL_STUDENT'].includes(existingRole)
       ) {
         canSyncStudentUid = false;
+      } else if (existingUserSnap?.exists()) {
+        await setDoc(doc(db, 'users', activeUser.uid), {
+          name: studentName,
+          fullName: studentName,
+          username: resolvedUsername,
+          ...(schoolName ? { schoolName } : {}),
+          ...(studentClass ? { class: studentClass, className: studentClass } : {}),
+          portalAccessEnabled: true,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
       } else {
         await setDoc(doc(db, 'users', activeUser.uid), {
           uid: activeUser.uid,
@@ -1238,223 +1526,345 @@ const SecurePortalLogin: React.FC = () => {
     }
   };
 
+  const processGoogleSignIn = async (
+    user: User,
+    context: {
+      portalMode: PortalMode;
+      instituteTab: InstituteRole;
+      returnTo?: string | null;
+      programId?: string | null;
+      programSlug?: string | null;
+    }
+  ) => {
+    const effectivePortalMode = context.portalMode;
+    const effectiveInstituteTab = context.instituteTab;
+    const email = (user.email || '').toLowerCase();
+
+    if (['johnrufai242@gmail.com', 'admin@jaystarbliss.com', 'admin@jaystarbliss-studios.name.ng'].includes(email)) {
+      await setDoc(doc(db, 'users', user.uid), { 
+        uid: user.uid, 
+        name: user.displayName || 'Super Admin', 
+        fullName: user.displayName || 'Super Admin', 
+        email: user.email, 
+        role: 'SUPER_ADMIN', 
+        accountStatus: 'ACTIVE', 
+        status: 'ACTIVE', 
+        updatedAt: serverTimestamp() 
+      }, { merge: true });
+      const safeReturn =
+        validateSameOriginReturnPath(context.returnTo) ||
+        validateSameOriginReturnPath(rawReturnTo) ||
+        readPortalReturnDestination();
+      clearPortalReturnDestination();
+      storeSession('super_admin', user.uid, user.displayName || 'Super Admin', { userEmail: user.email || '' });
+      toast.success('Signed in with Google.');
+      navigate(safeReturn && safeReturn.startsWith('/admin') ? safeReturn : '/admin');
+      return;
+    }
+
+    let snap = await getDoc(doc(db, 'users', user.uid)); 
+    let data: any = snap.exists() ? snap.data() || {} : {};
+    const schoolRoles = ['SCHOOL', 'SCHOOL_ADMIN', 'SCHOOLADMIN', 'PARTNER_SCHOOL', 'INSTITUTION'];
+
+    if (effectivePortalMode === 'institute' && effectiveInstituteTab === 'school' && (!snap.exists() || !schoolRoles.includes(String(data.role || '').toUpperCase()))) {
+      const schoolLookups = await Promise.all([
+        getDocs(query(collection(db, 'schools'), where('contactEmail', '==', email), limit(1))).catch(() => null),
+        getDocs(query(collection(db, 'schools'), where('email', '==', email), limit(1))).catch(() => null),
+        getDocs(query(collection(db, 'schools'), where('adminEmail', '==', email), limit(1))).catch(() => null),
+        getDocs(query(collection(db, 'schools'), where('adminUid', '==', user.uid), limit(1))).catch(() => null),
+        getDocs(query(collection(db, 'schools'), where('userId', '==', user.uid), limit(1))).catch(() => null),
+      ]);
+      const matchedSchoolSnap = schoolLookups.find(res => res && !res.empty);
+      if (matchedSchoolSnap && !matchedSchoolSnap.empty) {
+        const s = matchedSchoolSnap.docs[0]; 
+        const sd = s.data();
+        await setDoc(doc(db, 'users', user.uid), { 
+          uid: user.uid, 
+          name: user.displayName || sd.contactName || sd.name || 'School Administrator', 
+          fullName: user.displayName || sd.contactName || sd.name || 'School Administrator', 
+          email: user.email || email, 
+          role: 'SCHOOL', 
+          schoolId: s.id, 
+          schoolCode: sd.schoolCode || '',
+          schoolName: sd.name || '', 
+          accountStatus: 'ACTIVE', 
+          status: 'ACTIVE', 
+          portalAccessEnabled: true,
+          updatedAt: serverTimestamp() 
+        }, { merge: true });
+        snap = await getDoc(doc(db, 'users', user.uid)); 
+        data = snap.data() || {};
+      }
+    }
+
+    // Check if this Google account is a Parent
+    const googleInitialRoleUpper = String(data.role || '').toUpperCase();
+    let googleIsParent = googleInitialRoleUpper === 'PARENT';
+    let googleParentName = data.fullName || data.name || user.displayName || '';
+    try {
+      const pDoc = await getDoc(doc(db, 'parents', user.uid)).catch(() => null);
+      if (pDoc?.exists()) {
+        googleIsParent = true;
+        googleParentName = googleParentName || pDoc.data()?.fullName || pDoc.data()?.name || '';
+      }
+      if (!googleIsParent && email) {
+        const legacyParentSnap = await getDocs(query(collection(db, 'users'), where('email', '==', email), limit(5))).catch(() => null);
+        if (legacyParentSnap && !legacyParentSnap.empty) {
+          const matchedParentDoc = legacyParentSnap.docs.find(d => String(d.data()?.role || '').toUpperCase() === 'PARENT');
+          if (matchedParentDoc) {
+            googleIsParent = true;
+            googleParentName = googleParentName || matchedParentDoc.data()?.fullName || matchedParentDoc.data()?.name || '';
+          }
+        }
+      }
+      if (!googleIsParent && email) {
+        const childSnap = await getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', email), limit(1))).catch(() => null);
+        if (childSnap && !childSnap.empty) {
+          googleIsParent = true;
+          googleParentName = googleParentName || childSnap.docs[0].data()?.parentName || '';
+        }
+      }
+    } catch (pErr) {
+      console.warn('Google parent check notice:', pErr);
+    }
+
+    if (googleIsParent && !googleInitialRoleUpper.includes('ADMIN')) {
+      const resolvedParentName = googleParentName || email.split('@')[0];
+      const parentProfile = {
+        ...data,
+        uid: user.uid,
+        name: resolvedParentName,
+        fullName: resolvedParentName,
+        email: user.email || email,
+        role: 'PARENT',
+        isParent: true,
+        accountStatus: data.accountStatus || 'ACTIVE',
+        status: data.status || 'ACTIVE',
+      };
+      await setDoc(doc(db, 'users', user.uid), {
+        ...parentProfile,
+        updatedAt: serverTimestamp()
+      }, { merge: true }).catch(() => null);
+      await setDoc(doc(db, 'parents', user.uid), {
+        uid: user.uid,
+        name: resolvedParentName,
+        fullName: resolvedParentName,
+        email: user.email || email,
+        role: 'parent',
+        status: 'ACTIVE',
+        accountStatus: 'ACTIVE',
+        updatedAt: serverTimestamp()
+      }, { merge: true }).catch(() => null);
+      await deleteDoc(doc(db, 'tutors', user.uid)).catch(() => null);
+      data = parentProfile;
+    }
+
+    // Check if this Google account is an approved tutor in tutors, staff, or tutor_applications
+    let googleIsApprovedTutor = false;
+    let googleTutorName = '';
+    if (!googleIsParent && !['PARENT', 'STUDENT', 'SCHOOL', 'SCHOOL_ADMIN'].includes(String(data.role || '').toUpperCase())) {
+      try {
+        const tDoc = await getDoc(doc(db, 'tutors', user.uid)).catch(() => null);
+        if (tDoc?.exists() && tDoc.data()?.status !== 'BANNED' && tDoc.data()?.status !== 'SUSPENDED') {
+          googleIsApprovedTutor = true;
+          googleTutorName = tDoc.data()?.name || tDoc.data()?.fullName || '';
+        }
+        if (!googleIsApprovedTutor) {
+          const sDoc = await getDoc(doc(db, 'staff', user.uid)).catch(() => null);
+          if (sDoc?.exists() && sDoc.data()?.status !== 'BANNED' && sDoc.data()?.status !== 'SUSPENDED') {
+            googleIsApprovedTutor = true;
+            googleTutorName = sDoc.data()?.name || sDoc.data()?.fullName || '';
+          }
+        }
+        if (!googleIsApprovedTutor && email) {
+          const tSnap = await getDocs(query(collection(db, 'tutors'), where('email', '==', email), limit(1))).catch(() => null);
+          if (tSnap && !tSnap.empty && tSnap.docs[0].data()?.status !== 'BANNED' && tSnap.docs[0].data()?.status !== 'SUSPENDED') {
+            googleIsApprovedTutor = true;
+            googleTutorName = tSnap.docs[0].data()?.name || tSnap.docs[0].data()?.fullName || '';
+          }
+        }
+        if (!googleIsApprovedTutor && email) {
+          const sSnap = await getDocs(query(collection(db, 'staff'), where('email', '==', email), limit(1))).catch(() => null);
+          if (sSnap && !sSnap.empty && sSnap.docs[0].data()?.status !== 'BANNED' && sSnap.docs[0].data()?.status !== 'SUSPENDED') {
+            googleIsApprovedTutor = true;
+            googleTutorName = sSnap.docs[0].data()?.name || sSnap.docs[0].data()?.fullName || '';
+          }
+        }
+        if (!googleIsApprovedTutor && email) {
+          const appSnap = await getDocs(query(collection(db, 'tutor_applications'), where('email', '==', email), where('status', '==', 'approved'), limit(1))).catch(() => null);
+          if (appSnap && !appSnap.empty) {
+            googleIsApprovedTutor = true;
+            googleTutorName = appSnap.docs[0].data()?.name || '';
+          }
+        }
+      } catch (checkErr) {
+        console.warn('Google tutor check notice:', checkErr);
+      }
+    }
+
+    if (googleIsApprovedTutor && !googleIsParent && !String(data.role || '').toUpperCase().includes('ADMIN')) {
+      const resolvedName = googleTutorName || data.name || user.displayName || email.split('@')[0];
+      const staffProfile = {
+        ...data,
+        uid: user.uid,
+        name: resolvedName,
+        fullName: resolvedName,
+        email: user.email || email,
+        role: 'STAFF',
+        accountStatus: data.accountStatus || 'ACTIVE',
+        status: data.status || 'ACTIVE',
+      };
+      try {
+        await setDoc(doc(db, 'users', user.uid), {
+          ...staffProfile,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      } catch (err) {
+        console.warn('Google staff users sync warning:', err);
+      }
+      try {
+        await setDoc(doc(db, 'tutors', user.uid), {
+          role: 'staff',
+          status: 'ACTIVE',
+          email: user.email || email,
+          name: resolvedName,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      } catch (err) {
+        console.warn('Google staff tutors sync warning:', err);
+      }
+
+      snap = await getDoc(doc(db, 'users', user.uid)).catch(() => snap);
+      data = snap?.exists() ? { ...staffProfile, ...(snap.data() || {}), role: 'STAFF' } : staffProfile;
+    }
+
+    if (!snap.exists() && !data.role) { 
+      await signOut(auth).catch(() => undefined); 
+      throw new Error('No active portal profile was found for this Google account.'); 
+    }
+    if (blocked(data)) { 
+      await signOut(auth).catch(() => undefined); 
+      throw new Error('This account is currently disabled. Please contact an administrator.'); 
+    }
+
+    const role = String(data.role || '').toUpperCase();
+    if (effectivePortalMode === 'institute' && effectiveInstituteTab === 'school' && !schoolRoles.includes(role) && !role.includes('ADMIN')) { 
+      await signOut(auth).catch(() => undefined); 
+      throw new Error('This Google account is not registered as a school administrator.'); 
+    }
+    if (effectivePortalMode === 'institute' && effectiveInstituteTab === 'staff' && !['STAFF', 'TUTOR', 'INSTRUCTOR', 'FACULTY'].includes(role) && !role.includes('ADMIN')) { 
+      await signOut(auth).catch(() => undefined); 
+      throw new Error('This Google account is not registered as staff.'); 
+    }
+
+    routeManagedAccount(data, user, {
+      returnTo: context.returnTo,
+      programId: context.programId,
+      programSlug: context.programSlug,
+    }); 
+    toast.success('Signed in with Google.');
+  };
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (redirectHandledRef.current) return;
+    redirectHandledRef.current = true;
+
+    const pendingContext = initialRedirectContextRef.current || readGoogleRedirectContext();
+
+    const resolveGoogleRedirectReturn = async () => {
+      if (pendingContext) {
+        setPortalMode(pendingContext.portalMode);
+        setInstituteTab(pendingContext.instituteTab);
+        setLoading(true);
+        setError('');
+      }
+
+      try {
+        const result = await getRedirectResult(auth);
+        if (!isMountedRef.current) return;
+
+        if (!result || !result.user) {
+          // Normal page load or user navigated back before completing Google sign-in.
+          // Do not treat null as a failure and do not sign out existing sessions.
+          clearGoogleRedirectContext();
+          return;
+        }
+
+        const effectiveContext = pendingContext || {
+          portalMode,
+          instituteTab,
+          returnTo: validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination(),
+          programId: queryProgramId,
+          programSlug: queryProgramSlug,
+          initiatedAt: Date.now(),
+        };
+
+        clearGoogleRedirectContext();
+        setLoading(true);
+        setError('');
+
+        await processGoogleSignIn(result.user, {
+          portalMode: effectiveContext.portalMode,
+          instituteTab: effectiveContext.instituteTab,
+          returnTo: effectiveContext.returnTo,
+          programId: effectiveContext.programId,
+          programSlug: effectiveContext.programSlug,
+        });
+      } catch (err: unknown) {
+        clearGoogleRedirectContext();
+        if (!isMountedRef.current) return;
+        logInternalDiagnostic('SecurePortalLogin::googleRedirectResult', err, {
+          portalMode: pendingContext?.portalMode || portalMode,
+          instituteTab: pendingContext?.instituteTab || instituteTab,
+        });
+        const friendlyMessage = mapGoogleRedirectAuthError(err);
+        setError(friendlyMessage);
+        toast.error(friendlyMessage);
+      } finally {
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void resolveGoogleRedirectReturn();
+    // Run once per page mount; guarded by redirectHandledRef for React 19 StrictMode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleGoogle = async () => {
     setError(''); 
     setLoading(true);
     try {
-      const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver); 
-      const user = result.user; 
-      const email = (user.email || '').toLowerCase();
-      if (['johnrufai242@gmail.com', 'admin@jaystarbliss.com', 'admin@jaystarbliss-studios.name.ng'].includes(email)) {
-        await setDoc(doc(db, 'users', user.uid), { 
-          uid: user.uid, 
-          name: user.displayName || 'Super Admin', 
-          fullName: user.displayName || 'Super Admin', 
-          email: user.email, 
-          role: 'SUPER_ADMIN', 
-          accountStatus: 'ACTIVE', 
-          status: 'ACTIVE', 
-          updatedAt: serverTimestamp() 
-        }, { merge: true });
-        storeSession('super_admin', user.uid, user.displayName || 'Super Admin', { userEmail: user.email || '' });
-        navigate('/admin');
-        return;
+      const safeReturn =
+        validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination();
+      if (safeReturn) {
+        savePortalReturnDestination(safeReturn);
       }
-      let snap = await getDoc(doc(db, 'users', user.uid)); 
-      let data: any = snap.exists() ? snap.data() || {} : {};
-      const schoolRoles = ['SCHOOL', 'SCHOOL_ADMIN', 'SCHOOLADMIN', 'PARTNER_SCHOOL', 'INSTITUTION'];
-      if (portalMode === 'institute' && instituteTab === 'school' && (!snap.exists() || !schoolRoles.includes(String(data.role || '').toUpperCase()))) {
-        const schoolLookups = await Promise.all([
-          getDocs(query(collection(db, 'schools'), where('contactEmail', '==', email), limit(1))).catch(() => null),
-          getDocs(query(collection(db, 'schools'), where('email', '==', email), limit(1))).catch(() => null),
-          getDocs(query(collection(db, 'schools'), where('adminEmail', '==', email), limit(1))).catch(() => null),
-          getDocs(query(collection(db, 'schools'), where('adminUid', '==', user.uid), limit(1))).catch(() => null),
-          getDocs(query(collection(db, 'schools'), where('userId', '==', user.uid), limit(1))).catch(() => null),
-        ]);
-        const matchedSchoolSnap = schoolLookups.find(res => res && !res.empty);
-        if (matchedSchoolSnap && !matchedSchoolSnap.empty) {
-          const s = matchedSchoolSnap.docs[0]; 
-          const sd = s.data();
-          await setDoc(doc(db, 'users', user.uid), { 
-            uid: user.uid, 
-            name: user.displayName || sd.contactName || sd.name || 'School Administrator', 
-            fullName: user.displayName || sd.contactName || sd.name || 'School Administrator', 
-            email: user.email || email, 
-            role: 'SCHOOL', 
-            schoolId: s.id, 
-            schoolCode: sd.schoolCode || '',
-            schoolName: sd.name || '', 
-            accountStatus: 'ACTIVE', 
-            status: 'ACTIVE', 
-            portalAccessEnabled: true,
-            updatedAt: serverTimestamp() 
-          }, { merge: true });
-          snap = await getDoc(doc(db, 'users', user.uid)); 
-          data = snap.data() || {};
-        }
-      }
-      // Check if this Google account is a Parent
-      const googleInitialRoleUpper = String(data.role || '').toUpperCase();
-      let googleIsParent = googleInitialRoleUpper === 'PARENT';
-      let googleParentName = data.fullName || data.name || user.displayName || '';
-      try {
-        const pDoc = await getDoc(doc(db, 'parents', user.uid)).catch(() => null);
-        if (pDoc?.exists()) {
-          googleIsParent = true;
-          googleParentName = googleParentName || pDoc.data()?.fullName || pDoc.data()?.name || '';
-        }
-        if (!googleIsParent && email) {
-          const legacyParentSnap = await getDocs(query(collection(db, 'users'), where('email', '==', email), limit(5))).catch(() => null);
-          if (legacyParentSnap && !legacyParentSnap.empty) {
-            const matchedParentDoc = legacyParentSnap.docs.find(d => String(d.data()?.role || '').toUpperCase() === 'PARENT');
-            if (matchedParentDoc) {
-              googleIsParent = true;
-              googleParentName = googleParentName || matchedParentDoc.data()?.fullName || matchedParentDoc.data()?.name || '';
-            }
-          }
-        }
-        if (!googleIsParent && email) {
-          const childSnap = await getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', email), limit(1))).catch(() => null);
-          if (childSnap && !childSnap.empty) {
-            googleIsParent = true;
-            googleParentName = googleParentName || childSnap.docs[0].data()?.parentName || '';
-          }
-        }
-      } catch (pErr) {
-        console.warn('Google parent check notice:', pErr);
-      }
-
-      if (googleIsParent && !googleInitialRoleUpper.includes('ADMIN')) {
-        const resolvedParentName = googleParentName || email.split('@')[0];
-        const parentProfile = {
-          ...data,
-          uid: user.uid,
-          name: resolvedParentName,
-          fullName: resolvedParentName,
-          email: user.email || email,
-          role: 'PARENT',
-          isParent: true,
-          accountStatus: data.accountStatus || 'ACTIVE',
-          status: data.status || 'ACTIVE',
-        };
-        await setDoc(doc(db, 'users', user.uid), {
-          ...parentProfile,
-          updatedAt: serverTimestamp()
-        }, { merge: true }).catch(() => null);
-        await setDoc(doc(db, 'parents', user.uid), {
-          uid: user.uid,
-          name: resolvedParentName,
-          fullName: resolvedParentName,
-          email: user.email || email,
-          role: 'parent',
-          status: 'ACTIVE',
-          accountStatus: 'ACTIVE',
-          updatedAt: serverTimestamp()
-        }, { merge: true }).catch(() => null);
-        await deleteDoc(doc(db, 'tutors', user.uid)).catch(() => null);
-        data = parentProfile;
-      }
-
-      // Check if this Google account is an approved tutor in tutors, staff, or tutor_applications
-      let googleIsApprovedTutor = false;
-      let googleTutorName = '';
-      if (!googleIsParent && !['PARENT', 'STUDENT', 'SCHOOL', 'SCHOOL_ADMIN'].includes(String(data.role || '').toUpperCase())) {
-        try {
-          const tDoc = await getDoc(doc(db, 'tutors', user.uid)).catch(() => null);
-          if (tDoc?.exists() && tDoc.data()?.status !== 'BANNED' && tDoc.data()?.status !== 'SUSPENDED') {
-            googleIsApprovedTutor = true;
-            googleTutorName = tDoc.data()?.name || tDoc.data()?.fullName || '';
-          }
-          if (!googleIsApprovedTutor) {
-            const sDoc = await getDoc(doc(db, 'staff', user.uid)).catch(() => null);
-            if (sDoc?.exists() && sDoc.data()?.status !== 'BANNED' && sDoc.data()?.status !== 'SUSPENDED') {
-              googleIsApprovedTutor = true;
-              googleTutorName = sDoc.data()?.name || sDoc.data()?.fullName || '';
-            }
-          }
-          if (!googleIsApprovedTutor && email) {
-            const tSnap = await getDocs(query(collection(db, 'tutors'), where('email', '==', email), limit(1))).catch(() => null);
-            if (tSnap && !tSnap.empty && tSnap.docs[0].data()?.status !== 'BANNED' && tSnap.docs[0].data()?.status !== 'SUSPENDED') {
-              googleIsApprovedTutor = true;
-              googleTutorName = tSnap.docs[0].data()?.name || tSnap.docs[0].data()?.fullName || '';
-            }
-          }
-          if (!googleIsApprovedTutor && email) {
-            const sSnap = await getDocs(query(collection(db, 'staff'), where('email', '==', email), limit(1))).catch(() => null);
-            if (sSnap && !sSnap.empty && sSnap.docs[0].data()?.status !== 'BANNED' && sSnap.docs[0].data()?.status !== 'SUSPENDED') {
-              googleIsApprovedTutor = true;
-              googleTutorName = sSnap.docs[0].data()?.name || sSnap.docs[0].data()?.fullName || '';
-            }
-          }
-          if (!googleIsApprovedTutor && email) {
-            const appSnap = await getDocs(query(collection(db, 'tutor_applications'), where('email', '==', email), where('status', '==', 'approved'), limit(1))).catch(() => null);
-            if (appSnap && !appSnap.empty) {
-              googleIsApprovedTutor = true;
-              googleTutorName = appSnap.docs[0].data()?.name || '';
-            }
-          }
-        } catch (checkErr) {
-          console.warn('Google tutor check notice:', checkErr);
-        }
-      }
-
-      if (googleIsApprovedTutor && !googleIsParent && !String(data.role || '').toUpperCase().includes('ADMIN')) {
-        const resolvedName = googleTutorName || data.name || user.displayName || email.split('@')[0];
-        const staffProfile = {
-          ...data,
-          uid: user.uid,
-          name: resolvedName,
-          fullName: resolvedName,
-          email: user.email || email,
-          role: 'STAFF',
-          accountStatus: data.accountStatus || 'ACTIVE',
-          status: data.status || 'ACTIVE',
-        };
-        try {
-          await setDoc(doc(db, 'users', user.uid), {
-            ...staffProfile,
-            updatedAt: serverTimestamp()
-          }, { merge: true });
-        } catch (err) {
-          console.warn('Google staff users sync warning:', err);
-        }
-        try {
-          await setDoc(doc(db, 'tutors', user.uid), {
-            role: 'staff',
-            status: 'ACTIVE',
-            email: user.email || email,
-            name: resolvedName,
-            updatedAt: serverTimestamp()
-          }, { merge: true });
-        } catch (err) {
-          console.warn('Google staff tutors sync warning:', err);
-        }
-
-        snap = await getDoc(doc(db, 'users', user.uid)).catch(() => snap);
-        data = snap?.exists() ? { ...staffProfile, ...(snap.data() || {}), role: 'STAFF' } : staffProfile;
-      }
-      if (!snap.exists() && !data.role) { 
-        await signOut(auth).catch(() => undefined); 
-        throw new Error('No active portal profile was found for this Google account.'); 
-      }
-      if (blocked(data)) { 
-        await signOut(auth).catch(() => undefined); 
-        throw new Error('This account is currently disabled. Please contact an administrator.'); 
-      }
-      const role = String(data.role || '').toUpperCase();
-      if (portalMode === 'institute' && instituteTab === 'school' && !schoolRoles.includes(role) && !role.includes('ADMIN')) { 
-        await signOut(auth).catch(() => undefined); 
-        throw new Error('This Google account is not registered as a school administrator.'); 
-      }
-      if (portalMode === 'institute' && instituteTab === 'staff' && !['STAFF', 'TUTOR', 'INSTRUCTOR', 'FACULTY'].includes(role) && !role.includes('ADMIN')) { 
-        await signOut(auth).catch(() => undefined); 
-        throw new Error('This Google account is not registered as staff.'); 
-      }
-      routeManagedAccount(data, user); 
-      toast.success('Signed in with Google.');
-    } catch (err: any) { 
-      setError(err?.message || 'Google sign-in failed.'); 
-    } finally { 
+      saveGoogleRedirectContext({
+        portalMode,
+        instituteTab,
+        returnTo: safeReturn,
+        programId: queryProgramId,
+        programSlug: queryProgramSlug,
+      });
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) { 
+      clearGoogleRedirectContext();
+      logInternalDiagnostic('SecurePortalLogin::googleRedirectStart', err, {
+        portalMode,
+        instituteTab,
+      });
+      const friendlyMessage = mapGoogleRedirectAuthError(err);
+      setError(friendlyMessage);
+      toast.error(friendlyMessage);
       setLoading(false); 
     }
   };

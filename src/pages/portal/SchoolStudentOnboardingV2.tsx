@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
 import { auth, db, getStandbyFirestore } from '../../lib/firebase';
+import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { getFriendlyErrorMessage, logInternalDiagnostic } from '../../utils/friendlyErrors';
@@ -327,6 +328,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
             setDoc(doc(standbyDb, 'students', studentId), studentRecord, { merge: true }).catch(() => undefined)
           );
         }
+        writeOps.push(syncStudentAccessIndexEntry(db, studentId, studentRecord));
         await Promise.all(writeOps);
 
         await addDoc(collection(db, 'enrollments'), {
@@ -546,6 +548,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
                 setDoc(doc(standbyDb, 'students', studentId), studentRecord, { merge: true }).catch(() => undefined)
               );
             }
+            rowWrites.push(syncStudentAccessIndexEntry(db, studentId, studentRecord));
             await Promise.all(rowWrites);
             await claimGlobalUsername(cleanRowU, {
               uid: studentId,

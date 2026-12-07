@@ -500,6 +500,22 @@
         "submittedAt": { "type": "string" }
       },
       "required": ["referenceCode", "requestType", "requesterName", "requesterEmail", "details", "status", "submittedAt"]
+    },
+    "StudentAccessIndexEntry": {
+      "title": "StudentAccessIndexEntry",
+      "description": "Zero-PII SHA-256 hash-keyed split-collection entry enabling secure student access-code sign-in without exposing student PII or allowing collection enumeration.",
+      "type": "object",
+      "properties": {
+        "studentDocId": { "type": "string", "maxLength": 140 },
+        "usernameHash": { "type": "string", "maxLength": 64 },
+        "identifierHashes": { "type": "array" },
+        "authEmail": { "type": "string", "maxLength": 180 },
+        "schoolId": { "type": "string", "maxLength": 128 },
+        "registrationType": { "type": "string", "enum": ["school", "parent", "individual"] },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentDocId", "active"]
     }
   },
   "firestore": {
@@ -682,6 +698,10 @@
     "privacyRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PrivacyRequest" },
       "description": "NDPA data-subject rights requests and privacy complaints."
+    },
+    "studentAccessIndex/{codeHash}": {
+      "schema": { "$ref": "#/entities/StudentAccessIndexEntry" },
+      "description": "Zero-PII split-collection index keyed strictly by SHA-256(accessCode) for single-document student portal login verification (no collection listing)."
     }
   }
 }

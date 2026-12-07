@@ -2,6 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { createHash, randomBytes } from 'node:crypto';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader, getDefaultAdminDb, getLegacyNamedAdminDb } from '../../api/_lib/firebase-admin';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
+import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
 const bearer = (event: any) => { const value = event.headers?.authorization || event.headers?.Authorization || ''; return value.startsWith('Bearer ') ? value.slice(7) : ''; };
@@ -108,9 +109,20 @@ export const handler: Handler = async event => {
       updatedAt: now 
     };
     const allDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean) as FirebaseFirestore.Firestore[];
+    const issuedAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
+      ...student,
+      ...credentialPayload,
+    });
     for (const dbInst of allDbs) {
       for (const mirrorColl of ['individualStudents', 'students']) {
         await dbInst.collection(mirrorColl).doc(studentRef.id).set(credentialPayload, { merge: true }).catch(() => null);
+      }
+      if (issuedAccessIndex) {
+        await Promise.all(
+          issuedAccessIndex.codeHashes.map((h) =>
+            dbInst.collection('studentAccessIndex').doc(h).set(issuedAccessIndex.payload, { merge: true }).catch(() => null)
+          )
+        );
       }
     }
     if (student.firebaseUid || student.userId) {

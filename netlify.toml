@@ -8,7 +8,7 @@
   # Firebase project/database IDs are public identifiers shipped in the web
   # client config (and the project ID is the brand name), so they are not secrets.
   # FIREBASE_PRIVATE_KEY and FIREBASE_CLIENT_EMAIL remain scanned.
-  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_PROJECT_ID,FIREBASE_DATABASE_ID,VITE_CLOUDINARY_CLOUD_NAME,VITE_CLOUDINARY_UPLOAD_PRESET,PUBLIC_APP_URL"
+  SECRETS_SCAN_OMIT_KEYS = "FIREBASE_PROJECT_ID,FIREBASE_DATABASE_ID,VITE_FIREBASE_AUTH_DOMAIN,VITE_CLOUDINARY_CLOUD_NAME,VITE_CLOUDINARY_UPLOAD_PRESET,PUBLIC_APP_URL"
 
 [functions]
   directory = "netlify/functions"
@@ -79,6 +79,16 @@
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
+  status = 200
+  force = true
+
+# Firebase Authentication custom-domain helper reverse proxy.
+# Transparently proxies /__/auth/* to Firebase Auth so Google OAuth redirect sign-in
+# runs on jaystarblissstudios.com without changing the browser-visible domain.
+# Must appear before the catch-all SPA fallback rule below.
+[[redirects]]
+  from = "/__/auth/*"
+  to = "https://jaystarbliss-studios.firebaseapp.com/__/auth/:splat"
   status = 200
   force = true
 

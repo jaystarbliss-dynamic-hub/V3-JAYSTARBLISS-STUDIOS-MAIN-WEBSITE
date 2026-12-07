@@ -1263,6 +1263,60 @@ service cloud.firestore {
       allow update, delete: if isAnyAdmin();
     }
 
+    // =========================================================================
+    // ZERO-PII STUDENT ACCESS-CODE LOGIN INDEX (SPLIT-COLLECTION ISOLATION)
+    // =========================================================================
+    // Document IDs are strictly 64-char SHA-256 hashes of secret access codes.
+    // Collection listing is permanently disabled (allow list: if false) and
+    // documents store zero PII (only hashed identifiers + opaque studentDocId).
+    function isValidSha256Hash(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+    function isValidStudentAccessIndexEntry(data) {
+      return data.keys().hasAll(['studentDocId', 'active']) &&
+        data.keys().hasOnly([
+          'studentDocId', 'usernameHash', 'identifierHashes', 'authEmail',
+          'schoolId', 'registrationType', 'active', 'updatedAt'
+        ]) &&
+        data.studentDocId is string && data.studentDocId.size() > 0 && data.studentDocId.size() <= 140 &&
+        data.active is bool &&
+        (!('usernameHash' in data) || data.usernameHash == '' || isValidSha256Hash(data.usernameHash)) &&
+        (!('identifierHashes' in data) || (
+          data.identifierHashes is list &&
+          data.identifierHashes.size() <= 6 &&
+          (data.identifierHashes.size() == 0 || isValidSha256Hash(data.identifierHashes[0]))
+        )) &&
+        (!('authEmail' in data) || (
+          data.authEmail is string &&
+          data.authEmail.size() <= 180 &&
+          (
+            data.authEmail == '' ||
+            data.authEmail.matches('^.+\\.local$') ||
+            data.authEmail.matches('^.+@jaystarbliss-studios\\.firebaseapp\\.com$')
+          )
+        )) &&
+        (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 128)) &&
+        (!('registrationType' in data) || data.registrationType in ['school', 'parent', 'individual']);
+    }
+
+    match /studentAccessIndex/{codeHash} {
+      allow get: if isValidSha256Hash(codeHash);
+      allow list: if false;
+      allow create, update: if (isAnyAdmin() || isSchoolUser() || isStaffOrTutor()) &&
+        isValidSha256Hash(codeHash) &&
+        isValidStudentAccessIndexEntry(request.resource.data);
+      allow delete: if (isAnyAdmin() || isSchoolUser()) && isValidSha256Hash(codeHash);
+    }
+
+    match /usernames/{username} {
+      allow get: if isAuth() && username is string && username.size() >= 3 && username.size() <= 64;
+      allow list: if isAnyAdmin();
+      allow create, update: if (isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
+        isAuth() && request.resource.data.get('uid', '') == request.auth.uid
+      )) && username is string && username.size() >= 3 && username.size() <= 64;
+      allow delete: if isAnyAdmin();
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

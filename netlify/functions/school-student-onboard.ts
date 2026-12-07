@@ -13,6 +13,7 @@ import {
   validateBulkStudentRows,
 } from '../../api/_lib/jdi-assessment.js';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
+import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -173,12 +174,21 @@ export const handler: Handler = async (event) => {
             updatedAt: now,
           };
 
-          const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()];
+          const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean) as FirebaseFirestore.Firestore[];
+          const bulkAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
+            ...studentRecord,
+            authEmail: authUser.email || '',
+          });
           await Promise.all(
             targetDbs.flatMap((dbInstance) => [
               dbInstance.collection('individualStudents').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
               dbInstance.collection('students').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
               dbInstance.collection('users').doc(authUser.uid).set(userRecord, { merge: true }).catch(() => undefined),
+              ...(bulkAccessIndex
+                ? bulkAccessIndex.codeHashes.map((h) =>
+                    dbInstance.collection('studentAccessIndex').doc(h).set(bulkAccessIndex.payload, { merge: true }).catch(() => undefined)
+                  )
+                : []),
             ])
           );
 
@@ -376,12 +386,21 @@ export const handler: Handler = async (event) => {
       createdAt: now,
       updatedAt: now,
     };
-    const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()];
+    const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean) as FirebaseFirestore.Firestore[];
+    const singleAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
+      ...studentRecord,
+      authEmail: authUser.email || '',
+    });
     await Promise.all(
       targetDbs.flatMap((dbInstance) => [
         dbInstance.collection('individualStudents').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
         dbInstance.collection('students').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
         dbInstance.collection('users').doc(authUser.uid).set(userRecord, { merge: true }).catch(() => undefined),
+        ...(singleAccessIndex
+          ? singleAccessIndex.codeHashes.map((h) =>
+              dbInstance.collection('studentAccessIndex').doc(h).set(singleAccessIndex.payload, { merge: true }).catch(() => undefined)
+            )
+          : []),
       ])
     );
     if (finalProgramId || finalProgramName) {

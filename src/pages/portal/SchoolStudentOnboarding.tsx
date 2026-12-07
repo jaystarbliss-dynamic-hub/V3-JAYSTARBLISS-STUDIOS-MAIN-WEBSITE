@@ -7,6 +7,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, normalizeClassName } from '../../lib/classes';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
+import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
 
 const generateAccessCode = (length = 8) => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -192,7 +193,8 @@ const SchoolStudentOnboarding: React.FC = () => {
             status: 'ACTIVE',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp()
-          }, { merge: true })
+          }, { merge: true }),
+          syncStudentAccessIndexEntry(db, studentId, studentRecord),
         ]);
 
         // Write to enrollments
