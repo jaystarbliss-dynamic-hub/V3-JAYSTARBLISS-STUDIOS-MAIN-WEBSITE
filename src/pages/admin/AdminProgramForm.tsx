@@ -23,6 +23,10 @@ import {
   type ProgramRecord,
   type ProgramNodeType,
   type ProgramDeliveryOption,
+  type ProgramBillingType,
+  type PaystackBillingInterval,
+  PAYSTACK_BILLING_INTERVALS,
+  normalizePaystackBillingInterval,
   fetchAllProgramsMap,
   getAncestors,
   getAllDescendants,
@@ -90,6 +94,20 @@ const AdminProgramForm: React.FC = () => {
     publicGroupBillingCycle: 'Per Term / Cohort',
     privateMentorshipAmount: 60000,
     privateMentorshipBillingCycle: 'Per Month / 1-on-1',
+    // Structured Pricing, Paystack Subscription & Application Controls
+    paymentRequired: true,
+    billingType: 'ONE_TIME' as ProgramBillingType,
+    billingInterval: 'monthly' as PaystackBillingInterval,
+    setupFee: 0,
+    billingCycleCount: '',
+    firstBillingCondition: 'Charged immediately upon invoice payment',
+    renewalTerms: 'Automatically renews each billing cycle via Paystack until cancelled.',
+    cancellationTerms: 'Cancel auto-renewal anytime in Billing Center before the next renewal date.',
+    gracePeriodDays: 7,
+    requiresApproval: true,
+    requiresAgreement: false,
+    allowApplications: true,
+    allowAdminPriceOverride: true,
     isHot: false,
     isLimitedTime: false,
     sessionStartAt: '',
@@ -180,6 +198,60 @@ const AdminProgramForm: React.FC = () => {
               privateMentorshipAmount: privPrice,
               privateMentorshipBillingCycle:
                 rawData.privateMentorshipPricing?.billingCycle || 'Per Month / 1-on-1',
+              paymentRequired:
+                rawData.pricingConfig?.paymentRequired ??
+                (norm?.pricingConfig ? norm.pricingConfig.paymentRequirement !== 'FREE' : true),
+              billingType:
+                rawData.pricingConfig?.billingType ||
+                norm?.pricingConfig?.billingType ||
+                'ONE_TIME',
+              billingInterval:
+                normalizePaystackBillingInterval(
+                  rawData.pricingConfig?.billingInterval ||
+                    norm?.pricingConfig?.billingInterval ||
+                    'monthly'
+                ) || 'monthly',
+              setupFee:
+                rawData.pricingConfig?.setupFee ?? norm?.pricingConfig?.setupFee ?? 0,
+              billingCycleCount:
+                rawData.pricingConfig?.billingCycleCount || norm?.pricingConfig?.billingCycleCount
+                  ? String(
+                      rawData.pricingConfig?.billingCycleCount ||
+                        norm?.pricingConfig?.billingCycleCount
+                    )
+                  : '',
+              firstBillingCondition:
+                rawData.pricingConfig?.firstBillingCondition ||
+                norm?.pricingConfig?.firstBillingCondition ||
+                'Charged immediately upon invoice payment',
+              renewalTerms:
+                rawData.pricingConfig?.renewalTerms ||
+                norm?.pricingConfig?.renewalTerms ||
+                'Automatically renews each billing cycle via Paystack until cancelled.',
+              cancellationTerms:
+                rawData.pricingConfig?.cancellationTerms ||
+                norm?.pricingConfig?.cancellationTerms ||
+                'Cancel auto-renewal anytime in Billing Center before the next renewal date.',
+              gracePeriodDays:
+                rawData.pricingConfig?.gracePeriodDays ??
+                norm?.pricingConfig?.gracePeriodDays ??
+                7,
+              requiresApproval:
+                rawData.enrollmentControls?.requiresApproval ??
+                norm?.enrollmentControls?.requiresApproval ??
+                true,
+              requiresAgreement:
+                rawData.enrollmentControls?.requiresAgreement ??
+                norm?.enrollmentControls?.requiresAgreement ??
+                false,
+              allowApplications:
+                rawData.enrollmentControls?.allowApplications ??
+                norm?.enrollmentControls?.allowApplications ??
+                true,
+              allowAdminPriceOverride:
+                rawData.enrollmentControls?.allowAdminPriceOverride ??
+                norm?.enrollmentControls?.allowPricingOverride ??
+                true,
               isHot: Boolean(rawData.isHot),
               isLimitedTime: Boolean(rawData.isLimitedTime),
               sessionStartAt:
@@ -391,19 +463,48 @@ const AdminProgramForm: React.FC = () => {
         prerequisiteProgramIds: formData.prerequisiteProgramIds,
         progressionRule: formData.progressionRule,
         deliveryOptions: formData.deliveryOptions,
-        pricing: formattedPrice,
-        price: pubAmount,
+        pricing: formData.paymentRequired ? formattedPrice : 'Free',
+        price: formData.paymentRequired ? pubAmount : 0,
         publicGroupPricing: {
-          amount: pubAmount,
+          amount: formData.paymentRequired ? pubAmount : 0,
           currency: 'NGN',
           billingCycle: formData.publicGroupBillingCycle || 'Per Term / Cohort',
           label: 'Public Group Class',
         },
         privateMentorshipPricing: {
-          amount: privAmount,
+          amount: formData.paymentRequired ? privAmount : 0,
           currency: 'NGN',
           billingCycle: formData.privateMentorshipBillingCycle || 'Per Month / 1-on-1',
           label: 'Private 1-on-1 Mentorship',
+        },
+        pricingConfig: {
+          paymentRequired: Boolean(formData.paymentRequired),
+          billingType: formData.paymentRequired ? formData.billingType : 'ONE_TIME',
+          billingInterval:
+            formData.paymentRequired && formData.billingType === 'RECURRING'
+              ? normalizePaystackBillingInterval(formData.billingInterval)
+              : null,
+          currency: 'NGN',
+          amount: formData.paymentRequired ? Math.max(0, pubAmount) : 0,
+          amountMinorUnits: formData.paymentRequired ? Math.round(Math.max(0, pubAmount) * 100) : 0,
+          setupFee: formData.paymentRequired ? Math.max(0, Number(formData.setupFee) || 0) : 0,
+          setupFeeMinorUnits: formData.paymentRequired
+            ? Math.round(Math.max(0, Number(formData.setupFee) || 0) * 100)
+            : 0,
+          billingCycleCount:
+            formData.billingType === 'RECURRING' && Number(formData.billingCycleCount) > 0
+              ? Math.floor(Number(formData.billingCycleCount))
+              : null,
+          firstBillingCondition: String(formData.firstBillingCondition || '').trim(),
+          renewalTerms: String(formData.renewalTerms || '').trim(),
+          cancellationTerms: String(formData.cancellationTerms || '').trim(),
+          gracePeriodDays: Math.max(0, Number(formData.gracePeriodDays) || 7),
+        },
+        enrollmentControls: {
+          requiresApproval: Boolean(formData.requiresApproval),
+          requiresAgreement: Boolean(formData.requiresAgreement),
+          allowApplications: Boolean(formData.allowApplications),
+          allowAdminPriceOverride: Boolean(formData.allowAdminPriceOverride),
         },
         isHot: Boolean(formData.isHot),
         isLimitedTime: Boolean(formData.isLimitedTime),
@@ -1005,6 +1106,228 @@ const AdminProgramForm: React.FC = () => {
                     />
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Structured Billing Model, Paystack Recurring & Administrative Controls */}
+            <div className="pt-3 border-t border-emerald-200/80 dark:border-emerald-900/50 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Payment Requirement
+                  </label>
+                  <select
+                    value={formData.paymentRequired ? 'PAID' : 'FREE'}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        paymentRequired: e.target.value === 'PAID',
+                      }))
+                    }
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white"
+                  >
+                    <option value="PAID">Paid Programme</option>
+                    <option value="FREE">Free Programme (₦0)</option>
+                  </select>
+                </div>
+
+                {formData.paymentRequired && (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Billing Model
+                      </label>
+                      <select
+                        value={formData.billingType}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            billingType:
+                              e.target.value === 'RECURRING' ? 'RECURRING' : 'ONE_TIME',
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white"
+                      >
+                        <option value="ONE_TIME">One-Time Fee</option>
+                        <option value="RECURRING">Recurring Subscription (Paystack)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Optional Setup Fee (₦)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={formData.setupFee}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            setupFee: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white tabular-nums"
+                      />
+                    </div>
+
+                    <div className="flex flex-col justify-end">
+                      <div className="px-3 py-2 rounded-lg bg-white/80 dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                        Paystack Minor Units:{' '}
+                        <strong className="text-slate-900 dark:text-white">
+                          {Math.round(Math.max(0, Number(formData.publicGroupAmount) || 0) * 100).toLocaleString()} kobo
+                        </strong>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {formData.paymentRequired && formData.billingType === 'RECURRING' && (
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 space-y-3">
+                  <p className="text-xs font-black text-emerald-900 dark:text-emerald-300 uppercase tracking-wider">
+                    Recurring Paystack Subscription Settings
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Paystack Billing Interval
+                      </label>
+                      <select
+                        value={formData.billingInterval}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            billingInterval:
+                              normalizePaystackBillingInterval(e.target.value) || 'monthly',
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-bold bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                      >
+                        {PAYSTACK_BILLING_INTERVALS.map((iv) => (
+                          <option key={iv.value} value={iv.value}>
+                            {iv.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Cycle Limit (Optional)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Ongoing until cancelled"
+                        value={formData.billingCycleCount}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            billingCycleCount: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Failed Renewal Grace Period (Days)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={60}
+                        value={formData.gracePeriodDays}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            gracePeriodDays: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Renewal Terms Summary
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.renewalTerms}
+                        onChange={(e) =>
+                          setFormData((prev) => ({ ...prev, renewalTerms: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Cancellation Policy Summary
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.cancellationTerms}
+                        onChange={(e) =>
+                          setFormData((prev) => ({ ...prev, cancellationTerms: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Administrative Application & Agreement Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {[
+                  {
+                    key: 'allowApplications',
+                    label: 'Allow New Applications',
+                    desc: 'Students can submit applications',
+                  },
+                  {
+                    key: 'requiresApproval',
+                    label: 'Requires Admin Approval',
+                    desc: 'Review before fee/access activation',
+                  },
+                  {
+                    key: 'requiresAgreement',
+                    label: 'Require Electronic Agreement',
+                    desc: 'Must sign before paying invoice',
+                  },
+                  {
+                    key: 'allowAdminPriceOverride',
+                    label: 'Allow Fee Override',
+                    desc: 'Admin can adjust fee on approval',
+                  },
+                ].map((ctrl) => (
+                  <label
+                    key={ctrl.key}
+                    className="flex items-start gap-2.5 p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean((formData as any)[ctrl.key])}
+                      onChange={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          [ctrl.key]: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 h-4 w-4 accent-[#B91C1C] rounded"
+                    />
+                    <div className="min-w-0">
+                      <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                        {ctrl.label}
+                      </span>
+                      <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                        {ctrl.desc}
+                      </span>
+                    </div>
+                  </label>
+                ))}
               </div>
             </div>
           </div>

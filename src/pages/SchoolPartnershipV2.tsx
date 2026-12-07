@@ -20,6 +20,8 @@ import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/fire
 import { auth, db } from '../lib/firebase';
 import { CANONICAL_CLASSES } from '../lib/classes';
 import { useTheme } from '../contexts/ThemeContext';
+import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
+import { recordLegalConsent } from '../lib/legalConsent';
 
 interface ProgramOption {
   id: string;
@@ -378,6 +380,15 @@ export const SchoolPartnershipV2: React.FC = () => {
       } else if (!res.ok) {
         throw new Error(data.error || 'Submission failed. Please try again.');
       }
+
+      void recordLegalConsent({
+        userId: firebaseUser.uid,
+        email: normalizedEmail,
+        userRole: 'school',
+        consentContext: 'school_partnership',
+        acceptedDocuments: ['terms_of_service', 'privacy_policy', 'refund_policy', 'schools_schedule'],
+        sourceRoute: '/school-partnership',
+      });
 
       sessionStorage.setItem('userRole', 'school');
       setSubmittedEmail(normalizedEmail);
@@ -1066,6 +1077,8 @@ export const SchoolPartnershipV2: React.FC = () => {
               </div>
             </div>
           </section>
+
+          <FormPrivacyNotice variant="school" />
 
           {/* =================================================================
               PROMINENT SUBMISSION FOOTER

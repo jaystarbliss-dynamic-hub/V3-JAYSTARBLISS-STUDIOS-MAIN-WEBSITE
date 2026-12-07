@@ -6,7 +6,7 @@ import {
   School, Check, Bell, UserCheck,
   ChevronDown, ChevronRight, ChevronUp,
   CheckSquare, Square, MinusSquare, User, Users,
-  Filter, Layers, ArrowRight, Clock, AlertCircle, FileCheck2, Lock
+  Filter, Layers, ArrowRight, Clock, AlertCircle, FileCheck2, Lock, Repeat
 } from 'lucide-react';
 import {
   billingGet,
@@ -39,8 +39,10 @@ import { getEffectiveAuth, isMasqueradingActive } from '../../utils/impersonatio
 import { resolveParentLinkedChildren } from '../../lib/academicSyncEngine';
 import {
   fetchStudentProgrammeEnrollments,
+  isEnrollmentAgreementBlockingPayment,
   type ProgrammeEnrollmentRecord,
 } from '../../lib/programmeEnrollments';
+import { formatPaystackIntervalLabel } from '../../lib/programHierarchy';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import {
   getAgreementStatusLabel,
@@ -113,6 +115,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const [progPaymentOption, setProgPaymentOption] = useState<'full' | 'deposit' | 'balance' | 'renewal'>('full');
   const [studentPayerEmail, setStudentPayerEmail] = useState<string>('');
   const [expandedProgHistoryIds, setExpandedProgHistoryIds] = useState<Record<string, boolean>>({});
+  const [recurringConsentAccepted, setRecurringConsentAccepted] = useState(false);
+  const [confirmCancelSubId, setConfirmCancelSubId] = useState<string | null>(null);
+  const [cancellingSubId, setCancellingSubId] = useState<string | null>(null);
 
   // Resilient Paystack return verification state machine
   const [paystackVerification, setPaystackVerification] = useState<{
@@ -1138,6 +1143,11 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       toast.error('Payment checkout is disabled in Superadmin Impersonation Mode.');
       return;
     }
+    if (isEnrollmentAgreementBlockingPayment(enrollment)) {
+      toast.error('Please review and electronically sign your programme agreement in the Agreements section before paying.');
+      return;
+    }
+    setRecurringConsentAccepted(false);
     setActiveProgEnrollment(enrollment);
     setProgPaymentOption(defaultOpt);
     if (!studentPayerEmail && enrollment.studentEmail && !enrollment.studentEmail.endsWith('.local')) {
@@ -1149,6 +1159,15 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     if (!activeProgEnrollment) return;
     if (isMasqueradingActive()) {
       toast.error('Payment authorization is disabled in Superadmin Impersonation Mode.');
+      return;
+    }
+    if (isEnrollmentAgreementBlockingPayment(activeProgEnrollment)) {
+      toast.error('Please sign your required programme agreement before initiating payment.');
+      return;
+    }
+    const isRecurringBilling = activeProgEnrollment.billingType === 'RECURRING';
+    if (isRecurringBilling && !recurringConsentAccepted) {
+      toast.error('Please review and accept the recurring Paystack subscription terms before continuing.');
       return;
     }
     const cleanEmail = studentPayerEmail.trim().toLowerCase();
@@ -1164,6 +1183,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         paymentOption: progPaymentOption,
         payerEmail: cleanEmail,
         paymentPolicyAccepted: true,
+        ...(isRecurringBilling ? { recurringConsentAccepted: true } : {}),
       });
       if (result?.authorizationUrl) {
         if (result.authorizationUrl.startsWith('http://') || result.authorizationUrl.startsWith('https://')) {
@@ -1178,6 +1198,27 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       toast.error(error instanceof Error ? error.message : 'Unable to initialize programme checkout.');
     } finally {
       setPaying(false);
+    }
+  };
+
+  const handleCancelProgrammeSubscription = async (enrollmentId: string) => {
+    if (isMasqueradingActive()) {
+      toast.error('Subscription changes are disabled in Superadmin Impersonation Mode.');
+      return;
+    }
+    setCancellingSubId(enrollmentId);
+    try {
+      await billingPost('paystack-subscription', {
+        action: 'cancel',
+        programmeEnrollmentId: enrollmentId,
+      });
+      toast.success('Auto-renewal cancelled for this programme. Your access remains active through the current paid period.');
+      setConfirmCancelSubId(null);
+      await load();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to cancel auto-renewal right now.');
+    } finally {
+      setCancellingSubId(null);
     }
   };
 
@@ -2458,16 +2499,26 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                   const amountPaid = Math.max(0, Number(enr.amountPaid || 0));
                   const remaining = Math.max(0, Number(enr.remainingBalance ?? Math.max(0, approvedFee - amountPaid)));
                   const cycleNorm = String(enr.billingCycle || 'one_time').toLowerCase();
-                  const isRecurring = cycleNorm === 'monthly' || cycleNorm === 'termly';
+                  const isRecurring = enr.billingType === 'RECURRING' || cycleNorm === 'monthly' || cycleNorm === 'termly';
+                  const intervalLabel = formatPaystackIntervalLabel(enr.billingInterval || (cycleNorm === 'termly' ? 'quarterly' : 'monthly'));
+                  const agreementBlocked = isEnrollmentAgreementBlockingPayment(enr);
+                  const subStatusUpper = String(enr.subscriptionStatus || '').toUpperCase();
                   const canDeposit = Boolean(enr.allowDepositAccess && Number(enr.depositAmount || 0) > 0 && Number(enr.depositAmount) < approvedFee && amountPaid === 0);
                   const isRenewalDue = status === 'RENEWAL_DUE' || (isRecurring && status === 'ACTIVE' && remaining === 0);
                   const isAwaitingPayment = status === 'APPROVED_AWAITING_PAYMENT' || status === 'APPROVED_PENDING_PAYMENT';
                   const canPay =
+                    !agreementBlocked &&
                     approvedFee > 0 &&
                     (isAwaitingPayment ||
                       status === 'PARTIALLY_PAID' ||
                       status === 'RENEWAL_DUE' ||
                       (status === 'ACTIVE' && (remaining > 0 || isRecurring)));
+                  const canCancelRecurring =
+                    enr.billingType === 'RECURRING' &&
+                    status === 'ACTIVE' &&
+                    !enr.cancelAtPeriodEnd &&
+                    subStatusUpper !== 'NON_RENEWING' &&
+                    subStatusUpper !== 'CANCELLED';
 
                   const primaryOption: 'full' | 'deposit' | 'balance' | 'renewal' =
                     status === 'RENEWAL_DUE' || (status === 'ACTIVE' && remaining === 0 && isRecurring)
@@ -2483,7 +2534,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                       ? remaining
                       : remaining || approvedFee;
 
-                  const primaryLabel = `Pay Now · ${formatNaira(payableForAction)}`;
+                  const primaryLabel =
+                    enr.billingType === 'RECURRING' && primaryOption === 'full'
+                      ? `Start ${intervalLabel} Plan · ${formatNaira(payableForAction)}`
+                      : `Pay Now · ${formatNaira(payableForAction)}`;
 
                   const historyList = Array.isArray(enr.paymentHistory) ? enr.paymentHistory : [];
                   const isHistoryOpen = Boolean(expandedProgHistoryIds[enr.id]);
@@ -2500,8 +2554,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                       <div>
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-                              Self-Funded · {cycleNorm.replace(/_/g, ' ')}
+                            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                              {isRecurring && <Repeat size={11} />}
+                              {isRecurring ? `Recurring · ${intervalLabel}` : 'One-Time Payment'}
                             </span>
                             <h4 className="font-bold text-sm sm:text-base text-[#14284B] dark:text-white mt-0.5 leading-snug">
                               {enr.programTitle}
@@ -2521,6 +2576,31 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                             {status.replace(/_/g, ' ')}
                           </span>
                         </div>
+
+                        {(enr.invoiceStatus || subStatusUpper) && (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase tracking-wider">
+                            {enr.invoiceStatus && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                                Invoice: {String(enr.invoiceStatus).replace(/_/g, ' ')}
+                              </span>
+                            )}
+                            {subStatusUpper === 'ACTIVE' && !enr.cancelAtPeriodEnd && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+                                Auto-Renew Active
+                              </span>
+                            )}
+                            {(subStatusUpper === 'NON_RENEWING' || enr.cancelAtPeriodEnd) && (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+                                Non-Renewing
+                              </span>
+                            )}
+                            {subStatusUpper === 'GRACE_PERIOD' && (
+                              <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-950/40 text-[#B91C1C] dark:text-red-300">
+                                Grace Period
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         <div className="mt-4 grid grid-cols-3 gap-2 text-xs p-3 bg-slate-50 dark:bg-[#111114] border border-slate-100 dark:border-zinc-800 rounded-xl tabular-nums">
                           <div>
@@ -2543,16 +2623,16 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                           </div>
                         </div>
 
-                        {(enr.paidThrough || enr.nextDueDate) && (
+                        {(enr.paidThrough || enr.nextDueDate || enr.invoiceDueDate) && (
                           <div className="mt-3 flex flex-wrap gap-4 text-[11px] text-slate-500 dark:text-zinc-400">
                             {enr.paidThrough && (
                               <span>
                                 Paid Through: <strong className="text-[#14284B] dark:text-zinc-200">{dateLabel(enr.paidThrough)}</strong>
                               </span>
                             )}
-                            {enr.nextDueDate && (
+                            {(enr.nextDueDate || enr.invoiceDueDate) && (
                               <span>
-                                Next Due: <strong className="text-[#14284B] dark:text-zinc-200">{dateLabel(enr.nextDueDate)}</strong>
+                                Next Due: <strong className="text-[#14284B] dark:text-zinc-200">{dateLabel(enr.nextDueDate || enr.invoiceDueDate)}</strong>
                               </span>
                             )}
                           </div>
@@ -2562,6 +2642,16 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                           <p className="mt-3 text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
                             Your application is under Admissions review. Once approved with your official tuition fee, Paystack payment will unlock here.
                           </p>
+                        )}
+
+                        {agreementBlocked && (
+                          <div className="mt-3 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/20 p-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                            <FileCheck2 size={15} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                            <div>
+                              <strong className="font-bold block">Electronic Agreement Required First</strong>
+                              <span>Sign the agreement for this programme to unlock Paystack payment.</span>
+                            </div>
+                          </div>
                         )}
 
                         {historyList.length > 0 && (
@@ -2597,7 +2687,16 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                         )}
                       </div>
 
-                      {canPay && (!isManagedIndividualStudent || individualOnboarding.paymentEligibility.canPay) && (
+                      {agreementBlocked ? (
+                        <div className="mt-5">
+                          <Link
+                            to="/portal/student/agreements"
+                            className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl px-4 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm transition-colors"
+                          >
+                            <FileCheck2 size={14} /> Review &amp; Sign Programme Agreement First
+                          </Link>
+                        </div>
+                      ) : canPay && (!isManagedIndividualStudent || individualOnboarding.paymentEligibility.canPay) ? (
                         <div className="mt-5 flex flex-col sm:flex-row gap-2">
                           <button
                             type="button"
@@ -2620,6 +2719,46 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                               className="min-h-[42px] rounded-xl px-4 border border-[#B91C1C]/40 text-[#B91C1C] dark:text-red-400 hover:bg-red-50 dark:hover:bg-[#B91C1C]/10 text-xs font-bold transition-all cursor-pointer shrink-0 tabular-nums"
                             >
                               Pay Deposit · {formatNaira(Number(enr.depositAmount))}
+                            </button>
+                          )}
+                        </div>
+                      ) : null}
+
+                      {canCancelRecurring && (
+                        <div className="mt-3 pt-3 border-t border-slate-100 dark:border-zinc-800">
+                          {confirmCancelSubId === enr.id ? (
+                            <div className="rounded-xl bg-red-50/70 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50 p-3 space-y-2">
+                              <p className="text-[11px] text-slate-700 dark:text-zinc-200 leading-relaxed">
+                                Stop future automatic renewals for <strong>{enr.programTitle}</strong>? Your other programmes remain unaffected, and you keep access through the current paid cycle.
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={cancellingSubId === enr.id}
+                                  onClick={() => void handleCancelProgrammeSubscription(enr.id)}
+                                  className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                >
+                                  {cancellingSubId === enr.id && <Loader2 size={12} className="animate-spin" />}
+                                  Confirm Cancel Auto-Renewal
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={cancellingSubId === enr.id}
+                                  onClick={() => setConfirmCancelSubId(null)}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                                >
+                                  Keep Active
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isMasqueradingActive()}
+                              onClick={() => setConfirmCancelSubId(enr.id)}
+                              className="text-[11px] font-semibold text-slate-500 hover:text-[#B91C1C] dark:text-zinc-400 dark:hover:text-red-400 cursor-pointer disabled:opacity-50"
+                            >
+                              Cancel Auto-Renewal for this programme
                             </button>
                           )}
                         </div>
@@ -2907,6 +3046,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         const remaining = Math.max(0, Number(activeProgEnrollment.remainingBalance ?? Math.max(0, approvedFee - amountPaid)));
         const depositAmt = Math.max(0, Number(activeProgEnrollment.depositAmount || 0));
         const canDeposit = Boolean(activeProgEnrollment.allowDepositAccess && depositAmt > 0 && depositAmt < approvedFee && amountPaid === 0);
+        const isRecurringBilling = activeProgEnrollment.billingType === 'RECURRING';
+        const intervalDisplay = formatPaystackIntervalLabel(activeProgEnrollment.billingInterval || 'monthly');
 
         const subtotal =
           progPaymentOption === 'renewal'
@@ -2923,28 +3064,42 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           studentPayerEmail.trim().includes('@') &&
           !studentPayerEmail.trim().toLowerCase().endsWith('.local') &&
           !studentPayerEmail.trim().toLowerCase().endsWith('.invalid');
+        const modalDisabled = isMasqueradingActive() || !emailValid || (isRecurringBilling && !recurringConsentAccepted);
+        const modalDisabledMessage = isMasqueradingActive()
+          ? 'Disabled in Impersonation mode.'
+          : !emailValid
+          ? 'Please provide a valid personal email address for your receipt.'
+          : isRecurringBilling && !recurringConsentAccepted
+          ? 'Please confirm your consent to recurring Paystack billing below.'
+          : undefined;
 
         return (
           <PaystackPaymentReviewModal
             isOpen={Boolean(activeProgEnrollment)}
             onClose={() => { if (!paying) setActiveProgEnrollment(null); }}
-            reviewKey={`self-prog:${activeProgEnrollment.id}:${progPaymentOption}:${subtotal}`}
-            subtitle="Student Self-Funded Programme"
+            reviewKey={`self-prog:${activeProgEnrollment.id}:${progPaymentOption}:${subtotal}:${isRecurringBilling ? 'rec' : 'one'}`}
+            subtitle={isRecurringBilling ? 'Recurring Programme Subscription' : 'Student Self-Funded Programme'}
             title="Review Programme Payment"
-            description="Verify your approved fee, billing responsibility, and receipt email before proceeding to Paystack."
+            description="Verify your approved fee, billing arrangement, and receipt email before proceeding to Paystack."
             contextRows={[
               { label: 'Programme', value: activeProgEnrollment.programTitle },
               { label: 'Billing Responsibility', value: 'Student Self-Funded (Personal)' },
+              {
+                label: 'Billing Arrangement',
+                value: isRecurringBilling ? `Recurring (${intervalDisplay})` : 'One-Time Payment',
+              },
               { label: 'Payment Option', value: progPaymentOption.toUpperCase() },
-              { label: 'Billing Cycle', value: activeProgEnrollment.billingCycle || 'ONE_TIME' },
+              ...(activeProgEnrollment.invoiceStatus
+                ? [{ label: 'Invoice Status', value: String(activeProgEnrollment.invoiceStatus).replace(/_/g, ' ') }]
+                : []),
             ]}
             subtotal={subtotal}
             estimatedFee={preview.transactionFee}
             estimatedTotal={preview.totalAmount}
             feeNote="The final amount is computed authoritatively on our server from your approved tuition record."
             loading={paying}
-            disabled={isMasqueradingActive() || !emailValid}
-            disabledMessage={!emailValid ? 'Please provide a valid personal email address for your receipt.' : 'Disabled in Impersonation mode.'}
+            disabled={modalDisabled}
+            disabledMessage={modalDisabledMessage}
             onConfirmPaystack={processProgrammeEnrollmentPayment}
           >
             <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/40">
@@ -2996,6 +3151,35 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                   Enter your personal email address for official Paystack receipts. Do not enter a school email.
                 </span>
               </label>
+
+              {isRecurringBilling && (
+                <div className="rounded-xl border border-[#B91C1C]/25 bg-red-50/50 dark:bg-red-950/20 p-3 space-y-2.5">
+                  <div className="flex items-start gap-2 text-xs text-slate-700 dark:text-zinc-200">
+                    <Repeat size={15} className="text-[#B91C1C] shrink-0 mt-0.5" />
+                    <div>
+                      <strong className="block font-bold text-[#14284B] dark:text-white">
+                        Automatic Recurring Billing ({intervalDisplay})
+                      </strong>
+                      <p className="mt-0.5 text-[11px] text-slate-600 dark:text-zinc-300 leading-relaxed">
+                        You are enrolling in a recurring Paystack subscription of <strong>{formatNaira(approvedFee)}</strong> billed <strong>{intervalDisplay.toLowerCase()}</strong>
+                        {activeProgEnrollment.billingCycleCount ? ` for up to ${activeProgEnrollment.billingCycleCount} billing cycles` : ''}.
+                        You can cancel auto-renewal at any time from your Billing Center without affecting any other enrolled programmes.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-zinc-100 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={recurringConsentAccepted}
+                      onChange={(e) => setRecurringConsentAccepted(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#B91C1C] focus:ring-[#B91C1C]"
+                    />
+                    <span className="leading-snug">
+                      I authorize recurring Paystack billing of <strong>{formatNaira(approvedFee)}</strong> ({intervalDisplay.toLowerCase()}) for <strong>{activeProgEnrollment.programTitle}</strong> and understand I can cancel auto-renewal before the next cycle.
+                    </span>
+                  </label>
+                </div>
+              )}
             </div>
           </PaystackPaymentReviewModal>
         );

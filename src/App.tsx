@@ -28,6 +28,8 @@ import MarqueeBanner from "./components/ui/MarqueeBanner";
 import FirstVisitPromoPopup from "./components/promotions/FirstVisitPromoPopup";
 import AdminImpersonationBanner from "./components/common/AdminImpersonationBanner";
 import { FloatingWhatsApp } from "./components/ui/FloatingWhatsApp";
+import { CookieConsentProvider } from "./contexts/CookieConsentContext";
+import CookieConsentManager from "./components/legal/CookieConsentManager";
 
 const About = lazy(() => import("./pages/About"));
 const Programs = lazy(() => import("./pages/Programs"));
@@ -46,6 +48,12 @@ const Register = lazy(() => import("./pages/Register"));
 const Resources = lazy(() => import("./pages/Resources"));
 const Blog = lazy(() => import("./pages/Blog"));
 const BlogPostDetails = lazy(() => import("./pages/BlogPostDetails"));
+const PrivacyPolicy = lazy(() => import("./pages/PrivacyPolicy"));
+const TermsOfService = lazy(() => import("./pages/TermsOfService"));
+const CookiePolicy = lazy(() => import("./pages/CookiePolicy"));
+const RefundPolicy = lazy(() => import("./pages/RefundPolicy"));
+const PrivacyRequest = lazy(() => import("./pages/PrivacyRequest"));
+const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 
 const MagicParticles = lazy(() => import("./pages/MagicParticles"));
 const CodingLabPlaygroundPage = lazy(() => import("./pages/CodingLabPlaygroundPage"));
@@ -281,6 +289,12 @@ function AnimatedRoutes() {
         <Route path="/find-tutor" element={<PageTransition><FindTutor /></PageTransition>} />
         <Route path="/tutor-application" element={<PageTransition><TutorApplication /></PageTransition>} />
         <Route path="/faq" element={<PageTransition><FAQ /></PageTransition>} />
+        <Route path="/privacy-policy" element={<PageTransition><PrivacyPolicy /></PageTransition>} />
+        <Route path="/terms-of-service" element={<PageTransition><TermsOfService /></PageTransition>} />
+        <Route path="/cookie-policy" element={<PageTransition><CookiePolicy /></PageTransition>} />
+        <Route path="/refund-policy" element={<PageTransition><RefundPolicy /></PageTransition>} />
+        <Route path="/privacy-request" element={<PageTransition><PrivacyRequest /></PageTransition>} />
+        <Route path="/unsubscribe" element={<PageTransition><Unsubscribe /></PageTransition>} />
         <Route path="/portal" element={<PageTransition><SecurePortalLogin /></PageTransition>} />
         <Route path="/register" element={<PageTransition><Register /></PageTransition>} />
 
@@ -455,6 +469,7 @@ function AppContent() {
       {!isStandalone && !isDistractionFreeRoute && <FirstVisitPromoPopup />}
       {!isStandalone && !isDistractionFreeRoute && <MarqueeBanner />}
       {!isStandalone && !isDistractionFreeRoute && <FloatingWhatsApp />}
+      {!isDistractionFreeRoute && <CookieConsentManager />}
     </>
   );
 }
@@ -465,15 +480,17 @@ function App() {
       <ThemeProvider>
         <ToastProvider>
           <SessionTimeoutProvider>
-            <Router>
-              <NotificationProvider>
-                <MetaTagsProvider>
-                  <SearchProvider>
-                    <AppContent />
-                  </SearchProvider>
-                </MetaTagsProvider>
-              </NotificationProvider>
-            </Router>
+            <CookieConsentProvider>
+              <Router>
+                <NotificationProvider>
+                  <MetaTagsProvider>
+                    <SearchProvider>
+                      <AppContent />
+                    </SearchProvider>
+                  </MetaTagsProvider>
+                </NotificationProvider>
+              </Router>
+            </CookieConsentProvider>
           </SessionTimeoutProvider>
         </ToastProvider>
       </ThemeProvider>

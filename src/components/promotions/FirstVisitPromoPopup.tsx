@@ -7,6 +7,7 @@ import {
   isPopupBlockedRoute,
   recordPopupSeen,
   resolvePromotionCtaDestination,
+  getPromotionCtaButtonClasses,
   selectPromotionImageUrl,
   shouldDisplayPopupCampaign,
   type PromotionCampaign,
@@ -230,7 +231,7 @@ export const FirstVisitPromoPopup: React.FC<{ disabled?: boolean }> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={handleClose}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-bold transition-colors"
+                  className={getPromotionCtaButtonClasses(campaign.ctaStyle, 'sm')}
                 >
                   <span>{campaign.ctaLabel || 'Learn More'}</span>
                   <ExternalLink size={13} />
@@ -239,7 +240,7 @@ export const FirstVisitPromoPopup: React.FC<{ disabled?: boolean }> = ({
                 <Link
                   to={destination.href}
                   onClick={handleClose}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-bold transition-colors"
+                  className={getPromotionCtaButtonClasses(campaign.ctaStyle, 'sm')}
                 >
                   <span>{campaign.ctaLabel || 'Explore Now'}</span>
                   <ArrowRight size={13} />

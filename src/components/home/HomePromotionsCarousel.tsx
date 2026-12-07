@@ -4,6 +4,7 @@ import { ArrowRight, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-reac
 import {
   subscribeActivePublicPromotions,
   resolvePromotionCtaDestination,
+  getPromotionCtaButtonClasses,
   selectPromotionImageUrl,
   type PromotionCampaign,
 } from '../../lib/promotions';
@@ -193,7 +194,7 @@ export const HomePromotionsCarousel: React.FC = () => {
                         href={destination.href}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs sm:text-sm font-bold shadow-md transition-colors"
+                        className={getPromotionCtaButtonClasses(activeCampaign.ctaStyle, 'md')}
                       >
                         <span>{activeCampaign.ctaLabel || 'Learn More'}</span>
                         <ExternalLink size={14} />
@@ -201,7 +202,7 @@ export const HomePromotionsCarousel: React.FC = () => {
                     ) : (
                       <Link
                         to={destination.href}
-                        className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs sm:text-sm font-bold shadow-md transition-colors"
+                        className={getPromotionCtaButtonClasses(activeCampaign.ctaStyle, 'md')}
                       >
                         <span>{activeCampaign.ctaLabel || 'Explore Now'}</span>
                         <ArrowRight size={14} />

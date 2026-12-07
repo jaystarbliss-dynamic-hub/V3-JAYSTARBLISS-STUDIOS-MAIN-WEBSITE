@@ -155,6 +155,43 @@ export function validateSameOriginReturnPath(raw: string | null | undefined): st
   }
 }
 
+export const PORTAL_RETURN_STORAGE_KEY = 'jbs_portal_return_destination_v1';
+
+export function savePortalReturnDestination(rawPath: string | null | undefined): string | null {
+  const safe = validateSameOriginReturnPath(rawPath);
+  if (typeof window !== 'undefined') {
+    try {
+      if (safe) {
+        window.sessionStorage.setItem(PORTAL_RETURN_STORAGE_KEY, safe);
+      } else {
+        window.sessionStorage.removeItem(PORTAL_RETURN_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+  }
+  return safe;
+}
+
+export function readPortalReturnDestination(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PORTAL_RETURN_STORAGE_KEY);
+    return validateSameOriginReturnPath(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function clearPortalReturnDestination(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PORTAL_RETURN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function buildPortalProgramExplorePath(params: {
   role: 'student' | 'parent';
   programId?: string | null;
@@ -164,7 +201,12 @@ export function buildPortalProgramExplorePath(params: {
     params.role === 'parent' ? '/portal/parent/learning-tracks' : '/portal/student/courses';
   const query = new URLSearchParams();
   query.set('tab', 'explore');
-  if (params.programId) query.set('programId', params.programId);
+  if (params.programId) {
+    query.set('programId', params.programId);
+    if (params.role === 'student') {
+      query.set('applyProgram', params.programId);
+    }
+  }
   if (params.programSlug) query.set('programSlug', params.programSlug);
   return `${basePath}?${query.toString()}`;
 }
@@ -173,12 +215,15 @@ export function buildLoginReturnUrl(params: {
   returnTo?: string | null;
   programId?: string | null;
   programSlug?: string | null;
+  applyProgram?: string | null;
 }): string {
   const query = new URLSearchParams();
   const safeReturn = validateSameOriginReturnPath(params.returnTo);
   if (safeReturn) query.set('returnTo', safeReturn);
   if (params.programId) query.set('programId', params.programId);
   if (params.programSlug) query.set('programSlug', params.programSlug);
+  const applyId = params.applyProgram || params.programId;
+  if (applyId) query.set('applyProgram', applyId);
   const qs = query.toString();
   return qs ? `/portal?${qs}` : '/portal';
 }
@@ -186,12 +231,18 @@ export function buildLoginReturnUrl(params: {
 export function buildRegisterProgramUrl(params: {
   programId?: string | null;
   programSlug?: string | null;
+  applyProgram?: string | null;
+  returnTo?: string | null;
   mode?: 'student' | 'parent';
 }): string {
   const query = new URLSearchParams();
   if (params.mode) query.set('mode', params.mode);
   if (params.programId) query.set('programId', params.programId);
   if (params.programSlug) query.set('programSlug', params.programSlug);
+  const applyId = params.applyProgram || params.programId;
+  if (applyId) query.set('applyProgram', applyId);
+  const safeReturn = validateSameOriginReturnPath(params.returnTo);
+  if (safeReturn) query.set('returnTo', safeReturn);
   const qs = query.toString();
   return qs ? `/register?${qs}` : '/register';
 }

@@ -15,12 +15,14 @@ import { useToast } from '../../contexts/ToastContext';
 import {
   type ProgramRecord,
   fetchAllProgramsMap,
+  formatPaystackIntervalLabel,
 } from '../../lib/programHierarchy';
 import { getPortalCache, setPortalCache } from '../../lib/portalDataCache';
 import {
   type ProgrammeEnrollmentRecord,
   PAYABLE_ENROLLMENT_STATUSES,
   fetchStudentProgrammeEnrollments,
+  isEnrollmentAgreementBlockingPayment,
   resolveStudentPortalEligibility,
 } from '../../lib/programmeEnrollments';
 import PortalProgramExplorer from '../../components/portal/PortalProgramExplorer';
@@ -109,13 +111,19 @@ const toModule = (id: string, data: Record<string, any>, index: number): CourseM
 export const PortalCourses: React.FC = () => {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<'tracks' | 'explore'>(() =>
-    searchParams.get('tab') === 'explore' ||
-    searchParams.get('programId') ||
-    searchParams.get('programSlug')
-      ? 'explore'
-      : 'tracks'
-  );
+  const [activeTab, setActiveTab] = useState<'tracks' | 'applications' | 'explore'>(() => {
+    const tabParam = searchParams.get('tab');
+    if (
+      tabParam === 'explore' ||
+      searchParams.get('applyProgram') ||
+      searchParams.get('programId') ||
+      searchParams.get('programSlug')
+    ) {
+      return 'explore';
+    }
+    if (tabParam === 'applications') return 'applications';
+    return 'tracks';
+  });
   const [studentEligibility, setStudentEligibility] = useState<
     ReturnType<typeof resolveStudentPortalEligibility>
   >({
@@ -599,7 +607,7 @@ export const PortalCourses: React.FC = () => {
 
           {studentEligibility.canSelfDiscoverAndEnroll && (
             <div
-              className="inline-flex self-start rounded-xl p-1 bg-slate-100/90 dark:bg-[#141418]/90 border border-slate-200 dark:border-zinc-800"
+              className="inline-flex flex-wrap self-start rounded-xl p-1 bg-slate-100/90 dark:bg-[#141418]/90 border border-slate-200 dark:border-zinc-800 gap-1"
               role="tablist"
             >
               <button
@@ -610,6 +618,7 @@ export const PortalCourses: React.FC = () => {
                   setActiveTab('tracks');
                   const next = new URLSearchParams(searchParams);
                   next.delete('tab');
+                  next.delete('applyProgram');
                   next.delete('programId');
                   next.delete('programSlug');
                   setSearchParams(next, { replace: true });
@@ -621,7 +630,40 @@ export const PortalCourses: React.FC = () => {
                 }`}
               >
                 <BookOpen size={13} />
-                <span>My Learning Tracks</span>
+                <span>My Active Programmes</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'applications'}
+                onClick={() => {
+                  setActiveTab('applications');
+                  const next = new URLSearchParams(searchParams);
+                  next.set('tab', 'applications');
+                  next.delete('applyProgram');
+                  next.delete('programId');
+                  next.delete('programSlug');
+                  setSearchParams(next, { replace: true });
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 sm:px-4 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer ${
+                  activeTab === 'applications'
+                    ? 'bg-[#B91C1C] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-[#14284B] dark:hover:text-white'
+                }`}
+              >
+                <ClipboardList size={13} />
+                <span>My Applications</span>
+                {selfFundedEnrollments.length > 0 && (
+                  <span
+                    className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums ${
+                      activeTab === 'applications'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    {selfFundedEnrollments.length}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -640,7 +682,7 @@ export const PortalCourses: React.FC = () => {
                 }`}
               >
                 <Compass size={13} />
-                <span>Explore Programmes</span>
+                <span>Available Programmes</span>
               </button>
             </div>
           )}
@@ -744,10 +786,40 @@ export const PortalCourses: React.FC = () => {
         </section>
       )}
 
+      {/* Agreement Required Strip */}
+      {studentEligibility.canSelfDiscoverAndEnroll &&
+        selfFundedEnrollments.some(
+          (e) =>
+            isEnrollmentAgreementBlockingPayment(e) &&
+            (e.agreementStatus === 'sent' ||
+              e.applicationStatus === 'agreement_awaiting_signature')
+        ) && (
+          <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                <FileText size={15} />
+                <span>Programme Agreement Awaiting Your Signature</span>
+              </div>
+              <p className="text-amber-800/90 dark:text-amber-300/90">
+                Review and electronically sign your programme agreement to unlock billing and activation.
+              </p>
+            </div>
+            <Link
+              to="/portal/student/agreements"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0"
+            >
+              <FileText size={13} />
+              <span>Review &amp; Sign Agreement</span>
+            </Link>
+          </div>
+        )}
+
       {/* Approved Self-Funded Enrolments Awaiting Payment Strip */}
       {studentEligibility.canSelfDiscoverAndEnroll &&
-        selfFundedEnrollments.some((e) =>
-          PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus)
+        selfFundedEnrollments.some(
+          (e) =>
+            PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus) &&
+            !isEnrollmentAgreementBlockingPayment(e)
         ) && (
           <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-0.5 text-xs">
@@ -757,8 +829,10 @@ export const PortalCourses: React.FC = () => {
               </div>
               <p className="text-emerald-800/90 dark:text-emerald-300/90">
                 {(() => {
-                  const firstPayable = selfFundedEnrollments.find((e) =>
-                    PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus)
+                  const firstPayable = selfFundedEnrollments.find(
+                    (e) =>
+                      PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus) &&
+                      !isEnrollmentAgreementBlockingPayment(e)
                   )!;
                   return `${firstPayable.programTitle} is approved — outstanding balance ₦${Number(
                     firstPayable.remainingBalance || firstPayable.approvedFee || 0
@@ -768,8 +842,10 @@ export const PortalCourses: React.FC = () => {
             </div>
             <Link
               to={`/portal/student/payments?enrollmentId=${encodeURIComponent(
-                selfFundedEnrollments.find((e) =>
-                  PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus)
+                selfFundedEnrollments.find(
+                  (e) =>
+                    PAYABLE_ENROLLMENT_STATUSES.has(e.enrollmentStatus) &&
+                    !isEnrollmentAgreementBlockingPayment(e)
                 )!.id
               )}`}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
@@ -781,12 +857,12 @@ export const PortalCourses: React.FC = () => {
         )}
 
       {/* ============================================================== */}
-      {/* 3. MAIN CONTENT: EXPLORE TAB OR MASTER-DETAIL TRACKS           */}
+      {/* 3. MAIN CONTENT: EXPLORE, APPLICATIONS, OR ACTIVE TRACKS       */}
       {/* ============================================================== */}
       {studentEligibility.canSelfDiscoverAndEnroll && activeTab === 'explore' ? (
         <PortalProgramExplorer
           mode="student"
-          initialProgramId={searchParams.get('programId')}
+          initialProgramId={searchParams.get('applyProgram') || searchParams.get('programId')}
           initialProgramSlug={searchParams.get('programSlug')}
           studentContext={{
             studentUid: studentProfileMeta.uid,
@@ -801,12 +877,207 @@ export const PortalCourses: React.FC = () => {
             onEnrollmentSubmitted: () => {
               if (studentProfileMeta.uid) {
                 void fetchStudentProgrammeEnrollments(studentProfileMeta.uid)
-                  .then(setSelfFundedEnrollments)
+                  .then((items) => {
+                    setSelfFundedEnrollments(items);
+                    setActiveTab('applications');
+                  })
                   .catch(() => undefined);
               }
             },
           }}
         />
+      ) : studentEligibility.canSelfDiscoverAndEnroll && activeTab === 'applications' ? (
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-extrabold text-[#14284B] dark:text-white">
+                My Programme Applications
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Track every programme application from submission through approval, agreement signature, and payment activation.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('explore')}
+              className="inline-flex items-center gap-1.5 self-start sm:self-auto px-3.5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+            >
+              <Compass size={13} />
+              <span>Apply for Another Programme</span>
+            </button>
+          </div>
+
+          {selfFundedEnrollments.length === 0 ? (
+            <div className="p-10 text-center rounded-2xl border border-dashed border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] space-y-3">
+              <ClipboardList size={30} className="mx-auto text-slate-400 dark:text-zinc-500" />
+              <p className="text-sm font-bold text-[#14284B] dark:text-white">
+                You have not submitted any programme applications yet.
+              </p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
+                Browse our available programmes to apply for new learning tracks alongside any active courses.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('explore')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <Compass size={14} />
+                <span>Browse Available Programmes</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {selfFundedEnrollments.map((enr) => {
+                const blockedByAgreement = isEnrollmentAgreementBlockingPayment(enr);
+                const canPay =
+                  PAYABLE_ENROLLMENT_STATUSES.has(enr.enrollmentStatus) && !blockedByAgreement;
+                const statusBadgeMap: Record<string, { label: string; cls: string }> = {
+                  submitted: {
+                    label: 'Submitted · Pending Review',
+                    cls: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+                  },
+                  under_review: {
+                    label: 'Under Admissions Review',
+                    cls: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+                  },
+                  changes_requested: {
+                    label: 'Changes Requested',
+                    cls: 'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800',
+                  },
+                  agreement_awaiting_signature: {
+                    label: 'Agreement Awaiting Signature',
+                    cls: 'bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800',
+                  },
+                  awaiting_payment: {
+                    label:
+                      enr.enrollmentStatus === 'RENEWAL_DUE'
+                        ? 'Renewal Payment Due'
+                        : 'Approved · Awaiting Payment',
+                    cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+                  },
+                  payment_pending: {
+                    label: 'Payment Pending Verification',
+                    cls: 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+                  },
+                  active: {
+                    label: 'Active Enrolment',
+                    cls: 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-700',
+                  },
+                  rejected: {
+                    label: 'Application Declined',
+                    cls: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-zinc-800 dark:text-zinc-400 dark:border-zinc-700',
+                  },
+                };
+                const badge = statusBadgeMap[enr.applicationStatus] || statusBadgeMap.submitted;
+
+                return (
+                  <div
+                    key={enr.id}
+                    className="rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 p-4 sm:p-5 flex flex-col justify-between gap-4 shadow-2xs"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-extrabold text-[#14284B] dark:text-white leading-snug">
+                            {enr.programTitle}
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                            {enr.deliveryOption}
+                            {enr.billingType === 'RECURRING' && enr.billingInterval
+                              ? ` · Recurring (${formatPaystackIntervalLabel(enr.billingInterval)})`
+                              : enr.paymentRequired === false
+                              ? ' · Free Programme'
+                              : ' · One-Time Fee'}
+                          </p>
+                        </div>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      {enr.approvedFee > 0 && (
+                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/70 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-500 dark:text-zinc-400">
+                            Approved Tuition:
+                          </span>
+                          <span className="font-extrabold text-[#14284B] dark:text-white tabular-nums">
+                            ₦{enr.approvedFee.toLocaleString()}
+                            {enr.remainingBalance > 0 && enr.remainingBalance !== enr.approvedFee
+                              ? ` (Balance: ₦${enr.remainingBalance.toLocaleString()})`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+
+                      {enr.changesRequestedNote && (
+                        <div className="p-2.5 rounded-xl bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900 text-xs text-orange-900 dark:text-orange-200">
+                          <span className="font-bold block mb-0.5">Admissions Request:</span>
+                          {enr.changesRequestedNote}
+                        </div>
+                      )}
+
+                      {enr.rejectionReason && enr.enrollmentStatus === 'REJECTED' && (
+                        <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-xs text-slate-600 dark:text-zinc-400">
+                          <span className="font-bold block mb-0.5">Decision Note:</span>
+                          {enr.rejectionReason}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        {enr.invoiceDueDate ? `Due ${enr.invoiceDueDate}` : 'Self-Funded Track'}
+                      </span>
+
+                      {blockedByAgreement &&
+                      (enr.agreementStatus === 'sent' ||
+                        enr.applicationStatus === 'agreement_awaiting_signature') ? (
+                        <Link
+                          to="/portal/student/agreements"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                        >
+                          <FileText size={13} />
+                          <span>Sign Agreement</span>
+                        </Link>
+                      ) : canPay ? (
+                        <Link
+                          to={`/portal/student/payments?enrollmentId=${encodeURIComponent(enr.id)}`}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          <CreditCard size={13} />
+                          <span>Review &amp; Pay Invoice</span>
+                        </Link>
+                      ) : enr.enrollmentStatus === 'ACTIVE' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('tracks')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14284B] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <BookOpen size={13} />
+                          <span>Open Active Programme</span>
+                        </button>
+                      ) : enr.enrollmentStatus === 'REJECTED' ? (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('explore')}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <span>Explore Other Programmes</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          Awaiting admissions action
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
       ) : loading ? (
         <div className="flex items-center justify-center py-20 text-slate-500 dark:text-zinc-400 text-sm">
           <Loader2 className="animate-spin mr-2 text-[#B91C1C]" size={20} /> Loading your learning tracks…

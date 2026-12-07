@@ -618,6 +618,7 @@ export function buildPaystackInitializePayload(params: {
   baseAmountNaira: number;
   callbackUrl: string;
   metadata: Record<string, unknown>;
+  plan?: string;
   now?: Date;
 }): {
   reference: string;
@@ -625,6 +626,7 @@ export function buildPaystackInitializePayload(params: {
   amount: number;
   currency: "NGN";
   callback_url: string;
+  plan?: string;
   metadata: Record<string, unknown>;
 } {
   const reference = String(params.reference || "").trim();
@@ -634,6 +636,7 @@ export function buildPaystackInitializePayload(params: {
   const baseNaira = Math.max(0, Number(params.baseAmountNaira) || 0);
   const amountKobo = Math.round(baseNaira * 100);
   const acceptedAtIso = (params.now || new Date()).toISOString();
+  const planCode = String(params.plan || "").trim();
 
   return {
     reference,
@@ -641,11 +644,13 @@ export function buildPaystackInitializePayload(params: {
     amount: amountKobo,
     currency: "NGN",
     callback_url: String(params.callbackUrl || "").trim(),
+    ...(planCode ? { plan: planCode } : {}),
     metadata: {
       ...params.metadata,
       reference,
       baseAmount: baseNaira,
       paystackAmountKobo: amountKobo,
+      ...(planCode ? { paystackPlanCode: planCode } : {}),
       paymentPolicyAccepted: true,
       paymentPolicyVersion:
         String(params.metadata?.paymentPolicyVersion || "").trim() || PAYSTACK_PAYMENT_POLICY_VERSION,

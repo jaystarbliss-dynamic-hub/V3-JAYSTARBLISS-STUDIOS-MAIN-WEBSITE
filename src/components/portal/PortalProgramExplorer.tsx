@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   UserCheck,
   BookOpen,
+  FileSignature,
+  AlertCircle,
 } from 'lucide-react';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
@@ -25,6 +27,7 @@ import {
   type ProgramDeliveryOption,
   type ProgramRecord,
   fetchAllProgramsMap,
+  formatProgramBillingSummary,
   getProgramBreadcrumbs,
   getPublishedDirectChildren,
   getTopLevelCatalogEntries,
@@ -38,6 +41,7 @@ import { resolveProgramSlug } from '../../lib/sharing';
 import {
   type ProgrammeEnrollmentRecord,
   PAYABLE_ENROLLMENT_STATUSES,
+  isEnrollmentAgreementBlockingPayment,
   submitStudentProgrammeApplication,
 } from '../../lib/programmeEnrollments';
 
@@ -138,6 +142,7 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
   const [selectedProgram, setSelectedProgram] = useState<ProgramRecord | null>(null);
   const [deliveryOption, setDeliveryOption] = useState<ProgramDeliveryOption>('PUBLIC_GROUP');
   const [applicantNotes, setApplicantNotes] = useState('');
+  const [applicantTermsAccepted, setApplicantTermsAccepted] = useState(false);
   const [selectedChildId, setSelectedChildId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -274,6 +279,7 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
     );
     setDeliveryOption(availableOpts[0] || 'PUBLIC_GROUP');
     setApplicantNotes('');
+    setApplicantTermsAccepted(false);
   };
 
   const handleSubmitApplication = async (e: React.FormEvent) => {
@@ -281,6 +287,14 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
     if (!selectedProgram) return;
     if (!isProgramPubliclyEnrollable(selectedProgram)) {
       toast.error('Please choose a specific enrollable track inside this container.');
+      return;
+    }
+    if (selectedProgram.enrollmentControls?.allowApplications === false) {
+      toast.error('Applications for this programme are currently closed.');
+      return;
+    }
+    if (mode === 'student' && !applicantTermsAccepted) {
+      toast.error('Please confirm that you understand the application review and billing terms.');
       return;
     }
 
@@ -291,6 +305,8 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
           throw new Error('Please sign in again to submit your application.');
         }
         const crumbs = getProgramBreadcrumbs(selectedProgram.id, programsMap);
+        const pricingCfg = selectedProgram.pricingConfig;
+        const controls = selectedProgram.enrollmentControls;
         const res = await submitStudentProgrammeApplication({
           studentUid: studentContext.studentUid,
           studentDocId: studentContext.studentDocId || studentContext.studentUid,
@@ -307,13 +323,35 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
           breadcrumbPath: crumbs.map((c) => c.title).join(' › '),
           deliveryOption,
           source: 'PORTAL_EXPLORE',
+          applicantNotes,
+          applicantTermsAccepted: true,
+          billingType: pricingCfg?.billingType || 'ONE_TIME',
+          billingInterval: pricingCfg?.billingInterval || null,
+          requiresAgreement: controls?.requiresAgreement === true,
+          requiresApproval: controls?.requiresApproval !== false,
+          paymentRequired: pricingCfg ? pricingCfg.paymentRequirement !== 'FREE' : true,
+          pricingSnapshot: pricingCfg
+            ? {
+                paymentRequired: pricingCfg.paymentRequirement !== 'FREE',
+                billingType: pricingCfg.billingType,
+                billingInterval: pricingCfg.billingInterval,
+                currency: pricingCfg.currency,
+                fee: pricingCfg.amount,
+                amountMinorUnits: pricingCfg.amountMinorUnits,
+                setupFee: pricingCfg.setupFee,
+                setupFeeMinorUnits: pricingCfg.setupFeeMinorUnits,
+                billingCycleCount: pricingCfg.billingCycleCount,
+                gracePeriodDays: pricingCfg.gracePeriodDays,
+                capturedAt: new Date().toISOString(),
+              }
+            : null,
         });
 
         if (res.alreadyExists) {
           toast.info('You already have an active or pending application for this programme.');
         } else {
           toast.success(
-            'Application submitted for admin review! Once approved, you will receive an email and payment prompt.'
+            'Programme application submitted! Track its review status under My Programme Applications.'
           );
         }
         setSelectedProgram(null);
@@ -674,12 +712,22 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
 
                   <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 tabular-nums">
-                      {program.publicGroupPricing?.amount
-                        ? `₦${program.publicGroupPricing.amount.toLocaleString()}`
-                        : program.pricing || 'Fee set on review'}
+                      {formatProgramBillingSummary(program).feeLabel}
                     </span>
 
-                    {mode === 'student' && canPayNow && existingEnr ? (
+                    {mode === 'student' &&
+                    existingEnr &&
+                    isEnrollmentAgreementBlockingPayment(existingEnr) &&
+                    (existingEnr.agreementStatus === 'sent' ||
+                      existingEnr.applicationStatus === 'agreement_awaiting_signature') ? (
+                      <Link
+                        to="/portal/student/agreements"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold"
+                      >
+                        <FileSignature size={12} />
+                        <span>Sign Agreement</span>
+                      </Link>
+                    ) : mode === 'student' && canPayNow && existingEnr ? (
                       <Link
                         to={`/portal/student/payments?enrollmentId=${encodeURIComponent(
                           existingEnr.id
@@ -696,7 +744,13 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                     ) : mode === 'student' &&
                       existingEnr?.enrollmentStatus === 'PENDING_ADMIN_REVIEW' ? (
                       <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                        Under Review
+                        {existingEnr.applicationStatus === 'changes_requested'
+                          ? 'Changes Requested'
+                          : 'Under Review'}
+                      </span>
+                    ) : program.enrollmentControls?.allowApplications === false ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 text-[11px] font-bold">
+                        Applications Closed
                       </span>
                     ) : (
                       <button
@@ -704,7 +758,7 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                         onClick={() => handleCardClick(program, false)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
                       >
-                        <span>{mode === 'parent' ? 'Enrol Child' : 'Request Enrolment'}</span>
+                        <span>{mode === 'parent' ? 'Enrol Child' : 'Apply for Programme'}</span>
                         <ArrowRight size={12} />
                       </button>
                     )}
@@ -758,6 +812,41 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {selectedProgram.shortDescription}
                 </p>
+              )}
+
+              {/* Student Identity & Billing Arrangement Summary */}
+              {mode === 'student' && studentContext && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">Applicant</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {studentContext.studentName}
+                    </span>
+                    {studentContext.studentEmail && (
+                      <span className="block text-slate-500 dark:text-slate-400 truncate">
+                        {studentContext.studentEmail}
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">
+                      Fee &amp; Billing Model
+                    </span>
+                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatProgramBillingSummary(selectedProgram).feeLabel}
+                    </span>
+                    {selectedProgram.pricingConfig && selectedProgram.pricingConfig.setupFee > 0 && (
+                      <span className="block text-slate-500 dark:text-slate-400">
+                        Setup fee: ₦{selectedProgram.pricingConfig.setupFee.toLocaleString()}
+                      </span>
+                    )}
+                    {selectedProgram.enrollmentControls?.requiresAgreement && (
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold mt-0.5">
+                        <FileSignature size={11} /> Agreement signature required before payment
+                      </span>
+                    )}
+                  </div>
+                </div>
               )}
 
               {/* Parent Mode: Mandatory Verified Linked Child Selector */}
@@ -819,7 +908,7 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                           <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
                             {priceInfo?.amount
                               ? `₦${priceInfo.amount.toLocaleString()} · ${priceInfo.billingCycle}`
-                              : 'Confirmed during admin review'}
+                              : formatProgramBillingSummary(selectedProgram).feeLabel}
                           </div>
                         </button>
                       );
@@ -847,10 +936,33 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                 <BookOpen size={14} className="text-[#B91C1C] shrink-0 mt-0.5" />
                 <span>
                   {mode === 'student'
-                    ? 'Submitting this request places your application in Pending Admin Review. Once admissions confirms your fee and approves access, you will be notified by email and in-portal to pay and activate your programme.'
+                    ? 'Submitting this application sends it to Admissions for review. Programme access is activated only after administrative approval, any required agreement signature, and verified fee payment.'
                     : 'Your enrolment request will be reviewed by admissions and billed to your parent account once approved.'}
                 </span>
               </div>
+
+              {mode === 'student' && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/50 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={applicantTermsAccepted}
+                    onChange={(e) => setApplicantTermsAccepted(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#B91C1C] rounded cursor-pointer shrink-0"
+                  />
+                  <span>
+                    I confirm that my details are accurate and understand that applying does not
+                    immediately activate programme access until admissions approval, any required
+                    agreement signature, and verified payment are completed.
+                  </span>
+                </label>
+              )}
+
+              {selectedProgram.enrollmentControls?.allowApplications === false && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>Applications for this programme are currently closed.</span>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
@@ -864,6 +976,8 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                   type="submit"
                   disabled={
                     submitting ||
+                    selectedProgram.enrollmentControls?.allowApplications === false ||
+                    (mode === 'student' && !applicantTermsAccepted) ||
                     (mode === 'parent' && !parentContext?.linkedChildren?.length)
                   }
                   className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
@@ -873,7 +987,13 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                   ) : (
                     <UserCheck size={14} />
                   )}
-                  <span>{submitting ? 'Submitting...' : 'Submit Enrolment Request'}</span>
+                  <span>
+                    {submitting
+                      ? 'Submitting...'
+                      : mode === 'student'
+                      ? 'Submit Programme Application'
+                      : 'Submit Enrolment Request'}
+                  </span>
                 </button>
               </div>
             </form>

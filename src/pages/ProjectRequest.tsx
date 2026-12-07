@@ -9,6 +9,8 @@ import ProgressStepper from '../components/ui/ProgressStepper';
 import { WizardActionFooter } from '../components/ui/WizardActionFooter';
 import { useToast } from '../contexts/ToastContext';
 import { getFriendlyErrorMessage, logInternalDiagnostic } from '../utils/friendlyErrors';
+import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
+import { recordLegalConsent } from '../lib/legalConsent';
 
 const steps = [
   { id: 'contact', title: 'Your Details', subtitle: 'Name & organization', icon: User },
@@ -98,6 +100,13 @@ const ProjectRequest: React.FC = () => {
         status: 'NEW',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
+      });
+      void recordLegalConsent({
+        email: formData.email.trim().toLowerCase(),
+        userRole: 'client',
+        consentContext: 'project_request',
+        acceptedDocuments: ['privacy_policy', 'terms_of_service', 'technology_schedule'],
+        sourceRoute: '/project-request',
       });
       setSuccess(true);
       toast.success('Project request submitted successfully! Our engineering team will review your scope and get in touch.');
@@ -367,6 +376,7 @@ const ProjectRequest: React.FC = () => {
                           className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-brand-red text-slate-900 dark:text-white text-sm resize-none"
                         />
                       </div>
+                      <FormPrivacyNotice variant="project" />
                     </div>
                   )}
 

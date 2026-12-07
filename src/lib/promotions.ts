@@ -29,7 +29,9 @@ export type PromotionCtaTargetType =
   | 'PROGRAM_CATALOG'
   | 'INDIVIDUAL_PROGRAM'
   | 'INTERNAL_PAGE'
+  | 'CUSTOM_ROUTE'
   | 'EXTERNAL_URL';
+export type PromotionCtaStyle = 'primary' | 'secondary' | 'outline' | 'dark';
 export type PopupFrequency = 'ONCE_PER_BROWSER' | 'ONCE_PER_SESSION' | 'EVERY_N_DAYS';
 
 export interface PromotionCampaign {
@@ -42,12 +44,17 @@ export interface PromotionCampaign {
   mobileImageUrl?: string;
   imageAlt: string;
   ctaLabel: string;
+  ctaStyle?: PromotionCtaStyle;
   ctaTargetType: PromotionCtaTargetType;
+  ctaDestinationType?: PromotionCtaTargetType;
   programRootKey?: CanonicalRootKey | null;
   programId?: string | null;
+  ctaProgramId?: string | null;
   programSlug?: string | null;
   internalPath?: string | null;
+  ctaInternalPath?: string | null;
   externalUrl?: string | null;
+  ctaExternalUrl?: string | null;
   sortOrder: number;
   startAt?: any;
   endAt?: any;
@@ -58,6 +65,28 @@ export interface PromotionCampaign {
   updatedByUid?: string;
   createdAt?: any;
   updatedAt?: any;
+}
+
+export function getPromotionCtaButtonClasses(
+  style?: PromotionCtaStyle | string | null,
+  size: 'sm' | 'md' = 'md'
+): string {
+  const padding =
+    size === 'sm'
+      ? 'px-4 py-2 text-xs rounded-xl'
+      : 'px-4 sm:px-5 py-2.5 text-xs sm:text-sm rounded-xl';
+  const normalized = String(style || 'primary').trim().toLowerCase();
+  switch (normalized) {
+    case 'secondary':
+      return `inline-flex items-center gap-2 ${padding} bg-white hover:bg-slate-100 text-slate-950 font-bold shadow-md transition-colors`;
+    case 'outline':
+      return `inline-flex items-center gap-2 ${padding} bg-slate-950/40 hover:bg-slate-950/65 text-white border border-white/70 font-bold backdrop-blur-xs transition-colors`;
+    case 'dark':
+      return `inline-flex items-center gap-2 ${padding} bg-slate-900 hover:bg-slate-800 text-white border border-white/15 font-bold shadow-md transition-colors`;
+    case 'primary':
+    default:
+      return `inline-flex items-center gap-2 ${padding} bg-[#B91C1C] hover:bg-red-700 text-white font-bold shadow-md transition-colors`;
+  }
 }
 
 export interface ResolvedPromotionCta {
@@ -84,6 +113,7 @@ export function isValidExternalHttpsUrl(raw?: unknown): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed) return false;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' && Boolean(parsed.hostname);
@@ -96,24 +126,34 @@ export function isValidInternalPath(raw?: unknown): boolean {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/')) return false;
-  if (trimmed.startsWith('//')) return false;
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return false;
   if (/[\r\n\0]/.test(trimmed)) return false;
+  if (/javascript:|data:|vbscript:/i.test(trimmed)) return false;
   return true;
 }
 
 export function resolvePromotionCtaDestination(
   promo: Partial<PromotionCampaign>
 ): ResolvedPromotionCta | null {
-  switch (promo.ctaTargetType) {
+  const targetType = promo.ctaTargetType || promo.ctaDestinationType;
+  switch (targetType) {
     case 'PROGRAM_CATALOG': {
       const rootKey = normalizeCanonicalRootKey(promo.programRootKey);
+      if (!rootKey) {
+        return {
+          href: '/programs?tab=catalog',
+          isExternal: false,
+        };
+      }
       return {
         href: buildProgramCatalogueUrl(rootKey),
         isExternal: false,
       };
     }
     case 'INDIVIDUAL_PROGRAM': {
-      const slugOrId = String(promo.programSlug || promo.programId || '').trim();
+      const slugOrId = String(
+        promo.programSlug || promo.programId || promo.ctaProgramId || ''
+      ).trim();
       if (!slugOrId || slugOrId.includes('/') || slugOrId.includes('..')) {
         return null;
       }
@@ -122,8 +162,9 @@ export function resolvePromotionCtaDestination(
         isExternal: false,
       };
     }
-    case 'INTERNAL_PAGE': {
-      const path = String(promo.internalPath || '').trim();
+    case 'INTERNAL_PAGE':
+    case 'CUSTOM_ROUTE': {
+      const path = String(promo.internalPath || promo.ctaInternalPath || '').trim();
       if (!isValidInternalPath(path)) return null;
       return {
         href: path,
@@ -131,7 +172,7 @@ export function resolvePromotionCtaDestination(
       };
     }
     case 'EXTERNAL_URL': {
-      const url = String(promo.externalUrl || '').trim();
+      const url = String(promo.externalUrl || promo.ctaExternalUrl || '').trim();
       if (!isValidExternalHttpsUrl(url)) return null;
       return {
         href: url,
@@ -293,11 +334,17 @@ export function normalizePromotionRecord(
     'PROGRAM_CATALOG',
     'INDIVIDUAL_PROGRAM',
     'INTERNAL_PAGE',
+    'CUSTOM_ROUTE',
     'EXTERNAL_URL',
   ];
-  const ctaTargetType: PromotionCtaTargetType = validTargets.includes(raw.ctaTargetType)
-    ? raw.ctaTargetType
+  const rawTarget = raw.ctaTargetType || raw.ctaDestinationType;
+  const ctaTargetType: PromotionCtaTargetType = validTargets.includes(rawTarget)
+    ? rawTarget
     : 'PROGRAM_CATALOG';
+
+  const validStyles: PromotionCtaStyle[] = ['primary', 'secondary', 'outline', 'dark'];
+  const rawStyle = String(raw.ctaStyle || 'primary').trim().toLowerCase() as PromotionCtaStyle;
+  const ctaStyle: PromotionCtaStyle = validStyles.includes(rawStyle) ? rawStyle : 'primary';
 
   const validFrequencies: PopupFrequency[] = [
     'ONCE_PER_BROWSER',
@@ -307,6 +354,22 @@ export function normalizePromotionRecord(
   const popupFrequency: PopupFrequency = validFrequencies.includes(raw.popupFrequency)
     ? raw.popupFrequency
     : 'ONCE_PER_BROWSER';
+
+  const resolvedProgramId = raw.programId
+    ? String(raw.programId).trim()
+    : raw.ctaProgramId
+    ? String(raw.ctaProgramId).trim()
+    : null;
+  const resolvedInternalPath = raw.internalPath
+    ? String(raw.internalPath).trim()
+    : raw.ctaInternalPath
+    ? String(raw.ctaInternalPath).trim()
+    : null;
+  const resolvedExternalUrl = raw.externalUrl
+    ? String(raw.externalUrl).trim()
+    : raw.ctaExternalUrl
+    ? String(raw.ctaExternalUrl).trim()
+    : null;
 
   return {
     id,
@@ -318,12 +381,17 @@ export function normalizePromotionRecord(
     mobileImageUrl: String(raw.mobileImageUrl || '').trim(),
     imageAlt: String(raw.imageAlt || raw.title || 'Jaystarbliss Studios Promotion').trim(),
     ctaLabel: String(raw.ctaLabel || 'Learn More').trim(),
+    ctaStyle,
     ctaTargetType,
+    ctaDestinationType: ctaTargetType,
     programRootKey: normalizeCanonicalRootKey(raw.programRootKey),
-    programId: raw.programId ? String(raw.programId).trim() : null,
+    programId: resolvedProgramId,
+    ctaProgramId: resolvedProgramId,
     programSlug: raw.programSlug ? String(raw.programSlug).trim() : null,
-    internalPath: raw.internalPath ? String(raw.internalPath).trim() : null,
-    externalUrl: raw.externalUrl ? String(raw.externalUrl).trim() : null,
+    internalPath: resolvedInternalPath,
+    ctaInternalPath: resolvedInternalPath,
+    externalUrl: resolvedExternalUrl,
+    ctaExternalUrl: resolvedExternalUrl,
     sortOrder: typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder) ? raw.sortOrder : 0,
     startAt: raw.startAt ?? null,
     endAt: raw.endAt ?? null,
@@ -559,6 +627,23 @@ export async function savePromotionCampaign(
 ): Promise<string> {
   const targetId = campaign.id || doc(collection(db, 'promotions')).id;
   const nowIso = new Date().toISOString();
+  const normalizedInternalPath =
+    campaign.ctaTargetType === 'INTERNAL_PAGE' || campaign.ctaTargetType === 'CUSTOM_ROUTE'
+      ? (campaign.internalPath || campaign.ctaInternalPath || '').trim() || null
+      : null;
+  const normalizedExternalUrl =
+    campaign.ctaTargetType === 'EXTERNAL_URL'
+      ? (campaign.externalUrl || campaign.ctaExternalUrl || '').trim() || null
+      : null;
+  const normalizedProgramId =
+    campaign.ctaTargetType === 'INDIVIDUAL_PROGRAM'
+      ? campaign.programId || campaign.ctaProgramId || null
+      : null;
+  const normalizedProgramRootKey =
+    campaign.ctaTargetType === 'PROGRAM_CATALOG'
+      ? normalizeCanonicalRootKey(campaign.programRootKey)
+      : null;
+
   const payload: Record<string, any> = {
     title: campaign.title.trim(),
     subtitle: (campaign.subtitle || '').trim(),
@@ -568,18 +653,18 @@ export async function savePromotionCampaign(
     mobileImageUrl: (campaign.mobileImageUrl || '').trim(),
     imageAlt: (campaign.imageAlt || campaign.title).trim(),
     ctaLabel: campaign.ctaLabel.trim() || 'Learn More',
+    ctaStyle: campaign.ctaStyle || 'primary',
     ctaTargetType: campaign.ctaTargetType,
-    programRootKey:
-      campaign.ctaTargetType === 'PROGRAM_CATALOG'
-        ? normalizeCanonicalRootKey(campaign.programRootKey)
-        : null,
-    programId: campaign.ctaTargetType === 'INDIVIDUAL_PROGRAM' ? campaign.programId || null : null,
+    ctaDestinationType: campaign.ctaTargetType,
+    programRootKey: normalizedProgramRootKey,
+    programId: normalizedProgramId,
+    ctaProgramId: normalizedProgramId,
     programSlug:
       campaign.ctaTargetType === 'INDIVIDUAL_PROGRAM' ? campaign.programSlug || null : null,
-    internalPath:
-      campaign.ctaTargetType === 'INTERNAL_PAGE' ? (campaign.internalPath || '').trim() || null : null,
-    externalUrl:
-      campaign.ctaTargetType === 'EXTERNAL_URL' ? (campaign.externalUrl || '').trim() || null : null,
+    internalPath: normalizedInternalPath,
+    ctaInternalPath: normalizedInternalPath,
+    externalUrl: normalizedExternalUrl,
+    ctaExternalUrl: normalizedExternalUrl,
     sortOrder: Number.isFinite(campaign.sortOrder) ? Number(campaign.sortOrder) : 0,
     startAt: campaign.startAt || null,
     endAt: campaign.endAt || null,

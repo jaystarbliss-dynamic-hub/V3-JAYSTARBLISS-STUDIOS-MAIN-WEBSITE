@@ -297,6 +297,18 @@ export const handler: Handler = async (event) => {
         });
       }
 
+      // Per-programme electronic agreement gate (blocks Paystack checkout until signed)
+      if (
+        enrollment.requiresAgreement === true &&
+        String(enrollment.agreementStatus || "").toLowerCase() !== "signed"
+      ) {
+        return json(403, {
+          error:
+            "Please review and electronically sign your programme agreement before proceeding to payment.",
+          code: "PROGRAMME_AGREEMENT_REQUIRED",
+        });
+      }
+
       const enrollmentStatus = String(enrollment.enrollmentStatus || "").toUpperCase();
       if (
         !PAYABLE_PROGRAMME_ENROLLMENT_STATUSES.includes(
@@ -314,6 +326,34 @@ export const handler: Handler = async (event) => {
       const requestedOption = String(body.paymentOption || "full")
         .trim()
         .toLowerCase() as "full" | "deposit" | "balance" | "renewal";
+
+      const billingType =
+        String(enrollment.billingType || "").toUpperCase() === "RECURRING"
+          ? "RECURRING"
+          : "ONE_TIME";
+      const validPaystackIntervals = new Set([
+        "daily",
+        "weekly",
+        "monthly",
+        "quarterly",
+        "biannually",
+        "annually",
+      ]);
+      const rawInterval = String(enrollment.billingInterval || "monthly").toLowerCase();
+      const billingInterval =
+        billingType === "RECURRING"
+          ? validPaystackIntervals.has(rawInterval)
+            ? rawInterval
+            : "monthly"
+          : null;
+
+      if (billingType === "RECURRING" && body.recurringConsentAccepted !== true) {
+        return json(400, {
+          error:
+            "Please confirm your consent to recurring automatic Paystack billing before proceeding.",
+          code: "RECURRING_CONSENT_REQUIRED",
+        });
+      }
 
       const payable = computeStudentProgrammePayableAmount({
         enrollment,
@@ -353,6 +393,64 @@ export const handler: Handler = async (event) => {
       const expectedAmountKobo = Math.round(charge.baseAmount * 100);
       const planId = `prog_enr_${String(enrollment.programId || programmeEnrollmentId)}`;
       const planName = String(enrollment.programTitle || "Self-Funded Programme");
+      const invoiceId = String(enrollment.invoiceId || `inv_prog_${programmeEnrollmentId}`);
+
+      // For recurring programmes, resolve or create a Paystack Plan (cached in paystackPlans)
+      let paystackPlanCode: string | null = null;
+      if (billingType === "RECURRING" && billingInterval) {
+        const safeProgKey = String(enrollment.programId || programmeEnrollmentId)
+          .replace(/[^A-Za-z0-9_-]/g, "_")
+          .slice(0, 60);
+        const planCacheKey = `${safeProgKey}_${expectedAmountKobo}_${billingInterval}_${keyEnv}`;
+        const planCacheRef = adminDb.collection("paystackPlans").doc(planCacheKey);
+        const cachedPlanSnap = await planCacheRef.get().catch(() => null);
+        if (cachedPlanSnap?.exists && cachedPlanSnap.data()?.planCode) {
+          paystackPlanCode = String(cachedPlanSnap.data()?.planCode);
+        } else {
+          const planCreateRes = await fetch("https://api.paystack.co/plan", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${secretKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              name: `${planName} (${billingInterval})`.slice(0, 120),
+              interval: billingInterval,
+              amount: expectedAmountKobo,
+              currency: "NGN",
+              ...(Number(enrollment.billingCycleCount || 0) > 0
+                ? { invoice_limit: Math.floor(Number(enrollment.billingCycleCount)) }
+                : {}),
+            }),
+          });
+          const planCreateJson = await planCreateRes.json().catch(() => ({}));
+          if (!planCreateRes.ok || !planCreateJson?.status || !planCreateJson?.data?.plan_code) {
+            return json(502, {
+              error:
+                planCreateJson?.message ||
+                "Unable to create recurring billing plan with Paystack right now.",
+            });
+          }
+          paystackPlanCode = String(planCreateJson.data.plan_code);
+          await planCacheRef
+            .set(
+              {
+                planKey: planCacheKey,
+                planCode: paystackPlanCode,
+                paystackPlanId: planCreateJson.data.id || null,
+                programId: String(enrollment.programId || ""),
+                programTitle: planName,
+                amountMinorUnits: expectedAmountKobo,
+                currency: "NGN",
+                interval: billingInterval,
+                environment: keyEnv,
+                createdAt: new Date().toISOString(),
+              },
+              { merge: true }
+            )
+            .catch(() => undefined);
+        }
+      }
 
       const idempotencyKey = computeCheckoutIdempotencyKey({
         userId: decoded.uid,
@@ -391,16 +489,25 @@ export const handler: Handler = async (event) => {
         programmeEnrollmentId
       )}`;
 
+      const recurringConsentAcceptedAt =
+        billingType === "RECURRING" ? new Date().toISOString() : null;
+
       const metadataPayload = {
         userId: decoded.uid,
         role: "student",
         billingContext: "STUDENT_PROGRAMME_ENROLLMENT",
         billingResponsibility: "STUDENT_SELF_FUNDED",
         programmeEnrollmentId,
+        invoiceId,
         programId: String(enrollment.programId || ""),
         programTitle: planName,
         planId,
         planName: `${planName} (${payable.resolvedOption.toUpperCase()})`,
+        billingType,
+        billingInterval,
+        paystackPlanCode,
+        recurringConsentAccepted: billingType === "RECURRING",
+        recurringConsentAcceptedAt,
         studentId: String(enrollment.studentDocId || (user as any).studentDocId || decoded.uid),
         studentName: String(enrollment.studentName || (user as any).name || "Student"),
         schoolId: null,
@@ -458,11 +565,29 @@ export const handler: Handler = async (event) => {
         updatedAt: nowIso,
       }));
 
+      // Record plan code & recurring consent on enrollment for webhook matching
+      if (billingType === "RECURRING") {
+        await adminDb
+          .collection("programme_enrollments")
+          .doc(programmeEnrollmentId)
+          .set(
+            {
+              paystackPlanCode,
+              recurringConsentAccepted: true,
+              recurringConsentAcceptedAt,
+              updatedAt: new Date(),
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+      }
+
       const initializePayload = buildPaystackInitializePayload({
         reference: reservedAttempt.reference,
         email: validEmail,
         baseAmountNaira: charge.baseAmount,
         callbackUrl,
+        ...(paystackPlanCode ? { plan: paystackPlanCode } : {}),
         metadata: metadataPayload,
       });
 

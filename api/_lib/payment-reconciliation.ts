@@ -351,6 +351,26 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         },
         { merge: true }
       );
+      const invoiceId = asString(
+        latestEnroll.invoiceId || metadata.invoiceId || `inv_prog_${programmeEnrollmentId}`
+      );
+      const nextInvoiceStatus =
+        transition.newRemainingBalance <= 0
+          ? "PAID"
+          : transition.newAmountPaid > 0
+          ? "PARTIALLY_PAID"
+          : "ISSUED";
+      const isRecurringBilling =
+        asString(latestEnroll.billingType || metadata.billingType).toUpperCase() === "RECURRING";
+      const resolvedPlanCode =
+        asString(
+          latestEnroll.paystackPlanCode ||
+            metadata.paystackPlanCode ||
+            tx.plan_object?.plan_code ||
+            (typeof tx.plan === "string" ? tx.plan : tx.plan?.plan_code)
+        ) || null;
+      const resolvedCustomerCode = asString(tx.customer?.customer_code) || null;
+
       transaction.set(
         enrollRef,
         {
@@ -358,6 +378,13 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
           remainingBalance: transition.newRemainingBalance,
           paymentStatus: transition.newPaymentStatus,
           enrollmentStatus: transition.newEnrollmentStatus,
+          applicationStatus: transition.accessUnlocked ? "active" : "awaiting_payment",
+          invoiceId,
+          invoiceStatus: nextInvoiceStatus,
+          subscriptionId: subId,
+          subscriptionStatus: isRecurringBilling ? "ACTIVE" : null,
+          ...(resolvedPlanCode ? { paystackPlanCode: resolvedPlanCode } : {}),
+          ...(resolvedCustomerCode ? { paystackCustomerCode: resolvedCustomerCode } : {}),
           paidThrough: finalPaidThroughIso,
           nextDueDate: finalNextDueIso,
           lastPaymentReference: reference,
@@ -368,39 +395,77 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         { merge: true }
       );
 
+      // Atomically reconcile linked authoritative invoice record
+      const invoiceRef = adminDb.collection("invoices").doc(invoiceId);
+      transaction.set(
+        invoiceRef,
+        {
+          id: invoiceId,
+          programmeEnrollmentId,
+          studentUid: userId,
+          programId,
+          programTitle,
+          status: nextInvoiceStatus,
+          amountPaid: transition.newAmountPaid,
+          remainingBalance: transition.newRemainingBalance,
+          paymentReference: reference,
+          paidAt: paidAt.toISOString(),
+          updatedAt: new Date(),
+        },
+        { merge: true }
+      );
+
       // Atomically upsert canonical billingSubscriptions record for this self-funded programme
       transaction.set(
         subRef,
-        buildCanonicalSubscriptionWritePayload({
-          id: subId,
-          accountType: "STUDENT_SELF_FUNDED_PROGRAMME",
-          accountId: userId,
-          accountName: studentName,
-          recipientEmail: asString(tx.customer?.email || latestEnroll.studentEmail || userRecord.email) || null,
-          studentId: studentDocId,
-          studentName,
-          programmeEnrollmentId,
-          billingResponsibility: "STUDENT_SELF_FUNDED",
-          status: transition.newRemainingBalance > 0 && !transition.accessUnlocked ? "PARTIALLY_PAID" : "ACTIVE",
-          planId: `prog_enr_${programId || programmeEnrollmentId}`,
-          planName: programTitle,
-          programmeId: programId || null,
-          programmeName: programTitle,
-          amount: Number(latestEnroll.approvedFee || expectedBaseAmount),
-          amountPaid: transition.newAmountPaid,
-          remainingBalance: transition.newRemainingBalance,
-          allowDepositAccess: Boolean(latestEnroll.allowDepositAccess),
-          depositAmount: Number(latestEnroll.depositAmount || 0),
-          currency: "NGN",
-          billingCycle: asString(latestEnroll.billingCycle || (durationWeeks >= 12 ? "termly" : "monthly")),
-          durationWeeks,
-          currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : paidAt,
-          currentPeriodEndAt: finalPaidThroughIso,
-          nextDueAt: finalNextDueIso,
-          graceEndsAt: renewedPeriod ? renewedPeriod.graceEndsAt : (finalNextDueIso ? computeLockdownAt(finalNextDueIso) : null),
-          lastSuccessfulPaymentAt: paidAt,
-          lastPaymentReference: reference,
-        }),
+        {
+          ...buildCanonicalSubscriptionWritePayload({
+            id: subId,
+            accountType: "STUDENT_SELF_FUNDED_PROGRAMME",
+            accountId: userId,
+            accountName: studentName,
+            recipientEmail:
+              asString(tx.customer?.email || latestEnroll.studentEmail || userRecord.email) || null,
+            studentId: studentDocId,
+            studentName,
+            programmeEnrollmentId,
+            billingResponsibility: "STUDENT_SELF_FUNDED",
+            status:
+              transition.newRemainingBalance > 0 && !transition.accessUnlocked
+                ? "PARTIALLY_PAID"
+                : "ACTIVE",
+            planId: `prog_enr_${programId || programmeEnrollmentId}`,
+            planName: programTitle,
+            programmeId: programId || null,
+            programmeName: programTitle,
+            amount: Number(latestEnroll.approvedFee || expectedBaseAmount),
+            amountPaid: transition.newAmountPaid,
+            remainingBalance: transition.newRemainingBalance,
+            allowDepositAccess: Boolean(latestEnroll.allowDepositAccess),
+            depositAmount: Number(latestEnroll.depositAmount || 0),
+            currency: "NGN",
+            billingCycle: asString(
+              latestEnroll.billingCycle || (durationWeeks >= 12 ? "termly" : "monthly")
+            ),
+            durationWeeks,
+            currentPeriodStartAt: renewedPeriod ? renewedPeriod.periodStartAt : paidAt,
+            currentPeriodEndAt: finalPaidThroughIso,
+            nextDueAt: finalNextDueIso,
+            graceEndsAt: renewedPeriod
+              ? renewedPeriod.graceEndsAt
+              : finalNextDueIso
+              ? computeLockdownAt(finalNextDueIso)
+              : null,
+            lastSuccessfulPaymentAt: paidAt,
+            lastPaymentReference: reference,
+          }),
+          billingType: isRecurringBilling ? "RECURRING" : "ONE_TIME",
+          billingInterval: latestEnroll.billingInterval || metadata.billingInterval || null,
+          subscriptionStatus: isRecurringBilling ? "ACTIVE" : "ONE_TIME_PAID",
+          cancelAtPeriodEnd: false,
+          ...(resolvedPlanCode ? { paystackPlanCode: resolvedPlanCode } : {}),
+          ...(resolvedCustomerCode ? { paystackCustomerCode: resolvedCustomerCode } : {}),
+        },
         { merge: true }
       );
 

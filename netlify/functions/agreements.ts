@@ -151,6 +151,93 @@ export const handler: Handler = async event => {
             },
           });
 
+          // If this agreement is tied to a specific programme application, update its gate & invoice
+          const linkedEnrollmentId = String(existing.programmeEnrollmentId || '').trim();
+          let linkedAdminActionPath = '/admin/approvals?tab=students';
+          if (linkedEnrollmentId) {
+            linkedAdminActionPath = `/admin/approvals?tab=programme_apps&appId=${encodeURIComponent(
+              linkedEnrollmentId
+            )}`;
+            const enrRef = adminDb.collection('programme_enrollments').doc(linkedEnrollmentId);
+            const enrSnap = await enrRef.get().catch(() => null);
+            if (enrSnap?.exists) {
+              const enrData = enrSnap.data() || {};
+              const isFreeProg = enrData.paymentRequired === false && Number(enrData.approvedFee || 0) === 0;
+              const isApproved =
+                enrData.enrollmentStatus === 'APPROVED_AWAITING_PAYMENT' ||
+                enrData.enrollmentStatus === 'PARTIALLY_PAID' ||
+                Boolean(enrData.invoiceId);
+              const nextEnrPatch: Record<string, any> = {
+                agreementStatus: 'signed',
+                agreementId: ref.id,
+                agreementSignedAt: nowIso,
+                updatedAt: FieldValue.serverTimestamp(),
+              };
+
+              if (isFreeProg && isApproved) {
+                nextEnrPatch.enrollmentStatus = 'ACTIVE';
+                nextEnrPatch.applicationStatus = 'active';
+                nextEnrPatch.paymentStatus = 'PAID';
+              } else if (isApproved) {
+                nextEnrPatch.applicationStatus = 'awaiting_payment';
+                nextEnrPatch.invoiceStatus = 'ISSUED';
+              }
+
+              await enrRef.set(nextEnrPatch, { merge: true });
+
+              // Unlock invoice from AWAITING_AGREEMENT -> ISSUED
+              const invId = String(enrData.invoiceId || `inv_prog_${linkedEnrollmentId}`);
+              const invRef = adminDb.collection('invoices').doc(invId);
+              const invSnap = await invRef.get().catch(() => null);
+              if (
+                invSnap?.exists &&
+                String(invSnap.data()?.status || '').toUpperCase() === 'AWAITING_AGREEMENT'
+              ) {
+                await invRef.set(
+                  { status: 'ISSUED', updatedAt: FieldValue.serverTimestamp() },
+                  { merge: true }
+                );
+              }
+
+              // Notify student that payment/access is now unlocked
+              const targetLink =
+                isFreeProg && isApproved
+                  ? '/portal/student/courses'
+                  : `/portal/student/payments?enrollmentId=${encodeURIComponent(linkedEnrollmentId)}`;
+              await adminDb
+                .collection('notifications')
+                .doc(`prog_agr_signed_${linkedEnrollmentId}`)
+                .set(
+                  {
+                    userId: actor.uid,
+                    recipientId: actor.uid,
+                    targetUid: actor.uid,
+                    recipientType: 'specific_user',
+                    type: 'billing',
+                    subType: 'PROGRAMME_AGREEMENT_SIGNED',
+                    title:
+                      isFreeProg && isApproved
+                        ? `Programme Activated: ${enrData.programTitle || 'Programme'}`
+                        : `Agreement Signed — Payment Ready: ${enrData.programTitle || 'Programme'}`,
+                    message:
+                      isFreeProg && isApproved
+                        ? `Thank you for signing "${documentTitle}". Your programme is now active in Learning Tracks.`
+                        : `Thank you for signing "${documentTitle}". Your programme invoice is now unlocked for payment in Billing Center.`,
+                    link: targetLink,
+                    actionUrl: targetLink,
+                    linkText: isFreeProg && isApproved ? 'Open Learning Tracks' : 'Proceed to Payment',
+                    actionText: isFreeProg && isApproved ? 'Open Learning Tracks' : 'Proceed to Payment',
+                    read: false,
+                    readBy: [],
+                    timestamp: FieldValue.serverTimestamp(),
+                    createdAt: FieldValue.serverTimestamp(),
+                  },
+                  { merge: true }
+                )
+                .catch(() => undefined);
+            }
+          }
+
           // Notify platform admins of completed student signature
           const adminsSnap = await adminDb.collection('users').limit(500).get().catch(() => null);
           if (adminsSnap) {
@@ -164,7 +251,8 @@ export const handler: Handler = async event => {
                     type: 'agreement_signed',
                     title: `Student Agreement Signed: ${signerName}`,
                     message: `${signerName} (${actor.email}) electronically signed "${documentTitle}" (Version ${versionNumber}).`,
-                    actionPath: '/admin/approvals?tab=students',
+                    actionPath: linkedAdminActionPath,
+                    link: linkedAdminActionPath,
                     timestamp: FieldValue.serverTimestamp(),
                     createdAt: FieldValue.serverTimestamp(),
                     read: false,
@@ -223,6 +311,21 @@ export const handler: Handler = async event => {
               agreementStatus: 'declined',
             },
           });
+
+          const linkedEnrollmentId = String(existing.programmeEnrollmentId || '').trim();
+          if (linkedEnrollmentId) {
+            await adminDb
+              .collection('programme_enrollments')
+              .doc(linkedEnrollmentId)
+              .set(
+                {
+                  agreementStatus: 'declined',
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              )
+              .catch(() => undefined);
+          }
         }
 
         return json(200, { agreement: { id: ref.id, ...existing, ...updatePayload } });

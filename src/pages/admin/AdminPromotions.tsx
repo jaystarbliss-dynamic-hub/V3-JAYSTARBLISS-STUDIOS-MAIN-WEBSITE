@@ -40,6 +40,7 @@ import {
   reorderPromotions,
   deletePromotionCampaign,
   resolvePromotionCtaDestination,
+  getPromotionCtaButtonClasses,
   isPromotionCurrentlyEligible,
   isValidExternalHttpsUrl,
   isValidInternalPath,
@@ -47,18 +48,23 @@ import {
   type PromotionPlacement,
   type PromotionStatus,
   type PromotionCtaTargetType,
+  type PromotionCtaStyle,
   type PopupFrequency,
 } from '../../lib/promotions';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 
 const INTERNAL_PAGE_OPTIONS = [
-  { value: '/programs', label: 'Programs Overview (/programs)' },
-  { value: '/programs?tab=catalog#catalog-section', label: 'All Programme Catalogue' },
+  { value: '/', label: 'Home (/)' },
+  { value: '/about', label: 'About Jaystarbliss (/about)' },
+  { value: '/programs', label: 'Programmes Overview (/programs)' },
+  { value: '/programs?tab=catalog', label: 'All Programme Catalogue (/programs?tab=catalog)' },
+  { value: '/services', label: 'Digital Services (/services)' },
+  { value: '/resources', label: 'Learning Resources (/resources)' },
   { value: '/tutors', label: 'Find a Tutor (/tutors)' },
   { value: '/school-partnership', label: 'School Partnerships (/school-partnership)' },
-  { value: '/register', label: 'Register / Enrol (/register)' },
+  { value: '/register', label: 'Registration (/register)' },
+  { value: '/portal/student', label: 'Student Portal (/portal/student)' },
   { value: '/contact', label: 'Contact Us (/contact)' },
-  { value: '/about', label: 'About Jaystarbliss (/about)' },
 ];
 
 const STATUS_STYLE: Record<PromotionStatus, string> = {
@@ -94,8 +100,9 @@ interface EditorDraft {
   mobileImageUrl: string;
   imageAlt: string;
   ctaLabel: string;
+  ctaStyle: PromotionCtaStyle;
   ctaTargetType: PromotionCtaTargetType;
-  programRootKey: CanonicalRootKey;
+  programRootKey: CanonicalRootKey | '';
   programId: string;
   programSlug: string;
   internalPath: string;
@@ -120,11 +127,12 @@ const createEmptyDraft = (
   mobileImageUrl: '',
   imageAlt: '',
   ctaLabel: 'Explore Programmes',
+  ctaStyle: 'primary',
   ctaTargetType: 'PROGRAM_CATALOG',
-  programRootKey: 'technology',
+  programRootKey: '',
   programId: '',
   programSlug: '',
-  internalPath: '/programs?tab=catalog#catalog-section',
+  internalPath: '/programs?tab=catalog',
   externalUrl: '',
   sortOrder: nextSortOrder,
   startAt: '',
@@ -217,8 +225,9 @@ export const AdminPromotions: React.FC = () => {
       mobileImageUrl: promo.mobileImageUrl || '',
       imageAlt: promo.imageAlt || promo.title,
       ctaLabel: promo.ctaLabel || 'Learn More',
+      ctaStyle: promo.ctaStyle || 'primary',
       ctaTargetType: promo.ctaTargetType,
-      programRootKey: promo.programRootKey || 'technology',
+      programRootKey: promo.programRootKey || '',
       programId: promo.programId || '',
       programSlug: promo.programSlug || '',
       internalPath: promo.internalPath || '/programs',
@@ -248,8 +257,11 @@ export const AdminPromotions: React.FC = () => {
       toast.error('External destination URL must be a valid https:// address.');
       return;
     }
-    if (draft.ctaTargetType === 'INTERNAL_PAGE' && !isValidInternalPath(draft.internalPath)) {
-      toast.error('Internal page path must start with "/".');
+    if (
+      (draft.ctaTargetType === 'INTERNAL_PAGE' || draft.ctaTargetType === 'CUSTOM_ROUTE') &&
+      !isValidInternalPath(draft.internalPath)
+    ) {
+      toast.error('Internal route path must start with "/" and cannot contain unsafe protocols.');
       return;
     }
     if (draft.ctaTargetType === 'INDIVIDUAL_PROGRAM' && !draft.programId && !draft.programSlug) {
@@ -270,8 +282,9 @@ export const AdminPromotions: React.FC = () => {
           mobileImageUrl: draft.mobileImageUrl.trim(),
           imageAlt: draft.imageAlt.trim() || draft.title.trim(),
           ctaLabel: draft.ctaLabel.trim() || 'Learn More',
+          ctaStyle: draft.ctaStyle,
           ctaTargetType: draft.ctaTargetType,
-          programRootKey: draft.programRootKey,
+          programRootKey: draft.programRootKey || null,
           programId: draft.programId || null,
           programSlug: draft.programSlug || null,
           internalPath: draft.internalPath.trim() || null,
@@ -362,7 +375,14 @@ export const AdminPromotions: React.FC = () => {
     }
   };
 
-  const previewDestination = useMemo(() => resolvePromotionCtaDestination(draft), [draft]);
+  const previewDestination = useMemo(
+    () =>
+      resolvePromotionCtaDestination({
+        ...draft,
+        programRootKey: draft.programRootKey || null,
+      }),
+    [draft]
+  );
   const previewImage =
     previewDevice === 'mobile' && draft.mobileImageUrl.trim()
       ? draft.mobileImageUrl.trim()
@@ -791,9 +811,9 @@ export const AdminPromotions: React.FC = () => {
               {/* Independent CTA Configuration */}
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
                 <h3 className="font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                  Call-to-Action &amp; Destination Link
+                  Call-to-Action, Button Appearance &amp; Destination
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                       CTA Button Label *
@@ -808,44 +828,81 @@ export const AdminPromotions: React.FC = () => {
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Destination Type
+                      CTA Button Appearance
                     </label>
                     <select
-                      value={draft.ctaTargetType}
+                      value={draft.ctaStyle}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          ctaTargetType: e.target.value as PromotionCtaTargetType,
+                          ctaStyle: e.target.value as PromotionCtaStyle,
                         })
                       }
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                     >
-                      <option value="PROGRAM_CATALOG">Programme Catalogue Category</option>
-                      <option value="INDIVIDUAL_PROGRAM">Individual Programme</option>
-                      <option value="INTERNAL_PAGE">Internal Website Page</option>
-                      <option value="EXTERNAL_URL">External HTTPS URL</option>
+                      <option value="primary">Primary Brand Red</option>
+                      <option value="secondary">Clean White / Light</option>
+                      <option value="outline">Glass Outline</option>
+                      <option value="dark">Deep Charcoal</option>
                     </select>
                   </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Display Priority (Order)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={draft.sortOrder}
+                      onChange={(e) =>
+                        setDraft({ ...draft, sortOrder: Math.max(1, Number(e.target.value) || 1) })
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    CTA Destination Type *
+                  </label>
+                  <select
+                    value={draft.ctaTargetType}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        ctaTargetType: e.target.value as PromotionCtaTargetType,
+                      })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
+                  >
+                    <option value="PROGRAM_CATALOG">Option A: Programme Catalogue (/programs?tab=catalog)</option>
+                    <option value="INDIVIDUAL_PROGRAM">Option B: Specific Programme (/programs/:slug)</option>
+                    <option value="INTERNAL_PAGE">Option C: Internal Website Page</option>
+                    <option value="CUSTOM_ROUTE">Option D: Custom Internal Route</option>
+                    <option value="EXTERNAL_URL">Option E: External HTTPS URL (New Tab)</option>
+                  </select>
                 </div>
 
                 {draft.ctaTargetType === 'PROGRAM_CATALOG' && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Canonical Programme Root
+                      Catalogue Scope
                     </label>
                     <select
                       value={draft.programRootKey}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          programRootKey: e.target.value as CanonicalRootKey,
+                          programRootKey: e.target.value as CanonicalRootKey | '',
                         })
                       }
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                     >
+                      <option value="">All Programmes Catalogue (/programs?tab=catalog)</option>
                       {PRIMARY_PROGRAM_ROOTS.map((r) => (
                         <option key={r.key} value={r.key}>
-                          {r.title}
+                          {r.title} Category
                         </option>
                       ))}
                     </select>
@@ -855,7 +912,7 @@ export const AdminPromotions: React.FC = () => {
                 {draft.ctaTargetType === 'INDIVIDUAL_PROGRAM' && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Target Published Programme
+                      Target Published Programme *
                     </label>
                     <select
                       value={draft.programId}
@@ -869,7 +926,7 @@ export const AdminPromotions: React.FC = () => {
                       }}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                     >
-                      <option value="">Select a programme...</option>
+                      <option value="">Select a programme from Firestore...</option>
                       {programs.map((p) => {
                         const crumbs = getProgramBreadcrumbs(p.id, programsMap);
                         const label =
@@ -885,50 +942,46 @@ export const AdminPromotions: React.FC = () => {
                 )}
 
                 {draft.ctaTargetType === 'INTERNAL_PAGE' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Quick Select Page
-                      </label>
-                      <select
-                        value={
-                          INTERNAL_PAGE_OPTIONS.some((o) => o.value === draft.internalPath)
-                            ? draft.internalPath
-                            : ''
-                        }
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            setDraft({ ...draft, internalPath: e.target.value });
-                          }
-                        }}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                      >
-                        <option value="">Custom path...</option>
-                        {INTERNAL_PAGE_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Internal Path (starts with /)
-                      </label>
-                      <input
-                        value={draft.internalPath}
-                        onChange={(e) => setDraft({ ...draft, internalPath: e.target.value })}
-                        placeholder="/programs"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                      />
-                    </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Select Internal Website Page *
+                    </label>
+                    <select
+                      value={
+                        INTERNAL_PAGE_OPTIONS.some((o) => o.value === draft.internalPath)
+                          ? draft.internalPath
+                          : '/programs'
+                      }
+                      onChange={(e) => setDraft({ ...draft, internalPath: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
+                    >
+                      {INTERNAL_PAGE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {draft.ctaTargetType === 'CUSTOM_ROUTE' && (
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Custom Internal Route (must start with /) *
+                    </label>
+                    <input
+                      value={draft.internalPath}
+                      onChange={(e) => setDraft({ ...draft, internalPath: e.target.value })}
+                      placeholder="/programs?tab=catalog&category=technology"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
+                    />
                   </div>
                 )}
 
                 {draft.ctaTargetType === 'EXTERNAL_URL' && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      External HTTPS URL
+                      External HTTPS URL *
                     </label>
                     <input
                       type="url"
@@ -940,10 +993,24 @@ export const AdminPromotions: React.FC = () => {
                   </div>
                 )}
 
-                {previewDestination && (
-                  <p className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                    Resolved destination: {previewDestination.href}
-                    {previewDestination.isExternal ? ' (opens in new tab)' : ''}
+                {previewDestination ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 px-3 py-2">
+                    <p className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300 break-all">
+                      Resolved destination: {previewDestination.href}
+                      {previewDestination.isExternal ? ' (opens in new tab)' : ''}
+                    </p>
+                    <a
+                      href={previewDestination.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0"
+                    >
+                      Test Destination <ExternalLink size={11} />
+                    </a>
+                  </div>
+                ) : (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                    Configure a valid CTA destination above so visitors can navigate from this banner.
                   </p>
                 )}
               </div>
@@ -1104,10 +1171,21 @@ export const AdminPromotions: React.FC = () => {
                       </div>
                     )}
                     <div className="mt-2.5">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] text-white text-[11px] font-bold">
-                        {draft.ctaLabel || 'Learn More'}
-                        {previewDestination?.isExternal && <ExternalLink size={11} />}
-                      </span>
+                      {previewDestination ? (
+                        <a
+                          href={previewDestination.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={getPromotionCtaButtonClasses(draft.ctaStyle, 'sm')}
+                        >
+                          <span>{draft.ctaLabel || 'Learn More'}</span>
+                          <ExternalLink size={11} />
+                        </a>
+                      ) : (
+                        <span className={getPromotionCtaButtonClasses(draft.ctaStyle, 'sm')}>
+                          {draft.ctaLabel || 'Learn More'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

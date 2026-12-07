@@ -61,6 +61,8 @@
         "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED"] },
         "isFeatured": { "type": "boolean" },
         "pricing": { "type": "string" },
+        "pricingConfig": { "type": "object", "description": "Structured pricing & Paystack recurring billing configuration (pricingModel, billingType, billingInterval, currency, amount, amountMinorUnits, setupFee, gracePeriodDays, billingCycleCount)." },
+        "enrollmentControls": { "type": "object", "description": "Administrative enrollment controls (allowApplications, requiresApproval, requiresAgreement, allowAdminPriceOverride)." },
         "deliveryFormat": { "type": "string", "enum": ["ONLINE", "PHYSICAL", "HYBRID"] },
         "curriculum": { "type": "array", "items": { "type": "string" } },
         "createdAt": { "type": "string" },
@@ -185,7 +187,13 @@
         "mobileImageUrl": { "type": "string" },
         "imageAlt": { "type": "string" },
         "ctaLabel": { "type": "string" },
-        "ctaTargetType": { "type": "string", "enum": ["PROGRAM_CATALOG", "INDIVIDUAL_PROGRAM", "INTERNAL_PAGE", "EXTERNAL_URL"] },
+        "ctaTargetType": { "type": "string", "enum": ["PROGRAM_CATALOG", "INDIVIDUAL_PROGRAM", "INTERNAL_PAGE", "CUSTOM_ROUTE", "EXTERNAL_URL"] },
+        "ctaProgramId": { "type": "string" },
+        "ctaProgramSlug": { "type": "string" },
+        "ctaCustomRoute": { "type": "string" },
+        "ctaButtonStyle": { "type": "string", "enum": ["SOLID", "OUTLINE", "PILL", "SUBTLE"] },
+        "ctaButtonColor": { "type": "string" },
+        "ctaButtonTextColor": { "type": "string" },
         "sortOrder": { "type": "number" },
         "popupFrequency": { "type": "string", "enum": ["ONCE_PER_BROWSER", "ONCE_PER_SESSION", "EVERY_N_DAYS"] }
       },
@@ -193,7 +201,7 @@
     },
     "ProgrammeEnrollment": {
       "title": "ProgrammeEnrollment",
-      "description": "Self-funded student programme application, admission approval, fee terms, and Paystack reconciliation record.",
+      "description": "Self-funded student programme application, admission approval, optional agreement, invoice, Paystack subscription, and enrolment reconciliation record.",
       "type": "object",
       "properties": {
         "studentUid": { "type": "string" },
@@ -204,21 +212,76 @@
         "programSlug": { "type": "string" },
         "programTitle": { "type": "string" },
         "billingResponsibility": { "type": "string", "enum": ["STUDENT_SELF_FUNDED"] },
+        "applicationStatus": {
+          "type": "string",
+          "enum": ["submitted", "under_review", "changes_requested", "approved", "awaiting_agreement", "awaiting_payment", "active", "rejected", "cancelled"]
+        },
         "enrollmentStatus": {
           "type": "string",
-          "enum": ["PENDING_ADMIN_REVIEW", "APPROVED_PENDING_PAYMENT", "PARTIALLY_PAID", "ACTIVE", "RENEWAL_DUE", "REJECTED"]
+          "enum": ["PENDING_ADMIN_REVIEW", "APPROVED_AWAITING_PAYMENT", "APPROVED_PENDING_PAYMENT", "PARTIALLY_PAID", "ACTIVE", "RENEWAL_DUE", "REJECTED"]
         },
         "paymentStatus": { "type": "string", "enum": ["UNPAID", "PARTIALLY_PAID", "PAID"] },
+        "currency": { "type": "string" },
+        "billingType": { "type": "string", "enum": ["ONE_TIME", "RECURRING"] },
+        "billingInterval": { "type": "string", "enum": ["daily", "weekly", "monthly", "quarterly", "biannually", "annually"] },
         "approvedFee": { "type": "number" },
         "amountPaid": { "type": "number" },
         "remainingBalance": { "type": "number" },
         "billingCycle": { "type": "string", "enum": ["ONE_TIME", "MONTHLY", "TERMLY"] },
+        "requiresAgreement": { "type": "boolean" },
+        "agreementStatus": { "type": "string", "enum": ["not_required", "not_sent", "sent", "signed", "declined"] },
+        "agreementId": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "invoiceStatus": { "type": "string" },
+        "subscriptionId": { "type": "string" },
+        "subscriptionStatus": { "type": "string" },
+        "paystackPlanCode": { "type": "string" },
+        "paystackSubscriptionCode": { "type": "string" },
+        "cancelAtPeriodEnd": { "type": "boolean" },
         "allowDepositAccess": { "type": "boolean" },
         "depositAmount": { "type": "number" },
         "paidThrough": { "type": "string" },
         "nextDueDate": { "type": "string" }
       },
       "required": ["studentUid", "programId", "programTitle", "billingResponsibility", "enrollmentStatus", "paymentStatus", "approvedFee", "amountPaid"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Server-authoritative billing invoice linked to an approved student programme enrolment.",
+      "type": "object",
+      "properties": {
+        "invoiceId": { "type": "string" },
+        "programmeEnrollmentId": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "programId": { "type": "string" },
+        "programTitle": { "type": "string" },
+        "currency": { "type": "string" },
+        "billingType": { "type": "string", "enum": ["ONE_TIME", "RECURRING"] },
+        "billingInterval": { "type": "string" },
+        "amount": { "type": "number" },
+        "amountMinorUnits": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "remainingBalance": { "type": "number" },
+        "status": { "type": "string", "enum": ["AWAITING_AGREEMENT", "ISSUED", "PARTIALLY_PAID", "PAID", "VOID"] },
+        "dueDate": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["programmeEnrollmentId", "studentUid", "programId", "currency", "amount", "status"]
+    },
+    "PaystackPlan": {
+      "title": "PaystackPlan",
+      "description": "Server-side cache mapping programme pricing & interval combinations to live Paystack Plan codes.",
+      "type": "object",
+      "properties": {
+        "planCode": { "type": "string" },
+        "programId": { "type": "string" },
+        "interval": { "type": "string" },
+        "amountMinorUnits": { "type": "number" },
+        "currency": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["planCode", "programId", "interval", "amountMinorUnits", "currency"]
     },
     "BillingSubscription": {
       "title": "BillingSubscription",
@@ -385,6 +448,58 @@
         "status": { "type": "string", "enum": ["ACTIVE", "ENDED", "EXPIRED"] }
       },
       "required": ["action", "actorUid", "targetRole", "targetUid", "reason", "startedAt", "expiresAt", "status"]
+    },
+    "LegalConsentRecord": {
+      "title": "LegalConsentRecord",
+      "description": "Immutable NDPA/GAID audit record capturing user acceptance of legal policy versions and optional consents.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "userRole": { "type": "string" },
+        "consentContext": { "type": "string" },
+        "policyVersion": { "type": "string" },
+        "acceptedDocuments": { "type": "array", "items": { "type": "string" } },
+        "optionalConsents": { "type": "object" },
+        "guardianAuthorityAttested": { "type": "boolean" },
+        "sourceRoute": { "type": "string" },
+        "acceptedAt": { "type": "string" }
+      },
+      "required": ["consentContext", "policyVersion", "acceptedDocuments", "acceptedAt"]
+    },
+    "NewsletterSubscription": {
+      "title": "NewsletterSubscription",
+      "description": "Explicit marketing opt-in newsletter subscriber record with tokenized unsubscribe state.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "status": { "type": "string", "enum": ["SUBSCRIBED", "UNSUBSCRIBED"] },
+        "policyVersion": { "type": "string" },
+        "marketingOptInAccepted": { "type": "boolean" },
+        "unsubscribeToken": { "type": "string" },
+        "source": { "type": "string" },
+        "subscribedAt": { "type": "string" },
+        "unsubscribedAt": { "type": "string" }
+      },
+      "required": ["email", "status", "policyVersion", "marketingOptInAccepted"]
+    },
+    "PrivacyRequest": {
+      "title": "PrivacyRequest",
+      "description": "NDPA data-subject rights intake request (access, correction, erasure, objection, portability, consent withdrawal, or complaint).",
+      "type": "object",
+      "properties": {
+        "referenceCode": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["ACCESS", "RECTIFICATION", "ERASURE", "OBJECTION", "PORTABILITY", "WITHDRAW_CONSENT", "COMPLAINT"] },
+        "requesterName": { "type": "string" },
+        "requesterEmail": { "type": "string" },
+        "requesterRole": { "type": "string" },
+        "studentOrAccountRef": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["RECEIVED", "IN_REVIEW", "COMPLETED", "CLOSED"] },
+        "userId": { "type": "string" },
+        "submittedAt": { "type": "string" }
+      },
+      "required": ["referenceCode", "requestType", "requesterName", "requesterEmail", "details", "status", "submittedAt"]
     }
   },
   "firestore": {
@@ -506,7 +621,15 @@
     },
     "programme_enrollments/{enrollmentId}": {
       "schema": { "$ref": "#/entities/ProgrammeEnrollment" },
-      "description": "Self-funded student programme applications, admission fees, and payment reconciliation records."
+      "description": "Self-funded student programme applications, admission fees, agreement gating, and Paystack reconciliation records."
+    },
+    "invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Server-authoritative programme tuition invoices generated upon administrative approval."
+    },
+    "paystackPlans/{planKey}": {
+      "schema": { "$ref": "#/entities/PaystackPlan" },
+      "description": "Server-cached Paystack recurring plan codes keyed by programme, amount, currency, and billing interval."
     },
     "billingSubscriptions/{subId}": {
       "schema": { "$ref": "#/entities/BillingSubscription" },
@@ -547,6 +670,18 @@
     "adminSupportAccessLogs/{logId}": {
       "schema": { "$ref": "#/entities/AdminSupportAccessLog" },
       "description": "Audited time-limited Super Admin support access logs."
+    },
+    "legalConsentRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/LegalConsentRecord" },
+      "description": "Immutable audit trail of policy version acceptance and optional opt-in consents."
+    },
+    "newsletterSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/NewsletterSubscription" },
+      "description": "Verified opt-in newsletter subscriptions and unsubscribe tokens."
+    },
+    "privacyRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PrivacyRequest" },
+      "description": "NDPA data-subject rights requests and privacy complaints."
     }
   }
 }

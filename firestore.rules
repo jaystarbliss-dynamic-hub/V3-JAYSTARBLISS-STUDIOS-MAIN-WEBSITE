@@ -200,7 +200,14 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if isAuth() || true;
+      allow read: if isAnyAdmin() || isStaffOrTutor() || (
+        isAuth() && (
+          request.auth.uid == userId ||
+          resource.data.get('parentId', '') == request.auth.uid ||
+          (resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', ''))) ||
+          (request.auth.token.email != null && resource.data.get('email', '').lower() == request.auth.token.email.lower())
+        )
+      );
       allow create: if isSuperAdmin() ||
         (isAnyAdmin() && !isPrivilegedRole(request.resource.data.get('role', ''))) ||
         ((isSchoolUser() || isStaffOrTutor() || (isAuth() && request.auth.uid == userId)) &&
@@ -258,7 +265,20 @@ service cloud.firestore {
     match /invites/{email} { allow read: if isAnyAdmin() || (isAuth() && request.auth.token.email != null && request.auth.token.email.lower() == email.lower()); allow write: if isAnyAdmin(); allow delete: if isAnyAdmin() || (isAuth() && request.auth.token.email != null && request.auth.token.email.lower() == email.lower()); }
 
     match /individualStudents/{studentId} {
-      allow read: if true;
+      allow read: if isAnyAdmin() || isStaffOrTutor() || (
+        isAuth() && (
+          studentId == request.auth.uid ||
+          isOwnStudent(resource.data) ||
+          isOwnParent(resource.data) ||
+          userStudentDocId() == studentId ||
+          (request.auth.token.email != null && (
+            resource.data.get('email', '').lower() == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '').lower() == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '').lower() == request.auth.token.email.lower()
+          )) ||
+          (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
+        )
+      );
       allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -309,7 +329,20 @@ service cloud.firestore {
         (isAuth() && studentId == request.auth.uid && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /students/{studentId} {
-      allow read: if true;
+      allow read: if isAnyAdmin() || isStaffOrTutor() || (
+        isAuth() && (
+          studentId == request.auth.uid ||
+          isOwnStudent(resource.data) ||
+          isOwnParent(resource.data) ||
+          userStudentDocId() == studentId ||
+          (request.auth.token.email != null && (
+            resource.data.get('email', '').lower() == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '').lower() == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '').lower() == request.auth.token.email.lower()
+          )) ||
+          (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
+        )
+      );
       allow create: if isAnyAdmin() || isSchoolUser() || isStaffOrTutor() || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -938,8 +971,32 @@ service cloud.firestore {
         request.resource.data.get('paymentStatus', '') == 'UNPAID' &&
         request.resource.data.get('billingResponsibility', '') == 'STUDENT_SELF_FUNDED' &&
         request.resource.data.get('approvedFee', -1) == 0 &&
-        request.resource.data.get('amountPaid', -1) == 0;
+        request.resource.data.get('amountPaid', -1) == 0 &&
+        (!('applicationStatus' in request.resource.data) || request.resource.data.applicationStatus == 'submitted') &&
+        (!('agreementStatus' in request.resource.data) || request.resource.data.agreementStatus in ['not_required', 'not_sent']) &&
+        (!('invoiceId' in request.resource.data) || request.resource.data.invoiceId == null) &&
+        (!('invoiceStatus' in request.resource.data) || request.resource.data.invoiceStatus == null) &&
+        (!('subscriptionId' in request.resource.data) || request.resource.data.subscriptionId == null) &&
+        (!('subscriptionStatus' in request.resource.data) || request.resource.data.subscriptionStatus == null) &&
+        (!('paystackPlanCode' in request.resource.data) || request.resource.data.paystackPlanCode == null) &&
+        (!('paystackSubscriptionCode' in request.resource.data) || request.resource.data.paystackSubscriptionCode == null);
       allow update, delete: if isAnyAdmin();
+    }
+    match /invoices/{invoiceId} {
+      allow read: if isAnyAdmin() || (
+        isAuth() && (
+          resource.data.get('studentUid', '') == request.auth.uid ||
+          resource.data.get('payerUid', '') == request.auth.uid
+        )
+      );
+      allow create, update, delete: if isAnyAdmin();
+    }
+    match /paystackPlans/{planKey} {
+      allow read, write: if isAnyAdmin();
+    }
+    match /paystackWebhookEvents/{eventId} {
+      allow read: if isAnyAdmin();
+      allow write: if false;
     }
     match /billingSubscriptions/{subId} {
       allow read: if isAnyAdmin() || (
@@ -1167,6 +1224,43 @@ service cloud.firestore {
         allow read: if isAnyAdmin() || isStaffOrTutor();
         allow write: if isAnyAdmin();
       }
+    }
+
+    // =========================================================================
+    // LEGAL, PRIVACY & NDPA / GAID COMPLIANCE COLLECTIONS
+    // =========================================================================
+    match /legalConsentRecords/{recordId} {
+      allow read: if isAnyAdmin() || (
+        isAuth() && (
+          resource.data.get('userId', '') == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.get('email', '').lower() == request.auth.token.email.lower())
+        )
+      );
+      allow create: if isAuth() &&
+        request.resource.data.get('userId', '') == request.auth.uid &&
+        request.resource.data.get('policyVersion', '') is string &&
+        request.resource.data.get('policyVersion', '').size() > 0 &&
+        request.resource.data.get('policyVersion', '').size() <= 40;
+      allow update, delete: if false;
+    }
+
+    match /newsletterSubscriptions/{subId} {
+      allow read: if isAnyAdmin();
+      allow create, update, delete: if isAnyAdmin();
+    }
+
+    match /privacyRequests/{requestId} {
+      allow read: if isAnyAdmin() || (
+        isAuth() && (
+          resource.data.get('userId', '') == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.get('requesterEmail', '').lower() == request.auth.token.email.lower())
+        )
+      );
+      allow create: if isAuth() &&
+        request.resource.data.get('userId', '') == request.auth.uid &&
+        request.resource.data.get('status', '') == 'RECEIVED' &&
+        request.resource.data.get('requestType', '') in ['ACCESS', 'RECTIFICATION', 'ERASURE', 'OBJECTION', 'PORTABILITY', 'WITHDRAW_CONSENT', 'COMPLAINT'];
+      allow update, delete: if isAnyAdmin();
     }
 
     match /{document=**} { allow read, write: if false; }

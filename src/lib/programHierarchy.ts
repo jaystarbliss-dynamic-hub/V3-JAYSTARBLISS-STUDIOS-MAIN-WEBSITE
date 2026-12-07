@@ -26,6 +26,160 @@ export interface ProgramPriceConfig {
   label?: string;
 }
 
+export type ProgramBillingType = 'ONE_TIME' | 'RECURRING';
+
+export type PaystackBillingInterval =
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'quarterly'
+  | 'biannually'
+  | 'annually';
+
+export interface ProgramStructuredPricingConfig {
+  paymentRequirement: 'FREE' | 'PAID';
+  billingType: ProgramBillingType;
+  currency: string;
+  amount: number;
+  amountMinorUnits: number;
+  setupFee: number;
+  setupFeeMinorUnits: number;
+  billingInterval: PaystackBillingInterval | null;
+  billingCycleCount: number | null;
+  firstBillingCondition: string;
+  renewalTerms: string;
+  cancellationTerms: string;
+  gracePeriodDays: number;
+  paystackPlanCode?: string | null;
+}
+
+export interface ProgramEnrollmentControls {
+  requiresApproval: boolean;
+  requiresAgreement: boolean;
+  paymentRequired: boolean;
+  allowApplications: boolean;
+  allowPricingOverride: boolean;
+}
+
+export const PAYSTACK_BILLING_INTERVALS: Array<{
+  value: PaystackBillingInterval;
+  label: string;
+  shortLabel: string;
+  approxWeeks: number;
+}> = [
+  { value: 'daily', label: 'Daily', shortLabel: 'per day', approxWeeks: 1 },
+  { value: 'weekly', label: 'Weekly', shortLabel: 'per week', approxWeeks: 1 },
+  { value: 'monthly', label: 'Monthly', shortLabel: 'per month', approxWeeks: 4 },
+  { value: 'quarterly', label: 'Quarterly (Every 3 Months)', shortLabel: 'per quarter', approxWeeks: 12 },
+  { value: 'biannually', label: 'Bi-Annually (Every 6 Months)', shortLabel: 'every 6 months', approxWeeks: 26 },
+  { value: 'annually', label: 'Annually (Yearly)', shortLabel: 'per year', approxWeeks: 52 },
+];
+
+export function normalizePaystackBillingInterval(raw?: unknown): PaystackBillingInterval | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'daily') return 'daily';
+  if (s === 'weekly') return 'weekly';
+  if (s === 'monthly' || s.includes('month')) return 'monthly';
+  if (s === 'quarterly' || s === 'termly' || s.includes('quarter') || s.includes('term')) return 'quarterly';
+  if (s === 'biannually' || s === 'biannual' || s === 'semi-annually' || s.includes('6 month')) return 'biannually';
+  if (s === 'annually' || s === 'annual' || s === 'yearly' || s.includes('year')) return 'annually';
+  return null;
+}
+
+export function formatPaystackIntervalLabel(interval?: string | null): string {
+  const norm = normalizePaystackBillingInterval(interval);
+  const found = PAYSTACK_BILLING_INTERVALS.find((i) => i.value === norm);
+  return found ? found.label : 'One-Time';
+}
+
+export function formatProgramBillingSummary(program: Partial<ProgramRecord>): {
+  isFree: boolean;
+  isRecurring: boolean;
+  amount: number;
+  amountMinorUnits: number;
+  setupFee: number;
+  currency: string;
+  billingInterval: PaystackBillingInterval | null;
+  feeLabel: string;
+  cadenceLabel: string;
+  badge: string;
+} {
+  const pc = program.pricingConfig;
+  const currency = String(pc?.currency || program.publicGroupPricing?.currency || 'NGN').toUpperCase();
+  const isFree =
+    pc?.paymentRequirement === 'FREE' ||
+    program.enrollmentControls?.paymentRequired === false;
+  const amount = isFree
+    ? 0
+    : Math.max(
+        0,
+        Number(
+          pc?.amount ??
+            program.publicGroupPricing?.amount ??
+            program.price ??
+            0
+        )
+      );
+  const amountMinorUnits = isFree
+    ? 0
+    : Math.max(0, Number(pc?.amountMinorUnits ?? Math.round(amount * 100)));
+  const setupFee = isFree ? 0 : Math.max(0, Number(pc?.setupFee || 0));
+  const isRecurring = !isFree && pc?.billingType === 'RECURRING';
+  const billingInterval = isRecurring
+    ? normalizePaystackBillingInterval(pc?.billingInterval) || 'monthly'
+    : null;
+  const intervalObj = billingInterval
+    ? PAYSTACK_BILLING_INTERVALS.find((i) => i.value === billingInterval)
+    : null;
+
+  if (isFree) {
+    return {
+      isFree: true,
+      isRecurring: false,
+      amount: 0,
+      amountMinorUnits: 0,
+      setupFee: 0,
+      currency,
+      billingInterval: null,
+      feeLabel: 'Free Programme',
+      cadenceLabel: 'No tuition fee required',
+      badge: 'Free',
+    };
+  }
+
+  const formattedAmount = amount > 0 ? `₦${amount.toLocaleString()}` : String(program.pricing || 'Fee Set on Approval');
+  if (isRecurring && intervalObj) {
+    return {
+      isFree: false,
+      isRecurring: true,
+      amount,
+      amountMinorUnits,
+      setupFee,
+      currency,
+      billingInterval,
+      feeLabel: amount > 0 ? `${formattedAmount} / ${intervalObj.value}` : formattedAmount,
+      cadenceLabel: `Recurring · ${intervalObj.label}${
+        pc?.billingCycleCount ? ` (${pc.billingCycleCount} cycles)` : ' (Ongoing until cancelled)'
+      }`,
+      badge: `Recurring · ${intervalObj.label}`,
+    };
+  }
+
+  return {
+    isFree: false,
+    isRecurring: false,
+    amount,
+    amountMinorUnits,
+    setupFee,
+    currency,
+    billingInterval: null,
+    feeLabel: formattedAmount,
+    cadenceLabel: program.publicGroupPricing?.billingCycle || 'One-Time Payment',
+    badge: 'One-Time',
+  };
+}
+
 export interface ProgramRecord {
   id: string;
   title: string;
@@ -91,6 +245,8 @@ export interface ProgramRecord {
   deliveryOptions: ProgramDeliveryOption[];
   publicGroupPricing: ProgramPriceConfig | null;
   privateMentorshipPricing: ProgramPriceConfig | null;
+  pricingConfig: ProgramStructuredPricingConfig;
+  enrollmentControls: ProgramEnrollmentControls;
   lessonsCount?: number;
   publishedAt?: any;
   isHot?: boolean;
@@ -867,6 +1023,139 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
         }
       : null;
 
+  const rawPricingCfg =
+    raw.pricingConfig && typeof raw.pricingConfig === 'object' ? raw.pricingConfig : {};
+  const rawControls =
+    raw.enrollmentControls && typeof raw.enrollmentControls === 'object'
+      ? raw.enrollmentControls
+      : {};
+
+  const resolvedPaymentRequirement: 'FREE' | 'PAID' =
+    String(rawPricingCfg.paymentRequirement || raw.paymentRequirement || '').toUpperCase() === 'FREE' ||
+    rawControls.paymentRequired === false ||
+    raw.paymentRequired === false
+      ? 'FREE'
+      : 'PAID';
+
+  const resolvedBillingType: ProgramBillingType =
+    resolvedPaymentRequirement === 'FREE'
+      ? 'ONE_TIME'
+      : String(rawPricingCfg.billingType || raw.billingType || '').toUpperCase() === 'RECURRING'
+      ? 'RECURRING'
+      : 'ONE_TIME';
+
+  const resolvedAmount =
+    resolvedPaymentRequirement === 'FREE'
+      ? 0
+      : Math.max(
+          0,
+          Number(
+            rawPricingCfg.amount ??
+              publicGroupPricing?.amount ??
+              legacyNumericPrice ??
+              0
+          )
+        );
+  const resolvedAmountMinorUnits =
+    resolvedPaymentRequirement === 'FREE'
+      ? 0
+      : Math.max(
+          0,
+          Math.round(
+            Number(rawPricingCfg.amountMinorUnits ?? resolvedAmount * 100) || 0
+          )
+        );
+  const resolvedSetupFee =
+    resolvedPaymentRequirement === 'FREE'
+      ? 0
+      : Math.max(0, Number(rawPricingCfg.setupFee ?? raw.setupFee ?? 0));
+  const resolvedSetupFeeMinorUnits =
+    resolvedPaymentRequirement === 'FREE'
+      ? 0
+      : Math.max(
+          0,
+          Math.round(
+            Number(rawPricingCfg.setupFeeMinorUnits ?? resolvedSetupFee * 100) || 0
+          )
+        );
+  const resolvedInterval =
+    resolvedBillingType === 'RECURRING'
+      ? normalizePaystackBillingInterval(
+          rawPricingCfg.billingInterval || raw.billingInterval || publicGroupPricing?.billingCycle
+        ) || 'monthly'
+      : null;
+  const resolvedCycleCountRaw = Number(rawPricingCfg.billingCycleCount ?? raw.billingCycleCount ?? 0);
+  const resolvedCycleCount =
+    resolvedBillingType === 'RECURRING' && Number.isFinite(resolvedCycleCountRaw) && resolvedCycleCountRaw > 0
+      ? Math.round(resolvedCycleCountRaw)
+      : null;
+
+  const pricingConfig: ProgramStructuredPricingConfig = {
+    paymentRequirement: resolvedPaymentRequirement,
+    billingType: resolvedBillingType,
+    currency: String(rawPricingCfg.currency || publicGroupPricing?.currency || 'NGN').toUpperCase(),
+    amount: resolvedAmount,
+    amountMinorUnits: resolvedAmountMinorUnits,
+    setupFee: resolvedSetupFee,
+    setupFeeMinorUnits: resolvedSetupFeeMinorUnits,
+    billingInterval: resolvedInterval,
+    billingCycleCount: resolvedCycleCount,
+    firstBillingCondition: String(
+      rawPricingCfg.firstBillingCondition ||
+        'Charged upon approval and student payment confirmation'
+    ).trim(),
+    renewalTerms: String(
+      rawPricingCfg.renewalTerms ||
+        (resolvedBillingType === 'RECURRING'
+          ? 'Automatically renews at the configured billing interval via Paystack until cancelled or completed.'
+          : 'Single payment covers the full programme term.')
+    ).trim(),
+    cancellationTerms: String(
+      rawPricingCfg.cancellationTerms ||
+        'Students may request cancellation before the next billing cycle from their Billing Center.'
+    ).trim(),
+    gracePeriodDays: Math.max(
+      0,
+      Math.min(30, Number(rawPricingCfg.gracePeriodDays ?? 7) || 7)
+    ),
+    paystackPlanCode: rawPricingCfg.paystackPlanCode
+      ? String(rawPricingCfg.paystackPlanCode).trim()
+      : null,
+  };
+
+  const enrollmentControls: ProgramEnrollmentControls = {
+    requiresApproval:
+      typeof rawControls.requiresApproval === 'boolean'
+        ? rawControls.requiresApproval
+        : typeof raw.requiresApproval === 'boolean'
+        ? raw.requiresApproval
+        : true,
+    requiresAgreement:
+      typeof rawControls.requiresAgreement === 'boolean'
+        ? rawControls.requiresAgreement
+        : typeof raw.requiresAgreement === 'boolean'
+        ? raw.requiresAgreement
+        : false,
+    paymentRequired:
+      resolvedPaymentRequirement === 'FREE'
+        ? false
+        : typeof rawControls.paymentRequired === 'boolean'
+        ? rawControls.paymentRequired
+        : typeof raw.paymentRequired === 'boolean'
+        ? raw.paymentRequired
+        : true,
+    allowApplications:
+      typeof rawControls.allowApplications === 'boolean'
+        ? rawControls.allowApplications
+        : typeof raw.allowApplications === 'boolean'
+        ? raw.allowApplications
+        : isEnrollable,
+    allowPricingOverride:
+      typeof rawControls.allowPricingOverride === 'boolean'
+        ? rawControls.allowPricingOverride
+        : true,
+  };
+
   return {
     id,
     title,
@@ -882,9 +1171,13 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
     deliveryMode: String(raw.deliveryMode || 'Online / Hybrid'),
     pricing: String(
       raw.pricing ||
-        (publicGroupPricing ? `₦${publicGroupPricing.amount.toLocaleString()}` : 'Contact Us')
+        (resolvedPaymentRequirement === 'FREE'
+          ? 'Free'
+          : publicGroupPricing
+          ? `₦${publicGroupPricing.amount.toLocaleString()}`
+          : 'Contact Us')
     ),
-    price: publicGroupPricing?.amount ?? legacyNumericPrice ?? undefined,
+    price: resolvedAmount || publicGroupPricing?.amount || legacyNumericPrice || undefined,
     featuredImage: String(
       raw.featuredImage || raw.image || raw.coverImage || raw.bannerImage || raw.bannerUrl || ''
     ),
@@ -934,6 +1227,8 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
     deliveryOptions,
     publicGroupPricing,
     privateMentorshipPricing,
+    pricingConfig,
+    enrollmentControls,
     lessonsCount: Number(raw.lessonsCount || curriculum.length || 0),
     publishedAt: raw.publishedAt || null,
     isHot: Boolean(raw.isHot),

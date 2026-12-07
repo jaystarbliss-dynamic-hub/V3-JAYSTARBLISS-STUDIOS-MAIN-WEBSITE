@@ -33,6 +33,7 @@ import {
   isProgramPublished,
   isProgramPubliclyEnrollable,
   computeProgramIndicators,
+  formatProgramBillingSummary,
 } from '../lib/programHierarchy';
 import { resolveProgramBackgroundImage } from '../lib/programMedia';
 import {
@@ -41,6 +42,7 @@ import {
   buildPortalProgramExplorePath,
   buildRegisterProgramUrl,
   resolveProgramSlug,
+  savePortalReturnDestination,
   shareOrCopyLink,
 } from '../lib/sharing';
 
@@ -156,6 +158,16 @@ const ProgramDetails: React.FC = () => {
     return isProgramPubliclyEnrollable(program);
   }, [program]);
 
+  const applicationsOpen = useMemo(() => {
+    if (!program || !isEnrollable) return false;
+    return program.enrollmentControls?.allowApplications !== false;
+  }, [program, isEnrollable]);
+
+  const billingSummary = useMemo(() => {
+    if (!program) return null;
+    return formatProgramBillingSummary(program);
+  }, [program]);
+
   const parentBreadcrumb = useMemo(() => {
     if (breadcrumbs.length < 2) return null;
     return breadcrumbs[breadcrumbs.length - 2];
@@ -173,7 +185,10 @@ const ProgramDetails: React.FC = () => {
 
   const structuredData = useMemo(() => {
     if (!program) return undefined;
-    const priceAmount = program.publicGroupPricing?.amount || program.price || undefined;
+    const priceAmount =
+      billingSummary && !billingSummary.isFree && billingSummary.amount > 0
+        ? billingSummary.amount
+        : program.publicGroupPricing?.amount || program.price || undefined;
     return {
       '@context': 'https://schema.org',
       '@type': 'Course',
@@ -187,18 +202,20 @@ const ProgramDetails: React.FC = () => {
         name: 'Jaystarbliss Studios',
         url: 'https://jaystarblissstudios.com',
       },
-      ...(priceAmount
+      ...(priceAmount !== undefined
         ? {
             offers: {
               '@type': 'Offer',
               price: String(priceAmount),
-              priceCurrency: program.publicGroupPricing?.currency || 'NGN',
-              availability: 'https://schema.org/InStock',
+              priceCurrency: billingSummary?.currency || program.publicGroupPricing?.currency || 'NGN',
+              availability: applicationsOpen
+                ? 'https://schema.org/InStock'
+                : 'https://schema.org/OutOfStock',
             },
           }
         : {}),
     };
-  }, [program, canonicalUrl]);
+  }, [program, canonicalUrl, billingSummary, applicationsOpen]);
 
   // Determine signed-in enrolment navigation behavior
   const authUser = auth.currentUser;
@@ -212,7 +229,7 @@ const ProgramDetails: React.FC = () => {
     Boolean(authUser) && sessionRole === 'student' && studentRegType === 'parent';
 
   const handlePrimaryEnrolClick = () => {
-    if (!program) return;
+    if (!program || !applicationsOpen) return;
     const programSlug = resolveProgramSlug(program);
 
     if (authUser && sessionRole === 'parent') {
@@ -240,17 +257,19 @@ const ProgramDetails: React.FC = () => {
       return;
     }
 
-    // Signed out: take user to login with validated same-origin return into portal explorer
+    // Signed out: store intended destination and take user to login with validated same-origin return
     const returnTo = buildPortalProgramExplorePath({
       role: 'student',
       programId: program.id,
       programSlug,
     });
+    savePortalReturnDestination(returnTo);
     navigate(
       buildLoginReturnUrl({
         returnTo,
         programId: program.id,
         programSlug,
+        applyProgram: program.id,
       })
     );
   };
@@ -338,10 +357,17 @@ const ProgramDetails: React.FC = () => {
     );
   }
 
+  const studentReturnPath = buildPortalProgramExplorePath({
+    role: 'student',
+    programId: program.id,
+    programSlug: resolveProgramSlug(program),
+  });
   const registerHref = buildRegisterProgramUrl({
     mode: 'student',
     programId: program.id,
     programSlug: resolveProgramSlug(program),
+    applyProgram: program.id,
+    returnTo: studentReturnPath,
   });
 
   return (
@@ -437,7 +463,12 @@ const ProgramDetails: React.FC = () => {
           {/* Action Row */}
           <div className="flex flex-wrap items-center gap-3 pt-6 border-t border-white/15">
             {isEnrollable ? (
-              isParentManagedStudent ? (
+              !applicationsOpen ? (
+                <div className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-slate-200">
+                  <ShieldCheck size={16} className="text-amber-300 shrink-0" />
+                  <span>Applications for this programme are currently closed.</span>
+                </div>
+              ) : isParentManagedStudent ? (
                 <div className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-slate-100">
                   <ShieldCheck size={16} className="text-amber-300 shrink-0" />
                   <span>
@@ -452,11 +483,9 @@ const ProgramDetails: React.FC = () => {
                     className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-red-900/30 transition-colors cursor-pointer"
                   >
                     <span>
-                      {authUser
-                        ? sessionRole === 'parent'
-                          ? 'Enrol a Child in Portal'
-                          : 'Apply in Student Portal'
-                        : 'Sign In to Enrol'}
+                      {authUser && sessionRole === 'parent'
+                        ? 'Enrol a Child in Portal'
+                        : 'Apply for This Programme'}
                     </span>
                     <ArrowRight size={15} />
                   </button>
@@ -464,6 +493,7 @@ const ProgramDetails: React.FC = () => {
                   {!authUser && (
                     <Link
                       to={registerHref}
+                      onClick={() => savePortalReturnDestination(studentReturnPath)}
                       className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs uppercase tracking-wider border border-white/20 transition-colors"
                     >
                       New Student? Register
@@ -545,15 +575,13 @@ const ProgramDetails: React.FC = () => {
                 </span>
               </div>
             )}
-            {isEnrollable && (
+            {isEnrollable && billingSummary && (
               <div>
                 <span className="text-white/50 block uppercase tracking-widest font-bold text-[10px] mb-0.5">
-                  Public Tuition
+                  Fee &amp; Billing ({billingSummary.badge})
                 </span>
-                <span className="font-bold text-white tabular-nums">
-                  {program.publicGroupPricing?.amount
-                    ? `₦${program.publicGroupPricing.amount.toLocaleString()}`
-                    : program.pricing || 'Contact Admissions'}
+                <span className="font-bold text-white tabular-nums block">
+                  {billingSummary.feeLabel}
                 </span>
               </div>
             )}
@@ -782,21 +810,29 @@ const ProgramDetails: React.FC = () => {
                   </div>
                 )}
 
-                {isEnrollable && (
+                {isEnrollable && billingSummary && (
                   <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-                    {program.publicGroupPricing && program.publicGroupPricing.amount > 0 && (
-                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                          {program.publicGroupPricing.label || 'Public Group Class'}
-                        </div>
-                        <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
-                          ₦{program.publicGroupPricing.amount.toLocaleString()}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {program.publicGroupPricing.billingCycle}
-                        </div>
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {billingSummary.isFree ? 'Tuition Structure' : 'Standard Programme Fee'}
+                        </span>
+                        <span className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                          {billingSummary.badge}
+                        </span>
                       </div>
-                    )}
+                      <div className="text-xl font-black text-slate-900 dark:text-white tabular-nums">
+                        {billingSummary.feeLabel}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {billingSummary.cadenceLabel}
+                      </div>
+                      {billingSummary.setupFee > 0 && (
+                        <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 pt-1">
+                          One-time setup / registration fee: ₦{billingSummary.setupFee.toLocaleString()}
+                        </div>
+                      )}
+                    </div>
 
                     {program.privateMentorshipPricing &&
                       program.privateMentorshipPricing.amount > 0 && (
@@ -812,17 +848,38 @@ const ProgramDetails: React.FC = () => {
                           </div>
                         </div>
                       )}
+
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
+                        <span>
+                          {program.enrollmentControls?.requiresApproval !== false
+                            ? 'Admissions review & approval required'
+                            : 'Instant enrolment confirmation available'}
+                        </span>
+                      </div>
+                      {program.enrollmentControls?.requiresAgreement && (
+                        <div className="flex items-center gap-1.5">
+                          <CheckCircle2 size={12} className="text-amber-600 shrink-0" />
+                          <span>Electronic programme agreement required before activation</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
                 <div className="pt-2 space-y-2.5">
-                  {isEnrollable && !isParentManagedStudent && (
+                  {isEnrollable && applicationsOpen && !isParentManagedStudent && (
                     <button
                       type="button"
                       onClick={handlePrimaryEnrolClick}
                       className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white font-extrabold text-xs uppercase tracking-wider transition-colors cursor-pointer"
                     >
-                      <span>{authUser ? 'Continue in Portal' : 'Sign In to Enrol'}</span>
+                      <span>
+                        {authUser && sessionRole === 'parent'
+                          ? 'Enrol a Child in Portal'
+                          : 'Apply for This Programme'}
+                      </span>
                       <ArrowRight size={14} />
                     </button>
                   )}

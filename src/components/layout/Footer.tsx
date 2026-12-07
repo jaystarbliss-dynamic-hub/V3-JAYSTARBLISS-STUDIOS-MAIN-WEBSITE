@@ -1,21 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, Phone, MapPin, ExternalLink, Globe } from 'lucide-react';
+import { Mail, Phone, MapPin, ExternalLink, Globe, ShieldCheck, Loader2 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { JaystarblissIcon } from '../common/JaystarblissLogo';
 import { useToast } from '../../contexts/ToastContext';
+import { useCookieConsent } from '../../contexts/CookieConsentContext';
+import { submitNewsletterSubscription } from '../../lib/legalConsent';
+import { CANONICAL_LEGAL_IDENTITY } from '../../lib/legalDocuments';
 
 const Footer: React.FC = () => {
   const { toast } = useToast();
+  const { openPreferences } = useCookieConsent();
   const [email, setEmail] = useState('');
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [subscribing, setSubscribing] = useState(false);
   const [settings, setSettings] = useState({
-    companyName: 'Jaystarbliss Studios',
-    contactEmail: 'jaystarblissstudios@gmail.com',
-    contactPhone: '+234 913 651 8194',
-    secondaryPhone: '+234 913 052 9010',
+    companyName: CANONICAL_LEGAL_IDENTITY.brandName,
+    contactEmail: CANONICAL_LEGAL_IDENTITY.supportEmail,
+    privacyEmail: CANONICAL_LEGAL_IDENTITY.privacyEmail,
+    contactPhone: CANONICAL_LEGAL_IDENTITY.phonePrimary,
+    secondaryPhone: CANONICAL_LEGAL_IDENTITY.phoneSecondary,
     googleBusinessUrl: 'https://share.google/mqVU8pAgKEDjOfGHe',
-    address: 'Lagos, Nigeria',
+    address: CANONICAL_LEGAL_IDENTITY.address,
     twitter: '#',
     linkedin: '#',
     instagram: '#'
@@ -30,7 +37,6 @@ const Footer: React.FC = () => {
           setSettings(prev => ({ ...prev, ...docSnap.data() }));
         }
       } catch (error) {
-        // Fallback safely to default company & contact info
         console.warn("Notice: Using default settings configuration:", error);
       }
     };
@@ -38,12 +44,32 @@ const Footer: React.FC = () => {
     return () => { isMounted = false; };
   }, []);
 
-  const handleSubscribe = (e: React.FormEvent) => {
+  const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) return;
-    // Process newsletter subscription
-    setEmail('');
-    toast.success('Thank you for subscribing to Jaystarbliss Studios updates & curriculum newsletters!');
+    if (!marketingOptIn) {
+      toast.error('Please tick the box to confirm you want to receive newsletter updates.');
+      return;
+    }
+    setSubscribing(true);
+    try {
+      const result = await submitNewsletterSubscription({
+        email,
+        marketingOptInAccepted: true,
+        source: 'footer_newsletter',
+      });
+      setEmail('');
+      setMarketingOptIn(false);
+      toast.success(result.message);
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Could not complete your newsletter subscription right now. Please try again.'
+      );
+    } finally {
+      setSubscribing(false);
+    }
   };
 
   return (
@@ -92,13 +118,13 @@ const Footer: React.FC = () => {
               <li><Link to="/about" className="text-gray-400 hover:text-brand-red transition-colors font-medium">About Us</Link></li>
               <li><Link to="/programs" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Programs</Link></li>
               <li><Link to="/services" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Services</Link></li>
-              <li><Link to="/portfolio" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Portfolio & Showcase</Link></li>
+              <li><Link to="/portfolio" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Portfolio &amp; Showcase</Link></li>
               <li><Link to="/magic-particles" className="text-cyan-400 hover:text-cyan-300 transition-colors font-medium flex items-center gap-1">Magic Particles</Link></li>
               <li><Link to="/school-partnership" className="text-gray-400 hover:text-brand-red transition-colors font-medium">School Partnerships</Link></li>
             </ul>
           </div>
 
-          {/* Column 3: Resources (Span 2) */}
+          {/* Column 3: Resources & Legal (Span 2) */}
           <div className="lg:col-span-2">
             <h3 className="text-white font-bold mb-6 tracking-wide uppercase text-sm">Resources</h3>
             <ul className="space-y-4">
@@ -107,27 +133,53 @@ const Footer: React.FC = () => {
               <li><Link to="/blog" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Blog</Link></li>
               <li><Link to="/faq" className="text-gray-400 hover:text-brand-red transition-colors font-medium">FAQ</Link></li>
               <li><Link to="/contact" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Contact</Link></li>
+              <li><Link to="/privacy-request" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Privacy Request</Link></li>
             </ul>
           </div>
 
           {/* Column 4: Newsletter & Contact (Span 4) */}
           <div className="lg:col-span-4">
             <h3 className="text-white font-bold mb-6 tracking-wide uppercase text-sm">Stay Updated</h3>
-            <p className="text-gray-400 mb-6 font-medium text-sm">
-              Subscribe to our newsletter for the latest updates on programs and tech insights.
+            <p className="text-gray-400 mb-4 font-medium text-sm">
+              Subscribe to our newsletter for programme openings and technology learning insights.
             </p>
-            <form onSubmit={handleSubscribe} className="flex gap-2 mb-8">
-              <input 
-                type="email" 
-                placeholder="Enter your email" 
-                className="bg-slate-800 text-white px-4 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-red flex-grow border border-slate-700 text-sm"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-              <button type="submit" className="bg-brand-red hover:bg-red-700 text-white px-6 py-3 rounded-lg font-bold transition-colors text-sm">
-                Join
-              </button>
+            <form onSubmit={handleSubscribe} className="mb-8 space-y-3">
+              <div className="flex gap-2">
+                <input 
+                  type="email" 
+                  placeholder="Enter your email" 
+                  className="bg-slate-800 text-white px-4 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-red flex-grow border border-slate-700 text-sm"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={subscribing}
+                  className="bg-brand-red hover:bg-red-700 disabled:opacity-60 text-white px-5 py-3 rounded-lg font-bold transition-colors text-sm inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {subscribing ? <Loader2 size={15} className="animate-spin" /> : 'Join'}
+                </button>
+              </div>
+              <label className="flex items-start gap-2.5 text-xs text-gray-400 leading-relaxed cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={marketingOptIn}
+                  onChange={(e) => setMarketingOptIn(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 accent-[#B91C1C] shrink-0 cursor-pointer"
+                />
+                <span>
+                  I opt in to receive Jaystarbliss Studios newsletters under the{' '}
+                  <Link to="/privacy-policy" className="text-gray-200 underline hover:text-white">
+                    Privacy Policy
+                  </Link>
+                  .{' '}
+                  <Link to="/unsubscribe" className="text-gray-300 underline hover:text-white">
+                    Unsubscribe anytime
+                  </Link>
+                  .
+                </span>
+              </label>
             </form>
             
             <div className="space-y-3">
@@ -135,13 +187,19 @@ const Footer: React.FC = () => {
                 <Mail size={16} className="text-brand-red shrink-0" />
                 <span className="font-medium text-sm break-all">{settings.contactEmail}</span>
               </a>
+              <a href={`mailto:${settings.privacyEmail || CANONICAL_LEGAL_IDENTITY.privacyEmail}`} className="flex items-center gap-3 text-gray-400 hover:text-white transition-colors">
+                <ShieldCheck size={16} className="text-brand-red shrink-0" />
+                <span className="font-medium text-sm break-all">
+                  Privacy Desk: {settings.privacyEmail || CANONICAL_LEGAL_IDENTITY.privacyEmail}
+                </span>
+              </a>
               <div className="flex flex-col gap-1.5">
                 <a href="tel:+2349136518194" className="flex items-center gap-3 text-gray-400 hover:text-white transition-colors">
                   <Phone size={16} className="text-brand-red shrink-0" />
-                  <span className="font-medium text-sm">+234 913 651 8194</span>
+                  <span className="font-medium text-sm">{settings.contactPhone}</span>
                 </a>
                 <a href="tel:+2349130529010" className="flex items-center gap-3 text-gray-400 hover:text-white transition-colors pl-7">
-                  <span className="font-medium text-sm">+234 913 052 9010</span>
+                  <span className="font-medium text-sm">{settings.secondaryPhone}</span>
                 </a>
               </div>
               <div className="flex items-center gap-3 text-gray-400">
@@ -161,13 +219,33 @@ const Footer: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-8 border-t border-slate-800 flex flex-col md:flex-row justify-between items-center gap-4">
-          <p className="text-gray-500 font-medium text-sm">
+        <div className="pt-8 border-t border-slate-800 flex flex-col lg:flex-row justify-between items-center gap-4">
+          <p className="text-gray-400 font-medium text-sm text-center lg:text-left">
             &copy; {new Date().getFullYear()} {settings.companyName}. All rights reserved.
           </p>
-          <div className="flex gap-6 text-sm font-medium">
-            <Link to="#" className="text-gray-500 hover:text-white transition-colors">Privacy Policy</Link>
-            <Link to="#" className="text-gray-500 hover:text-white transition-colors">Terms of Service</Link>
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-sm font-medium">
+            <Link to="/privacy-policy" className="text-gray-400 hover:text-white transition-colors">
+              Privacy Policy
+            </Link>
+            <Link to="/terms-of-service" className="text-gray-400 hover:text-white transition-colors">
+              Terms of Service
+            </Link>
+            <Link to="/cookie-policy" className="text-gray-400 hover:text-white transition-colors">
+              Cookie Policy
+            </Link>
+            <Link to="/refund-policy" className="text-gray-400 hover:text-white transition-colors">
+              Refund Policy
+            </Link>
+            <Link to="/privacy-request" className="text-gray-400 hover:text-white transition-colors">
+              Privacy Request
+            </Link>
+            <button
+              type="button"
+              onClick={openPreferences}
+              className="text-gray-400 hover:text-white transition-colors cursor-pointer"
+            >
+              Cookie Preferences
+            </button>
           </div>
         </div>
       </div>
@@ -176,3 +254,4 @@ const Footer: React.FC = () => {
 };
 
 export default Footer;
+

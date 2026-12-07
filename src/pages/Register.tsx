@@ -28,7 +28,12 @@ import {
 } from '../lib/programHierarchy';
 import { submitStudentProgrammeApplication } from '../lib/programmeEnrollments';
 import { dispatchActionableAlert } from '../lib/adminAlertDispatcher';
-import { buildPortalProgramExplorePath, resolveProgramSlug } from '../lib/sharing';
+import {
+  buildPortalProgramExplorePath,
+  clearPortalReturnDestination,
+  resolveProgramSlug,
+  savePortalReturnDestination,
+} from '../lib/sharing';
 import {
   REGISTRATION_PROGRAM_CATEGORIES,
   buildGoalGuidanceForPrograms,
@@ -36,6 +41,8 @@ import {
   type RegistrationProgramCategoryId,
 } from '../lib/registrationCatalog';
 import { buildInitialIndividualStudentOnboardingFields } from '../lib/individualOnboarding';
+import { recordLegalConsent, submitNewsletterSubscription } from '../lib/legalConsent';
+import { LEGAL_POLICY_VERSION } from '../lib/legalDocuments';
 import './Portal.css';
 import './SecurePortalTheme.css';
 
@@ -107,6 +114,9 @@ const Register: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [agreeTerms, setAgreeTerms] = useState(false);
+  const [guardianAuthorityAttested, setGuardianAuthorityAttested] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [studentMediaOptIn, setStudentMediaOptIn] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
   
   // Parent Fields
@@ -151,13 +161,22 @@ const Register: React.FC = () => {
   // URL mode & programme preselection initialization
   useEffect(() => {
     const urlMode = searchParams.get('mode');
+    const qProgId = searchParams.get('applyProgram') || searchParams.get('programId');
+    const qProgSlug = searchParams.get('programSlug');
+    const qReturnTo = searchParams.get('returnTo');
+
+    if (qReturnTo) {
+      savePortalReturnDestination(qReturnTo);
+    }
+
     if (urlMode === 'tutor' || urlMode === 'student' || urlMode === 'parent') {
       setMode(urlMode);
       setCurrentStepIndex(1); // Skip to basic details if mode is in URL
+    } else if (qProgId || qProgSlug) {
+      setMode('student');
+      setCurrentStepIndex(1);
     }
 
-    const qProgId = searchParams.get('programId');
-    const qProgSlug = searchParams.get('programSlug');
     if (!qProgId && !qProgSlug) return;
 
     let mounted = true;
@@ -339,7 +358,11 @@ const Register: React.FC = () => {
         return false;
       }
       if (!agreeTerms) {
-        setError('Please accept the terms and conditions to proceed.');
+        setError('Please accept the Terms of Service, Privacy Policy, and Refund Policy to proceed.');
+        return false;
+      }
+      if (mode === 'parent' && !guardianAuthorityAttested) {
+        setError('Please confirm that you have legal parental or guardian authority to enrol minors.');
         return false;
       }
       return true;
@@ -455,6 +478,27 @@ const Register: React.FC = () => {
           email: email.trim().toLowerCase(),
         });
         await notifyAdminsOfRegistration(cred.user);
+
+        void recordLegalConsent({
+          userId: cred.user.uid,
+          email: email.trim().toLowerCase(),
+          userRole: 'parent',
+          consentContext: 'parent_enrollment',
+          acceptedDocuments: ['terms_of_service', 'privacy_policy', 'refund_policy', 'parents_schedule'],
+          optionalConsents: {
+            marketingEmails: marketingOptIn,
+            studentMediaShowcase: studentMediaOptIn,
+          },
+          guardianAuthorityAttested: true,
+          sourceRoute: '/register',
+        });
+        if (marketingOptIn) {
+          void submitNewsletterSubscription({
+            email: email.trim().toLowerCase(),
+            marketingOptInAccepted: true,
+            source: 'register_parent',
+          }).catch(() => undefined);
+        }
         
         sessionStorage.setItem('userId', cred.user.uid);
         sessionStorage.setItem('userRole', 'parent');
@@ -547,6 +591,27 @@ const Register: React.FC = () => {
         });
         await notifyAdminsOfRegistration(cred.user).catch(() => undefined);
 
+        void recordLegalConsent({
+          userId: cred.user.uid,
+          email: cleanEmail,
+          userRole: 'student',
+          consentContext: 'registration',
+          acceptedDocuments: ['terms_of_service', 'privacy_policy', 'refund_policy', 'education_schedule'],
+          optionalConsents: {
+            marketingEmails: marketingOptIn,
+            studentMediaShowcase: studentMediaOptIn,
+          },
+          guardianAuthorityAttested: false,
+          sourceRoute: '/register',
+        });
+        if (marketingOptIn) {
+          void submitNewsletterSubscription({
+            email: cleanEmail,
+            marketingOptInAccepted: true,
+            source: 'register_student',
+          }).catch(() => undefined);
+        }
+
         void dispatchActionableAlert({
           category: 'student_request',
           categoryLabel: 'New Individual Student Application',
@@ -595,8 +660,11 @@ const Register: React.FC = () => {
         sessionStorage.setItem('userName', cleanFullName);
         sessionStorage.setItem('studentUsername', unameCheck.cleanUsername);
 
+        clearPortalReturnDestination();
         setSuccess(
-          'Your student account has been created and your application has been submitted! You now have access to your onboarding portal while our admissions team reviews your application.'
+          preselectedProgram
+            ? `Your student account is ready and your application for ${preselectedProgram.title} has been submitted! You now have access to your onboarding portal while admissions reviews your application.`
+            : 'Your student account has been created and your application has been submitted! You now have access to your onboarding portal while our admissions team reviews your application.'
         );
         toast.success('Account created! Opening your student onboarding dashboard...');
 
@@ -736,6 +804,24 @@ const Register: React.FC = () => {
           replyTo: email.trim().toLowerCase(),
           dedupeKey: `tut_app_${tutorAppRef.id}`,
         });
+
+        void recordLegalConsent({
+          email: email.trim().toLowerCase(),
+          userRole: 'tutor_applicant',
+          consentContext: 'tutor_application',
+          acceptedDocuments: ['terms_of_service', 'privacy_policy', 'tutors_schedule'],
+          optionalConsents: {
+            marketingEmails: marketingOptIn,
+          },
+          sourceRoute: '/register',
+        });
+        if (marketingOptIn) {
+          void submitNewsletterSubscription({
+            email: email.trim().toLowerCase(),
+            marketingOptInAccepted: true,
+            source: 'register_tutor',
+          }).catch(() => undefined);
+        }
 
         setSuccess('Instructor Application submitted! Once approved, you will upload your profile portrait inside your tutor portal to complete onboarding.');
         toast.success('Instructor application received! Our team will review and contact you soon.');
@@ -1591,29 +1677,99 @@ const Register: React.FC = () => {
                 </div>
               </div>
 
-              {/* Terms Checkbox */}
-              <label className="flex items-start gap-2.5 cursor-pointer pt-1 text-xs text-slate-300 select-none">
-                <input
-                  type="checkbox"
-                  checked={agreeTerms}
-                  onChange={e => setAgreeTerms(e.target.checked)}
-                  className="mt-0.5 rounded border-white/20 bg-white/10 text-brand-red focus:ring-brand-red"
-                />
-                <span>
-                  I agree to the Jaystarbliss Studios{' '}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setShowTermsModal(true);
-                    }}
-                    className="text-white underline hover:text-brand-red font-semibold cursor-pointer"
-                  >
-                    Terms of Service and Privacy Policy
-                  </button>
-                  .
-                </span>
-              </label>
+              {/* Required Legal Acceptance */}
+              <div className="space-y-2.5 pt-1">
+                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-300 select-none leading-relaxed">
+                  <input
+                    type="checkbox"
+                    checked={agreeTerms}
+                    onChange={e => setAgreeTerms(e.target.checked)}
+                    className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
+                  />
+                  <span>
+                    I have read and agree to the Jaystarbliss Studios{' '}
+                    <Link
+                      to="/terms-of-service"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-white underline hover:text-red-400 font-semibold"
+                    >
+                      Terms of Service
+                    </Link>
+                    ,{' '}
+                    <Link
+                      to="/privacy-policy"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-white underline hover:text-red-400 font-semibold"
+                    >
+                      Privacy Policy
+                    </Link>
+                    , and{' '}
+                    <Link
+                      to="/refund-policy"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-white underline hover:text-red-400 font-semibold"
+                    >
+                      Refund Policy
+                    </Link>{' '}
+                    (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setShowTermsModal(true);
+                      }}
+                      className="text-slate-200 underline hover:text-white font-medium cursor-pointer"
+                    >
+                      quick summary
+                    </button>
+                    ). <span className="text-red-400">*</span>
+                  </span>
+                </label>
+
+                {mode === 'parent' && (
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-300 select-none leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={guardianAuthorityAttested}
+                      onChange={e => setGuardianAuthorityAttested(e.target.checked)}
+                      className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
+                    />
+                    <span>
+                      I confirm that I am the parent or legally authorised guardian of any minor child I enrol under this account.{' '}
+                      <span className="text-red-400">*</span>
+                    </span>
+                  </label>
+                )}
+
+                {(mode === 'parent' || mode === 'student') && (
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-400 select-none leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={studentMediaOptIn}
+                      onChange={e => setStudentMediaOptIn(e.target.checked)}
+                      className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
+                    />
+                    <span>
+                      <strong className="text-slate-200">Optional:</strong> I opt in to allow approved student showcase projects or class photos to be featured publicly (never required for enrolment; revocable anytime).
+                    </span>
+                  </label>
+                )}
+
+                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-400 select-none leading-relaxed">
+                  <input
+                    type="checkbox"
+                    checked={marketingOptIn}
+                    onChange={e => setMarketingOptIn(e.target.checked)}
+                    className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
+                  />
+                  <span>
+                    <strong className="text-slate-200">Optional:</strong> Send me programme openings and newsletter updates from Jaystarbliss Studios (unsubscribe anytime).
+                  </span>
+                </label>
+              </div>
 
               {/* Submit Button */}
               <div className="pt-2">
@@ -1690,7 +1846,7 @@ const Register: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 id="register-terms-title" className="text-base font-bold text-white">
-                Terms of Service &amp; Privacy Policy
+                Legal &amp; Privacy Summary (v{LEGAL_POLICY_VERSION})
               </h3>
               <button
                 type="button"
@@ -1702,19 +1858,32 @@ const Register: React.FC = () => {
             </div>
             <div className="space-y-3 text-xs leading-relaxed text-slate-300 max-h-[60vh] overflow-y-auto pr-1 custom-scrollbar">
               <p>
-                By creating a Jaystarbliss Studios Portal account, you confirm that the registration information
-                provided is accurate and authorized for yourself, your ward, or your teaching profile.
+                By creating a Jaystarbliss Studios account, you confirm that your registration information is accurate and authorised for yourself, your ward, or your teaching profile under Nigerian law and the NDPA 2023.
               </p>
               <p>
-                <strong className="text-white">Portal Access &amp; Conduct:</strong> Student, parent, and instructor
-                credentials are personal and must not be shared. Assessments, live classes, and academic records are
-                monitored to uphold academic integrity.
+                <strong className="text-white">Portal Access &amp; Conduct:</strong> Account credentials are personal and must not be shared. Enrolment in paid programmes requires administrative approval and confirmed payment.
               </p>
               <p>
-                <strong className="text-white">Data Privacy:</strong> Account details, class schedules, and academic
-                progress are stored securely solely to deliver instruction, guardian reporting, and verified
-                certification within Jaystarbliss Studios.
+                <strong className="text-white">Data Protection &amp; Student Media:</strong> Personal and academic data are processed strictly to deliver education, guardian reporting, and billing. Public student photos or showcase features are strictly opt-in only.
               </p>
+              <p>
+                <strong className="text-white">Refunds:</strong> Eligible tuition qualifies for a 100% refund up to 7 days before programme start under our{' '}
+                <Link to="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-red-400 underline">
+                  Refund &amp; Cancellation Policy
+                </Link>
+                .
+              </p>
+              <div className="flex flex-wrap gap-4 pt-2 border-t border-white/10">
+                <Link to="/terms-of-service" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+                  Full Terms of Service
+                </Link>
+                <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+                  Full Privacy Policy
+                </Link>
+                <Link to="/cookie-policy" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+                  Cookie Policy
+                </Link>
+              </div>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
               <button

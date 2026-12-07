@@ -24,6 +24,10 @@ import { getFriendlyErrorMessage, logInternalDiagnostic } from '../utils/friendl
 import { reconcileParentAndChildrenAccount } from '../lib/usernameRegistry';
 import {
   buildPortalProgramExplorePath,
+  buildRegisterProgramUrl,
+  clearPortalReturnDestination,
+  readPortalReturnDestination,
+  savePortalReturnDestination,
   validateSameOriginReturnPath,
 } from '../lib/sharing';
 import './Portal.css';
@@ -94,19 +98,38 @@ const SecurePortalLogin: React.FC = () => {
   const { toast } = useToast();
   const isStandalone = useStandalonePWA();
   const rawReturnTo = searchParams.get('returnTo');
-  const queryProgramId = searchParams.get('programId');
+  const queryProgramId = searchParams.get('applyProgram') || searchParams.get('programId');
   const queryProgramSlug = searchParams.get('programSlug');
+
+  React.useEffect(() => {
+    const safeIncoming = validateSameOriginReturnPath(rawReturnTo);
+    if (safeIncoming) {
+      savePortalReturnDestination(safeIncoming);
+    } else if (queryProgramId || queryProgramSlug) {
+      savePortalReturnDestination(
+        buildPortalProgramExplorePath({
+          role: 'student',
+          programId: queryProgramId,
+          programSlug: queryProgramSlug,
+        })
+      );
+    }
+  }, [rawReturnTo, queryProgramId, queryProgramSlug]);
 
   const resolvePostLoginRoute = (
     role: 'student' | 'parent',
     studentType?: string
   ): string => {
     const isParentManagedChild = role === 'student' && studentType === 'parent';
-    const safeReturn = validateSameOriginReturnPath(rawReturnTo);
+    const safeReturn =
+      validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination();
+    clearPortalReturnDestination();
     if (safeReturn) {
       if (
         isParentManagedChild &&
-        (safeReturn.includes('tab=explore') || safeReturn.includes('/portal/student/payments'))
+        (safeReturn.includes('tab=explore') ||
+          safeReturn.includes('applyProgram=') ||
+          safeReturn.includes('/portal/student/payments'))
       ) {
         return '/portal/student';
       }
@@ -134,13 +157,13 @@ const SecurePortalLogin: React.FC = () => {
     return role === 'parent' ? '/portal/parent' : '/portal/student';
   };
 
-  const registerLinkHref = (() => {
-    const params = new URLSearchParams();
-    if (queryProgramId) params.set('programId', queryProgramId);
-    if (queryProgramSlug) params.set('programSlug', queryProgramSlug);
-    const qs = params.toString();
-    return qs ? `/register?${qs}` : '/register';
-  })();
+  const registerLinkHref = buildRegisterProgramUrl({
+    mode: queryProgramId || queryProgramSlug ? 'student' : undefined,
+    programId: queryProgramId,
+    programSlug: queryProgramSlug,
+    applyProgram: queryProgramId,
+    returnTo: validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination(),
+  });
   const [portalMode, setPortalMode] = useState<PortalMode>('institute');
   const [instituteTab, setInstituteTab] = useState<InstituteRole>('student');
   const [identifier, setIdentifier] = useState(''); 

@@ -19,6 +19,8 @@ import {
   buildCanonicalTutorApplicationPayload,
 } from '../lib/tutorDirectory';
 import { dispatchActionableAlert } from '../lib/adminAlertDispatcher';
+import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
+import { recordLegalConsent } from '../lib/legalConsent';
 
 const steps = [
   { id: 'personal', title: 'Personal Info', subtitle: 'Contact details', icon: User },
@@ -166,6 +168,14 @@ const TutorApplication: React.FC = () => {
         senderRole: 'Tutor Applicant',
         replyTo: formData.email.trim().toLowerCase(),
         dedupeKey: `tut_app_${appRef.id}`,
+      });
+
+      void recordLegalConsent({
+        email: formData.email.trim().toLowerCase(),
+        userRole: 'tutor_applicant',
+        consentContext: 'tutor_application',
+        acceptedDocuments: ['privacy_policy', 'terms_of_service', 'tutors_schedule'],
+        sourceRoute: '/tutor-application',
       });
 
       setSuccess(true);
@@ -490,6 +500,7 @@ const TutorApplication: React.FC = () => {
                             </div>
                           </div>
                         </div>
+                        <FormPrivacyNotice variant="tutor" />
                       </div>
                     </div>
                   )}

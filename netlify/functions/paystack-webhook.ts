@@ -160,6 +160,129 @@ export const handler: Handler = async (event) => {
           )
           .catch(() => undefined);
 
+        if (errorCode === "PAYMENT_METADATA_INVALID") {
+          // Handle recurring Paystack subscription renewal charges that carry plan_code + customer email without checkout metadata
+          const renewalPlanCode = String(
+            (typeof data.plan === "string" ? data.plan : data.plan?.plan_code) ||
+              data.plan_object?.plan_code ||
+              ""
+          ).trim();
+          const renewalEmail = String(data.customer?.email || "").trim().toLowerCase();
+          if (renewalPlanCode && renewalEmail && reference) {
+            const matchedSubSnap = await adminDb
+              .collection("billingSubscriptions")
+              .where("paystackPlanCode", "==", renewalPlanCode)
+              .limit(20)
+              .get()
+              .catch(() => null);
+            const targetSubDoc = matchedSubSnap?.docs.find(
+              (d) =>
+                String(d.data()?.recipientEmail || "").trim().toLowerCase() === renewalEmail
+            );
+            if (targetSubDoc) {
+              const subData = targetSubDoc.data() || {};
+              const enrId = String(subData.programmeEnrollmentId || "").trim();
+              const paidNaira = Math.round(Number(data.amount || 0)) / 100;
+              const paidAtIso = data.paid_at
+                ? new Date(data.paid_at).toISOString()
+                : new Date().toISOString();
+              const intervalDaysMap: Record<string, number> = {
+                daily: 1,
+                weekly: 7,
+                monthly: 30,
+                quarterly: 90,
+                biannually: 180,
+                annually: 365,
+              };
+              const intervalDays =
+                intervalDaysMap[String(subData.billingInterval || "monthly").toLowerCase()] || 30;
+              const nextEndIso = new Date(
+                Date.now() + intervalDays * 86400000
+              ).toISOString();
+
+              const canonicalPayRef = adminDb.collection("payments").doc(reference);
+              const existingPay = await canonicalPayRef.get().catch(() => null);
+              if (!existingPay?.exists) {
+                await canonicalPayRef.set({
+                  userId: subData.accountId || null,
+                  schoolId: null,
+                  billingContext: "STUDENT_PROGRAMME_ENROLLMENT",
+                  billingResponsibility: "STUDENT_SELF_FUNDED",
+                  programmeEnrollmentId: enrId || null,
+                  subscriptionId: targetSubDoc.id,
+                  programId: subData.programmeId || null,
+                  programTitle: subData.programmeName || subData.planName || "Programme",
+                  amount: paidNaira,
+                  baseAmount: paidNaira,
+                  currency: String(data.currency || "NGN").toUpperCase(),
+                  status: "PAID",
+                  reference,
+                  email: renewalEmail,
+                  isRecurringRenewal: true,
+                  paystackPlanCode: renewalPlanCode,
+                  verificationStatus: "PAYSTACK_WEBHOOK_RENEWAL",
+                  paidAt: new Date(paidAtIso),
+                  createdAt: new Date(),
+                });
+                await targetSubDoc.ref.set(
+                  {
+                    status: "ACTIVE",
+                    subscriptionStatus: "ACTIVE",
+                    currentPeriodEndAt: nextEndIso,
+                    nextDueAt: nextEndIso,
+                    lastSuccessfulPaymentAt: new Date(paidAtIso),
+                    lastPaymentReference: reference,
+                    updatedAt: new Date(),
+                  },
+                  { merge: true }
+                );
+                if (enrId) {
+                  await adminDb
+                    .collection("programme_enrollments")
+                    .doc(enrId)
+                    .set(
+                      {
+                        enrollmentStatus: "ACTIVE",
+                        applicationStatus: "active",
+                        paymentStatus: "PAID",
+                        subscriptionStatus: "ACTIVE",
+                        paidThrough: nextEndIso,
+                        nextDueDate: nextEndIso,
+                        lastPaymentReference: reference,
+                        lastPaidAt: new Date(paidAtIso),
+                        updatedAt: new Date(),
+                      },
+                      { merge: true }
+                    );
+                }
+                if (subData.accountId) {
+                  await createPortalNotification({
+                    recipientId: String(subData.accountId),
+                    email: undefined,
+                    title: `Subscription Renewed: ${subData.programmeName || "Programme"}`,
+                    message: `Your recurring payment of ₦${paidNaira.toLocaleString()} for ${subData.programmeName || "your programme"} succeeded. Access continues uninterrupted.`,
+                    type: "SUBSCRIPTION_RENEWED",
+                    data: { programmeEnrollmentId: enrId, reference, amount: paidNaira },
+                  });
+                }
+              }
+              await webhookEventRef
+                .set(
+                  {
+                    status: "PROCESSED",
+                    processedAt: new Date().toISOString(),
+                    note: "Recurring subscription renewal reconciled",
+                    lastError: null,
+                    updatedAt: new Date().toISOString(),
+                  },
+                  { merge: true }
+                )
+                .catch(() => undefined);
+              return json(200, "Recurring renewal reconciled");
+            }
+          }
+        }
+
         if (isTerminalValidationMismatch) {
           // Terminal validation mismatch (e.g. amount, currency, owner, or environment mismatch):
           // Log to treasuryLogs for audit review and acknowledge with 200 so Paystack does not retry forever.
@@ -183,6 +306,238 @@ export const handler: Handler = async (event) => {
         console.error("Retryable Paystack charge reconciliation error:", errorCode);
         return json(500, "Retryable charge reconciliation error");
       }
+    }
+
+    // =========================================================================
+    // PAYSTACK RECURRING SUBSCRIPTION & INVOICE LIFECYCLE EVENTS
+    // (Isolated strictly per programme — never affects other active programmes)
+    // =========================================================================
+    const findSubscriptionForRecurringEvent = async () => {
+      const subCode = String(
+        data.subscription_code || data.subscription?.subscription_code || ""
+      ).trim();
+      if (subCode) {
+        const byCode = await adminDb
+          .collection("billingSubscriptions")
+          .where("paystackSubscriptionCode", "==", subCode)
+          .limit(1)
+          .get()
+          .catch(() => null);
+        if (byCode && !byCode.empty) return byCode.docs[0];
+      }
+      const planCode = String(
+        data.plan?.plan_code || data.subscription?.plan?.plan_code || ""
+      ).trim();
+      const customerEmail = String(data.customer?.email || "").trim().toLowerCase();
+      if (planCode && customerEmail) {
+        const byPlan = await adminDb
+          .collection("billingSubscriptions")
+          .where("paystackPlanCode", "==", planCode)
+          .limit(20)
+          .get()
+          .catch(() => null);
+        const matched = byPlan?.docs.find(
+          (d) =>
+            String(d.data()?.recipientEmail || "").trim().toLowerCase() === customerEmail
+        );
+        if (matched) return matched;
+      }
+      return null;
+    };
+
+    if (eventType === "subscription.create") {
+      const subDoc = await findSubscriptionForRecurringEvent();
+      const subCode = String(data.subscription_code || "").trim();
+      const emailToken = String(data.email_token || "").trim();
+      const customerCode = String(data.customer?.customer_code || "").trim();
+      const nextPaymentDate = data.next_payment_date
+        ? new Date(data.next_payment_date).toISOString()
+        : null;
+
+      if (subDoc && subCode) {
+        const subData = subDoc.data() || {};
+        const enrId = String(subData.programmeEnrollmentId || "").trim();
+        await subDoc.ref.set(
+          {
+            paystackSubscriptionCode: subCode,
+            ...(emailToken ? { paystackEmailToken: emailToken } : {}),
+            ...(customerCode ? { paystackCustomerCode: customerCode } : {}),
+            ...(nextPaymentDate ? { nextDueAt: nextPaymentDate } : {}),
+            subscriptionStatus: "ACTIVE",
+            cancelAtPeriodEnd: false,
+            updatedAt: new Date(),
+          },
+          { merge: true }
+        );
+        if (enrId) {
+          await adminDb
+            .collection("programme_enrollments")
+            .doc(enrId)
+            .set(
+              {
+                paystackSubscriptionCode: subCode,
+                ...(emailToken ? { paystackEmailToken: emailToken } : {}),
+                ...(customerCode ? { paystackCustomerCode: customerCode } : {}),
+                ...(nextPaymentDate ? { nextDueDate: nextPaymentDate } : {}),
+                subscriptionStatus: "ACTIVE",
+                cancelAtPeriodEnd: false,
+                updatedAt: new Date(),
+              },
+              { merge: true }
+            );
+        }
+      }
+      await webhookEventRef
+        .set({ status: "PROCESSED", processedAt: new Date().toISOString(), lastError: null }, { merge: true })
+        .catch(() => undefined);
+      return json(200, "Subscription created event processed");
+    }
+
+    if (eventType === "invoice.create" || eventType === "invoice.update") {
+      const subDoc = await findSubscriptionForRecurringEvent();
+      if (subDoc) {
+        const subData = subDoc.data() || {};
+        const enrId = String(subData.programmeEnrollmentId || "").trim();
+        const invCode = String(data.invoice_code || data.id || `inv_cyc_${Date.now()}`).trim();
+        const amountNaira = Math.round(Number(data.amount || 0)) / 100;
+        const paid = Boolean(data.paid);
+        await adminDb
+          .collection("invoices")
+          .doc(`ps_${invCode}`)
+          .set(
+            {
+              id: `ps_${invCode}`,
+              invoiceNumber: invCode,
+              programmeEnrollmentId: enrId || null,
+              subscriptionId: subDoc.id,
+              studentUid: subData.accountId || "",
+              studentName: subData.accountName || "Student",
+              studentEmail: subData.recipientEmail || "",
+              programId: subData.programmeId || "",
+              programTitle: subData.programmeName || subData.planName || "Programme",
+              billingType: "RECURRING",
+              billingInterval: subData.billingInterval || "monthly",
+              currency: "NGN",
+              amount: amountNaira,
+              amountMinorUnits: Math.round(Number(data.amount || 0)),
+              status: paid ? "PAID" : "ISSUED",
+              dueDate: data.period_end ? new Date(data.period_end).toISOString().slice(0, 10) : null,
+              updatedAt: new Date(),
+              createdAt: new Date(),
+            },
+            { merge: true }
+          );
+      }
+      await webhookEventRef
+        .set({ status: "PROCESSED", processedAt: new Date().toISOString(), lastError: null }, { merge: true })
+        .catch(() => undefined);
+      return json(200, "Invoice lifecycle event processed");
+    }
+
+    if (eventType === "invoice.payment_failed") {
+      const subDoc = await findSubscriptionForRecurringEvent();
+      if (subDoc) {
+        const subData = subDoc.data() || {};
+        const enrId = String(subData.programmeEnrollmentId || "").trim();
+        const invCode = String(data.invoice_code || data.id || `inv_fail_${Date.now()}`).trim();
+        const graceDays = Math.max(0, Number(subData.gracePeriodDays ?? 7));
+        const graceEndsIso = new Date(Date.now() + graceDays * 86400000).toISOString();
+
+        // Update ONLY this programme's invoice, subscription, and enrolment (never touch other active programmes!)
+        await adminDb
+          .collection("invoices")
+          .doc(`ps_${invCode}`)
+          .set(
+            {
+              id: `ps_${invCode}`,
+              invoiceNumber: invCode,
+              programmeEnrollmentId: enrId || null,
+              subscriptionId: subDoc.id,
+              studentUid: subData.accountId || "",
+              programTitle: subData.programmeName || subData.planName || "Programme",
+              status: "FAILED",
+              updatedAt: new Date(),
+            },
+            { merge: true }
+          );
+
+        await subDoc.ref.set(
+          {
+            status: "GRACE_PERIOD",
+            subscriptionStatus: "ATTENTION_REQUIRED",
+            graceEndsAt: graceEndsIso,
+            lastFailedPaymentAt: new Date().toISOString(),
+            updatedAt: new Date(),
+          },
+          { merge: true }
+        );
+
+        if (enrId) {
+          await adminDb
+            .collection("programme_enrollments")
+            .doc(enrId)
+            .set(
+              {
+                enrollmentStatus: "RENEWAL_DUE",
+                applicationStatus: "awaiting_payment",
+                paymentStatus: "RENEWAL_DUE",
+                subscriptionStatus: "GRACE_PERIOD",
+                invoiceStatus: "FAILED",
+                updatedAt: new Date(),
+              },
+              { merge: true }
+            );
+        }
+
+        if (subData.accountId) {
+          await createPortalNotification({
+            recipientId: String(subData.accountId),
+            email: undefined,
+            title: `Renewal Payment Failed: ${subData.programmeName || "Programme"}`,
+            message: `We could not process your recurring payment for ${subData.programmeName || "your programme"}. Please settle the renewal in Billing Center within ${graceDays} days to avoid interruption.`,
+            type: "SUBSCRIPTION_PAYMENT_FAILED",
+            data: { programmeEnrollmentId: enrId, invoiceCode: invCode, graceEndsAt: graceEndsIso },
+          });
+        }
+      }
+      await webhookEventRef
+        .set({ status: "PROCESSED", processedAt: new Date().toISOString(), lastError: null }, { merge: true })
+        .catch(() => undefined);
+      return json(200, "Failed renewal handled with grace period");
+    }
+
+    if (eventType === "subscription.not_renew" || eventType === "subscription.disable") {
+      const subDoc = await findSubscriptionForRecurringEvent();
+      if (subDoc) {
+        const subData = subDoc.data() || {};
+        const enrId = String(subData.programmeEnrollmentId || "").trim();
+        const nextSubStatus = eventType === "subscription.disable" ? "CANCELLED" : "NON_RENEWING";
+        await subDoc.ref.set(
+          {
+            subscriptionStatus: nextSubStatus,
+            cancelAtPeriodEnd: true,
+            updatedAt: new Date(),
+          },
+          { merge: true }
+        );
+        if (enrId) {
+          await adminDb
+            .collection("programme_enrollments")
+            .doc(enrId)
+            .set(
+              {
+                subscriptionStatus: nextSubStatus,
+                cancelAtPeriodEnd: true,
+                updatedAt: new Date(),
+              },
+              { merge: true }
+            );
+        }
+      }
+      await webhookEventRef
+        .set({ status: "PROCESSED", processedAt: new Date().toISOString(), lastError: null }, { merge: true })
+        .catch(() => undefined);
+      return json(200, "Subscription non-renew/disable processed");
     }
 
     if (eventType === "charge.reversed" || eventType === "refund.processed") {

@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
@@ -9,9 +10,9 @@ import {
 } from 'lucide-react';
 import { formatNaira } from '../../lib/billing';
 
-export const NO_REFUND_POLICY_TITLE = 'PAYMENT POLICY — NO REFUNDS';
+export const NO_REFUND_POLICY_TITLE = 'PAYMENT & REFUND POLICY (FCCPA COMPLIANT)';
 export const NO_REFUND_POLICY_TEXT =
-  'No refund of fees paid to the other party will be made after payment has been successfully completed.';
+  'Payments are verified server-side via Paystack. Eligible tuition payments qualify for a 100% refund up to 7 days before programme start; after a programme starts, fees are subject to our published Refund & Cancellation Policy and statutory consumer rights.';
 
 export interface PaystackReviewContextRow {
   label: string;
@@ -302,14 +303,32 @@ export const PaystackPaymentReviewModal: React.FC<PaystackPaymentReviewModalProp
                 }}
                 className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-brand-red cursor-pointer"
               />
-              <span className="text-xs font-bold text-slate-900 dark:text-white select-none">
-                I have read and agree to the Payment Policy.
+              <span className="text-xs font-bold text-slate-900 dark:text-white select-none leading-relaxed">
+                I have read and agree to the{' '}
+                <Link
+                  to="/refund-policy"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-brand-red underline hover:text-red-800"
+                >
+                  Refund &amp; Cancellation Policy
+                </Link>{' '}
+                and{' '}
+                <Link
+                  to="/terms-of-service"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-brand-red underline hover:text-red-800"
+                >
+                  Terms of Service
+                </Link>
+                .
               </span>
             </label>
 
             {!policyAccepted && !validationError && (
               <p className="mt-2 text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                Please accept the Payment Policy to enable payment.
+                Please accept the Payment &amp; Refund Policy to enable checkout.
               </p>
             )}
 

@@ -32,7 +32,17 @@ import {
   approveProgrammeEnrollmentAsAdmin,
   rejectProgrammeEnrollmentAsAdmin,
   retryProgrammeAdmissionEmail,
+  markProgrammeApplicationUnderReview,
+  requestProgrammeApplicationChanges,
+  sendProgrammeAgreementAsAdmin,
 } from '../../lib/programmeEnrollments';
+import {
+  type PaystackBillingInterval,
+  type ProgramBillingType,
+  PAYSTACK_BILLING_INTERVALS,
+  formatPaystackIntervalLabel,
+  normalizePaystackBillingInterval,
+} from '../../lib/programHierarchy';
 
 const AdminApprovals: React.FC = () => {
   const { toast } = useToast();
@@ -65,13 +75,82 @@ const AdminApprovals: React.FC = () => {
   const [selectedRequestForModal, setSelectedRequestForModal] = useState<any | null>(null);
   const [selectedIndividualOnboardingReq, setSelectedIndividualOnboardingReq] = useState<any | null>(null);
   const [approvalTargetApp, setApprovalTargetApp] = useState<ProgrammeEnrollmentRecord | null>(null);
+  const [approvePaymentRequired, setApprovePaymentRequired] = useState<boolean>(true);
   const [approveFeeAmount, setApproveFeeAmount] = useState<string>('35000');
+  const [approveSetupFee, setApproveSetupFee] = useState<string>('0');
+  const [approveBillingType, setApproveBillingType] = useState<ProgramBillingType>('ONE_TIME');
+  const [approveBillingInterval, setApproveBillingInterval] = useState<PaystackBillingInterval>('monthly');
+  const [approveGracePeriodDays, setApproveGracePeriodDays] = useState<string>('7');
   const [approveBillingCycle, setApproveBillingCycle] = useState<string>('Per Term / Cohort');
   const [approveDurationWeeks, setApproveDurationWeeks] = useState<string>('8');
+  const [approveDueDate, setApproveDueDate] = useState<string>(() =>
+    new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+  );
   const [approveAllowDeposit, setApproveAllowDeposit] = useState<boolean>(false);
   const [approveDepositAmount, setApproveDepositAmount] = useState<string>('15000');
+  const [approveRequiresAgreement, setApproveRequiresAgreement] = useState<boolean>(false);
+  const [approveSendAgreementNow, setApproveSendAgreementNow] = useState<boolean>(true);
+  const [approveAgreementTitle, setApproveAgreementTitle] = useState<string>('');
   const [approveAdminNotes, setApproveAdminNotes] = useState<string>('');
+  const [changesNoteInput, setChangesNoteInput] = useState<string>('');
+  const [showChangesBox, setShowChangesBox] = useState<boolean>(false);
   const [approvingApp, setApprovingApp] = useState<boolean>(false);
+
+  const openProgrammeApprovalModal = (app: ProgrammeEnrollmentRecord) => {
+    const snap = app.pricingSnapshot || {};
+    const defaultFee =
+      app.approvedFee > 0
+        ? app.approvedFee
+        : Number(snap.fee || snap.amount || 0) > 0
+        ? Number(snap.fee || snap.amount)
+        : 35000;
+    const isPaid = app.paymentRequired !== false && snap.paymentRequired !== false;
+    const bType: ProgramBillingType =
+      app.billingType === 'RECURRING' || snap.billingType === 'RECURRING'
+        ? 'RECURRING'
+        : 'ONE_TIME';
+    const bInterval =
+      normalizePaystackBillingInterval(
+        app.billingInterval || snap.billingInterval || 'monthly'
+      ) || 'monthly';
+    setApprovalTargetApp(app);
+    setApprovePaymentRequired(isPaid);
+    setApproveFeeAmount(String(isPaid ? defaultFee : 0));
+    setApproveSetupFee(String(app.setupFee || snap.setupFee || 0));
+    setApproveBillingType(bType);
+    setApproveBillingInterval(bInterval);
+    setApproveGracePeriodDays(String(app.gracePeriodDays ?? snap.gracePeriodDays ?? 7));
+    setApproveBillingCycle(
+      bType === 'RECURRING'
+        ? bInterval === 'quarterly'
+          ? 'Per Term / Cohort'
+          : 'Monthly'
+        : 'One-Time Full Programme'
+    );
+    setApproveDurationWeeks(String(app.durationWeeks || 8));
+    setApproveDueDate(
+      app.invoiceDueDate || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+    );
+    setApproveAllowDeposit(Boolean(app.allowDepositAccess));
+    setApproveDepositAmount(String(app.depositAmount || 15000));
+    setApproveRequiresAgreement(Boolean(app.requiresAgreement));
+    setApproveSendAgreementNow(app.agreementStatus !== 'sent' && app.agreementStatus !== 'signed');
+    setApproveAgreementTitle(`Programme Enrolment Agreement — ${app.programTitle}`);
+    setApproveAdminNotes(app.adminNotes || '');
+    setChangesNoteInput(app.changesRequestedNote || '');
+    setShowChangesBox(false);
+  };
+
+  useEffect(() => {
+    const appIdParam = searchParams.get('appId');
+    if (appIdParam && programmeApps.length > 0 && !approvalTargetApp) {
+      const target = programmeApps.find((a) => a.id === appIdParam);
+      if (target) {
+        setActiveTab('programme_apps');
+        openProgrammeApprovalModal(target);
+      }
+    }
+  }, [searchParams, programmeApps]);
 
   useEffect(() => {
     const qStudents = query(collection(db, 'student_requests'), limit(200));
@@ -557,6 +636,65 @@ const AdminApprovals: React.FC = () => {
         </div>
       </div>
 
+      {/* Programme Applications Live Pipeline Summary Strip */}
+      {activeTab === 'programme_apps' && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {[
+            {
+              label: 'New / Submitted',
+              value: programmeApps.filter(
+                (a) => a.applicationStatus === 'submitted' || a.applicationStatus === 'changes_requested'
+              ).length,
+              tone: 'text-amber-700 dark:text-amber-300',
+            },
+            {
+              label: 'Under Review',
+              value: programmeApps.filter((a) => a.applicationStatus === 'under_review').length,
+              tone: 'text-blue-700 dark:text-blue-300',
+            },
+            {
+              label: 'Awaiting Signature',
+              value: programmeApps.filter(
+                (a) => a.applicationStatus === 'agreement_awaiting_signature'
+              ).length,
+              tone: 'text-purple-700 dark:text-purple-300',
+            },
+            {
+              label: 'Awaiting Payment',
+              value: programmeApps.filter(
+                (a) =>
+                  a.applicationStatus === 'awaiting_payment' ||
+                  a.enrollmentStatus === 'APPROVED_AWAITING_PAYMENT' ||
+                  a.enrollmentStatus === 'RENEWAL_DUE'
+              ).length,
+              tone: 'text-emerald-700 dark:text-emerald-300',
+            },
+            {
+              label: 'Active Enrolments',
+              value: programmeApps.filter((a) => a.enrollmentStatus === 'ACTIVE').length,
+              tone: 'text-emerald-800 dark:text-emerald-200',
+            },
+            {
+              label: 'Declined / Closed',
+              value: programmeApps.filter((a) => a.enrollmentStatus === 'REJECTED').length,
+              tone: 'text-slate-600 dark:text-zinc-400',
+            },
+          ].map((stat) => (
+            <div
+              key={stat.label}
+              className="p-3 rounded-xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800"
+            >
+              <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                {stat.label}
+              </span>
+              <span className={`block text-lg font-black tabular-nums mt-0.5 ${stat.tone}`}>
+                {stat.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Main Table / Directory List */}
       <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
@@ -863,7 +1001,7 @@ const AdminApprovals: React.FC = () => {
                             {app.breadcrumbPath}
                           </div>
                         )}
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
                           <span className="font-semibold">
                             {app.deliveryOption === 'PRIVATE_MENTORSHIP'
                               ? '1-on-1 Private'
@@ -871,8 +1009,24 @@ const AdminApprovals: React.FC = () => {
                           </span>
                           <span>·</span>
                           <span className="font-bold text-slate-700 dark:text-slate-200">
-                            {app.enrollmentStatus.replace(/_/g, ' ')}
+                            {app.applicationStatus.replace(/_/g, ' ').toUpperCase()}
                           </span>
+                          {app.billingType === 'RECURRING' && app.billingInterval && (
+                            <>
+                              <span>·</span>
+                              <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                                Recurring ({formatPaystackIntervalLabel(app.billingInterval)})
+                              </span>
+                            </>
+                          )}
+                          {app.requiresAgreement && (
+                            <>
+                              <span>·</span>
+                              <span className="font-semibold text-purple-700 dark:text-purple-300">
+                                Agreement: {app.agreementStatus}
+                              </span>
+                            </>
+                          )}
                           {app.approvedFee > 0 && (
                             <>
                               <span>·</span>
@@ -883,6 +1037,11 @@ const AdminApprovals: React.FC = () => {
                             </>
                           )}
                         </div>
+                        {app.applicantNotes && (
+                          <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 line-clamp-1 italic">
+                            &ldquo;{app.applicantNotes}&rdquo;
+                          </p>
+                        )}
                         {app.emailDeliveryStatus && (
                           <div className="mt-1 text-[10px] font-semibold text-slate-500">
                             Email:{' '}
@@ -913,20 +1072,10 @@ const AdminApprovals: React.FC = () => {
                             <>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setApprovalTargetApp(app);
-                                  setApproveFeeAmount(
-                                    String(app.approvedFee > 0 ? app.approvedFee : 35000)
-                                  );
-                                  setApproveBillingCycle(app.billingCycle || 'Per Term / Cohort');
-                                  setApproveDurationWeeks(String(app.durationWeeks || 8));
-                                  setApproveAllowDeposit(false);
-                                  setApproveDepositAmount('15000');
-                                  setApproveAdminNotes('');
-                                }}
+                                onClick={() => openProgrammeApprovalModal(app)}
                                 className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold shadow-sm inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <UserCheck size={11} /> Approve &amp; Set Fee
+                                <UserCheck size={11} /> Review &amp; Approve
                               </button>
                               <button
                                 type="button"
@@ -951,6 +1100,17 @@ const AdminApprovals: React.FC = () => {
                               </button>
                             </>
                           )}
+                          {app.enrollmentStatus !== 'PENDING_ADMIN_REVIEW' &&
+                            app.enrollmentStatus !== 'ACTIVE' &&
+                            app.enrollmentStatus !== 'REJECTED' && (
+                              <button
+                                type="button"
+                                onClick={() => openProgrammeApprovalModal(app)}
+                                className="min-h-7 px-2.5 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye size={11} /> Manage Terms
+                              </button>
+                            )}
 
                           {app.enrollmentStatus !== 'PENDING_ADMIN_REVIEW' &&
                             app.enrollmentStatus !== 'REJECTED' &&
@@ -1150,14 +1310,14 @@ const AdminApprovals: React.FC = () => {
         />
       )}
 
-      {/* Self-Funded Student Programme Approval & Fee Configuration Modal */}
+      {/* Self-Funded Student Programme Review, Agreement & Billing Approval Modal */}
       {approvalTargetApp && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-5 space-y-4 border border-slate-200 dark:border-slate-800 text-xs shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-5 space-y-4 border border-slate-200 dark:border-slate-800 text-xs shadow-2xl my-6 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-black text-sm text-slate-900 dark:text-white">
-                  Approve &amp; Configure Programme Fee
+                  Review, Approve &amp; Configure Programme Billing
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {approvalTargetApp.studentName} — {approvalTargetApp.programTitle}
@@ -1165,11 +1325,125 @@ const AdminApprovals: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setApprovalTargetApp(null)}
+                onClick={() => {
+                  setApprovalTargetApp(null);
+                  if (searchParams.get('appId')) {
+                    const next = new URLSearchParams(searchParams);
+                    next.delete('appId');
+                    setSearchParams(next, { replace: true });
+                  }
+                }}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X size={16} />
               </button>
+            </div>
+
+            {/* Applicant Details & Quick Status Actions */}
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  Status: {approvalTargetApp.applicationStatus.replace(/_/g, ' ').toUpperCase()}
+                </span>
+                <span className="text-slate-500">
+                  {approvalTargetApp.studentEmail || 'No email on profile'}
+                </span>
+              </div>
+              {approvalTargetApp.applicantNotes && (
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 p-2 rounded-lg border border-slate-200/70 dark:border-slate-800">
+                  <strong>Applicant Notes:</strong> {approvalTargetApp.applicantNotes}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {approvalTargetApp.applicationStatus === 'submitted' && (
+                  <button
+                    type="button"
+                    disabled={approvingApp}
+                    onClick={async () => {
+                      setApprovingApp(true);
+                      try {
+                        await markProgrammeApplicationUnderReview(approvalTargetApp.id);
+                        toast.success('Application marked Under Review and student notified.');
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Could not update status.');
+                      } finally {
+                        setApprovingApp(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[10px] font-bold cursor-pointer"
+                  >
+                    Mark Under Review
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowChangesBox((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 text-[10px] font-bold cursor-pointer"
+                >
+                  Request Changes / Info
+                </button>
+                <button
+                  type="button"
+                  disabled={approvingApp}
+                  onClick={async () => {
+                    setApprovingApp(true);
+                    try {
+                      await sendProgrammeAgreementAsAdmin({
+                        enrollmentId: approvalTargetApp.id,
+                        agreementTitle: approveAgreementTitle,
+                        dueDate: approveDueDate,
+                      });
+                      setApproveRequiresAgreement(true);
+                      setApproveSendAgreementNow(false);
+                      toast.success('Programme agreement sent to student for electronic signature.');
+                    } catch (err: any) {
+                      toast.error(err?.message || 'Could not send programme agreement.');
+                    } finally {
+                      setApprovingApp(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[10px] font-bold cursor-pointer"
+                >
+                  Send Agreement Now
+                </button>
+              </div>
+
+              {showChangesBox && (
+                <div className="pt-2 space-y-2 border-t border-slate-200 dark:border-slate-800">
+                  <textarea
+                    rows={2}
+                    value={changesNoteInput}
+                    onChange={(e) => setChangesNoteInput(e.target.value)}
+                    placeholder="Specify what clarification or update is required from the student..."
+                    className="w-full px-3 py-2 rounded-lg border border-orange-200 dark:border-orange-900 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={approvingApp || !changesNoteInput.trim()}
+                      onClick={async () => {
+                        setApprovingApp(true);
+                        try {
+                          await requestProgrammeApplicationChanges({
+                            enrollmentId: approvalTargetApp.id,
+                            changesRequestedNote: changesNoteInput,
+                          });
+                          toast.success('Changes requested and student notified.');
+                          setShowChangesBox(false);
+                        } catch (err: any) {
+                          toast.error(err?.message || 'Failed to send request.');
+                        } finally {
+                          setApprovingApp(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      Send Request to Student
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {approvalTargetApp.studentRegistrationType === 'school' && (
@@ -1184,22 +1458,34 @@ const AdminApprovals: React.FC = () => {
                 e.preventDefault();
                 setApprovingApp(true);
                 try {
-                  const normCycle = approveBillingCycle.toLowerCase();
                   const mappedCycle: 'monthly' | 'termly' | 'cohort' | 'one_time' =
-                    normCycle.includes('month')
-                      ? 'monthly'
-                      : normCycle.includes('term')
-                      ? 'termly'
-                      : normCycle.includes('one')
+                    !approvePaymentRequired || approveBillingType === 'ONE_TIME'
                       ? 'one_time'
-                      : 'cohort';
+                      : approveBillingInterval === 'quarterly'
+                      ? 'termly'
+                      : 'monthly';
                   const res = await approveProgrammeEnrollmentAsAdmin({
                     enrollmentId: approvalTargetApp.id,
-                    approvedFee: Number(approveFeeAmount),
+                    paymentRequired: approvePaymentRequired,
+                    approvedFee: approvePaymentRequired ? Number(approveFeeAmount) : 0,
+                    setupFee: approvePaymentRequired ? Number(approveSetupFee) || 0 : 0,
+                    billingType: approvePaymentRequired ? approveBillingType : 'ONE_TIME',
+                    billingInterval:
+                      approvePaymentRequired && approveBillingType === 'RECURRING'
+                        ? approveBillingInterval
+                        : null,
+                    gracePeriodDays: Number(approveGracePeriodDays) || 7,
                     billingCycle: mappedCycle,
                     durationWeeks: Number(approveDurationWeeks) || 8,
-                    allowDepositAccess: approveAllowDeposit,
+                    dueDate: approveDueDate,
+                    allowDepositAccess:
+                      approvePaymentRequired &&
+                      approveBillingType === 'ONE_TIME' &&
+                      approveAllowDeposit,
                     depositAmount: approveAllowDeposit ? Number(approveDepositAmount) : 0,
+                    requiresAgreement: approveRequiresAgreement,
+                    sendAgreementNow: approveRequiresAgreement && approveSendAgreementNow,
+                    agreementTitle: approveAgreementTitle,
                     adminNotes: approveAdminNotes,
                     studentContext: {
                       studentUid: approvalTargetApp.studentUid,
@@ -1213,13 +1499,18 @@ const AdminApprovals: React.FC = () => {
                     },
                   });
                   if (res.emailSent) {
-                    toast.success('Approved! Student notified in-app and via branded admission email.');
+                    toast.success('Approved! Invoice issued and student notified in-app & via email.');
                   } else {
                     toast.success(
-                      'Approved! Student inbox notification sent with a direct link to Billing & Fees.'
+                      'Approved! Student inbox notification sent with next steps.'
                     );
                   }
                   setApprovalTargetApp(null);
+                  if (searchParams.get('appId')) {
+                    const next = new URLSearchParams(searchParams);
+                    next.delete('appId');
+                    setSearchParams(next, { replace: true });
+                  }
                 } catch (err: any) {
                   toast.error(err?.message || 'Failed to approve programme application.');
                 } finally {
@@ -1228,81 +1519,211 @@ const AdminApprovals: React.FC = () => {
               }}
               className="space-y-3"
             >
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Approved Tuition Fee (NGN) *
-                </label>
-                <input
-                  type="number"
-                  min={100}
-                  required
-                  value={approveFeeAmount}
-                  onChange={(e) => setApproveFeeAmount(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
-                />
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Billing Cycle
+                    Payment Requirement
                   </label>
                   <select
-                    value={approveBillingCycle}
-                    onChange={(e) => setApproveBillingCycle(e.target.value)}
+                    value={approvePaymentRequired ? 'PAID' : 'FREE'}
+                    onChange={(e) => setApprovePaymentRequired(e.target.value === 'PAID')}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
                   >
-                    <option value="Per Term / Cohort">Per Term / Cohort</option>
-                    <option value="Monthly">Monthly</option>
-                    <option value="One-Time Full Programme">One-Time Full Programme</option>
+                    <option value="PAID">Paid (Issue Invoice)</option>
+                    <option value="FREE">Free Programme (₦0)</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Cycle Duration (Weeks)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={52}
-                    value={approveDurationWeeks}
-                    onChange={(e) => setApproveDurationWeeks(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
-                  />
-                </div>
+
+                {approvePaymentRequired && (
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Billing Type
+                    </label>
+                    <select
+                      value={approveBillingType}
+                      onChange={(e) =>
+                        setApproveBillingType(
+                          e.target.value === 'RECURRING' ? 'RECURRING' : 'ONE_TIME'
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
+                    >
+                      <option value="ONE_TIME">One-Time Fee</option>
+                      <option value="RECURRING">Recurring (Paystack Plan)</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
-              <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                <span className="font-bold text-slate-700 dark:text-slate-200">
-                  Allow Partial Deposit to Start
-                </span>
-                <input
-                  type="checkbox"
-                  checked={approveAllowDeposit}
-                  onChange={(e) => setApproveAllowDeposit(e.target.checked)}
-                  className="h-4 w-4 text-brand-red rounded"
-                />
-              </label>
+              {approvePaymentRequired && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Approved Fee (NGN) *
+                      </label>
+                      <input
+                        type="number"
+                        min={100}
+                        required
+                        value={approveFeeAmount}
+                        onChange={(e) => setApproveFeeAmount(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Optional Setup Fee (NGN)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={approveSetupFee}
+                        onChange={(e) => setApproveSetupFee(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
 
-              {approveAllowDeposit && (
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Minimum Deposit Amount (NGN) *
-                  </label>
-                  <input
-                    type="number"
-                    min={100}
-                    required
-                    value={approveDepositAmount}
-                    onChange={(e) => setApproveDepositAmount(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
-                  />
-                </div>
+                  {approveBillingType === 'RECURRING' && (
+                    <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900">
+                      <div>
+                        <label className="block font-bold text-indigo-900 dark:text-indigo-200 mb-1">
+                          Paystack Recurring Interval
+                        </label>
+                        <select
+                          value={approveBillingInterval}
+                          onChange={(e) =>
+                            setApproveBillingInterval(
+                              normalizePaystackBillingInterval(e.target.value) || 'monthly'
+                            )
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
+                        >
+                          {PAYSTACK_BILLING_INTERVALS.map((iv) => (
+                            <option key={iv.value} value={iv.value}>
+                              {iv.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-indigo-900 dark:text-indigo-200 mb-1">
+                          Grace Period (Days)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={60}
+                          value={approveGracePeriodDays}
+                          onChange={(e) => setApproveGracePeriodDays(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Invoice Due Date
+                      </label>
+                      <input
+                        type="date"
+                        value={approveDueDate}
+                        onChange={(e) => setApproveDueDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Duration (Weeks)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={52}
+                        value={approveDurationWeeks}
+                        onChange={(e) => setApproveDurationWeeks(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {approveBillingType === 'ONE_TIME' && (
+                    <>
+                      <label className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">
+                          Allow Partial Deposit to Start
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={approveAllowDeposit}
+                          onChange={(e) => setApproveAllowDeposit(e.target.checked)}
+                          className="h-4 w-4 text-brand-red rounded"
+                        />
+                      </label>
+
+                      {approveAllowDeposit && (
+                        <div>
+                          <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            Minimum Deposit Amount (NGN) *
+                          </label>
+                          <input
+                            type="number"
+                            min={100}
+                            required
+                            value={approveDepositAmount}
+                            onChange={(e) => setApproveDepositAmount(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                </>
               )}
+
+              {/* Electronic Agreement Requirement */}
+              <div className="p-3 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-900 space-y-2">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="font-bold text-purple-950 dark:text-purple-200">
+                    Require Electronic Agreement Before Payment
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={approveRequiresAgreement}
+                    onChange={(e) => setApproveRequiresAgreement(e.target.checked)}
+                    className="h-4 w-4 accent-purple-700 rounded"
+                  />
+                </label>
+                {approveRequiresAgreement && (
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-center gap-2 text-[11px] text-purple-900 dark:text-purple-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={approveSendAgreementNow}
+                        onChange={(e) => setApproveSendAgreementNow(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-purple-700 rounded"
+                      />
+                      <span>Send programme enrolment agreement automatically on approval</span>
+                    </label>
+                    {approveSendAgreementNow && (
+                      <input
+                        type="text"
+                        value={approveAgreementTitle}
+                        onChange={(e) => setApproveAgreementTitle(e.target.value)}
+                        placeholder="Agreement document title"
+                        className="w-full px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Admissions Note (Included in Email)
+                  Admissions Note (Included in Notification &amp; Email)
                 </label>
                 <textarea
                   rows={2}
@@ -1327,7 +1748,11 @@ const AdminApprovals: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold disabled:opacity-50 cursor-pointer"
                 >
                   {approvingApp && <Loader2 size={13} className="animate-spin" />}
-                  <span>Approve &amp; Send Email</span>
+                  <span>
+                    {approvePaymentRequired
+                      ? 'Approve & Issue Invoice'
+                      : 'Approve Free Enrolment'}
+                  </span>
                 </button>
               </div>
             </form>

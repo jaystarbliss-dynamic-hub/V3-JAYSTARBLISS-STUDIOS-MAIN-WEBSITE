@@ -9,6 +9,8 @@ import PageHeader from '../components/ui/PageHeader';
 import { pageHeaderImages } from '../lib/stockImages';
 import { usePageSection } from '../lib/cms';
 import { useToast } from '../contexts/ToastContext';
+import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
+import { recordLegalConsent } from '../lib/legalConsent';
 
 const Contact: React.FC = () => {
   const { toast } = useToast();
@@ -19,10 +21,10 @@ const Contact: React.FC = () => {
   });
 
   const [channelData, setChannelData] = useState({
-    contactEmail: 'jaystarblissstudios@gmail.com',
+    contactEmail: 'support@jaystarblissstudios.com',
     contactPhone: '+234 913 651 8194',
     infoWhatsapp: '+234 913 052 9010',
-    infoEmail: 'info@jaystarbliss-studios.name.ng',
+    infoEmail: 'support@jaystarblissstudios.com',
     supportWhatsapp: '+234 707 763 8925',
     supportEmail: 'support@jaystarblissstudios.com',
     address: 'Lagos, Nigeria',
@@ -85,6 +87,14 @@ const Contact: React.FC = () => {
         })
       }).catch((emailErr) => {
         console.warn('Email dispatch warning:', emailErr);
+      });
+
+      void recordLegalConsent({
+        email: formData.email.trim().toLowerCase(),
+        userRole: 'visitor',
+        consentContext: 'contact_enquiry',
+        acceptedDocuments: ['privacy_policy'],
+        sourceRoute: '/contact',
       });
 
       setSuccess(true);
@@ -337,6 +347,8 @@ const Contact: React.FC = () => {
                       />
                     </div>
                     
+                    <FormPrivacyNotice variant="contact" />
+
                     <Button 
                       type="submit" 
                       variant="primary" 
