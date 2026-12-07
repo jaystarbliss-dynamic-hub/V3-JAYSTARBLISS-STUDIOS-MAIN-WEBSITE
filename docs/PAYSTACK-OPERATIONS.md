@@ -95,14 +95,19 @@ Verification rules enforced in `api/_lib/paystack-policy.ts` and `netlify/functi
 4. **HMAC-SHA512 Over `TIMESTAMP + "." + RAW_REQUEST_BODY`**: Computes `HMAC-SHA512` using the **entire** `PAYSTACK_WEBHOOK_SECRET` (including its `whsec_` prefix) as the key over `${TIMESTAMP}.${RAW_REQUEST_BODY}`.
 5. **Multiple `v1` Entries & Constant-Time Comparison**: Evaluates every `v1` signature entry using `crypto.timingSafeEqual` over 64-byte decoded SHA-512 digests and accepts the request if any `v1` entry matches.
 
-### 4.3 Legacy `X-Paystack-Signature` Compatibility & Migration Fallback
+### 4.3 Legacy `X-Paystack-Signature` Compatibility & Strict No-Fallback Rule
 
-To ensure zero-downtime migration while Paystack transitions accounts from legacy webhooks to dedicated signing secrets:
-1. Legacy `X-Paystack-Signature` is verified strictly with `PAYSTACK_SECRET_KEY` (`sk_live_...` / `sk_test_...`) by computing `HMAC-SHA512` over the exact raw request body bytes and comparing via `crypto.timingSafeEqual`.
-2. **Dual-Header Migration Behavior**: If both `Paystack-Signature` and `X-Paystack-Signature` are present on a webhook delivery, `Paystack-Signature` is checked first. If `Paystack-Signature` fails (for example, before `PAYSTACK_WEBHOOK_SECRET` is configured or mid-rotation), the handler still evaluates `X-Paystack-Signature` before rejecting the request.
-3. **Fail-Closed Authentication**: Requests with missing or invalid signatures (on all present headers) are rejected immediately with `HTTP 401` (`Invalid signature`) without revealing verification internals and before any JSON parsing, Firestore lookup, or payment reconciliation runs.
+To prevent replay-protection bypasses while preserving backward compatibility for legacy deliveries:
+1. **When `Paystack-Signature` is present (even if empty or malformed)**:
+   - Verification uses **exclusively** `PAYSTACK_WEBHOOK_SECRET` (`whsec_...`) with the 300-second timestamp tolerance and constant-time HMAC-SHA512 check over `${TIMESTAMP}.${RAW_REQUEST_BODY}`.
+   - **Never falls back to `X-Paystack-Signature`**: If `Paystack-Signature` is invalid, malformed, empty, signed with the wrong key, expired/future outside `±300` seconds, or `PAYSTACK_WEBHOOK_SECRET` is not configured, the handler **immediately rejects the request with `HTTP 401`** — even if a valid legacy `X-Paystack-Signature` header is also present.
+2. **When `Paystack-Signature` is completely absent**:
+   - Legacy `X-Paystack-Signature` is verified strictly with `PAYSTACK_SECRET_KEY` (`sk_live_...` / `sk_test_...`) by computing `HMAC-SHA512` over the exact raw request body bytes and comparing via `crypto.timingSafeEqual`.
+3. **Fail-Closed Authentication**: Requests with missing or invalid signatures are rejected immediately with `HTTP 401` (`Invalid signature`) without revealing verification internals and before any JSON parsing, Firestore lookup, or payment reconciliation runs.
 
 ### 4.4 Configuring & Rotating `PAYSTACK_WEBHOOK_SECRET`
+
+> **Production Prerequisite:** You **must** configure the Live `PAYSTACK_WEBHOOK_SECRET` (`whsec_...`) in **Netlify Production Environment Variables** and redeploy **before** relying on the new `Paystack-Signature` header in production. Because the handler never falls back to `X-Paystack-Signature` when `Paystack-Signature` is present, any delivery carrying `Paystack-Signature` while `PAYSTACK_WEBHOOK_SECRET` is unset will be rejected with `HTTP 401`.
 
 **Initial Setup (Production / Live):**
 1. Open **Paystack Dashboard → Settings → API Keys & Webhooks** (Live mode).
@@ -115,7 +120,7 @@ To ensure zero-downtime migration while Paystack transitions accounts from legac
 5. Trigger a redeploy so the live Netlify Functions pick up the new environment variable, then confirm in Firestore `paystackWebhookEvents` that incoming deliveries record `signatureHeaderUsed: "paystack-signature"` and `signatureMethod: "v1"`.
 
 **Zero-Downtime Secret Rotation:**
-1. In Paystack Dashboard, initiate webhook signing secret rotation (Paystack signs deliveries with multiple `v1=KEY_ID:SIGNATURE` entries during the overlap window, or also sends `X-Paystack-Signature` while legacy headers remain enabled).
+1. In Paystack Dashboard, initiate webhook signing secret rotation (Paystack signs deliveries with multiple `v1=KEY_ID:SIGNATURE` entries during the overlap window).
 2. Copy the newly generated `whsec_...` secret (including the `whsec_` prefix).
 3. Update `PAYSTACK_WEBHOOK_SECRET` in Netlify Environment Variables and redeploy.
 4. Confirm in `paystackWebhookEvents` that new deliveries verify under `signatureMethod: "v1"` with the new `signatureKeyId`.

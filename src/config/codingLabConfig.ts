@@ -5,6 +5,7 @@
  */
 
 export type CodingLabEngine = 'scratch' | 'turbowarp';
+export type CodingLabPrimaryEngine = 'game-v2' | 'scratch-v1';
 export type CodingLabThemeMode = 'light' | 'dark' | 'glass';
 
 const rawEngine = String(import.meta.env.VITE_CODING_LAB_ENGINE || 'scratch')
@@ -27,7 +28,7 @@ const ENGINE_REGISTRY: Record<
 > = {
   scratch: {
     id: 'scratch',
-    label: 'Coding Lab Studio (Scratch 3 Core)',
+    label: 'Legacy Scratch Archive Host (Scratch 3 Core)',
     frameUrl: '/coding-lab-editor/index.html',
     staticAssetsBaseUrl: '/coding-lab-editor/static/assets',
     licenseSummary: 'GNU Affero General Public License v3.0 (AGPL-3.0-only)',
@@ -35,7 +36,7 @@ const ENGINE_REGISTRY: Record<
   },
   turbowarp: {
     id: 'turbowarp',
-    label: 'Coding Lab Studio (TurboWarp Core)',
+    label: 'Legacy TurboWarp Archive Host (TurboWarp Core)',
     // Self-hosted same-origin bundle path only — NEVER embeds hosted turbowarp.org
     frameUrl: '/coding-lab-turbowarp/index.html',
     staticAssetsBaseUrl: '/coding-lab-editor/static/assets',
@@ -50,7 +51,11 @@ export const CODING_LAB_CONFIG = {
   /** Central feature flag — disables Coding Lab UI entry points without affecting NATIVE or EXTERNAL_LINK exams. */
   enabled: import.meta.env.VITE_CODING_LAB_ENABLED !== 'false',
 
-  /** Controlled dual-engine configuration (same-origin self-hosted bundles only). */
+  /** Primary Coding Lab engine version for all new play, challenges, and assessments. */
+  primaryEngine: 'game-v2' as CodingLabPrimaryEngine,
+  gameEngineLabel: 'Jaystarbliss 3D Coding Lab (Blockly + Three.js)',
+
+  /** Legacy Scratch engine registry retained strictly for in-progress legacy attempts and historical review. */
   engine: CODING_LAB_ENGINE,
   engineRegistry: ENGINE_REGISTRY,
   editorFrameUrl: activeEngineMeta.frameUrl,
@@ -60,27 +65,27 @@ export const CODING_LAB_CONFIG = {
   handshakeTimeoutMs: 18_000,
 
   /** Appearance theme preferences (stored strictly in localStorage, isolated from portal theme). */
-  defaultTheme: 'light' as CodingLabThemeMode,
+  defaultTheme: 'dark' as CodingLabThemeMode,
   themeStorageKey: 'jdi_coding_lab_theme_v1',
 
   /** Controlled autosave timings (milliseconds). */
   localRecoveryDebounceMs: 1500,
-  cloudAutosaveDebounceMs: 25_000, // 25s of inactivity before writing to Firestore
+  cloudAutosaveDebounceMs: 25_000,
 
-  /** Firestore 1 MiB document safety thresholds (550 KiB compressed payload leaves safe metadata headroom). */
+  /** Firestore 1 MiB document safety thresholds (legacy Scratch payload chunking). */
   firestoreSingleDocPayloadThresholdBytes: 550 * 1024,
-  firestoreChunkSizeBytes: 350 * 1024, // 350 KiB per chunk in payloadChunks subcollection
+  firestoreChunkSizeBytes: 350 * 1024,
 
-  /** Local IndexedDB recovery hygiene limits. */
-  maxLocalDraftAgeMs: 14 * 24 * 60 * 60 * 1000, // 14 days
-  maxLocalDraftTotalBytes: 40 * 1024 * 1024, // 40 MiB total across drafts
+  /** Local IndexedDB recovery hygiene limits (legacy Scratch). */
+  maxLocalDraftAgeMs: 14 * 24 * 60 * 60 * 1000,
+  maxLocalDraftTotalBytes: 40 * 1024 * 1024,
   maxLocalDraftCount: 16,
 
-  /** Cloudinary shared-account resource protection limits (Assessment mode only). */
+  /** Cloudinary shared-account resource protection limits (Legacy Scratch Assessment mode only). */
   cloudinaryFolder: 'coding-lab/assets',
-  maxCustomImageBytes: 1024 * 1024, // 1 MiB per custom image
+  maxCustomImageBytes: 1024 * 1024,
   maxCustomImagesPerProject: 20,
-  maxAggregateCustomImageBytes: 10 * 1024 * 1024, // 10 MiB aggregate custom images per assessment project
+  maxAggregateCustomImageBytes: 10 * 1024 * 1024,
   allowedCustomImageFormats: ['svg', 'png', 'jpg', 'jpeg', 'gif', 'webp'] as const,
   assetUploadConcurrency: 3,
 
@@ -95,39 +100,52 @@ export const CODING_LAB_CONFIG = {
     Boolean(import.meta.env.DEV) &&
     String(import.meta.env.VITE_CODING_LAB_ALLOW_DEV_CLIENT_SUBMISSION || '').toLowerCase() === 'true',
 
-  /** .sb3 import validation & security limits. */
-  maxSb3CompressedBytes: 25 * 1024 * 1024, // 25 MiB
-  maxSb3UncompressedBytes: 50 * 1024 * 1024, // 50 MiB
+  /** Legacy .sb3 import validation & security limits. */
+  maxSb3CompressedBytes: 25 * 1024 * 1024,
+  maxSb3UncompressedBytes: 50 * 1024 * 1024,
   maxSb3FileCount: 250,
-  maxProjectJsonBytes: 5 * 1024 * 1024, // 5 MiB
+  maxProjectJsonBytes: 5 * 1024 * 1024,
 
-  /** Sound & recording policy (v1 strict restriction). */
+  /** Sound & recording policy. */
   allowMicrophoneRecording: false,
   allowCustomAudioUploads: false,
 
   /** Open-Source Licensing & Trademark Compliance Metadata. */
   compliance: {
     featureName: 'Coding Lab',
+    primaryEngine: 'game-v2',
     activeEngine: CODING_LAB_ENGINE,
+    gameEngineLicenses: [
+      {
+        name: 'Google Blockly',
+        license: 'Apache-2.0',
+        url: 'https://github.com/google/blockly',
+      },
+      {
+        name: 'Blockly Games (Pedagogical & Level-Design Inspiration)',
+        license: 'Apache-2.0',
+        url: 'https://github.com/google/blockly-games',
+      },
+      {
+        name: 'Three.js / React Three Fiber / Drei',
+        license: 'MIT',
+        url: 'https://threejs.org/',
+      },
+    ],
     upstreamRepositoryUrl: activeEngineMeta.upstreamRepositoryUrl,
     upstreamVersion: '15.3.0',
     upstreamCommitHash: '89181a7a224793a05bf9d55e2aecc68417534076',
-    licenseName: activeEngineMeta.licenseSummary,
+    licenseName: 'Apache-2.0 (Blockly) + MIT (Three.js); Legacy Archive: ' + activeEngineMeta.licenseSummary,
     licenseTextUrl: '/coding-lab-editor/LICENSE',
     modificationsRecordUrl: '/coding-lab-editor/MODIFICATIONS.md',
     mediaLicensesUrl: '/coding-lab-editor/MEDIA_LICENSES.md',
-    /**
-     * Set VITE_CODING_LAB_SOURCE_REPO_URL once the corresponding modified editor source
-     * repository is publicly hosted for network users per AGPL-3.0 Section 13 / GPL-3.0.
-     * Never publish a fake or placeholder URL.
-     */
     modifiedSourceDistributionUrl:
       typeof import.meta.env.VITE_CODING_LAB_SOURCE_REPO_URL === 'string' &&
       import.meta.env.VITE_CODING_LAB_SOURCE_REPO_URL.trim().startsWith('https://')
         ? import.meta.env.VITE_CODING_LAB_SOURCE_REPO_URL.trim()
         : null,
     independentProductNotice:
-      'This is an independent coding environment based on open-source Scratch technology. It is not an official Scratch or TurboWarp product and is not affiliated with or endorsed by the Scratch Foundation or TurboWarp.',
+      'Jaystarbliss Coding Lab is an original 3D visual programming learning environment powered by Blockly (Apache-2.0) and Three.js (MIT). Legacy Scratch archive review uses self-hosted open-source Scratch technology and is not affiliated with or endorsed by the Scratch Foundation or TurboWarp.',
     requiredScratchAttribution:
       'Scratch is developed by the Scratch Foundation and its partners and affiliates. See https://scratch.org/.',
   },

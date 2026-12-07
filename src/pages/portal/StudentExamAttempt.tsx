@@ -146,7 +146,9 @@ type D = {
     subject: string;
     workType?: string;
     deliveryMode?: "EXTERNAL_LINK" | "NATIVE" | "CODING_LAB";
+    engineVersion?: "game-v2" | "scratch-v1";
     codingLabConfig?: CodingLabAssessmentConfig;
+    codingLabGameConfig?: any;
     tutorId?: string;
     externalUrl?: string;
     resourceTitle?: string;
@@ -537,7 +539,12 @@ export default function StudentExamAttempt() {
             subject: examData.subject || "General",
             workType: normalizeWorkType(examData.workType, examData),
             deliveryMode: normalizeDeliveryMode(examData),
+            engineVersion:
+              examData.engineVersion === "game-v2" || examData.codingLabGameConfig
+                ? "game-v2"
+                : "scratch-v1",
             codingLabConfig: examData.codingLabConfig || undefined,
+            codingLabGameConfig: examData.codingLabGameConfig || undefined,
             tutorId: String(examData.tutorId || examData.createdBy || ""),
             externalUrl: String(examData.externalUrl || "").trim(),
             resourceTitle: String(examData.resourceTitle || "").trim(),
@@ -1796,8 +1803,44 @@ export default function StudentExamAttempt() {
   if (data.exam.deliveryMode === "CODING_LAB") {
     const isCodingClosed = data.attempt.status !== "in_progress";
     const codingReleased = isAttemptResultReleased(data.attempt, data.exam);
+    const isGameV2Attempt =
+      data.exam.engineVersion === "game-v2" || Boolean(data.exam.codingLabGameConfig);
 
     if (!isCodingClosed) {
+      if (isGameV2Attempt) {
+        return (
+          <main className="mx-auto max-w-2xl p-6 sm:p-10">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-4">
+              <div className="mx-auto h-12 w-12 rounded-2xl bg-[#1E293B] text-white flex items-center justify-center">
+                <Code2 size={24} />
+              </div>
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                {data.exam.title}
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                This assessment runs inside the interactive 3D Coding Lab workspace.
+              </p>
+              <div className="flex flex-wrap justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => nav(`/coding-lab/assessment/${attemptId}`)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 px-6 py-3 text-sm font-bold text-white cursor-pointer"
+                >
+                  Open 3D Coding Lab Workspace
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nav("/portal/student/exams")}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-5 py-3 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Back to Assessments
+                </button>
+              </div>
+            </section>
+          </main>
+        );
+      }
+
       return (
         <Suspense
           fallback={
@@ -3831,22 +3874,37 @@ function CodingLabSubmittedView({
   onBack: () => void;
 }) {
   const [submission, setSubmission] = useState<CodingLabSubmissionRecord | null>(null);
+  const [gameSubmission, setGameSubmission] = useState<any | null>(null);
   const [sb3Buffer, setSb3Buffer] = useState<ArrayBuffer | null>(null);
   const [loadingSub, setLoadingSub] = useState(true);
   const [showReadOnlyEditor, setShowReadOnlyEditor] = useState(false);
+
+  const isGameV2 =
+    data.exam.engineVersion === "game-v2" ||
+    Boolean(data.exam.codingLabGameConfig) ||
+    (data.attempt as any).engineVersion === "game-v2" ||
+    String((data.attempt as any).codingLabSubmissionId || "").startsWith("clgsub_");
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       setLoadingSub(true);
       try {
-        const res = await loadCodingLabSubmissionForReview({
-          submissionId: `clsub_${attemptId}`,
-          attemptId,
-        });
-        if (!cancelled) {
-          setSubmission(res.submission);
-          setSb3Buffer(res.sb3Buffer);
+        if (isGameV2) {
+          const subId = (data.attempt as any).codingLabSubmissionId || `clgsub_${attemptId}`;
+          const snap = await getDoc(doc(db, "codingLabGameSubmissions", subId));
+          if (!cancelled && snap.exists()) {
+            setGameSubmission({ id: snap.id, ...snap.data() });
+          }
+        } else {
+          const res = await loadCodingLabSubmissionForReview({
+            submissionId: (data.attempt as any).codingLabSubmissionId || `clsub_${attemptId}`,
+            attemptId,
+          });
+          if (!cancelled) {
+            setSubmission(res.submission);
+            setSb3Buffer(res.sb3Buffer);
+          }
         }
       } catch {
         // Fallback to attempt metadata
@@ -3858,16 +3916,18 @@ function CodingLabSubmittedView({
     return () => {
       cancelled = true;
     };
-  }, [attemptId, data.exam.id, data.attempt.examId]);
+  }, [attemptId, data.exam.id, data.attempt.examId, isGameV2]);
 
+  const activeSub = isGameV2 ? gameSubmission : submission;
   const effectiveScore =
-    submission?.finalScore ?? submission?.automaticScore ?? data.attempt.score;
-  const effectiveMax = submission?.maxScore ?? data.attempt.maxScore ?? data.exam.maxScore ?? 20;
+    activeSub?.finalScore ?? activeSub?.automaticScore ?? data.attempt.score;
+  const effectiveMax = activeSub?.maxScore ?? data.attempt.maxScore ?? data.exam.maxScore ?? 20;
   const effectivePct =
     effectiveScore !== undefined && effectiveScore !== null
       ? calculateScorePercentage(effectiveScore, effectiveMax)
       : data.attempt.percentage;
-  const criterionResults = submission?.criterionResults || [];
+  const criterionResults =
+    activeSub?.criterionResults || (data.attempt as any).codingLabCriterionResults || [];
 
   if (showReadOnlyEditor && sb3Buffer) {
     return (
@@ -3936,23 +3996,45 @@ function CodingLabSubmittedView({
                 {effectiveScore} / {effectiveMax} ({effectivePct ?? 0}%)
               </span>
             </div>
-            {(submission?.tutorFeedback || data.attempt.feedback) && (
+            {(activeSub?.tutorFeedback || data.attempt.feedback) && (
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
                 <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Tutor Feedback
                 </p>
                 <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
-                  {submission?.tutorFeedback || data.attempt.feedback}
+                  {activeSub?.tutorFeedback || data.attempt.feedback}
                 </p>
+              </div>
+            )}
+            {isGameV2 && gameSubmission?.executionSummary && (
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    {gameSubmission.executionSummary.passed ? "Completed" : "Incomplete"}
+                  </div>
+                  <div className="text-[10px] text-slate-500">Mission</div>
+                </div>
+                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2">
+                  <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                    {gameSubmission.executionSummary.blocksExecuted} blocks
+                  </div>
+                  <div className="text-[10px] text-slate-500">Executed</div>
+                </div>
+                <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2">
+                  <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                    {gameSubmission.executionSummary.stepCount} steps
+                  </div>
+                  <div className="text-[10px] text-slate-500">Runtime</div>
+                </div>
               </div>
             )}
             {criterionResults.length > 0 && (
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
                 <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Structural Rubric Breakdown
+                  {isGameV2 ? "Execution Rubric Breakdown" : "Structural Rubric Breakdown"}
                 </p>
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  {criterionResults.map((cr) => (
+                  {criterionResults.map((cr: any) => (
                     <div key={cr.criterionId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                       <div className="min-w-0">
                         <p className="font-semibold text-slate-800 dark:text-slate-200">{cr.label}</p>
@@ -3973,21 +4055,23 @@ function CodingLabSubmittedView({
           </div>
         ) : (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 text-sm text-slate-600 dark:text-slate-300">
-            Your Coding Lab project has been locked and submitted. Results and tutor feedback will appear here once released by your tutor.
+            Your Coding Lab submission has been locked and recorded. Results and tutor feedback will appear here once released by your tutor.
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <button
-            type="button"
-            disabled={loadingSub || !sb3Buffer}
-            onClick={() => setShowReadOnlyEditor(true)}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50"
-          >
-            <Code2 size={15} />
-            {loadingSub ? "Loading Project..." : "Inspect Submitted Project (Read-Only)"}
-          </button>
-          {sb3Buffer && (
+          {!isGameV2 && (
+            <button
+              type="button"
+              disabled={loadingSub || !sb3Buffer}
+              onClick={() => setShowReadOnlyEditor(true)}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white px-4 py-2.5 text-xs font-bold disabled:opacity-50"
+            >
+              <Code2 size={15} />
+              {loadingSub ? "Loading Project..." : "Inspect Submitted Project (Read-Only)"}
+            </button>
+          )}
+          {!isGameV2 && sb3Buffer && (
             <button
               type="button"
               onClick={() =>
@@ -4006,7 +4090,7 @@ function CodingLabSubmittedView({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
           >
             <ArrowLeft size={15} />
             Back to Assessments

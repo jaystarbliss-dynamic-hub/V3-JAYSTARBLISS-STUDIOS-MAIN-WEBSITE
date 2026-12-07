@@ -542,6 +542,83 @@
         "executedByUid": { "type": "string" },
         "executedAt": { "type": "string" }
       }
+    },
+    "CodingLabChallenge": {
+      "title": "CodingLabChallenge",
+      "description": "Curriculum or tutor-authored 3D Coding Lab mission definition validated by BFS solvability.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "worldId": { "type": "string" },
+        "published": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "levelDefinition": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "title", "published"]
+    },
+    "CodingLabLearningPath": {
+      "title": "CodingLabLearningPath",
+      "description": "Ordered sequence of 3D Coding Lab challenges authored by tutors or admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "challengeIds": { "type": "array", "items": { "type": "string" } },
+        "published": { "type": "boolean" },
+        "createdByUid": { "type": "string" }
+      },
+      "required": ["id", "title", "challengeIds"]
+    },
+    "CodingLabProgress": {
+      "title": "CodingLabProgress",
+      "description": "Server-authoritative student XP, stars, unlocked worlds, completed missions, and selected 3D hero companion.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "totalXp": { "type": "number" },
+        "totalStars": { "type": "number" },
+        "completedCount": { "type": "number" },
+        "selectedHero": { "type": "string" },
+        "unlockedWorlds": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["studentUid", "totalXp"]
+    },
+    "CodingLabGameRun": {
+      "title": "CodingLabGameRun",
+      "description": "Server-verified deterministic execution audit log for Coding Lab practice and assignment runs.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "levelId": { "type": "string" },
+        "passed": { "type": "boolean" },
+        "stars": { "type": "number" },
+        "xpAwarded": { "type": "number" },
+        "blocksExecuted": { "type": "number" },
+        "stepCount": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["studentUid", "levelId", "passed"]
+    },
+    "CodingLabGameSubmission": {
+      "title": "CodingLabGameSubmission",
+      "description": "Immutable, server-verified 3D Coding Lab game-v2 assessment submission with frozen challenge snapshot and rubric grades.",
+      "type": "object",
+      "properties": {
+        "assessmentId": { "type": "string" },
+        "attemptId": { "type": "string" },
+        "learnerUid": { "type": "string" },
+        "engineVersion": { "type": "string" },
+        "integrityHash": { "type": "string" },
+        "automaticScore": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "gradingStatus": { "type": "string" },
+        "submittedAt": { "type": "string" }
+      },
+      "required": ["assessmentId", "attemptId", "learnerUid", "engineVersion", "integrityHash"]
     }
   },
   "firestore": {
@@ -736,6 +813,42 @@
     "systemSettings/{docId}": {
       "schema": { "$ref": "#/entities/SystemSetting" },
       "description": "Superadmin system configuration and cutover metadata."
+    },
+    "codingLabWorlds/{worldId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Published 3D Coding Lab world definitions (10-world 3,000-level curriculum architecture)."
+    },
+    "codingLabLevels/{levelId}": {
+      "schema": { "$ref": "#/entities/CodingLabChallenge" },
+      "description": "Admin-imported 3D Coding Lab curriculum missions expanding worlds toward 3,000 levels."
+    },
+    "codingLabChallengeTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/CodingLabChallenge" },
+      "description": "Starter challenge templates for Tutor Coding Lab Studio."
+    },
+    "codingLabChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/CodingLabChallenge" },
+      "description": "Tutor-authored custom 3D Coding Lab challenges verified solvable by server BFS."
+    },
+    "codingLabLearningPaths/{pathId}": {
+      "schema": { "$ref": "#/entities/CodingLabLearningPath" },
+      "description": "Ordered multi-challenge Coding Lab learning paths authored in Studio."
+    },
+    "codingLabProgress/{studentUid}": {
+      "schema": { "$ref": "#/entities/CodingLabProgress" },
+      "description": "Server-authoritative Coding Lab XP, stars, hero companion preference, and world mastery state."
+    },
+    "codingLabProgress/{studentUid}/completedLevels/{levelId}": {
+      "schema": { "$ref": "#/entities/CodingLabGameRun" },
+      "description": "Per-level best verified completion stats for a student."
+    },
+    "codingLabGameRuns/{runId}": {
+      "schema": { "$ref": "#/entities/CodingLabGameRun" },
+      "description": "Server-verified Coding Lab execution records."
+    },
+    "codingLabGameSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/CodingLabGameSubmission" },
+      "description": "Immutable game-v2 Coding Lab assessment submissions with frozen challengeSnapshot and execution rubric results."
     }
   }
 }

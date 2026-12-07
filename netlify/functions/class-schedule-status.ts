@@ -14,7 +14,7 @@ const normalize = (v: unknown) => String(v || '').trim().toLowerCase();
 const tutorRoles = new Set(['TUTOR', 'STAFF', 'INSTRUCTOR', 'FACULTY']);
 const adminRoles = new Set(['ADMIN', 'SUPER_ADMIN', 'EDUCATION_ADMIN', 'CMS_ADMIN']);
 const dayName = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long' });
-const reasonRequired = (status: string) => ['ABSENT', 'CANCELLED', 'RESCHEDULED'].includes(status);
+const reasonRequired = (status: string) => ['ABSENT', 'CANCELLED', 'RESCHEDULED', 'NOT_COMPLETED'].includes(status);
 
 export const handler: Handler = async event => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
@@ -46,7 +46,18 @@ export const handler: Handler = async event => {
       ].filter(Boolean));
       const names = new Set([normalize(user.name), normalize(user.fullName), normalize(user.displayName)].filter(Boolean));
       const emails = new Set([normalize(decoded.email), normalize(user.email)].filter(Boolean));
-      const owns = identities.has(String(schedule.tutorId || '')) || names.has(normalize(schedule.tutorName)) || emails.has(normalize(schedule.tutorEmail));
+      const schoolIds = new Set<string>([
+        String(user.schoolId || ''),
+        ...(Array.isArray(user.schoolIds) ? user.schoolIds.map(String) : []),
+        ...(Array.isArray(user.assignedSchoolIds) ? user.assignedSchoolIds.map(String) : []),
+      ].filter(Boolean));
+      const owns =
+        identities.has(String(schedule.tutorId || '')) ||
+        identities.has(String(schedule.createdByUid || '')) ||
+        identities.has(String(schedule.createdBy || '')) ||
+        names.has(normalize(schedule.tutorName)) ||
+        emails.has(normalize(schedule.tutorEmail)) ||
+        (schedule.schoolId && schoolIds.has(String(schedule.schoolId)));
       if (!owns) return json(403, { error: 'This class is not assigned to you.' });
     }
 
@@ -88,6 +99,14 @@ export const handler: Handler = async event => {
     const update: Record<string, unknown> = { status, ...actor, updatedAt: new Date() };
     if (status === 'ABSENT') update.absenceReason = reason;
     if (status === 'CANCELLED') update.cancellationReason = reason;
+    if (status === 'NOT_COMPLETED') {
+      update.notCompletedReason = reason;
+      update.completionSource = 'TUTOR_OVERRIDE';
+    }
+    if (status === 'COMPLETED') {
+      update.completionSource = 'MANUAL';
+      update.completedAt = new Date();
+    }
     await scheduleRef.set(update, { merge: true });
     return json(200, { ok: true, status });
   } catch (error) {

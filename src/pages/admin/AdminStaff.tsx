@@ -15,6 +15,7 @@ import {
 } from '../../lib/tutorDirectory';
 import StaffSchoolAssignments from './StaffSchoolAssignments';
 import { buildResourceCreatorMetadata } from '../../lib/resourcePermissions';
+import { resolveTeacherCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
 import { 
   UserCheck, Users, Key, Plus, Trash2, 
   ExternalLink, BookOpen, 
@@ -22,7 +23,7 @@ import {
   Settings, X, Copy, School, GraduationCap,
   Search, Filter, AlertTriangle, ArrowRight,
   ShieldAlert, RefreshCw, Award, BookMarked,
-  Layers, RotateCcw, Globe, EyeOff, Clock, ImageOff
+  Layers, RotateCcw, Globe, EyeOff, Clock, ImageOff, Code2
 } from 'lucide-react';
 
 export interface EnrichedStaff {
@@ -35,6 +36,7 @@ export interface EnrichedStaff {
   accountStatus: string;
   photoURL?: string;
   publicProfileStatus: TutorPublicProfileStatus;
+  codingStudioEnabled: boolean;
   specialization: string;
   department?: string;
   track?: string;
@@ -370,6 +372,13 @@ const AdminStaff: React.FC = () => {
           ? 'PUBLISHED'
           : 'PENDING_REVIEW';
 
+        const codingStudioEnabled = resolveTeacherCodingStudioAccess({
+          role: 'staff',
+          userDoc: st,
+          tutorDoc: tutorData,
+          assignedLearners: matchedStudents,
+        });
+
         return {
           id: staffId,
           name: fullName,
@@ -380,6 +389,7 @@ const AdminStaff: React.FC = () => {
           accountStatus: normalizedAccountStatus,
           photoURL: resolvedPhotoUrl,
           publicProfileStatus: resolvedPublicStatus,
+          codingStudioEnabled,
           specialization,
           department: st.department || tutorData.department || '',
           track: st.track || tutorData.track || '',
@@ -530,6 +540,58 @@ const AdminStaff: React.FC = () => {
     } catch (err: any) {
       console.error(err);
       toast.error('Failed to update directory visibility: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Grant or revoke teacher access to Coding Lab Studio authoring
+  const handleToggleCodingStudioAccess = async (
+    staffMember: EnrichedStaff,
+    enabled: boolean
+  ) => {
+    setActionLoading(true);
+    try {
+      await Promise.all([
+        setDoc(
+          doc(db, 'users', staffMember.id),
+          {
+            codingStudioEnabled: enabled,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'tutors', staffMember.id),
+          {
+            codingStudioEnabled: enabled,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {}),
+      ]);
+
+      setStaffList((prev) =>
+        prev.map((s) =>
+          s.id === staffMember.id ? { ...s, codingStudioEnabled: enabled } : s
+        )
+      );
+      setManagingStaff((prev) =>
+        prev && prev.id === staffMember.id
+          ? { ...prev, codingStudioEnabled: enabled }
+          : prev
+      );
+
+      toast.success(
+        enabled
+          ? `Granted Coding Studio access to ${staffMember.fullName}.`
+          : `Revoked Coding Studio access for ${staffMember.fullName} (Coding Lab play access remains enabled).`
+      );
+    } catch (err: any) {
+      console.error(err);
+      toast.error(
+        'Failed to update Coding Studio permission: ' + (err?.message || 'Unknown error')
+      );
     } finally {
       setActionLoading(false);
     }
@@ -1597,6 +1659,76 @@ const AdminStaff: React.FC = () => {
                   </div>
                   <p className="text-[10px] text-slate-500 mt-0.5">
                     Unlisted while active internally
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            {/* Coding Lab & Coding Studio Permission Control */}
+            <div className="rounded-2xl border border-sky-200/80 bg-sky-50/50 p-4 dark:border-sky-900/50 dark:bg-sky-950/20 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <Code2 size={15} className="text-sky-600 dark:text-sky-400" />
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
+                    Coding Studio Authoring Permission
+                  </h3>
+                </div>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                    managingStaff.codingStudioEnabled
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  {managingStaff.codingStudioEnabled
+                    ? 'Coding Studio Enabled'
+                    : 'Coding Lab Play Only'}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                All teachers can open <strong>Coding Lab</strong> and play the 3,000 student
+                challenges. Grant <strong>Coding Studio</strong> permission to teachers who instruct
+                programming so they can customize 3D templates, attach challenges to their assigned
+                learners, and inspect submitted student code.
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={actionLoading || managingStaff.codingStudioEnabled}
+                  onClick={() => void handleToggleCodingStudioAccess(managingStaff, true)}
+                  className={`flex flex-col p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    managingStaff.codingStudioEnabled
+                      ? 'border-emerald-400 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30'
+                      : 'border-slate-200 bg-white hover:border-emerald-500 dark:border-slate-800 dark:bg-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                    <ShieldCheck size={14} />
+                    <span className="text-xs font-bold">Grant Coding Studio Access</span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Enable Enter Coding Studio &amp; learner code review
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={actionLoading || !managingStaff.codingStudioEnabled}
+                  onClick={() => void handleToggleCodingStudioAccess(managingStaff, false)}
+                  className={`flex flex-col p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                    !managingStaff.codingStudioEnabled
+                      ? 'border-slate-400 bg-slate-100 dark:border-slate-600 dark:bg-slate-800'
+                      : 'border-slate-200 bg-white hover:border-amber-500 dark:border-slate-800 dark:bg-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                    <ShieldBan size={14} />
+                    <span className="text-xs font-bold">Revoke Coding Studio Access</span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-0.5">
+                    Keep Coding Lab play access without Studio authoring
                   </p>
                 </button>
               </div>

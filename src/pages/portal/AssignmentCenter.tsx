@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   Filter,
+  Gamepad2,
   GraduationCap,
   Layers,
   Link as LinkIcon,
@@ -20,10 +21,13 @@ import {
   School,
   Send,
   ShieldAlert,
+  Star,
   UserRound,
   Users,
   X,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { ALL_BUILTIN_CODING_LAB_LEVELS } from '../../../api/_lib/coding-lab-game/curriculum';
 import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
@@ -209,6 +213,7 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
     submissionFormat: 'BOTH' as 'TEXT' | 'LINK' | 'BOTH' | 'FILE' | 'NONE',
     resourceTitle: '',
     resourceUrl: '',
+    codingLabChallengeId: '',
   });
 
   // Tutor Review Modal State
@@ -612,6 +617,10 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
           ? selectedSchool.programs[0]
           : selectedSchool?.programs?.[0]?.title || selectedSchool?.programs?.[0]?.name || '';
 
+      const selectedChallenge = form.codingLabChallengeId
+        ? ALL_BUILTIN_CODING_LAB_LEVELS.find((l) => l.id === form.codingLabChallengeId)
+        : null;
+
       await createUnifiedAssignmentOrActivity({
         title: form.title.trim(),
         instructions: form.instructions.trim(),
@@ -649,6 +658,19 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
             : 'both',
         resourceTitle: form.resourceTitle.trim() || undefined,
         resourceUrl: form.resourceUrl.trim() || undefined,
+        ...(selectedChallenge
+          ? {
+              codingLabTask: {
+                enabled: true,
+                engineVersion: 'game-v2',
+                challengeId: selectedChallenge.id,
+                challengeSource: 'builtin',
+                challengeTitle: selectedChallenge.title,
+                challengeSnapshot: JSON.parse(JSON.stringify(selectedChallenge)),
+                allowHints: true,
+              },
+            }
+          : {}),
       });
 
       const targetSummary =
@@ -666,6 +688,7 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
         dueDate: '',
         resourceTitle: '',
         resourceUrl: '',
+        codingLabChallengeId: '',
       }));
       setShowCreate(false);
       await loadData(true);
@@ -1533,6 +1556,21 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
               </Field>
             </div>
 
+            <Field label="Attach 3D Coding Lab Mission (Optional)">
+              <select
+                value={form.codingLabChallengeId}
+                onChange={(e) => setForm({ ...form, codingLabChallengeId: e.target.value })}
+                className="input"
+              >
+                <option value="">No Coding Lab mission attached</option>
+                {ALL_BUILTIN_CODING_LAB_LEVELS.map((lvl) => (
+                  <option key={lvl.id} value={lvl.id}>
+                    W{lvl.worldNumber} L{lvl.levelNumber}: {lvl.title} ({lvl.concepts?.[0] || 'Coding'})
+                  </option>
+                ))}
+              </select>
+            </Field>
+
             <div className="flex justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
@@ -1578,6 +1616,27 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
                 </p>
                 <div className="whitespace-pre-wrap rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-sm text-slate-700 dark:text-slate-200 max-h-52 overflow-y-auto">
                   {reviewing.submissionText}
+                </div>
+              </div>
+            )}
+
+            {reviewing.codingLabEvidence && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                    <Gamepad2 size={14} /> Verified 3D Coding Lab Evidence
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-600 dark:text-amber-400">
+                    <Star size={12} fill="currentColor" /> {reviewing.codingLabEvidence.stars ?? 0}/3
+                  </span>
+                </div>
+                <div className="text-xs text-slate-700 dark:text-slate-200">
+                  Status: <strong>{reviewing.codingLabEvidence.passed ? 'Passed' : 'Attempted'}</strong> •{' '}
+                  {reviewing.codingLabEvidence.blocksExecuted ?? 0} blocks run •{' '}
+                  {reviewing.codingLabEvidence.stepCount ?? 0} steps
+                  {reviewing.codingLabEvidence.autoScore !== undefined
+                    ? ` • Suggested Auto-Score: ${reviewing.codingLabEvidence.autoScore}`
+                    : ''}
                 </div>
               </div>
             )}
@@ -1850,6 +1909,50 @@ const AssignmentCard: React.FC<{
       {a.instructions && (
         <div className="mt-4 whitespace-pre-wrap text-sm leading-6 text-slate-700 dark:text-slate-300 rounded-xl bg-slate-50/70 dark:bg-slate-900/50 p-4 border border-slate-100 dark:border-slate-800/80">
           {a.instructions}
+        </div>
+      )}
+
+      {/* Attached 3D Coding Lab Mission */}
+      {a.codingLabTask?.enabled && (
+        <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900 text-white p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#B91C1C] flex items-center justify-center shrink-0">
+              <Gamepad2 size={18} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                3D Coding Lab Mission
+              </p>
+              <p className="text-sm font-bold truncate">
+                {a.codingLabTask.challengeTitle || a.codingLabTask.challengeSnapshot?.title || 'Interactive Coding Mission'}
+              </p>
+            </div>
+          </div>
+          {role === 'student' && (
+            <Link
+              to={`/coding-lab?assignmentId=${encodeURIComponent(a.id)}`}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 px-4 py-2 text-xs font-bold text-white transition-colors"
+            >
+              <Gamepad2 size={14} /> Launch in Coding Lab
+            </Link>
+          )}
+        </div>
+      )}
+
+      {/* Verified 3D Coding Lab Submission Evidence */}
+      {a.codingLabEvidence && (
+        <div className="mt-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+            <CheckCircle2 size={14} />
+            Coding Lab Run Verified ({a.codingLabEvidence.passed ? 'Mission Passed' : 'Attempt Logged'})
+          </div>
+          <div className="flex items-center gap-3 text-slate-700 dark:text-slate-200 font-semibold tabular-nums">
+            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+              <Star size={12} fill="currentColor" /> {a.codingLabEvidence.stars ?? 0}/3
+            </span>
+            <span>{a.codingLabEvidence.blocksExecuted ?? 0} blocks</span>
+            <span>{a.codingLabEvidence.stepCount ?? 0} steps</span>
+          </div>
         </div>
       )}
 

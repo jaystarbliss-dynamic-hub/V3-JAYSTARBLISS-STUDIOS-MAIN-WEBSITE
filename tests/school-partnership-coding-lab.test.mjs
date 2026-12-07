@@ -78,8 +78,8 @@ test('Part D, E, F & G: Programme-scoped Coding Lab entitlement & legacy fallbac
 
   const layoutSource = readSource('src/components/portal/PortalLayout.tsx');
   assert.ok(
-    layoutSource.includes('CODING_LAB_CONFIG.enabled && studentFeatures.codingLab === true'),
-    'Student sidebar only shows Coding Lab when programme entitlement is verified'
+    layoutSource.includes("path: '/coding-lab'"),
+    'Student sidebar universally exposes Coding Lab for all authenticated students'
   );
 
   const editorSource = readSource('src/components/assessment/AssessmentEditor.tsx');
@@ -91,18 +91,18 @@ test('Part D, E, F & G: Programme-scoped Coding Lab entitlement & legacy fallbac
   assert.ok(editorSource.includes('Step 5 — Configure and Publish'), 'Step 5 is Configure and Publish');
   assert.ok(
     editorSource.includes('CODING_LAB_CONFIG.enabled && codingLabFormatEligibility.eligible'),
-    'Option C: Integrated Coding Lab is only rendered when school + class qualify'
+    'Option C: Integrated Coding Lab is available whenever Coding Lab is enabled'
   );
 
   const jdiExamsSource = readSource('netlify/functions/jdi-examinations.ts');
   assert.ok(
-    jdiExamsSource.includes('resolveSchoolCodingLabEligibility'),
-    'jdi-examinations.ts enforces resolveSchoolCodingLabEligibility on backend'
+    jdiExamsSource.includes('codingLabGameConfig'),
+    'jdi-examinations.ts supports universal game-v2 Coding Lab assessments'
   );
   const codingLabFnSource = readSource('netlify/functions/coding-lab-assessment.ts');
   assert.ok(
-    codingLabFnSource.includes('resolveSchoolCodingLabEligibility'),
-    'coding-lab-assessment.ts enforces resolveSchoolCodingLabEligibility on submission'
+    codingLabFnSource.includes('submit_coding_game_assessment'),
+    'coding-lab-assessment.ts handles server-verified game-v2 assessment submissions'
   );
 
   // 1. Legacy programme without hasCodingLab defaults strictly to false

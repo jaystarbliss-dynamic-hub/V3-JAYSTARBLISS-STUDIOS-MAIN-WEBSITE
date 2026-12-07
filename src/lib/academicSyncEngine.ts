@@ -137,6 +137,8 @@ export interface UnifiedAssignmentRecord {
   externalUrl?: string;
   eligibleStudentCount?: number;
   submissionCount?: number;
+  codingLabTask?: any;
+  codingLabEvidence?: any;
 }
 
 export type UnifiedAssessmentLifecycleStatus =
@@ -1070,6 +1072,8 @@ export async function fetchAssignmentsForLearner(
       reviewStatus,
       resourceTitle: norm(a.resourceTitle) || null,
       resourceUrl: norm(a.resourceUrl) || null,
+      codingLabTask: a.codingLabTask || undefined,
+      codingLabEvidence: perStudentSub?.codingLabEvidence || a.codingLabEvidence || undefined,
     });
   });
 
@@ -1445,6 +1449,8 @@ export async function fetchAssignmentsForTutor(params: {
           reviewStatus: norm(sub.reviewStatus) || null,
           resourceTitle: norm(a.resourceTitle) || null,
           resourceUrl: norm(a.resourceUrl) || null,
+          codingLabTask: a.codingLabTask || undefined,
+          codingLabEvidence: sub.codingLabEvidence || undefined,
         });
       });
     }
@@ -1519,6 +1525,8 @@ export async function fetchAssignmentsForTutor(params: {
       reviewStatus: norm(selectedSub?.reviewStatus ?? (!isSchoolGrade ? a.reviewStatus : '')) || null,
       resourceTitle: norm(a.resourceTitle) || null,
       resourceUrl: norm(a.resourceUrl) || null,
+      codingLabTask: a.codingLabTask || undefined,
+      codingLabEvidence: selectedSub?.codingLabEvidence || (!isSchoolGrade ? a.codingLabEvidence : undefined) || undefined,
       eligibleStudentCount: eligibleCount,
       submissionCount: subs.length,
     });
@@ -1651,6 +1659,7 @@ export async function createUnifiedAssignmentOrActivity(input: {
   resourceTitle?: string;
   resourceUrl?: string;
   externalUrl?: string;
+  codingLabTask?: any;
 }): Promise<{ id: string; eligibleStudentsCount: number }> {
   const effective = getEffectiveAuth();
   const currentUser = auth.currentUser;
@@ -1802,6 +1811,7 @@ export async function createUnifiedAssignmentOrActivity(input: {
       submissionRequirement,
       resourceTitle: norm(input.resourceTitle) || null,
       resourceUrl: norm(input.resourceUrl) || null,
+      ...(input.codingLabTask ? { codingLabTask: input.codingLabTask } : {}),
       status: 'PUBLISHED',
       grade: null,
       feedback: null,

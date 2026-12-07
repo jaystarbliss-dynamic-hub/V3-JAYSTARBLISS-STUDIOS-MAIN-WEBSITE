@@ -293,106 +293,166 @@ test("6. Accepts valid legacy X-Paystack-Signature verified strictly with PAYSTA
 });
 
 // ============================================================================
-// 7. BOTH HEADERS PRESENT WITH A VALID NEW SIGNATURE
+// 7. BOTH HEADERS PRESENT WITH A VALID NEW SIGNATURE (VALID OR INVALID LEGACY)
 // ============================================================================
 
-test("7. Uses Paystack-Signature (v1) when both headers are present and new signature is valid", () => {
+test("7. Accepts valid Paystack-Signature (v1) whether legacy X-Paystack-Signature is valid or invalid", () => {
   const v1Header = signV1(SAMPLE_RAW_BODY, NOW_SECONDS, WEBHOOK_SECRET, "key_live_dual");
-  const legacySig = signLegacy(SAMPLE_RAW_BODY, SECRET_KEY);
+  const validLegacySig = signLegacy(SAMPLE_RAW_BODY, SECRET_KEY);
 
-  const result = verifyPaystackWebhookSignature({
+  // 7a. Valid new signature + valid legacy signature -> Accept via v1
+  const bothValid = verifyPaystackWebhookSignature({
     rawBody: SAMPLE_RAW_BODY,
     headers: {
       "Paystack-Signature": v1Header,
-      "X-Paystack-Signature": legacySig,
+      "X-Paystack-Signature": validLegacySig,
     },
     webhookSecret: WEBHOOK_SECRET,
     secretKey: SECRET_KEY,
     now: NOW_DATE,
   });
 
-  assert.equal(result.valid, true);
-  assert.equal(result.headerUsed, "paystack-signature");
-  assert.equal(result.method, "v1");
-  assert.equal(result.keyId, "key_live_dual");
-});
+  assert.equal(bothValid.valid, true);
+  assert.equal(bothValid.headerUsed, "paystack-signature");
+  assert.equal(bothValid.method, "v1");
+  assert.equal(bothValid.keyId, "key_live_dual");
 
-// ============================================================================
-// 8. NEW SIGNATURE INVALID BUT VALID LEGACY SIGNATURE PRESENT
-// ============================================================================
-
-test("8. Falls back to valid legacy X-Paystack-Signature when both headers are present and Paystack-Signature fails", () => {
-  const legacySig = signLegacy(SAMPLE_RAW_BODY, SECRET_KEY);
-
-  // Case 8a: New signature signed with wrong secret (e.g. during secret rotation/migration)
-  const wrongSecretV1 = signV1(SAMPLE_RAW_BODY, NOW_SECONDS, ALT_WEBHOOK_SECRET, "key_unrotated");
-  const fallbackWrongSecret = verifyPaystackWebhookSignature({
+  // 7b. Valid new signature + invalid legacy signature -> Accept via v1
+  const validNewInvalidLegacy = verifyPaystackWebhookSignature({
     rawBody: SAMPLE_RAW_BODY,
     headers: {
-      "Paystack-Signature": wrongSecretV1,
-      "X-Paystack-Signature": legacySig,
-    },
-    webhookSecret: WEBHOOK_SECRET,
-    secretKey: SECRET_KEY,
-    now: NOW_DATE,
-  });
-  assert.equal(fallbackWrongSecret.valid, true);
-  assert.equal(fallbackWrongSecret.headerUsed, "x-paystack-signature");
-  assert.equal(fallbackWrongSecret.method, "legacy");
-  assert.equal(fallbackWrongSecret.fallbackFromPrimary, true);
-
-  // Case 8b: PAYSTACK_WEBHOOK_SECRET not yet configured, but PAYSTACK_SECRET_KEY is configured
-  const fallbackUnconfiguredWebhookSecret = verifyPaystackWebhookSignature({
-    rawBody: SAMPLE_RAW_BODY,
-    headers: {
-      "Paystack-Signature": signV1(SAMPLE_RAW_BODY, NOW_SECONDS, WEBHOOK_SECRET),
-      "X-Paystack-Signature": legacySig,
-    },
-    webhookSecret: "",
-    secretKey: SECRET_KEY,
-    now: NOW_DATE,
-  });
-  assert.equal(fallbackUnconfiguredWebhookSecret.valid, true);
-  assert.equal(fallbackUnconfiguredWebhookSecret.headerUsed, "x-paystack-signature");
-  assert.equal(fallbackUnconfiguredWebhookSecret.method, "legacy");
-  assert.equal(fallbackUnconfiguredWebhookSecret.fallbackFromPrimary, true);
-
-  // Case 8c: Expired Paystack-Signature timestamp, valid legacy header present
-  const expiredV1 = signV1(SAMPLE_RAW_BODY, NOW_SECONDS - 600, WEBHOOK_SECRET);
-  const fallbackExpired = verifyPaystackWebhookSignature({
-    rawBody: SAMPLE_RAW_BODY,
-    headers: {
-      "Paystack-Signature": expiredV1,
-      "X-Paystack-Signature": legacySig,
-    },
-    webhookSecret: WEBHOOK_SECRET,
-    secretKey: SECRET_KEY,
-    now: NOW_DATE,
-  });
-  assert.equal(fallbackExpired.valid, true);
-  assert.equal(fallbackExpired.headerUsed, "x-paystack-signature");
-  assert.equal(fallbackExpired.method, "legacy");
-  assert.equal(fallbackExpired.fallbackFromPrimary, true);
-
-  // Case 8d: BOTH headers invalid -> MUST reject!
-  const bothInvalid = verifyPaystackWebhookSignature({
-    rawBody: SAMPLE_RAW_BODY,
-    headers: {
-      "Paystack-Signature": wrongSecretV1,
+      "Paystack-Signature": v1Header,
       "X-Paystack-Signature": "0".repeat(128),
     },
     webhookSecret: WEBHOOK_SECRET,
     secretKey: SECRET_KEY,
     now: NOW_DATE,
   });
-  assert.equal(bothInvalid.valid, false);
+
+  assert.equal(validNewInvalidLegacy.valid, true);
+  assert.equal(validNewInvalidLegacy.headerUsed, "paystack-signature");
+  assert.equal(validNewInvalidLegacy.method, "v1");
+  assert.equal(validNewInvalidLegacy.keyId, "key_live_dual");
+});
+
+// ============================================================================
+// 8. STRICT NO-FALLBACK RULE: INVALID NEW SIGNATURE + VALID LEGACY MUST REJECT (HTTP 401)
+// ============================================================================
+
+test("8. NEVER falls back to valid legacy X-Paystack-Signature when Paystack-Signature is present but fails (HTTP 401)", async () => {
+  const validLegacySig = signLegacy(SAMPLE_RAW_BODY, SECRET_KEY);
+  const wrongSecretV1 = signV1(SAMPLE_RAW_BODY, NOW_SECONDS, ALT_WEBHOOK_SECRET, "key_wrong");
+  const expiredV1 = signV1(SAMPLE_RAW_BODY, NOW_SECONDS - 301, WEBHOOK_SECRET, "key_expired");
+  const futureV1 = signV1(SAMPLE_RAW_BODY, NOW_SECONDS + 301, WEBHOOK_SECRET, "key_future");
+  const multipleUnmatchedV1 = `t=${NOW_SECONDS},v1=key_a:${computeV1Digest(SAMPLE_RAW_BODY, NOW_SECONDS, ALT_WEBHOOK_SECRET)},v1=key_b:${"0".repeat(128)}`;
+
+  const rejectionCases = [
+    {
+      label: "Invalid new signature + valid legacy signature",
+      headers: {
+        "Paystack-Signature": wrongSecretV1,
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Expired new timestamp (>300s old) + valid legacy signature",
+      headers: {
+        "Paystack-Signature": expiredV1,
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Future new timestamp (>300s ahead) + valid legacy signature",
+      headers: {
+        "Paystack-Signature": futureV1,
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Malformed new signature + valid legacy signature",
+      headers: {
+        "Paystack-Signature": "malformed-header-without-timestamp",
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Empty new signature header + valid legacy signature",
+      headers: {
+        "Paystack-Signature": "",
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Multiple v1 signatures without match + valid legacy signature",
+      headers: {
+        "Paystack-Signature": multipleUnmatchedV1,
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: WEBHOOK_SECRET,
+    },
+    {
+      label: "Valid new signature header present but PAYSTACK_WEBHOOK_SECRET missing + valid legacy signature",
+      headers: {
+        "Paystack-Signature": signV1(SAMPLE_RAW_BODY, NOW_SECONDS, WEBHOOK_SECRET, "key_missing_env"),
+        "X-Paystack-Signature": validLegacySig,
+      },
+      webhookSecret: "",
+    },
+  ];
+
+  for (const tc of rejectionCases) {
+    // Direct policy verification check
+    const policyRes = verifyPaystackWebhookSignature({
+      rawBody: SAMPLE_RAW_BODY,
+      headers: tc.headers,
+      webhookSecret: tc.webhookSecret,
+      secretKey: SECRET_KEY,
+      now: NOW_DATE,
+    });
+    assert.equal(policyRes.valid, false, `Expected policy rejection for: ${tc.label}`);
+    assert.equal(policyRes.headerUsed, "paystack-signature", `Expected paystack-signature decision for: ${tc.label}`);
+    assert.equal(policyRes.method, "none", `Expected method=none for: ${tc.label}`);
+
+    // End-to-end Netlify handler check: must reject with HTTP 401 before JSON parse, Firestore access, or reconciliation
+    const mockDb = createInMemoryWebhookDb();
+    let reconcileCalls = 0;
+    const handler = createPaystackWebhookHandler({
+      db: mockDb,
+      reconcileSuccessfulCharge: async () => {
+        reconcileCalls += 1;
+        return { created: true, paymentId: "unexpected" };
+      },
+      getEnv: (key) => (key === "PAYSTACK_WEBHOOK_SECRET" ? tc.webhookSecret : SECRET_KEY),
+      now: () => NOW_DATE,
+    });
+
+    const httpRes = await handler(
+      {
+        httpMethod: "POST",
+        headers: tc.headers,
+        body: SAMPLE_RAW_BODY,
+        isBase64Encoded: false,
+      },
+      {}
+    );
+
+    assert.equal(httpRes.statusCode, 401, `Expected HTTP 401 for: ${tc.label}`);
+    assert.equal(httpRes.body, "Invalid signature", `Expected generic 401 body for: ${tc.label}`);
+    assert.equal(reconcileCalls, 0, `Reconciliation must never run for: ${tc.label}`);
+    assert.equal(mockDb.collections.size, 0, `No Firestore reads/writes may run on 401 for: ${tc.label}`);
+  }
 });
 
 // ============================================================================
 // 9. MISSING SIGNATURE HEADERS
 // ============================================================================
 
-test("9. Rejects requests with missing signature headers", () => {
+test("9. Rejects requests with both signature headers absent (HTTP 401)", async () => {
   const result = verifyPaystackWebhookSignature({
     rawBody: SAMPLE_RAW_BODY,
     headers: { "content-type": "application/json" },
@@ -404,6 +464,32 @@ test("9. Rejects requests with missing signature headers", () => {
   assert.equal(result.valid, false);
   assert.equal(result.headerUsed, "none");
   assert.equal(result.method, "none");
+
+  const mockDb = createInMemoryWebhookDb();
+  let reconcileCalls = 0;
+  const handler = createPaystackWebhookHandler({
+    db: mockDb,
+    reconcileSuccessfulCharge: async () => {
+      reconcileCalls += 1;
+      return { created: true, paymentId: "unexpected" };
+    },
+    getEnv: (key) => (key === "PAYSTACK_WEBHOOK_SECRET" ? WEBHOOK_SECRET : SECRET_KEY),
+    now: () => NOW_DATE,
+  });
+
+  const httpRes = await handler(
+    {
+      httpMethod: "POST",
+      headers: { "content-type": "application/json" },
+      body: SAMPLE_RAW_BODY,
+      isBase64Encoded: false,
+    },
+    {}
+  );
+  assert.equal(httpRes.statusCode, 401);
+  assert.equal(httpRes.body, "Invalid signature");
+  assert.equal(reconcileCalls, 0);
+  assert.equal(mockDb.collections.size, 0);
 });
 
 // ============================================================================
@@ -493,10 +579,10 @@ test("11. Rejects altered request body (even minor amount or whitespace change) 
 });
 
 // ============================================================================
-// 12. DUPLICATE EVENT DELIVERY & END-TO-END HANDLER PROTECTION
+// 12. DUPLICATE EVENT DELIVERY, LEGACY CHARGE RECONCILIATION & E2E PROTECTION
 // ============================================================================
 
-test("12. End-to-end handler: verifies raw body (including base64), rejects unauthenticated events without leaking internals, and blocks duplicate event delivery", async () => {
+test("12. End-to-end handler: verifies raw body (including base64), supports legacy charge.success when Paystack-Signature is absent, rejects unauthenticated events without side effects, and blocks duplicate delivery", async () => {
   const mockDb = createInMemoryWebhookDb();
   let reconcileCalls = 0;
 
@@ -504,19 +590,18 @@ test("12. End-to-end handler: verifies raw body (including base64), rejects unau
     db: mockDb,
     reconcileSuccessfulCharge: async (data) => {
       reconcileCalls += 1;
-      assert.equal(data.reference, "JDH-20261207-WEBHOOKTEST0001");
       return { created: true, paymentId: data.reference };
     },
     getEnv: (key) => (key === "PAYSTACK_WEBHOOK_SECRET" ? WEBHOOK_SECRET : SECRET_KEY),
     now: () => NOW_DATE,
   });
 
-  // 12a. Unauthenticated request returns 401 with generic message (zero secrets or internals) and never reconciles
+  // 12a. Unauthenticated request (even with malformed JSON) returns 401 before JSON parse and never reconciles
   const unauthRes = await webhookHandler(
     {
       httpMethod: "POST",
       headers: { "Paystack-Signature": `t=${NOW_SECONDS},v1=k1:${"0".repeat(128)}` },
-      body: SAMPLE_RAW_BODY,
+      body: "{not-valid-json",
       isBase64Encoded: false,
     },
     {}
@@ -526,8 +611,9 @@ test("12. End-to-end handler: verifies raw body (including base64), rejects unau
   assert.equal(unauthRes.body.includes(WEBHOOK_SECRET), false);
   assert.equal(unauthRes.body.includes(SECRET_KEY), false);
   assert.equal(reconcileCalls, 0);
+  assert.equal(mockDb.collections.size, 0);
 
-  // 12b. First valid delivery (base64-encoded raw body with exact whitespace) succeeds and reconciles once
+  // 12b. First valid delivery via new Paystack-Signature (base64-encoded raw body) reconciles once
   const validHeader = signV1(SAMPLE_RAW_BODY, NOW_SECONDS, WEBHOOK_SECRET, "key_live_e2e");
   const base64Body = Buffer.from(SAMPLE_RAW_BODY, "utf8").toString("base64");
 
@@ -569,4 +655,30 @@ test("12. End-to-end handler: verifies raw body (including base64), rejects unau
 
   const updatedEventRecord = ledgerMap.get("charge.success__JDH-20261207-WEBHOOKTEST0001");
   assert.equal(updatedEventRecord.duplicateDeliveryCount, 1);
+
+  // 12d. Valid legacy X-Paystack-Signature charge.success still reconciles when Paystack-Signature is genuinely absent
+  const legacyRawBody = SAMPLE_RAW_BODY.replace(
+    "JDH-20261207-WEBHOOKTEST0001",
+    "JDH-20261207-LEGACYTEST0002"
+  );
+  const legacySig = signLegacy(legacyRawBody, SECRET_KEY);
+
+  const legacyRes = await webhookHandler(
+    {
+      httpMethod: "POST",
+      headers: { "X-Paystack-Signature": legacySig },
+      body: legacyRawBody,
+      isBase64Encoded: false,
+    },
+    {}
+  );
+  assert.equal(legacyRes.statusCode, 200);
+  assert.equal(legacyRes.body, "Charge reconciled");
+  assert.equal(reconcileCalls, 2);
+
+  const legacyEventRecord = ledgerMap.get("charge.success__JDH-20261207-LEGACYTEST0002");
+  assert.ok(legacyEventRecord);
+  assert.equal(legacyEventRecord.status, "PROCESSED");
+  assert.equal(legacyEventRecord.signatureHeaderUsed, "x-paystack-signature");
+  assert.equal(legacyEventRecord.signatureMethod, "legacy");
 });

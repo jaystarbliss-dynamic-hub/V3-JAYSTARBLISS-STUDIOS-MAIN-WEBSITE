@@ -74,17 +74,17 @@ function collectWebhookHeaders(
   multiValueHeaders?: Record<string, string[] | undefined> | null
 ): Record<string, string | string[] | undefined> {
   const merged: Record<string, string | string[] | undefined> = {};
+  if (headers) {
+    for (const [key, value] of Object.entries(headers)) {
+      if (typeof value === "string") {
+        merged[key.toLowerCase()] = value;
+      }
+    }
+  }
   if (multiValueHeaders) {
     for (const [key, values] of Object.entries(multiValueHeaders)) {
       if (Array.isArray(values) && values.length > 0) {
         merged[key.toLowerCase()] = values;
-      }
-    }
-  }
-  if (headers) {
-    for (const [key, value] of Object.entries(headers)) {
-      if (typeof value === "string" && value.trim()) {
-        merged[key.toLowerCase()] = value;
       }
     }
   }

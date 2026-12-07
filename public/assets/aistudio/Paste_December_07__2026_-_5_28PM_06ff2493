@@ -1,0 +1,2005 @@
+# JAYSTARBLISS STUDIOS – COMPLETE CODING LAB REPLACEMENT
+## Repository-aware implementation of a 3D game-based programming education centre
+
+**PROJECT:** Jaystarbliss Studios – V3 Main Website / Dynamic Hub  
+**REPOSITORY:** https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE  
+**BRANCH:** main  
+**FEATURE:** Coding Lab  
+**IMPLEMENTATION TYPE:** Replacement of the existing Scratch/TurboWarp Coding Lab with a new integrated 3D game-based programming education system.
+
+---
+
+# 1. THE MANDATE
+
+We are fundamentally changing the purpose and implementation of the existing Coding Lab.
+
+The existing Coding Lab currently provides a Scratch 3 visual programming IDE, using Scratch and TurboWarp-related implementations, with project management, starter projects, structural assessment rubrics, automatic grading, tutor review and student submission functionality.
+
+We no longer want this traditional Scratch-style programming IDE to be the primary Coding Lab experience.
+
+Instead, we want to transform Coding Lab into an immersive, interactive programming gaming centre.
+
+Students should learn programming by playing games, navigating environments, overcoming obstacles, constructing visual programs, solving puzzles and completing progressive challenges.
+
+Our inspiration includes:
+
+1. Google Blockly Games, particularly Blockly Maze.
+2. Mark Rober's Super Mario Effect experiment.
+3. Modern 3D adventure and puzzle games.
+4. Game-based learning and computational-thinking education.
+
+We are not asking you to embed Blockly Games as an external website.
+
+We are building an original Jaystarbliss Studios experience inspired by these concepts.
+
+The final product must remain a part of the existing Jaystarbliss Studios educational platform.
+
+**This is a replacement of the existing Coding Lab experience, not a separate product, website, portal or authentication system.**
+
+The current student and tutor portals, academic infrastructure, user records, permissions, examinations, assignments and Firebase configuration must remain integrated.
+
+---
+
+# 2. FIRST: CONDUCT A COMPLETE REPOSITORY AUDIT
+
+Before writing or modifying code, inspect the actual connected repository.
+
+Do not assume the current implementation based on this prompt alone. Re-read the current files to confirm their contents and dependencies.
+
+The following locations are particularly important.
+
+## A. Existing Coding Lab implementation
+
+Inspect:
+
+- `src/config/codingLabConfig.ts`
+- `src/types/codingLab.ts`
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- `src/pages/CodingLabAssessmentPage.tsx`
+- `src/components/coding-lab/CodingLabEditorHost.tsx`
+- `src/components/coding-lab/CodingLabAmbientShader.tsx`
+- `src/components/coding-lab/CodingLabAssessmentConfigPanel.tsx`
+- `src/components/coding-lab/CodingLabComplianceModal.tsx`
+- `src/components/coding-lab/CodingLabSubmissionReviewModal.tsx`
+
+## B. Existing Coding Lab services
+
+Inspect:
+
+- `src/services/codingLab/CodingLabAssessmentService.ts`
+- `src/services/codingLab/CodingLabAssetService.ts`
+- `src/services/codingLab/CodingLabGradingService.ts`
+- `src/services/codingLab/CodingLabLocalStorage.ts`
+- `src/services/codingLab/CodingLabProjectService.ts`
+- `src/services/codingLab/CodingLabSubmissionService.ts`
+- `src/services/codingLab/ScratchProjectAdapter.ts`
+
+## C. Existing assessment and examination system
+
+Inspect:
+
+- `src/components/assessment/AssessmentEditor.tsx`
+- `src/pages/portal/TutorExaminations.tsx`
+- `src/pages/portal/StudentExaminations.tsx`
+- `api/_lib/jdi-assessment.js`
+- `netlify/functions/jdi-examinations.ts`
+- `netlify/functions/tutor-examinations.ts`
+
+The tutor-examinations function delegates into the JDI examination backend. Understand the complete request flow.
+
+## D. Existing assignment infrastructure
+
+Inspect:
+
+- `src/pages/portal/AssignmentCenter.tsx`
+- `src/lib/academicSyncEngine.ts`
+- `netlify/functions/academic-assignments.ts`
+
+Understand how assignments are created, assigned to school classes or individual students, mirrored into assessment records, submitted, reviewed and synchronised with the parent and student portals.
+
+## E. Authentication, student and tutor access
+
+Inspect:
+
+- `src/App.tsx`
+- `src/components/portal/PortalLayout.tsx`
+- `src/components/portal/RestrictedStudentRouteGuard.tsx`
+- `src/hooks/useIndividualStudentOnboarding.ts`
+- `src/lib/individualOnboarding.ts`
+- `src/lib/schoolProgrammeEntitlement.ts`
+- `api/_lib/school-programme-entitlement.ts`
+
+## F. Existing backend and security
+
+Inspect:
+
+- `netlify/functions/coding-lab-assessment.ts`
+- `netlify/functions/coding-lab-media.ts`
+- `api/_lib/coding-lab-grader.js`
+- `api/_lib/coding-lab-sb3-security.js`
+- `api/_lib/firebase-admin`
+- `firestore.rules`
+
+## G. Existing tests and deployment configuration
+
+Inspect:
+
+- `tests/coding-lab.test.mjs`
+- `tests/school-partnership-coding-lab.test.mjs`
+- `tests/firestore.rules.test.mjs`
+- `tests/jdi-assessment.test.mjs`
+- `.github/workflows/quality.yml`
+- `.github/workflows/firestore-rules.yml`
+- `netlify.toml`
+- `package.json`
+- `README.md`
+- `ARCHITECTURE.md`
+
+The current `AUDIT_REPORT.md` contains older architectural descriptions. Use the actual code, current `package.json` and current README as the authoritative sources when they disagree with that older report.
+
+## Audit requirement
+
+Before implementing, establish an explicit dependency map showing:
+
+- Which files currently provide Scratch/TurboWarp functionality.
+- Which files control student eligibility.
+- Which files expose Coding Lab in student navigation.
+- Which files provide tutor configuration.
+- How assessments are saved.
+- How assignments are mirrored.
+- How student attempts are created.
+- How submissions are validated.
+- How grading and result release work.
+- Which Firestore collections are involved.
+- Which Netlify functions are involved.
+- Which existing security rules must be updated.
+- Which tests currently enforce the old behaviour.
+
+Do not skip this exercise.
+
+The replacement must account for all existing integrations, not merely the visible editor.
+
+---
+
+# 3. IMPORTANT EXISTING ARCHITECTURE
+
+The project is a React, TypeScript and Vite single-page application.
+
+The current actual stack includes:
+
+- React 19.
+- TypeScript.
+- Vite.
+- Tailwind CSS.
+- React Router.
+- Firebase Authentication.
+- Firestore.
+- Firebase Admin SDK.
+- Netlify Functions.
+- Cloudinary.
+- Motion.
+- Recharts.
+- Lucide React.
+
+The existing `package.json` already includes:
+
+- `three`
+- `@react-three/fiber`
+- `@react-three/drei`
+
+These are already present as dependencies.
+
+## Important technical decision: use the existing Three.js ecosystem
+
+Use the existing Three.js, React Three Fiber and Drei stack for the new 3D gaming environment.
+
+Do not introduce Babylon.js as a second 3D rendering engine unless there is a demonstrated technical requirement that cannot be reasonably met with the existing Three.js stack.
+
+We want to integrate naturally with React rather than introducing redundant rendering architectures.
+
+The 3D game must be a real 3D environment, not a 2D game decorated with CSS effects.
+
+### Backend architecture
+
+The project currently uses Netlify Functions with Firebase Admin SDK for trusted server-side operations.
+
+Use that existing architecture.
+
+Do not introduce Firebase Cloud Functions as a second backend.
+
+Use the current Firebase project, existing admin helpers, authenticated request patterns and deployment configuration.
+
+Do not expose privileged credentials in frontend code.
+
+### Existing platform feature configuration
+
+Preserve and appropriately adapt `CODING_LAB_CONFIG.enabled`.
+
+This feature flag should continue to control whether Coding Lab is enabled at platform level.
+
+Do not introduce an unrelated duplicate configuration mechanism.
+
+---
+
+# 4. OPEN-SOURCE REPOSITORIES
+
+Use these repositories as technical foundations and reference material.
+
+Study their source code before implementing the new engine.
+
+## 4.1 Blockly Games – Google's educational game collection
+
+Repository:
+
+https://github.com/blockly-games/blockly-games
+
+Licence: Apache License 2.0.
+
+Important Maze source:
+
+https://github.com/blockly-games/blockly-games/tree/master/appengine/maze
+
+Study:
+
+- Maze construction.
+- Movement programming.
+- Block restrictions.
+- Challenge progression.
+- Loops.
+- Conditional logic.
+- Level definitions.
+- Program execution.
+- Success evaluation.
+- Difficulty progression.
+
+We want to reuse relevant algorithms and design ideas while creating our own game presentation and educational curriculum.
+
+## 4.2 Blockly – Visual Programming Engine
+
+Repository:
+
+https://github.com/RaspberryPiFoundation/blockly
+
+Licence: Apache License 2.0.
+
+Documentation:
+
+https://docs.blockly.com/
+
+Use Blockly as the primary visual programming workspace.
+
+Implement custom Jaystarbliss programming blocks, custom block categories, block restrictions and workspace serialization.
+
+## 4.3 Three.js
+
+Repository:
+
+https://github.com/mrdoob/three.js
+
+Licence: MIT.
+
+Use the existing Three.js dependency for 3D rendering.
+
+## 4.4 React Three Fiber
+
+Repository:
+
+https://github.com/pmndrs/react-three-fiber
+
+Licence: MIT.
+
+Use React Three Fiber to integrate 3D scenes directly into the existing React application.
+
+## 4.5 Drei
+
+Repository:
+
+https://github.com/pmndrs/drei
+
+Licence: MIT.
+
+Use appropriate Drei helpers for cameras, controls, environments, shadows, models, materials and other scene-development requirements.
+
+## 4.6 Firebase JavaScript SDK
+
+Repository:
+
+https://github.com/firebase/firebase-js-sdk
+
+Use the application's existing Firebase integration.
+
+Do not replace Firebase configuration or create a second authentication infrastructure.
+
+## 4.7 Existing Scratch editor source – legacy compatibility reference
+
+Repository:
+
+https://github.com/scratchfoundation/scratch-editor
+
+This repository is currently referenced by the existing Coding Lab and is licensed AGPL-3.0-only.
+
+The existing application pins Scratch Editor v15.3.0 at commit:
+
+`89181a7a224793a05bf9d55e2aecc68417534076`
+
+Its source modifications are tracked under:
+
+`vendor/coding-lab-scratch/`
+
+Its built assets are under:
+
+`public/coding-lab-editor/`
+
+The existing licence and source-offer documentation must be respected while legacy support remains in operation.
+
+We are not using Scratch as the new primary game engine.
+
+## Licence compliance
+
+Retain the applicable third-party licence notices.
+
+Create or update a consolidated Coding Lab open-source attribution document.
+
+Verify individual game asset, model, texture, animation and audio licences independently.
+
+Do not assume that software licence coverage automatically includes every bundled asset.
+
+Do not use Scratch or Blockly Games branding as our own product branding.
+
+The new experience must be branded Jaystarbliss Studios.
+
+---
+
+# 5. THE MOST IMPORTANT CHANGE: ALL STUDENTS GET ACCESS
+
+Previously, Coding Lab access was restricted to students whose enrolled school programme explicitly included Coding Lab.
+
+This restriction must be removed for the new Coding Lab experience.
+
+**Every authenticated student account using the Jaystarbliss Studios student portal must have access to Coding Lab.**
+
+This includes:
+
+- Students enrolled in technology programmes.
+- Students enrolled in non-technology programmes.
+- Students enrolled in physical tutoring.
+- Students enrolled in online tutoring.
+- Individual students.
+- Parent-enrolled students.
+- School-affiliated students.
+- Private tutoring students.
+- Other student categories already supported by the application.
+
+Access must not depend on:
+
+- Programme enrolment.
+- `hasCodingLab`.
+- School-specific Coding Lab entitlement.
+- Programme schemes.
+- Whether Coding Lab appears in a student's curriculum.
+
+The game is a general educational resource.
+
+### Important restricted-student exception
+
+The existing `RestrictedStudentRouteGuard` and `individualOnboarding.ts` deliberately restrict some newly registered individual learners to a limited onboarding portal.
+
+The existing allowed route list does not include Coding Lab.
+
+The user has expressly approved making Coding Lab available to all students who can sign into their student portal.
+
+Therefore:
+
+1. Add Coding Lab to the restricted individual student's permitted navigation.
+2. Allow the specific `/coding-lab` route through the restricted-student route guard.
+3. Do not unlock other restricted academic routes.
+4. Do not change their overall onboarding status.
+5. Do not bypass account suspension, inactive-account controls or authentication requirements.
+
+This must be a narrowly scoped Coding Lab exception.
+
+### Student portal integration
+
+Update the existing student navigation in:
+
+`src/components/portal/PortalLayout.tsx`
+
+All student categories must see Coding Lab.
+
+Use the existing role-aware navigation and the existing icon system.
+
+Do not create a duplicate student navigation.
+
+Keep the current standalone gaming experience under the existing `/coding-lab` route where appropriate.
+
+Maintain the full-screen, distraction-free experience currently used by Coding Lab.
+
+### Tutor access
+
+Tutors must have access to a dedicated Coding Lab management and challenge creation experience within their existing staff/tutor portal.
+
+Students must never see teacher administration tools.
+
+Only authorised teaching staff and administrators may manage challenges, assignments and learning paths.
+
+---
+
+# 6. NEW CODING LAB EXPERIENCE
+
+The student experience should feel like entering a premium educational gaming centre.
+
+Keep the name:
+
+**CODING LAB**
+
+Suggested tagline:
+
+**PLAY. THINK. BUILD. CODE.**
+
+Students should see an attractive gaming environment with:
+
+- Available worlds.
+- Missions.
+- Challenges.
+- Progress.
+- Achievements.
+- Assigned activities.
+- Assigned programming tasks.
+
+Do not create a conventional dashboard overloaded with cards, explanations and statistics.
+
+The first screen should be visually immersive, intuitive and easy to navigate.
+
+The main actions should be visually obvious.
+
+Use concise instructions and minimal text.
+
+---
+
+# 7. VISUAL AND GAME DESIGN REQUIREMENTS
+
+This is a major priority.
+
+I do not want a boring 2D-looking educational game.
+
+I want a genuinely beautiful 3D game experience.
+
+Use Three.js and React Three Fiber.
+
+### 3D environment
+
+Implement:
+
+- Genuine 3D geometry.
+- Perspective cameras.
+- High-quality materials.
+- Textured surfaces.
+- Physically based materials where appropriate.
+- Directional and ambient lighting.
+- Realistic shadows.
+- Attractive environment design.
+- Animated characters.
+- Smooth object movement.
+- Environmental effects.
+- 3D obstacles.
+- Collectible objects.
+- Moving objects where appropriate.
+- Camera transitions.
+- Level transitions.
+- Interactive game scenes.
+
+Use attractive, well-designed 3D characters, robots and vehicles.
+
+The first game should feature a recognisable character or vehicle that students can guide through the environment.
+
+### Art direction
+
+Use a premium, colourful, contemporary 3D adventure-game aesthetic.
+
+The visual environment should feel alive, detailed and enjoyable.
+
+Examples of environments:
+
+- Futuristic cities.
+- Natural adventure worlds.
+- Technological facilities.
+- Space stations.
+- Robot factories.
+- Beautiful maze environments.
+- Fantasy puzzle environments.
+
+Avoid:
+
+- Flat 2D-looking interfaces.
+- Generic school cartoons.
+- Cheap clip-art graphics.
+- Excessive gradients.
+- Overly childish styling.
+- Excessive dashboard cards.
+- Overcrowded controls.
+- Long instructions.
+- Too much explanatory text.
+
+Use the Jaystarbliss Studios brand system and the existing application theme.
+
+Do not redesign unrelated parts of the website.
+
+### Responsiveness and accessibility
+
+The game must work across:
+
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile browser.
+
+Prioritise the desktop experience without neglecting smaller screens.
+
+Use appropriate rendering quality based on hardware.
+
+Detect and gracefully handle weak or unavailable WebGL support.
+
+Dispose of Three.js scenes, geometries, materials and textures correctly.
+
+Pause nonessential animations when the tab is hidden.
+
+Support reduced-motion preferences.
+
+---
+
+# 8. GAME ONE: MAZE ADVENTURES
+
+This must be our first completely functional game.
+
+It is inspired by Blockly Maze, but presented as a high-quality 3D adventure game.
+
+### Concept
+
+A robot, car or other character must navigate through a three-dimensional environment to reach a destination.
+
+Students construct a program using visual programming blocks.
+
+The game executes their instructions.
+
+The character performs the instructions in the 3D world.
+
+The objective is to complete the mission.
+
+### Game objects
+
+Support:
+
+- Starting points.
+- Destinations.
+- Walkable paths.
+- Roads.
+- Walls.
+- Barriers.
+- Obstacles.
+- Collectible objects.
+- Keys.
+- Locked doors.
+- Bridges.
+- Moving platforms where appropriate.
+- Triggers.
+- Switches.
+- Conditional objects.
+- Environmental hazards.
+
+The challenge engine should be data-driven, so different levels can introduce new mechanics without requiring a completely new game component.
+
+### Initial programming blocks
+
+Introduce blocks progressively.
+
+Examples:
+
+**Movement**
+- Move forward.
+- Turn left.
+- Turn right.
+- Move a specified number of steps.
+- Jump, where supported.
+
+**Repetition**
+- Repeat a number of times.
+- Repeat until a condition is met.
+
+**Conditions**
+- If path ahead.
+- If path blocked.
+- If object detected.
+- If/else.
+
+**Interaction**
+- Collect item.
+- Open door.
+- Activate switch.
+- Wait.
+- Interact with object.
+
+Additional concepts should be introduced as learners progress.
+
+Do not expose every block immediately.
+
+Each level should only provide blocks appropriate to its learning objectives.
+
+### Programming workspace
+
+Use Blockly.
+
+Build a clean, modern programming workspace alongside the 3D scene.
+
+Students must be able to:
+
+- Drag blocks.
+- Connect blocks.
+- Remove blocks.
+- Reorder blocks.
+- Nest supported programming structures.
+- Undo.
+- Redo.
+- Clear workspace.
+- Run.
+- Pause.
+- Reset.
+- Step through execution where appropriate.
+
+The student must see the actual 3D character execute the constructed program.
+
+The workspace should display a block count or other simple constraints when the current challenge has restrictions.
+
+### Safe execution
+
+Do not execute arbitrary code generated by student work.
+
+Do not use unrestricted `eval()` or `new Function()`.
+
+Instead:
+
+1. Read and validate the Blockly workspace.
+2. Convert supported blocks into a structured command representation.
+3. Interpret those commands through a controlled game interpreter.
+4. Whitelist supported instructions.
+5. Enforce a maximum execution-step limit.
+6. Prevent infinite loops.
+7. Make execution deterministic.
+8. Return meaningful execution events.
+9. Update the game scene according to those events.
+
+The same level and valid program must produce predictable results.
+
+---
+
+# 9. THREE THOUSAND PROGRESSIVE LEVELS
+
+The system must support approximately 3,000 educational game levels.
+
+Our initial curriculum design is based on 10 worlds with approximately 300 levels each.
+
+The exact number can be adjusted after curriculum validation.
+
+### WORLD 1 – COMMAND CENTRE
+
+Concepts:
+
+- Basic instructions.
+- Sequencing.
+- Execution order.
+- Simple movement.
+- Basic algorithms.
+
+### WORLD 2 – NAVIGATION WORLD
+
+Concepts:
+
+- Direction.
+- Orientation.
+- Navigation.
+- Path planning.
+- Coordinates.
+- Movement sequences.
+
+### WORLD 3 – LOOP KINGDOM
+
+Concepts:
+
+- Repetition.
+- Repeat blocks.
+- Counted loops.
+- Efficient instructions.
+- Loop construction.
+
+### WORLD 4 – PATTERN PLANET
+
+Concepts:
+
+- Nested loops.
+- Repeated patterns.
+- Pattern recognition.
+- Combining loops.
+- More complex iteration.
+
+### WORLD 5 – LOGIC ISLAND
+
+Concepts:
+
+- Conditions.
+- True and false.
+- Boolean logic.
+- Logical decisions.
+- Conditional execution.
+
+### WORLD 6 – SENSOR SAFARI
+
+Concepts:
+
+- If/else.
+- Environmental sensing.
+- Obstacle detection.
+- Conditional movement.
+- Decision branching.
+
+### WORLD 7 – VARIABLE CITY
+
+Concepts:
+
+- Variables.
+- Values.
+- Counters.
+- Updating variables.
+- Basic data manipulation.
+
+### WORLD 8 – FUNCTION FACTORY
+
+Concepts:
+
+- Functions.
+- Procedures.
+- Reusable instructions.
+- Parameters.
+- Function calls.
+
+### WORLD 9 – DEBUGGING DISTRICT
+
+Concepts:
+
+- Understanding errors.
+- Identifying mistakes.
+- Debugging.
+- Correcting programs.
+- Optimising solutions.
+
+### WORLD 10 – CREATOR UNIVERSE
+
+Concepts:
+
+- Combining programming concepts.
+- Advanced algorithms.
+- Complex puzzles.
+- Independent problem-solving.
+- Project-based challenges.
+- Capstone activities.
+
+### Progressive learning structure
+
+Every world must contain a natural difficulty progression.
+
+Levels should introduce concepts gradually.
+
+For example, loops should progress from simple repetition to more advanced nested structures.
+
+Do not introduce difficult programming structures without preparing students for them.
+
+Use:
+
+- Introduction levels.
+- Guided practice.
+- Independent challenges.
+- Concept reinforcement.
+- Advanced challenges.
+- Mastery challenges.
+- Special missions.
+
+### Curriculum and age suitability
+
+Use existing student profile information, including age, grade and class where available.
+
+Create suitable learning paths for different learner levels.
+
+Younger learners should receive simpler instructions, accessible game mechanics and an appropriate block vocabulary.
+
+Older learners can access more advanced structures and logic.
+
+Do not require a student to be enrolled in a technology programme to use an advanced learning path if they have demonstrated the prerequisite skills.
+
+Use skill mastery as the main progression mechanism.
+
+### Level creation strategy
+
+Build a scalable data-driven level system.
+
+Do not hard-code 3,000 individual level components.
+
+Use structured level definitions and reusable game mechanics.
+
+Each level should include:
+
+- Unique ID.
+- World ID.
+- Level number.
+- Title.
+- Difficulty.
+- Age/grade suitability.
+- Learning objective.
+- Programming concepts.
+- Scene configuration.
+- Maze layout.
+- Starting point.
+- Destination.
+- Obstacles.
+- Interactive objects.
+- Available programming blocks.
+- Restricted blocks.
+- Required programming blocks.
+- Maximum block count.
+- Maximum execution steps.
+- Success conditions.
+- Prerequisites.
+- Hints.
+- Mastery requirements.
+- Publication status.
+
+Use a versioned level schema.
+
+Support bulk import and validation.
+
+Use procedural generation only where it creates meaningful and solvable challenges.
+
+Every generated maze must pass solvability tests.
+
+Avoid duplicate or repetitive level content.
+
+### Initial delivery
+
+Build the architecture to support 3,000 levels.
+
+Create a high-quality initial collection of approximately 30–50 playable and thoroughly tested levels.
+
+Do not pretend that unpublished or placeholder levels are complete.
+
+Provide an administrator mechanism for adding, testing, reviewing and publishing additional levels until the full curriculum is populated.
+
+---
+
+# 10. MASTERY AND LEVEL UNLOCKING
+
+Students must demonstrate mastery before unlocking subsequent stages.
+
+Successful completion of a level should update progress.
+
+However, one successful level should not automatically prove mastery of an entire programming concept.
+
+Use challenge groups to reinforce understanding.
+
+For example, a loop learning stage might require learners to complete several different repetition challenges before the next stage unlocks.
+
+Track:
+
+- Levels completed.
+- Skills demonstrated.
+- Concepts mastered.
+- Current learning stage.
+- Current world.
+- Completed missions.
+- Assigned work.
+- Challenges requiring more practice.
+
+The system must permit replay.
+
+Failure must not automatically reduce student progress or penalise them.
+
+Give constructive feedback.
+
+Examples:
+
+- Try another path.
+- Think about the direction the robot is facing.
+- Can you repeat these instructions?
+- Something is blocking the route.
+- Almost there. Try again.
+
+Add optional hints.
+
+Use progressive hints rather than revealing the entire solution immediately.
+
+Do not reward guessing alone.
+
+The game should assess actual programming behaviour and relevant skill mastery.
+
+---
+
+# 11. MULTIPLE VALID SOLUTIONS
+
+This is essential.
+
+A challenge can have several correct programming solutions.
+
+Do not compare a student's program against only one predetermined block sequence.
+
+The challenge evaluator must determine whether the student's actual program satisfies the defined requirements.
+
+For example, if the character reaches the destination safely and the task has no additional restrictions, the challenge should pass even when the block arrangement differs from the tutor's example.
+
+Where a tutor requires a specific learning concept, evaluate that concept separately.
+
+For instance:
+
+- Reach the destination.
+- Use a repeat block.
+- Use at most eight blocks.
+- Finish within 30 execution steps.
+
+All specified constraints must be satisfied.
+
+The tutor must be able to distinguish between:
+
+- A programming block being present in the workspace.
+- A programming block actually being executed.
+
+These are different assessment conditions.
+
+A block that has been placed but never executed must not automatically count as demonstrated usage.
+
+---
+
+# 12. TEACHER CHALLENGE CREATOR
+
+Add a dedicated Coding Lab management and challenge creation experience inside the existing staff/tutor portal.
+
+Suggested staff navigation label:
+
+**Coding Lab Studio**
+
+This must be protected by the existing role and permission system.
+
+Tutors must be able to create challenges without writing code.
+
+Provide two main creation methods.
+
+## A. Template-based creation
+
+Tutors can select existing game and challenge templates.
+
+They can customise:
+
+- Title.
+- Instructions.
+- Learning objective.
+- Difficulty.
+- World.
+- Age/grade suitability.
+- Maze layout.
+- Obstacles.
+- Destination.
+- Available programming blocks.
+- Required programming concepts.
+- Maximum block count.
+- Maximum execution steps.
+- Success conditions.
+- Assessment marks.
+- Feedback and hints.
+
+Allow tutors to save customised versions without modifying the global original template.
+
+## B. Custom challenge builder
+
+Create an interactive visual challenge builder.
+
+The tutor should be able to:
+
+- Create a maze.
+- Add and remove paths.
+- Select the starting position.
+- Select the goal.
+- Add obstacles.
+- Add objects.
+- Add keys and doors.
+- Place switches.
+- Select game themes.
+- Choose a character or vehicle where supported.
+- Configure programming blocks.
+- Set restrictions.
+- Define success criteria.
+- Preview the challenge in 3D.
+
+The tutor must be able to test the challenge before publishing.
+
+Make the builder visually simple.
+
+Do not require knowledge of JavaScript, Blockly internals or game-engine code.
+
+### Challenge restrictions
+
+Provide controls for:
+
+**Maximum blocks**
+
+Example: Maximum 8 blocks.
+
+**Allowed blocks**
+
+Example: Move forward, turn left, turn right, repeat.
+
+**Required blocks**
+
+Example: At least one repeat block must be executed.
+
+**Maximum execution steps**
+
+Example: The solution must finish within 30 execution steps.
+
+**Environmental goals**
+
+Example: Collect a key, open a door and reach the exit.
+
+**Other conditions**
+
+Support additional rules appropriate to the selected game type.
+
+Every configuration must be validated.
+
+The tutor should be warned if restrictions make the challenge impossible.
+
+Provide a 3D preview and test-run button.
+
+Do not allow invalid or unsolvable challenges to be published.
+
+### Challenge versioning
+
+When an assigned challenge is modified later, existing student attempts must retain the version they were originally assigned.
+
+Create immutable configuration snapshots for published assignments where appropriate.
+
+This prevents tutors from accidentally changing the meaning of an ongoing assignment.
+
+---
+
+# 13. ACTIVITIES, ASSIGNMENTS AND LEARNING PATHS
+
+There must be three distinct teaching workflows.
+
+## A. Activities
+
+Activities are exploratory exercises.
+
+Examples:
+
+- Practise navigation.
+- Explore repetition.
+- Solve a simple maze.
+- Find different ways to complete a challenge.
+
+Activities do not necessarily need formal marks.
+
+## B. Assignments
+
+Assignments are formal tasks created by a tutor.
+
+A tutor must be able to:
+
+- Select an existing challenge.
+- Create a new challenge.
+- Set instructions.
+- Set due dates.
+- Assign to a school and grade/class.
+- Assign to an individual student.
+- Define completion criteria.
+- Set maximum marks.
+- Set grading method.
+- Monitor submissions.
+- Review a student's solution.
+- Provide feedback.
+
+## C. Learning Paths
+
+A learning path is an ordered collection of challenges.
+
+Example:
+
+**Introduction to Loops – 15 Challenges**
+
+The tutor selects a series of loop challenges.
+
+The learner receives the entire path.
+
+Progress is tracked across its stages.
+
+Tutors can:
+
+- Create a path.
+- Add existing challenges.
+- Add custom challenges.
+- Reorder stages.
+- Define prerequisites.
+- Specify mastery requirements.
+- Assign to classes.
+- Assign to individual students.
+- Monitor individual and group progression.
+
+---
+
+# 14. IMPORTANT: INTEGRATE WITH EXISTING TEACHER AND ASSIGNMENT SYSTEMS
+
+Do not create an isolated assignment system.
+
+The existing platform already has a unified academic infrastructure.
+
+Reuse and extend it.
+
+## A. Formal assessments and examinations
+
+Continue using the existing:
+
+- `TutorExaminations.tsx`
+- `AssessmentEditor.tsx`
+- `StudentExaminations.tsx`
+- `jdiExams`
+- `schoolExams`
+- `jdiExamAttempts`
+- `netlify/functions/jdi-examinations.ts`
+
+The existing assessment format currently supports:
+
+`NATIVE`, `EXTERNAL_LINK`, and `CODING_LAB`.
+
+Retain the `CODING_LAB` delivery-mode identifier for compatibility with existing assessment routing and historical records.
+
+Replace the Scratch-specific configuration with a new game configuration, for example:
+
+`codingLabGameConfig`
+
+Store an explicit engine/schema version.
+
+New game-based Coding Lab assessments must reference the relevant challenge, learning path, world or game configuration.
+
+Do not alter native examination questions or external link assessments.
+
+Preserve the existing assessment behaviour:
+
+- School and individual recipients.
+- Assessment title and instructions.
+- Passcodes.
+- Available-from and available-until dates.
+- Time limits.
+- Attempt limits.
+- Scheduled activation.
+- Manual activation and closing.
+- Assessment lifecycle statuses.
+- Student attempt creation.
+- Result release policies.
+- Tutor feedback.
+- Assessment history.
+- Reporting.
+- Result recalculation.
+
+A tutor must be able to choose Coding Lab as the delivery experience for a relevant assignment, activity, test or examination.
+
+The student must be launched directly into the assigned game experience.
+
+## B. General assignments and activities
+
+Extend the existing:
+
+- `AssignmentCenter.tsx`
+- `academicSyncEngine.ts`
+- `assignments`
+- `assignmentSubmissions`
+
+The current assignment engine supports school-and-grade targeting and individual learners, and synchronises work across student and parent dashboards.
+
+Extend it to support a Coding Lab challenge reference and game-based submission evidence.
+
+Do not make students submit arbitrary text or a Google Drive link merely to complete a Coding Lab game assignment.
+
+A valid game run and successful challenge evaluation should become the submission evidence.
+
+Where a formal examination is required, continue using the existing JDI assessment and attempt workflow.
+
+Where a general assignment or activity is required, integrate with the existing unified assignment records and per-student submission records.
+
+Avoid creating a second unrelated assignment ledger.
+
+## C. Student submission experience
+
+Students should see assigned coding challenges in their existing academic and assignment areas.
+
+They should be able to launch a challenge, complete it and submit it through Coding Lab.
+
+The tutor should see the submission in the correct existing assignment or assessment review area.
+
+Parents should continue to see relevant assignment status, grades and feedback through the existing parent synchronisation.
+
+---
+
+# 15. AUTOMATIC, MANUAL AND HYBRID GRADING
+
+The existing Coding Lab supports:
+
+- Automatic grading.
+- Manual grading.
+- Hybrid grading.
+
+Preserve these grading modes, but replace Scratch structural rubrics with game-specific rubrics.
+
+Examples of new automatic criteria:
+
+- Destination reached.
+- Required object collected.
+- Required block present.
+- Required block executed.
+- Maximum block count satisfied.
+- Maximum execution steps satisfied.
+- No prohibited collision.
+- Required conditional structure used.
+- Required loop concept demonstrated.
+- Appropriate mastery criteria achieved.
+
+The tutor must be able to award marks to individual criteria.
+
+Manual grading should let a tutor inspect:
+
+- Student program.
+- Blockly workspace arrangement.
+- Execution trace.
+- Final game state.
+- Completed requirements.
+- Failed requirements.
+- Relevant attempt history.
+
+Hybrid grading should combine trusted automatic scoring with tutor-entered marks and feedback.
+
+Preserve:
+
+- Maximum marks.
+- Pass marks.
+- Manual score.
+- Automatic score.
+- Final score.
+- Percentage.
+- Tutor feedback.
+- Grade overrides.
+- Override reasons.
+- Grade release policy.
+- Grading history.
+- Authorised tutor review.
+
+A tutor must be able to correct a mark with an appropriate audit record.
+
+The student must not be able to edit their grade or mastery status.
+
+---
+
+# 16. STUDENT PROGRESS AND TUTOR ANALYTICS
+
+Record meaningful learning progress.
+
+Student progress should include:
+
+- Levels completed.
+- Worlds unlocked.
+- Mastered concepts.
+- Active learning paths.
+- Assigned work.
+- Completed activities.
+- Attempts.
+- Challenge results.
+- Recent progress.
+
+Tutors should be able to view:
+
+- Students who have started.
+- Students who have completed.
+- Incomplete assignments.
+- Attempts.
+- Automatic results.
+- Pending tutor reviews.
+- Individual progress.
+- Class-wide progress.
+- Programming concepts requiring more practice.
+
+Allow a tutor to inspect a student's actual submission.
+
+Keep analytics readable.
+
+Do not overwhelm the tutor portal with hundreds of statistics and cards.
+
+---
+
+# 17. NEW GAME DATA ARCHITECTURE
+
+Inspect the existing Firebase schema before introducing collections.
+
+Reuse appropriate structures and extend existing entities where practical.
+
+Potential new logical entities include:
+
+### `codingLabWorlds`
+
+Stores curriculum worlds, learning objectives and publication settings.
+
+### `codingLabLevels`
+
+Stores game level definitions and configuration.
+
+### `codingLabChallengeTemplates`
+
+Stores reusable challenge templates.
+
+### `codingLabChallenges`
+
+Stores tutor-created and published challenges.
+
+### `codingLabLearningPaths`
+
+Stores ordered sequences of challenges.
+
+### `codingLabProgress`
+
+Stores student progression and skill mastery.
+
+### `codingLabGameRuns`
+
+Stores execution evidence and relevant game-run information.
+
+### `codingLabGameSubmissions`
+
+Stores final game-based submission records where a separate submission record is needed.
+
+These are suggested logical entities, not an instruction to duplicate existing platform data.
+
+Establish the best schema after auditing the current structures.
+
+### Versioning
+
+New records should identify their schema and engine version.
+
+For example:
+
+- `scratch-v1` for legacy Scratch assessments.
+- `game-v2` for the new game-based experience.
+
+Keep existing `codingLabConfig` records unchanged.
+
+New assessments should store new game configuration separately from legacy Scratch configuration.
+
+### Game run records
+
+Store appropriate evidence:
+
+- Student UID.
+- Challenge ID.
+- Challenge configuration version.
+- Assignment or assessment ID.
+- JDI attempt ID, where applicable.
+- Blockly workspace snapshot.
+- Compiled command representation.
+- Execution result.
+- Execution trace within sensible limits.
+- Requirements satisfied.
+- Attempts.
+- Completion status.
+- Trusted score.
+- Timestamp.
+- Integrity hash.
+
+Set reasonable data-size limits.
+
+Do not store unnecessarily large or repetitive game traces.
+
+### Student progress
+
+Use a scalable structure.
+
+Do not write thousands of individual level results into one oversized Firestore document.
+
+Consider subcollections or individual progress documents where appropriate.
+
+Use server-validated mastery records.
+
+---
+
+# 18. BACKEND AND SECURITY
+
+Use Netlify Functions with the existing Firebase Admin SDK.
+
+Do not introduce a second backend.
+
+The new game needs trusted server-side operations for:
+
+- Challenge validation.
+- Publishing custom challenges.
+- Assignment configuration.
+- Game-run verification.
+- Submission validation.
+- Automatic grading.
+- Mastery updates.
+- Tutor review.
+- Grade release.
+
+Reuse the existing:
+
+`api/_lib/firebase-admin`
+
+and existing JDI role/permission helpers.
+
+### Server-side execution validation
+
+Do not trust a browser saying that a challenge was completed.
+
+The server must verify the relevant run evidence.
+
+Use a controlled deterministic interpreter that is shared consistently between the client game engine and trusted validation logic.
+
+Where appropriate, validate the compiled program and re-simulate the run on the server using the authoritative level configuration.
+
+The server must verify:
+
+- Student identity.
+- Challenge identity.
+- Assignment or assessment relationship.
+- Challenge version.
+- Allowed programming blocks.
+- Required programming structures.
+- Execution-step limits.
+- Environmental success conditions.
+- Submission ownership.
+- Attempt status.
+- Assessment status.
+- Duplicate submission handling.
+
+Do not accept client-supplied marks or mastery claims as authoritative.
+
+### Firestore Security Rules
+
+Update `firestore.rules` carefully.
+
+Create precise read/write permissions for new game entities.
+
+Students should only access appropriate published content, their own private progress and assignments addressed to them.
+
+Tutors should only manage authorised classes and students.
+
+Administrators should retain platform-wide content management privileges.
+
+Students must never be able to change their own grades, marks, mastery status, assignment configuration or tutor feedback.
+
+Keep all existing historical access protections.
+
+### Existing account and entitlement protection
+
+Remove only the Coding Lab-specific school programme entitlement requirement.
+
+Do not bypass:
+
+- Firebase authentication.
+- Account suspension controls.
+- Existing inactive-account rules.
+- Tutor-to-student relationship checks.
+- School isolation.
+- Global subscription and account restrictions.
+- Existing platform role permissions.
+
+---
+
+# 19. REMOVING THE OLD SCRATCH EXPERIENCE SAFELY
+
+This is a critical migration requirement.
+
+We are replacing the old Scratch/TurboWarp IDE as the primary Coding Lab product.
+
+However, there are existing records and historical work that must not be destroyed.
+
+The existing implementation includes:
+
+- `codingLabProjects`
+- `codingLabSubmissions`
+- `codingLabAssets`
+- `payloadChunks`
+- `.sb3` project files.
+- Historical `jdiExamAttempts`.
+- Historical `jdiExams` and `schoolExams`.
+- Tutor grading records.
+- Submission hashes.
+- Asset manifests.
+
+Do not delete these records or collections.
+
+Do not blindly delete the existing source code and assets.
+
+### Legacy assessment compatibility
+
+Previously created Scratch assessments must remain identifiable.
+
+Use the stored programming environment/configuration and submission format to identify legacy records.
+
+For example:
+
+- `scratch-v1`
+- `scratch-3-visual`
+- Existing `.sb3` project records.
+
+New assessments must use the new game engine.
+
+Already-submitted Scratch assessments must remain accessible for historical review, including the ability to inspect the original work or download the original `.sb3` backup.
+
+Where necessary, preserve a read-only legacy review component.
+
+### Existing in-progress Scratch attempts
+
+Do not open an old Scratch assessment attempt in the new game engine.
+
+Use a safe transition strategy.
+
+Either:
+
+1. Allow an already-started legacy attempt to finish using the existing Scratch engine within its original assessment rules; or
+2. Provide a controlled administrative migration or closure process that retains the original records and makes the change clear.
+
+Never silently reinterpret old Scratch submissions as game submissions.
+
+### Scratch source and licence compliance
+
+The existing editor is AGPL-3.0-only and its documentation identifies a corresponding-source publication requirement for network use.
+
+While old Scratch editor code remains network-accessible, preserve the licence compliance arrangements and verify the configured source offer.
+
+Do not leave a publicly accessible modified Scratch editor without addressing its applicable licence obligations.
+
+Once there are no active legacy dependencies and historical records can be preserved without serving the old editor, retire the Scratch editor bundle and build pipeline in a controlled, documented cleanup.
+
+Do not retain obsolete Scratch UI in the new Coding Lab merely for appearance.
+
+### Remove from the new primary experience
+
+The new primary experience should no longer provide:
+
+- Scratch stage workspace.
+- Scratch sprite programming environment.
+- `.sb3` as the new task format.
+- Old Scratch block palette.
+- Scratch project creation.
+- TurboWarp as the primary game engine.
+- The old Scratch editor toolbar.
+- Scratch-specific project autosave controls.
+
+Historical Scratch records and compatibility are separate from the new game.
+
+---
+
+# 20. ONLINE-ONLY IMPLEMENTATION
+
+Do not implement offline gaming in this release.
+
+Coding Lab is part of the authenticated educational platform.
+
+Use the existing login.
+
+Do not create separate Coding Lab accounts.
+
+Do not create an offline login.
+
+Do not create fake offline assignment submission.
+
+If internet connectivity is unavailable:
+
+- Show a friendly connection notice.
+- Prevent new authenticated game sessions when required.
+- Prevent submissions from being reported as successful.
+- Do not corrupt existing progress.
+- Resume normal operations when the platform reconnects.
+
+Do not implement offline PWA content downloads or an offline submission queue.
+
+Offline mode can be a later project.
+
+---
+
+# 21. ADDITIONAL GAME TYPES
+
+The architecture must be modular enough to support multiple games.
+
+Maze Adventures must be fully implemented first.
+
+Plan for:
+
+### SPACE EXPLORER
+
+Students program a spacecraft through three-dimensional environments.
+
+Concepts include navigation, variables, conditions and automation.
+
+### ROBOT FACTORY
+
+Students program robots to perform tasks, transport objects and operate machinery.
+
+Concepts include loops, functions and sequences.
+
+### DEBUGGING ARENA
+
+Students identify programming mistakes and repair broken programs.
+
+Concepts include debugging and logical reasoning.
+
+### PATTERN PLANET
+
+Students solve visual patterns and construct repeated sequences.
+
+Concepts include repetition, nested loops and abstraction.
+
+### CREATOR UNIVERSE
+
+Students combine concepts to complete complex missions and build interactive solutions.
+
+Do not create empty game buttons that lead to unfinished screens.
+
+Build an extensible game registry and reusable game interface.
+
+---
+
+# 22. UI AND STUDENT EXPERIENCE DETAILS
+
+Students should not be confronted with technical explanations.
+
+Keep instructions short.
+
+Examples:
+
+- Find the exit.
+- Rescue the robot.
+- Collect the key.
+- Avoid the obstacle.
+- Use a repeat block.
+- Complete the mission.
+
+Use animations and visual demonstrations wherever possible.
+
+A level should generally contain:
+
+- A clearly visible 3D environment.
+- A short objective.
+- The programming workspace.
+- Simple execution controls.
+- Feedback after execution.
+- A way to try again.
+- A clear completion state.
+
+The experience should encourage experimentation.
+
+Do not display lengthy text before the student can play.
+
+Use the existing application theme and visual language, with a dedicated premium gaming experience inside the Coding Lab route.
+
+---
+
+# 23. EXISTING ROUTES AND PORTAL BEHAVIOUR
+
+Preserve the existing `/coding-lab` route where appropriate.
+
+Update the route to use the new game-based Coding Lab.
+
+Preserve the relevant protected student access.
+
+Update the existing student navigation.
+
+Preserve the distraction-free route behaviour currently implemented in `App.tsx`.
+
+For assessment attempts, preserve the existing route:
+
+`/coding-lab/assessment/:attemptId`
+
+The assessment route must resolve the engine version before rendering.
+
+New game-based attempts should open the new experience.
+
+Legacy Scratch attempts should open the appropriate legacy review or controlled completion experience.
+
+Add a protected tutor route for Coding Lab Studio, using the existing staff portal route hierarchy.
+
+Do not modify unrelated routes.
+
+---
+
+# 24. TESTING AND ACCEPTANCE CRITERIA
+
+Do not consider Coding Lab complete merely because a 3D scene renders.
+
+The application must work end to end.
+
+## Student access
+
+- All authenticated students can see Coding Lab.
+- No school programme flag is required.
+- Private and individual students can access it.
+- Restricted onboarding students can access only this additional resource without receiving full portal access.
+- Unauthenticated visitors cannot access it.
+- Inactive or suspended accounts remain subject to existing restrictions.
+
+## Gameplay
+
+- 3D game environments render.
+- Blockly workspace works.
+- Blocks connect correctly.
+- Custom blocks execute.
+- Characters move correctly.
+- Obstacles work.
+- Collectibles work.
+- Success conditions are validated.
+- Failure feedback works.
+- Hints work.
+- Replaying works.
+- Multiple valid solutions are accepted.
+- Progress is saved to the correct student account.
+
+## Progression
+
+- Levels unlock according to mastery.
+- Students cannot forge their own mastery.
+- Worlds open appropriately.
+- Age-appropriate paths work.
+- Replaying old levels does not corrupt progress.
+- New challenge versions do not rewrite existing assignment snapshots.
+
+## Tutor functionality
+
+- Tutors can create challenges from templates.
+- Tutors can create custom challenges.
+- Tutors can configure block restrictions.
+- Tutors can set execution limits.
+- Tutors can define success conditions.
+- Tutors can preview and test challenges.
+- Tutors can publish activities.
+- Tutors can publish assignments.
+- Tutors can create learning paths.
+- Tutors can assign to classes and individuals.
+- Tutors can see submissions.
+- Tutors can inspect program structures.
+- Tutors can grade.
+- Tutors can release results.
+
+## Existing academic infrastructure
+
+- Native assessments still work.
+- External-link assessments still work.
+- Existing assignment workflow remains functional.
+- Existing assessment history remains functional.
+- Existing passcodes and time limits remain functional.
+- Existing student and parent synchronisation remains functional.
+- Existing tutor permission checks remain functional.
+- Existing `jdiExams` and `jdiExamAttempts` relationships remain valid.
+
+## Legacy compatibility
+
+- Historical Scratch assessment records remain intact.
+- Historical submissions remain identifiable.
+- Submitted `.sb3` files remain recoverable.
+- Legacy review does not open the new game engine incorrectly.
+- Existing grading records remain available.
+- Existing Scratch licence and attribution notices are handled correctly during retirement.
+
+## Security
+
+- Client scores are not trusted.
+- Student ownership is verified.
+- Tutor permissions are verified.
+- Firestore rules are restrictive.
+- Challenge publication is authorised.
+- Submission evidence is validated.
+- Duplicate submissions are handled safely.
+- No secrets are exposed.
+
+## Testing commands
+
+Maintain the existing GitHub quality workflows.
+
+At minimum, run:
+
+`npm run lint`
+
+`npm run build`
+
+`npm run typecheck:functions`
+
+`node --test tests/jdi-assessment.test.mjs`
+
+`node --test tests/coding-lab.test.mjs`
+
+`node --test tests/school-partnership-coding-lab.test.mjs`
+
+Run the Firestore rules tests with the existing Firebase emulator workflow.
+
+Add new tests for:
+
+- Game interpreter.
+- Blockly program validation.
+- Infinite-loop limits.
+- Challenge solvability.
+- Multiple valid solutions.
+- Block restrictions.
+- Mastery updates.
+- Assignment integration.
+- New security rules.
+- Legacy Scratch compatibility.
+- New game assessment submissions.
+
+Rewrite tests that explicitly assert the old programme-based Coding Lab restrictions.
+
+However, preserve all unrelated school partnership, programme entitlement, billing, account status and examination tests.
+
+Do not make the test suite pass by removing meaningful security tests.
+
+---
+
+# 25. IMPLEMENTATION ORDER
+
+Work in these stages.
+
+## STAGE 0 – REPOSITORY AUDIT
+
+Reinspect the actual codebase.
+
+Produce a dependency and migration map.
+
+Identify all old Coding Lab references.
+
+Identify old Scratch assessment compatibility requirements.
+
+Do not modify code before completing this map.
+
+## STAGE 1 – ACCESS AND PLATFORM INTEGRATION
+
+Update student navigation and route access.
+
+Remove Coding Lab-specific school programme eligibility checks.
+
+Preserve unrelated platform account and subscription permissions.
+
+Add the tutor Coding Lab Studio entry.
+
+## STAGE 2 – GAME ENGINE FOUNDATION
+
+Add Blockly using a compatible version.
+
+Use existing Three.js, React Three Fiber and Drei dependencies.
+
+Create the shared game execution and scene architecture.
+
+## STAGE 3 – MAZE ADVENTURES
+
+Build the first playable 3D game.
+
+Implement movement, paths, obstacles, Blockly workspace, execution and success evaluation.
+
+## STAGE 4 – PROGRESSION ENGINE
+
+Implement worlds, levels, challenge configuration, prerequisites, mastery and progress.
+
+Establish the 3,000-level content structure.
+
+## STAGE 5 – TUTOR CHALLENGE BUILDER
+
+Implement template-based creation and custom 3D challenge editing.
+
+Implement validation and preview.
+
+## STAGE 6 – ACADEMIC INTEGRATION
+
+Extend the existing AssessmentEditor, TutorExaminations, StudentExaminations, AssignmentCenter and academicSyncEngine.
+
+Implement activities, assignments and learning paths.
+
+Preserve the current unified academic data model.
+
+## STAGE 7 – GRADING AND REPORTING
+
+Implement automatic, manual and hybrid game grading.
+
+Implement tutor review and trusted progress updates.
+
+## STAGE 8 – MIGRATION AND LEGACY SUPPORT
+
+Preserve existing Scratch assessment data.
+
+Introduce versioned engine routing.
+
+Retire the old editor only when its historical and active dependencies have been safely addressed.
+
+## STAGE 9 – SECURITY AND QUALITY ASSURANCE
+
+Update Firestore rules and Netlify Functions.
+
+Run all relevant tests.
+
+Fix type errors, lint errors, broken routes, permissions issues and data consistency issues.
+
+---
+
+# 26. NON-NEGOTIABLE DEVELOPMENT RULES
+
+1. Do not rebuild the entire Jaystarbliss Studios platform.
+2. Do not replace the existing authentication system.
+3. Do not create a second Firebase project.
+4. Do not create an unrelated assignment system.
+5. Do not remove existing native or external assessment functionality.
+6. Do not destroy historical Scratch submissions.
+7. Do not bypass the platform's role and security checks.
+8. Do not make Coding Lab dependent on technology programme enrolment.
+9. Do not add Babylon.js when the existing Three.js ecosystem is sufficient.
+10. Do not introduce Firebase Cloud Functions when the project already uses Netlify Functions.
+11. Do not implement offline mode in this release.
+12. Do not fill the curriculum with repetitive placeholder levels.
+13. Do not use fake buttons or non-functional interactions.
+14. Do not claim completion without testing the actual workflows.
+15. Do not commit, push or deploy changes automatically. Prepare the changes in the connected working environment for review.
+
+Make changes incrementally.
+
+Do not silently change unrelated application behaviour.
+
+If an existing source file is large, understand its complete responsibilities before replacing sections.
+
+Preserve all unrelated functionality.
+
+---
+
+# 27. FINAL DELIVERY REPORT
+
+When implementation is complete, provide a clear report showing:
+
+1. The original Coding Lab components replaced.
+2. The new components created.
+3. The existing source files modified.
+4. The student access changes.
+5. The restricted-student exception.
+6. The tutor challenge creation workflow.
+7. The game engine and programming engine versions.
+8. The new Firebase collections and schemas.
+9. The Netlify Functions added or updated.
+10. The Firestore rules updated.
+11. The assessment integration completed.
+12. The assignment integration completed.
+13. The legacy Scratch migration strategy.
+14. Licence and attribution changes.
+15. The working game levels available.
+16. The status of the 3,000-level architecture.
+17. The automated tests performed.
+18. Any failed tests or unresolved problems.
+19. Any manual Firebase or Netlify configuration still required.
+
+Do not mark incomplete functionality as completed.
+
+---
+
+# FINAL PRODUCT VISION
+
+Coding Lab should become a flagship feature of Jaystarbliss Studios.
+
+Students enter a visually exciting 3D gaming environment.
+
+They discover missions.
+
+They build programs using visual blocks.
+
+Their programs control actual characters and objects inside interactive environments.
+
+They experiment, make mistakes, discover better approaches and progress through increasingly sophisticated challenges.
+
+Tutors can create their own challenges, set restrictions, design learning paths and evaluate student understanding.
+
+The entire experience remains connected to the existing student portal, tutor portal, academic records and reporting system.
+
+The system must support a curriculum of approximately 3,000 progressive challenges while remaining expandable to additional game types.
+
+**We are replacing the traditional Scratch-style Coding Lab with a premium, 3D, game-based programming education centre.**
+
+Build the actual integrated product, not a visual demonstration of the idea.

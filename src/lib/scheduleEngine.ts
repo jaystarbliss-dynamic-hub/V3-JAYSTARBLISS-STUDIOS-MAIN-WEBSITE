@@ -13,11 +13,24 @@ import { auth, db } from './firebase';
 import { isStudentClassMatch } from '../utils/classMatching';
 import { CANONICAL_CLASSES, normalizeClassList, normalizeClassName } from './classes';
 import {
+  buildMonthlyCalendarGrid,
+  getLagosNowParts,
   isHistoricalOccurrence,
+  parseTimeToMinutes,
+  planAutomaticCompletionReconciliation,
   planOccurrenceLinkUpdates,
+  planScheduleDeletion,
+  resolveAuthoritativeScheduleStatus,
   resolveOccurrenceMeetingLink,
+  type AuthoritativeScheduleStatus,
+  type CalendarDayCell,
+  type LagosNowParts,
   type MeetingLinkSource,
   type MeetingLinkUpdateScope,
+  type MonthlyCalendarGrid,
+  type ResolvedScheduleStatusInfo,
+  type ScheduleDeleteScope,
+  type ScheduleEditScope,
   type ScheduleOccurrenceLinkView,
 } from '../../api/_lib/schedule-link-planner';
 import { getLagosDateKey } from '../../api/_lib/subscription-core';
@@ -860,6 +873,9 @@ export async function updateScheduleMeetingLinkWithScope(params: {
   meetingLink: string;
   scope?: MeetingLinkUpdateScope;
   selectedOccurrenceIds?: string[];
+  startDate?: string;
+  endDate?: string;
+  preserveCustomInDateRange?: boolean;
   applyToSeries?: boolean;
   actorUid?: string;
   actorName?: string;
@@ -892,6 +908,9 @@ export async function updateScheduleMeetingLinkWithScope(params: {
           meetingLink: params.meetingLink,
           scope,
           selectedOccurrenceIds: params.selectedOccurrenceIds || [],
+          startDate: params.startDate || null,
+          endDate: params.endDate || null,
+          preserveCustomInDateRange: Boolean(params.preserveCustomInDateRange),
         }),
       });
       if (resp.ok) {
@@ -953,6 +972,9 @@ export async function updateScheduleMeetingLinkWithScope(params: {
     scope,
     newLink: params.meetingLink,
     nowLagosDateKey,
+    startDate: params.startDate,
+    endDate: params.endDate,
+    preserveCustomInDateRange: params.preserveCustomInDateRange,
   });
 
   const nowIso = new Date().toISOString();
@@ -1000,12 +1022,160 @@ export async function updateScheduleMeetingLink(params: {
   applyToSeries?: boolean;
   scope?: MeetingLinkUpdateScope;
   selectedOccurrenceIds?: string[];
+  startDate?: string;
+  endDate?: string;
   actorUid?: string;
   actorName?: string;
   actorRole?: 'ADMIN' | 'TUTOR';
 }): Promise<number> {
   const result = await updateScheduleMeetingLinkWithScope(params);
   return result.updatedCount;
+}
+
+export interface ScheduleDeleteResult {
+  deletedCount: number;
+  protectedHistoricalCount: number;
+  scope: ScheduleDeleteScope;
+}
+
+/**
+ * Safely deletes a single schedule occurrence, selected future occurrences, or a future recurring series
+ * while strictly protecting historical/completed sessions and sessions with recorded attendance.
+ */
+export async function deleteScheduleWithScope(params: {
+  scheduleId: string;
+  scheduleGroupId?: string;
+  scope: ScheduleDeleteScope;
+  selectedOccurrenceIds?: string[];
+  fromDate?: string;
+}): Promise<ScheduleDeleteResult> {
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      const resp = await fetch('/.netlify/functions/class-schedules', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          scheduleId: params.scheduleId,
+          scheduleGroupId: params.scheduleGroupId || null,
+          scope: params.scope,
+          selectedOccurrenceIds: params.selectedOccurrenceIds || [],
+          fromDate: params.fromDate || null,
+        }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        return {
+          deletedCount: Number(data?.deletedCount || 0),
+          protectedHistoricalCount: Number(data?.protectedHistoricalCount || 0),
+          scope: (data?.scope as ScheduleDeleteScope) || params.scope,
+        };
+      }
+      if (resp.status === 400 || resp.status === 401 || resp.status === 403 || resp.status === 423) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody?.error || 'You do not have permission to delete this class schedule.');
+      }
+    }
+  } catch (err: any) {
+    if (
+      err?.message &&
+      !String(err.message).toLowerCase().includes('failed to fetch') &&
+      !String(err.message).toLowerCase().includes('networkerror') &&
+      !String(err.message).toLowerCase().includes('unexpected token')
+    ) {
+      throw err;
+    }
+  }
+
+  // Client fallback using the exact same pure deletion planner + attendance check
+  const targetRef = doc(db, 'classSchedules', params.scheduleId);
+  const targetSnap = await getDoc(targetRef);
+  if (!targetSnap.exists()) {
+    throw new Error('Class schedule session not found.');
+  }
+  const targetData = targetSnap.data() as Record<string, any>;
+  const groupId = params.scheduleGroupId || targetData.scheduleGroupId || '';
+
+  let occurrences: ScheduleOccurrenceLinkView[] = [{ id: targetSnap.id, ...(targetData as any) }];
+  if (params.scope !== 'SINGLE' && groupId) {
+    const snap = await getDocs(
+      query(collection(db, 'classSchedules'), where('scheduleGroupId', '==', groupId))
+    );
+    if (!snap.empty) {
+      occurrences = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+    }
+  }
+
+  // Check if any candidate occurrence has recorded attendance
+  const attendanceIds = new Set<string>();
+  try {
+    for (const occ of occurrences) {
+      const attSnap = await getDocs(
+        query(collection(db, 'attendance'), where('scheduleId', '==', occ.id))
+      );
+      if (!attSnap.empty) {
+        attendanceIds.add(occ.id);
+      }
+    }
+  } catch {
+    // Safe fallback
+  }
+
+  const nowLagosDateKey = getLagosDateKey(new Date());
+  const plan = planScheduleDeletion({
+    occurrences,
+    scope: params.scope,
+    targetOccurrenceId: params.scheduleId,
+    selectedOccurrenceIds: params.selectedOccurrenceIds,
+    fromDate: params.fromDate,
+    nowLagosDateKey,
+    occurrenceIdsWithAttendance: attendanceIds,
+  });
+
+  for (let i = 0; i < plan.hardDeleteIds.length; i += 300) {
+    const chunk = plan.hardDeleteIds.slice(i, i + 300);
+    const batch = writeBatch(db);
+    chunk.forEach((id) => {
+      batch.delete(doc(db, 'classSchedules', id));
+    });
+    await batch.commit();
+  }
+
+  return {
+    deletedCount: plan.hardDeleteIds.length,
+    protectedHistoricalCount: plan.protectedHistoricalIds.length,
+    scope: params.scope,
+  };
+}
+
+/**
+ * Normalizes a schedule record with its authoritative Africa/Lagos effective status
+ * (including automatic completion of past SCHEDULED/ONGOING classes once their endTime passes)
+ * so every portal view (Calendar, List, School Timetable, Live Classrooms, Tutor Manager)
+ * displays identical status values.
+ */
+export function normalizeScheduleWithAuthoritativeStatus<T extends Record<string, any>>(
+  schedule: T,
+  lagosNow: LagosNowParts = getLagosNowParts()
+): T & {
+  status: AuthoritativeScheduleStatus;
+  storedStatus: string;
+  isLiveNow: boolean;
+  isAutoCompleted: boolean;
+  completionSource: 'AUTOMATIC' | 'MANUAL' | 'TUTOR_OVERRIDE' | null;
+} {
+  const resolved = resolveAuthoritativeScheduleStatus(schedule, lagosNow);
+  return {
+    ...schedule,
+    storedStatus: resolved.storedStatus,
+    status: resolved.effectiveStatus,
+    isLiveNow: resolved.isLiveNow,
+    isAutoCompleted: resolved.isAutoCompleted,
+    completionSource: resolved.completionSource,
+  };
 }
 
 export const MeetingLinkValidation = {};
@@ -1015,14 +1185,47 @@ export const AuthorizedSchoolOption = {};
 export const PrivateStudentOption = {};
 export const TutorSchedulingScope = {};
 
+export function formatTime12h(time24?: string | null): string {
+  const raw = String(time24 || '').trim();
+  const match = /^(\d{1,2}):(\d{2})/.exec(raw);
+  if (!match) return raw || '—';
+  const hour24 = Number(match[1]);
+  const minute = match[2];
+  if (!Number.isFinite(hour24)) return raw;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${minute} ${period}`;
+}
+
+export function formatTimeRange12h(startTime?: string | null, endTime?: string | null): string {
+  const start = formatTime12h(startTime);
+  const end = formatTime12h(endTime);
+  if (!endTime || end === '—') return start;
+  return `${start} – ${end}`;
+}
+
 export {
   CANONICAL_CLASSES,
   normalizeClassList,
   normalizeClassName,
   resolveOccurrenceMeetingLink,
+  resolveAuthoritativeScheduleStatus,
+  planAutomaticCompletionReconciliation,
+  planScheduleDeletion,
+  buildMonthlyCalendarGrid,
+  getLagosNowParts,
+  parseTimeToMinutes,
   isHistoricalOccurrence,
   getLagosDateKey,
+  type AuthoritativeScheduleStatus,
+  type CalendarDayCell,
+  type LagosNowParts,
   type MeetingLinkSource,
   type MeetingLinkUpdateScope,
+  type MonthlyCalendarGrid,
+  type ResolvedScheduleStatusInfo,
+  type ScheduleDeleteScope,
+  type ScheduleEditScope,
 };
+
 

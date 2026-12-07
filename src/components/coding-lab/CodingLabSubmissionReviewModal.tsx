@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   CheckCircle2,
@@ -10,9 +10,26 @@ import {
   History,
   AlertCircle,
   Code2,
+  Play,
+  RotateCcw,
+  Gamepad2,
+  ShieldCheck,
 } from 'lucide-react';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import CodingLabEditorHost from './CodingLabEditorHost';
+import { MazeScene3D } from './game/MazeScene3D';
+import { BlocklyWorkspacePanel } from './game/BlocklyWorkspacePanel';
 import type { CodingLabSubmissionRecord } from '../../types/codingLab';
+import type {
+  CodingLabLevelDefinition,
+  ExecutionStep,
+  HeroStyleId,
+} from '../../../api/_lib/coding-lab-game/types';
+import {
+  compileBlocklyWorkspaceToAst,
+  executeCodingLabProgram,
+} from '../../../api/_lib/coding-lab-game/interpreter';
 import {
   downloadSubmittedCodingLabSb3,
   loadCodingLabSubmissionForReview,
@@ -47,7 +64,13 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [submission, setSubmission] = useState<CodingLabSubmissionRecord | null>(null);
+  const [gameSubmission, setGameSubmission] = useState<any | null>(null);
   const [sb3Buffer, setSb3Buffer] = useState<ArrayBuffer | null>(null);
+
+  // 3D Replay playback state for game-v2 submissions
+  const [replayStepIdx, setReplayStepIdx] = useState(-1);
+  const [replaying, setReplaying] = useState(false);
+  const replayTimerRef = useRef<number | null>(null);
 
   const [manualScoreInput, setManualScoreInput] = useState<string>('');
   const [finalScoreInput, setFinalScoreInput] = useState<string>('');
@@ -55,6 +78,13 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
   const [tutorFeedback, setTutorFeedback] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState('');
+
+  const isGameV2 = Boolean(
+    attempt &&
+      (attempt.engineVersion === 'game-v2' ||
+        attempt.codingLabSubmissionCollection === 'codingLabGameSubmissions' ||
+        String(attempt.codingLabSubmissionId || '').startsWith('clgsub_'))
+  );
 
   useEffect(() => {
     if (!open || !attempt) return;
@@ -64,30 +94,58 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
       setLoading(true);
       setError('');
       setSaveNotice('');
+      setReplayStepIdx(-1);
+      setReplaying(false);
+
       try {
-        const res = await loadCodingLabSubmissionForReview({
-          submissionId: attempt.codingLabSubmissionId || `clsub_${attempt.id}`,
-          attemptId: attempt.id,
-          projectId: attempt.codingLabProjectId,
-        });
-        if (cancelled) return;
-        setSubmission(res.submission);
-        setSb3Buffer(res.sb3Buffer);
-        const sub = res.submission;
-        const initFinal =
-          sub?.finalScore ?? attempt.score ?? sub?.automaticScore ?? '';
-        setManualScoreInput(
-          sub?.manualScore !== null && sub?.manualScore !== undefined
-            ? String(sub.manualScore)
-            : initFinal !== ''
-            ? String(initFinal)
-            : ''
-        );
-        setFinalScoreInput(initFinal !== '' ? String(initFinal) : '');
-        setTutorFeedback(sub?.tutorFeedback || attempt.tutorFeedback || attempt.feedback || '');
+        if (isGameV2) {
+          const subId = attempt.codingLabSubmissionId || `clgsub_${attempt.id}`;
+          const snap = await getDoc(doc(db, 'codingLabGameSubmissions', subId));
+          if (cancelled) return;
+          if (!snap.exists()) {
+            setGameSubmission(null);
+            setError('Submitted 3D Coding Lab record was not found.');
+          } else {
+            const data = { id: snap.id, ...snap.data() } as any;
+            setGameSubmission(data);
+            const initFinal = data.finalScore ?? attempt.score ?? data.automaticScore ?? '';
+            setManualScoreInput(
+              data.manualScore !== null && data.manualScore !== undefined
+                ? String(data.manualScore)
+                : initFinal !== ''
+                ? String(initFinal)
+                : ''
+            );
+            setFinalScoreInput(initFinal !== '' ? String(initFinal) : '');
+            setTutorFeedback(data.tutorFeedback || attempt.tutorFeedback || attempt.feedback || '');
+          }
+        } else {
+          const res = await loadCodingLabSubmissionForReview({
+            submissionId: attempt.codingLabSubmissionId || `clsub_${attempt.id}`,
+            attemptId: attempt.id,
+            projectId: attempt.codingLabProjectId,
+          });
+          if (cancelled) return;
+          setSubmission(res.submission);
+          setSb3Buffer(res.sb3Buffer);
+          const sub = res.submission;
+          const initFinal =
+            sub?.finalScore ?? attempt.score ?? sub?.automaticScore ?? '';
+          setManualScoreInput(
+            sub?.manualScore !== null && sub?.manualScore !== undefined
+              ? String(sub.manualScore)
+              : initFinal !== ''
+              ? String(initFinal)
+              : ''
+          );
+          setFinalScoreInput(initFinal !== '' ? String(initFinal) : '');
+          setTutorFeedback(sub?.tutorFeedback || attempt.tutorFeedback || attempt.feedback || '');
+        }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load submitted Coding Lab project.');
+          setError(
+            err instanceof Error ? err.message : 'Failed to load submitted Coding Lab project.'
+          );
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -97,13 +155,87 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
     void load();
     return () => {
       cancelled = true;
+      if (replayTimerRef.current) window.clearInterval(replayTimerRef.current);
     };
-  }, [open, attempt]);
+  }, [open, attempt, isGameV2]);
+
+  const replayLevel: CodingLabLevelDefinition | null =
+    gameSubmission?.challengeSnapshot || null;
+
+  const replayExecution = useMemo(() => {
+    if (!replayLevel || !gameSubmission?.workspaceJson) return null;
+    try {
+      const ast = compileBlocklyWorkspaceToAst(
+        gameSubmission.workspaceJson,
+        replayLevel.allowedBlocks
+      );
+      return executeCodingLabProgram(replayLevel, ast);
+    } catch {
+      return null;
+    }
+  }, [replayLevel, gameSubmission]);
+
+  const currentReplayStep: ExecutionStep | null = useMemo(() => {
+    if (!replayExecution || replayStepIdx < 0) return null;
+    return replayExecution.trace[Math.min(replayStepIdx, replayExecution.trace.length - 1)] || null;
+  }, [replayExecution, replayStepIdx]);
+
+  const replayCollectedIds = useMemo(() => {
+    if (!replayExecution || replayStepIdx < 0) return [] as string[];
+    return replayExecution.trace
+      .slice(0, replayStepIdx + 1)
+      .map((s) => s.collectedId)
+      .filter((id): id is string => Boolean(id));
+  }, [replayExecution, replayStepIdx]);
+
+  const replayOpenedDoorIds = useMemo(() => {
+    if (!replayExecution || replayStepIdx < 0) return [] as string[];
+    return replayExecution.trace
+      .slice(0, replayStepIdx + 1)
+      .map((s) => s.openedDoorId)
+      .filter((id): id is string => Boolean(id));
+  }, [replayExecution, replayStepIdx]);
+
+  const replayActivatedSwitchIds = useMemo(() => {
+    if (!replayExecution || replayStepIdx < 0) return [] as string[];
+    return replayExecution.trace
+      .slice(0, replayStepIdx + 1)
+      .map((s) => s.activatedSwitchId)
+      .filter((id): id is string => Boolean(id));
+  }, [replayExecution, replayStepIdx]);
+
+  const startReplay = () => {
+    if (!replayExecution || replayExecution.trace.length === 0) return;
+    if (replayTimerRef.current) window.clearInterval(replayTimerRef.current);
+    setReplayStepIdx(0);
+    setReplaying(true);
+    let idx = 0;
+    replayTimerRef.current = window.setInterval(() => {
+      idx += 1;
+      if (idx >= replayExecution.trace.length) {
+        if (replayTimerRef.current) window.clearInterval(replayTimerRef.current);
+        replayTimerRef.current = null;
+        setReplaying(false);
+        return;
+      }
+      setReplayStepIdx(idx);
+    }, 360);
+  };
+
+  const resetReplay = () => {
+    if (replayTimerRef.current) {
+      window.clearInterval(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    setReplaying(false);
+    setReplayStepIdx(-1);
+  };
 
   if (!open || !attempt) return null;
 
-  const effectiveMax = Number(submission?.maxScore || maxScore || attempt.maxScore || 100);
-  const criteriaResults = submission?.criterionResults || attempt.codingLabCriterionResults || [];
+  const activeSub = isGameV2 ? gameSubmission : submission;
+  const effectiveMax = Number(activeSub?.maxScore || maxScore || attempt.maxScore || 100);
+  const criteriaResults = activeSub?.criterionResults || attempt.codingLabCriterionResults || [];
 
   const handleSaveGrade = async (releaseResult: boolean) => {
     const parsedFinal = Number(finalScoreInput);
@@ -121,8 +253,9 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
           ? Number(manualScoreInput)
           : parsedFinal;
 
+      const defaultSubId = isGameV2 ? `clgsub_${attempt.id}` : `clsub_${attempt.id}`;
       await saveCodingLabTutorGrade({
-        submissionId: submission?.id || attempt.codingLabSubmissionId || `clsub_${attempt.id}`,
+        submissionId: activeSub?.id || attempt.codingLabSubmissionId || defaultSubId,
         assessmentId,
         attemptId: attempt.id,
         manualScore: parsedManual,
@@ -149,6 +282,10 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
     }
   };
 
+  const executedBlocksTotal = Object.values(
+    (gameSubmission?.executionSummary?.blocksExecuted || {}) as Record<string, number>
+  ).reduce((s, n) => s + Number(n || 0), 0);
+
   return (
     <div
       className="fixed inset-0 z-[105] bg-slate-100 dark:bg-slate-950 flex flex-col overflow-hidden"
@@ -159,20 +296,20 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#1E293B] text-white flex items-center justify-center shrink-0">
-            <Code2 size={18} />
+            {isGameV2 ? <Gamepad2 size={18} /> : <Code2 size={18} />}
           </div>
           <div className="min-w-0">
             <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
-              Coding Lab Review — {attempt.studentName || submission?.learnerName || 'Learner'}
+              Coding Lab Review — {attempt.studentName || activeSub?.learnerName || 'Learner'}
             </div>
             <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {assessmentTitle} • Immutable Submission Snapshot (Read-Only)
+              {assessmentTitle} • {isGameV2 ? '3D Game Engine v2 Immutable Snapshot' : 'Legacy Scratch 3 Immutable Snapshot'} (Read-Only)
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {sb3Buffer && (
+          {!isGameV2 && sb3Buffer && (
             <button
               type="button"
               onClick={() =>
@@ -182,7 +319,7 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                   assessmentTitle,
                 })
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Download size={14} />
               Download .sb3
@@ -191,7 +328,7 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
           >
             <X size={14} />
             Close Review
@@ -199,18 +336,90 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
         </div>
       </header>
 
-      {/* Main Split Workspace: Read-Only Coding Lab Editor + Grading Panel */}
+      {/* Main Split Workspace */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-        {/* Left: Read-Only Interactive Scratch 3 Editor */}
-        <div className="lg:col-span-8 xl:col-span-9 min-h-[420px] h-full p-2 overflow-hidden flex">
+        {/* Left: Read-Only Interactive Inspector */}
+        <div className="lg:col-span-8 xl:col-span-9 min-h-[420px] h-full p-2 overflow-hidden flex flex-col gap-2">
           {loading ? (
             <div className="w-full h-full flex flex-col items-center justify-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 gap-3">
               <Loader2 size={28} className="animate-spin text-[#B91C1C]" />
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                Reconstructing submitted Scratch project...
+                {isGameV2
+                  ? 'Loading 3D mission snapshot and Blockly solution...'
+                  : 'Reconstructing submitted Scratch project...'}
               </p>
             </div>
-          ) : sb3Buffer ? (
+          ) : isGameV2 && replayLevel && gameSubmission ? (
+            <div className="w-full h-full grid grid-cols-1 xl:grid-cols-12 gap-2.5 min-h-0">
+              {/* 3D Replay Viewport */}
+              <div className="xl:col-span-6 h-full min-h-[280px] flex flex-col rounded-2xl overflow-hidden border-2 border-sky-100 bg-white shadow-sm">
+                <div className="flex items-center justify-between px-3.5 py-2 bg-sky-50/80 border-b border-sky-100 text-xs text-slate-800">
+                  <span className="font-extrabold truncate">
+                    3D Execution Replay — {replayLevel.title}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={replaying || !replayExecution?.trace.length}
+                      onClick={startReplay}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold disabled:opacity-50 cursor-pointer"
+                    >
+                      <Play size={12} /> {replaying ? 'Replaying…' : 'Replay Run'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetReplay}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold cursor-pointer"
+                    >
+                      <RotateCcw size={12} /> Reset
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 min-h-0 relative">
+                  <MazeScene3D
+                    level={replayLevel}
+                    heroStyle={(gameSubmission.selectedHero || replayLevel.defaultHero || 'explorer_bot') as HeroStyleId}
+                    liveState={{
+                      x: currentReplayStep ? currentReplayStep.x : replayLevel.start.x,
+                      y: currentReplayStep ? currentReplayStep.y : replayLevel.start.y,
+                      dir: currentReplayStep ? currentReplayStep.dir : replayLevel.start.dir,
+                      isJumping: currentReplayStep?.action === 'jump',
+                      isColliding:
+                        currentReplayStep?.action === 'collision' ||
+                        currentReplayStep?.action === 'hazard',
+                      collectedIds: replayCollectedIds,
+                      openedDoorIds: replayOpenedDoorIds,
+                      activatedSwitchIds: replayActivatedSwitchIds,
+                      bridgesActive: replayActivatedSwitchIds.length > 0,
+                      goalReached: currentReplayStep?.action === 'goal_reached',
+                    }}
+                    compact
+                  />
+                </div>
+              </div>
+
+              {/* Read-Only Blockly Solution */}
+              <div className="xl:col-span-6 h-full min-h-[280px] rounded-2xl overflow-hidden border-2 border-sky-100 bg-white shadow-sm flex flex-col">
+                <div className="px-3.5 py-2 bg-sky-50/80 border-b border-sky-100 text-xs font-extrabold text-slate-800 flex items-center justify-between">
+                  <span>Submitted Blockly Solution (Read-Only)</span>
+                  <span className="text-[11px] font-bold text-sky-700">
+                    {executedBlocksTotal} runs • {gameSubmission.executionSummary?.totalBlocks ?? 0} placed
+                  </span>
+                </div>
+                <div className="flex-1 min-h-0">
+                  <BlocklyWorkspacePanel
+                    levelId={replayLevel.id}
+                    allowedBlocks={replayLevel.allowedBlocks}
+                    maxBlocks={replayLevel.maxBlocks}
+                    usedBlocks={Number(gameSubmission.executionSummary?.totalBlocks ?? 0)}
+                    initialWorkspace={gameSubmission.workspaceJson}
+                    highlightedBlockId={currentReplayStep?.blockId || null}
+                    readOnly
+                  />
+                </div>
+              </div>
+            </div>
+          ) : !isGameV2 && sb3Buffer ? (
             <CodingLabEditorHost
               mode="assessment"
               readOnly
@@ -219,18 +428,18 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
             />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 text-center gap-2">
-              <AlertCircle size={26} className="text-amber-500" />
+              <AlertCircle size={26} className="text-sky-600" />
               <p className="text-sm font-semibold text-slate-800 dark:text-white">
-                Project Snapshot Unavailable
+                Submission Snapshot Unavailable
               </p>
               <p className="text-xs text-slate-500 max-w-md">
-                {error || 'No saved Coding Lab project payload was found for this attempt.'}
+                {error || 'No saved Coding Lab payload was found for this attempt.'}
               </p>
             </div>
           )}
         </div>
 
-        {/* Right: Automatic Structural Breakdown + Manual Grading / Override Panel */}
+        {/* Right: Automatic Breakdown + Manual Grading / Override Panel */}
         <aside className="lg:col-span-4 xl:col-span-3 h-full overflow-y-auto bg-white dark:bg-slate-900 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 p-4 space-y-5">
           {error && (
             <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200">
@@ -243,8 +452,52 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
             </div>
           )}
 
-          {/* Structural Metrics */}
-          {submission?.summaryMetrics && (
+          {/* Game v2 Execution Metrics */}
+          {isGameV2 && gameSubmission?.executionSummary && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2 text-center">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div
+                    className={`text-sm font-bold ${
+                      gameSubmission.executionSummary.passed
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {gameSubmission.executionSummary.passed ? 'PASSED' : 'INCOMPLETE'}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Mission</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                    {gameSubmission.executionSummary.stepCount} steps
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Execution</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                    {gameSubmission.executionSummary.blocksExecuted} / {gameSubmission.executionSummary.blocksPresent}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Blocks Run</div>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                    {gameSubmission.executionSummary.collisions ?? 0}
+                  </div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500">Collisions</div>
+                </div>
+              </div>
+              {gameSubmission.integrityHash && (
+                <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate px-1">
+                  <ShieldCheck size={12} className="text-emerald-600 shrink-0" />
+                  SHA-256: {String(gameSubmission.integrityHash).slice(0, 16)}…
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Legacy Scratch Structural Metrics */}
+          {!isGameV2 && submission?.summaryMetrics && (
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                 <div className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
@@ -267,22 +520,22 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
             </div>
           )}
 
-          {/* Automatic Structural Grading Breakdown */}
+          {/* Automatic Grading Breakdown */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Structural Auto-Grading
+                {isGameV2 ? 'Server Execution Rubric' : 'Structural Auto-Grading'}
               </h3>
-              {submission?.automaticScore !== null && submission?.automaticScore !== undefined && (
+              {activeSub?.automaticScore !== null && activeSub?.automaticScore !== undefined && (
                 <span className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
-                  {submission.automaticScore} / {submission.maxAutomaticScore || effectiveMax}
+                  {activeSub.automaticScore} / {activeSub.maxAutomaticScore || effectiveMax}
                 </span>
               )}
             </div>
 
             {criteriaResults.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No automatic structural criteria were configured for this task (manual grading).
+                No automatic rubric criteria were configured for this task (manual grading).
               </p>
             ) : (
               <div className="space-y-2">
@@ -333,15 +586,15 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                     value={manualScoreInput}
                     onChange={(e) => {
                       setManualScoreInput(e.target.value);
-                      if (submission?.gradingMethod === 'manual') {
+                      if (activeSub?.gradingMethod === 'manual') {
                         setFinalScoreInput(e.target.value);
                       } else if (
-                        submission?.gradingMethod === 'hybrid' &&
-                        submission.automaticScore !== null
+                        activeSub?.gradingMethod === 'hybrid' &&
+                        activeSub.automaticScore !== null
                       ) {
                         const combined = Math.min(
                           effectiveMax,
-                          Number(submission.automaticScore || 0) + (Number(e.target.value) || 0)
+                          Number(activeSub.automaticScore || 0) + (Number(e.target.value) || 0)
                         );
                         setFinalScoreInput(String(Number(combined.toFixed(2))));
                       }
@@ -386,7 +639,7 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                   rows={3}
                   value={tutorFeedback}
                   onChange={(e) => setTutorFeedback(e.target.value)}
-                  placeholder="Write constructive feedback about the learner's blocks, logic, and creativity..."
+                  placeholder="Write constructive feedback about the learner's logic, efficiency, and problem solving..."
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 text-xs text-slate-900 dark:text-white"
                 />
               </div>
@@ -396,7 +649,7 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveGrade(false)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                   Save Grade (Draft)
@@ -405,7 +658,7 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveGrade(true)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50"
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                   Save &amp; Release Result
@@ -415,14 +668,14 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
           )}
 
           {/* Grade Override Audit Trail */}
-          {Array.isArray(submission?.gradeOverrides) && submission.gradeOverrides.length > 0 && (
+          {Array.isArray(activeSub?.gradeOverrides) && activeSub.gradeOverrides.length > 0 && (
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
               <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 <History size={13} />
                 Grading Audit History
               </div>
               <div className="space-y-1.5">
-                {submission.gradeOverrides.map((ov, idx) => (
+                {activeSub.gradeOverrides.map((ov: any, idx: number) => (
                   <div
                     key={idx}
                     className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60 text-[11px] text-slate-600 dark:text-slate-300"

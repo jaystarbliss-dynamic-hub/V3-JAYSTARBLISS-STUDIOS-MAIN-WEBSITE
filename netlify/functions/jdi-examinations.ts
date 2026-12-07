@@ -25,7 +25,7 @@ import {
   generateAttemptOrdering,
   canPauseAssessmentWorkType,
 } from "../../api/_lib/jdi-assessment.js";
-import { resolveSchoolCodingLabEligibility } from "../../api/_lib/school-programme-entitlement";
+
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -1170,37 +1170,8 @@ export const handler: Handler = async event => {
       const resolvedDeliveryMode = normalizeDeliveryMode(exam.deliveryMode, exam);
       const externalUrl = String(exam.externalUrl || exam.url || exam.link || "").trim();
 
-      // If this is a Coding Lab assessment, verify the school and student class have an approved, active, paid programme with Coding Lab enabled
-      if (resolvedDeliveryMode === "CODING_LAB") {
-        const targetSchoolId = String(schoolId || exam.schoolId || "").trim();
-        if (!targetSchoolId || targetSchoolId.toLowerCase() === "private") {
-          return json(403, {
-            error: "Coding Lab assessments are only available under an approved school programme.",
-          });
-        }
-        const [schoolSnap, subSnap] = await Promise.all([
-          adminDb.collection("schools").doc(targetSchoolId).get().catch(() => null),
-          adminDb.collection("billingSubscriptions").doc(`school_${targetSchoolId}`).get().catch(() => null),
-        ]);
-        if (!schoolSnap?.exists) {
-          return json(403, {
-            error: "Your school record could not be verified for Coding Lab access.",
-          });
-        }
-        const eligibility = resolveSchoolCodingLabEligibility({
-          schoolDoc: { id: schoolSnap.id, ...(schoolSnap.data() || {}) },
-          subscriptionDoc: subSnap?.exists ? subSnap.data() || null : null,
-          targetClass: studentClass || String(exam.targetClass || ""),
-          programmeId: String(exam.schoolProgramId || exam.programId || "").trim() || undefined,
-        });
-        if (!eligibility.eligible) {
-          return json(403, {
-            error:
-              eligibility.reason ||
-              "Your school programme does not currently have active Coding Lab access.",
-          });
-        }
-      }
+      // Universal Coding Lab access: all authenticated learners assigned to this assessment may launch it.
+      // School/account billing locks and passcode/assignment checks above remain enforced.
 
       // For external link examinations, verify passcode and return the external URL directly without creating native attempt locks
       if (resolvedDeliveryMode === "EXTERNAL_LINK" && externalUrl) {
@@ -1615,7 +1586,9 @@ export const handler: Handler = async event => {
         maxScore: computedMaxScore,
         durationMinutes,
         gradingMode,
+        engineVersion: validatedEngineVersion,
         codingLabConfig: validatedCodingLabConfig,
+        codingLabGameConfig: validatedCodingLabGameConfig,
       } = validatedExam as Exclude<typeof validatedExam, { error: string }> & Record<string, any>;
 
       const resolvedLimitOneAttempt =
@@ -1669,81 +1642,22 @@ export const handler: Handler = async event => {
             )
           : [];
 
-      // Backend enforcement for Coding Lab assessments (Part G — Section 12)
+      // Universal Coding Lab authoring: tutors can assign Coding Lab (game-v2) assessments to any authorized school or individual learner
       let verifiedCodingLabProgramId = String(body.schoolProgramId || existingDoc?.schoolProgramId || "").trim();
       let verifiedCodingLabProgramName = "";
-      if (deliveryMode === "CODING_LAB") {
-        if (
-          audienceType !== "school" ||
-          String(body.recipientMode || "").toUpperCase() === "PRIVATE_LEARNERS" ||
-          !schoolId ||
-          schoolId.toLowerCase() === "private"
-        ) {
-          return json(403, {
-            error: "Coding Lab assessments can only be created for partner schools with an active Coding Lab programme.",
-          });
-        }
-
+      if (deliveryMode === "CODING_LAB" && audienceType === "school" && schoolId && schoolId.toLowerCase() !== "private") {
         const candidateSchoolIds = Array.from(
           new Set(
-            [
-              schoolId,
-              ...(Array.isArray(body.targetSchoolIds) ? body.targetSchoolIds : []),
-            ]
+            [schoolId, ...(Array.isArray(body.targetSchoolIds) ? body.targetSchoolIds : [])]
               .map((v: any) => String(v || "").trim())
               .filter((v) => v && v.toLowerCase() !== "private")
           )
         );
-
-        if (candidateSchoolIds.length === 0) {
-          return json(403, {
-            error: "A valid partner school is required to create a Coding Lab assessment.",
-          });
-        }
-
-        if (normalizedClassIds.length === 0) {
-          return json(403, {
-            error: "Please select a valid target class covered by the school's Coding Lab programme.",
-          });
-        }
-
         for (const sid of candidateSchoolIds) {
           if (!(await permittedSchool(c, sid))) {
             return json(403, {
               error: "You are not assigned to the selected school for this Coding Lab assessment.",
             });
-          }
-
-          const [schoolSnap, subSnap] = await Promise.all([
-            adminDb.collection("schools").doc(sid).get().catch(() => null),
-            adminDb.collection("billingSubscriptions").doc(`school_${sid}`).get().catch(() => null),
-          ]);
-
-          if (!schoolSnap?.exists) {
-            return json(403, {
-              error: `Selected school (${sid}) does not exist.`,
-            });
-          }
-
-          const requestedProgId = String(body.schoolProgramId || body.programId || "").trim();
-          const eligibility = resolveSchoolCodingLabEligibility({
-            schoolDoc: { id: schoolSnap.id, ...(schoolSnap.data() || {}) },
-            subscriptionDoc: subSnap?.exists ? subSnap.data() || null : null,
-            targetClasses: normalizedClassIds,
-            programmeId: requestedProgId && requestedProgId !== "root-technology-programme" ? requestedProgId : undefined,
-          });
-
-          if (!eligibility.eligible || eligibility.qualifyingProgrammes.length === 0) {
-            return json(403, {
-              error:
-                eligibility.reason ||
-                "Coding Lab is not enabled for an approved, active, and paid programme covering the selected school and class.",
-            });
-          }
-
-          if (!verifiedCodingLabProgramId) {
-            verifiedCodingLabProgramId = eligibility.qualifyingProgrammes[0].id;
-            verifiedCodingLabProgramName = eligibility.qualifyingProgrammes[0].name;
           }
         }
       }
@@ -1803,8 +1717,15 @@ export const handler: Handler = async event => {
         ...(deliveryMode === "NATIVE" && validatedAssessmentLayout
           ? { assessmentLayout: validatedAssessmentLayout }
           : {}),
-        ...(deliveryMode === "CODING_LAB" && validatedCodingLabConfig
+        ...(deliveryMode === "CODING_LAB" && validatedCodingLabGameConfig
           ? {
+              engineVersion: validatedEngineVersion || "game-v2",
+              codingLabGameConfig: validatedCodingLabGameConfig,
+              schoolProgramId: verifiedCodingLabProgramId || String(body.programId || ""),
+            }
+          : deliveryMode === "CODING_LAB" && validatedCodingLabConfig
+          ? {
+              engineVersion: "scratch-v1",
               codingLabConfig: validatedCodingLabConfig,
               schoolProgramId: verifiedCodingLabProgramId || String(body.programId || ""),
               ...(verifiedCodingLabProgramName && !body.programTitle
@@ -1945,8 +1866,10 @@ export const handler: Handler = async event => {
           durationMinutes,
           questionCount: deliveryMode === "NATIVE" ? questionCount : 0,
           maxScore,
-          ...(deliveryMode === "CODING_LAB" && validatedCodingLabConfig
-            ? { codingLabConfig: validatedCodingLabConfig }
+          ...(deliveryMode === "CODING_LAB" && validatedCodingLabGameConfig
+            ? { engineVersion: "game-v2", codingLabGameConfig: validatedCodingLabGameConfig }
+            : deliveryMode === "CODING_LAB" && validatedCodingLabConfig
+            ? { engineVersion: "scratch-v1", codingLabConfig: validatedCodingLabConfig }
             : {}),
         },
         passcode,

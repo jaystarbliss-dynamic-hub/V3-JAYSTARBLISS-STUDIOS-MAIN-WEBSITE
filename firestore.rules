@@ -855,7 +855,11 @@ service cloud.firestore {
       allow delete: if isAnyAdmin() || (
         isStaffOrTutor() && (
           resource.data.get('tutorId', '') == request.auth.uid ||
-          resource.data.get('createdByUid', '') == request.auth.uid
+          resource.data.get('staffId', '') == request.auth.uid ||
+          resource.data.get('assignedTutorId', '') == request.auth.uid ||
+          resource.data.get('createdByUid', '') == request.auth.uid ||
+          resource.data.get('createdBy', '') == request.auth.uid ||
+          hasStaffSchoolAccess(resource.data.get('schoolId', null))
         )
       );
     }
@@ -1232,6 +1236,97 @@ service cloud.firestore {
         allow read: if isAnyAdmin() || isStaffOrTutor();
         allow write: if isAnyAdmin();
       }
+    }
+
+    // =========================================================================
+    // 3D CODING LAB GAME ENGINE v2 (Universal Student Access, Server-Authoritative)
+    // =========================================================================
+    match /codingLabWorlds/{worldId} {
+      allow read: if isAuth();
+      allow write: if isAnyAdmin();
+    }
+
+    match /codingLabLevels/{levelId} {
+      allow read: if isAuth();
+      allow write: if isAnyAdmin();
+    }
+
+    match /codingLabChallengeTemplates/{templateId} {
+      allow read: if isAuth();
+      allow write: if isAnyAdmin();
+    }
+
+    match /codingLabChallenges/{challengeId} {
+      allow get, list: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && resource.data.get('published', false) == true);
+      // Challenge creation/publishing is validated server-side with BFS solvability checks via coding-lab-game (Admin SDK)
+      allow create, update: if isAnyAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /codingLabLearningPaths/{pathId} {
+      allow get, list: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && resource.data.get('published', false) == true);
+      allow create, update: if isAnyAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /codingLabProgress/{studentUid} {
+      allow get: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && studentUid == request.auth.uid);
+      allow list: if isAnyAdmin() || isStaffOrTutor();
+      allow create, update: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && studentUid == request.auth.uid);
+      allow delete: if isSuperAdmin();
+
+      match /completedLevels/{levelId} {
+        allow get, list: if isAnyAdmin() ||
+          isStaffOrTutor() ||
+          (isAuth() && studentUid == request.auth.uid);
+        allow create, update: if isAnyAdmin() ||
+          isStaffOrTutor() ||
+          (isAuth() && studentUid == request.auth.uid);
+        allow delete: if isSuperAdmin();
+      }
+    }
+
+    match /codingLabGameRuns/{runId} {
+      allow get: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && resource.data.get('studentUid', '') == request.auth.uid);
+      allow list: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && resource.data.get('studentUid', '') == request.auth.uid);
+      allow create, update: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && request.resource.data.get('studentUid', '') == request.auth.uid);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /codingLabGameSubmissions/{submissionId} {
+      allow get, list: if isAnyAdmin() ||
+        isStaffOrTutor() ||
+        (isAuth() && resource.data.get('learnerUid', '') == request.auth.uid) ||
+        (isSchoolUser() && resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', '')));
+      // Authoritative game assessment submissions are created server-side via coding-lab-assessment (Admin SDK).
+      allow create: if isAnyAdmin();
+      allow update: if isAnyAdmin() || (
+        isStaffOrTutor() &&
+        request.resource.data.get('learnerUid', '') == resource.data.get('learnerUid', '') &&
+        request.resource.data.get('assessmentId', '') == resource.data.get('assessmentId', '') &&
+        request.resource.data.get('attemptId', '') == resource.data.get('attemptId', '') &&
+        request.resource.data.get('integrityHash', '') == resource.data.get('integrityHash', '') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'manualScore', 'finalScore', 'maxScore', 'percentage', 'gradingStatus',
+          'tutorFeedback', 'gradeOverrides', 'resultReleased', 'releasedAt',
+          'gradedByUid', 'gradedByName', 'gradedAt', 'updatedAt'
+        ])
+      );
+      allow delete: if isSuperAdmin();
     }
 
     // =========================================================================

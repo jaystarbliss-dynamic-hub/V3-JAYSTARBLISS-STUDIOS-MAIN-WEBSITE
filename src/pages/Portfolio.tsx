@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect } from 'react';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { getAllClientDatabases } from '../lib/firebase';
 import MainLayout from '../components/layout/MainLayout';
@@ -19,8 +19,6 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import KidsGallery from '../components/kids/KidsGallery';
 import { CODING_LAB_CONFIG } from '../config/codingLabConfig';
 import { pageHeaderImages, stockImages } from '../lib/stockImages';
-
-const CodingLabEditorHost = lazy(() => import('../components/coding-lab/CodingLabEditorHost'));
 
 type ShowcaseTabId = 'KIDS_CORNER' | 'CODING_LAB' | 'ORGANISATION' | 'MAGIC_PARTICLES';
 
@@ -47,11 +45,11 @@ const SHOWCASE_CARDS: ShowcaseCardItem[] = [
     ? [
         {
           id: 'CODING_LAB' as ShowcaseTabId,
-          kicker: 'Interactive Sandbox',
+          kicker: '3D Game Coding Centre',
           title: 'Coding Lab',
           description:
-            'Build, animate, and test visual block-coding games directly in your browser with our self-hosted studio.',
-          ctaLabel: 'Open Workspace',
+            'Play. Think. Build. Code. Solve 3D visual block-programming missions across 10 progressive worlds.',
+          ctaLabel: 'Enter Coding Lab',
           image: stockImages.build,
         },
       ]
@@ -355,13 +353,6 @@ const Portfolio: React.FC = () => {
                 CODING_LAB_CONFIG.enabled ? () => navigate('/coding-lab') : undefined
               }
             />
-          )}
-
-          {/* Fallback Coding Lab reference kept tree-shaken cleanly */}
-          {false && (
-            <Suspense fallback={null}>
-              <CodingLabEditorHost mode="playground" fullViewport />
-            </Suspense>
           )}
 
           {/* TAB 3: MAGIC 3D PARTICLES SHOWCASE — Jaystarbliss Brand Slate & Crimson */}

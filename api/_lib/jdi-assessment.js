@@ -694,6 +694,7 @@ export function normalizeDeliveryMode(input, fallbackExam = null) {
     if (fbMode === "EXTERNAL_LINK" || fbMode === "EXTERNAL") return "EXTERNAL_LINK";
     if (fbMode === "NATIVE") return "NATIVE";
     if (examObj.codingLabConfig && typeof examObj.codingLabConfig === "object") return "CODING_LAB";
+    if (examObj.codingLabGameConfig && typeof examObj.codingLabGameConfig === "object") return "CODING_LAB";
     const hasQuestions = Array.isArray(examObj.questions) && examObj.questions.length > 0;
     const hasExternalUrl = Boolean(
       String(examObj.externalUrl || examObj.url || examObj.link || "").trim()
@@ -868,6 +869,99 @@ export function validateExamCreationPayload(body = {}, existingDoc = null) {
         return { error: "Provide a whole-number duration of at least 1 minute." };
       }
       durationMinutes = rawDuration;
+    }
+
+    const isGameV2 =
+      String(body.engineVersion || existingDoc?.engineVersion || "").trim().toLowerCase() === "game-v2" ||
+      Boolean(body.codingLabGameConfig && typeof body.codingLabGameConfig === "object") ||
+      Boolean(existingDoc?.codingLabGameConfig && typeof existingDoc.codingLabGameConfig === "object");
+
+    if (isGameV2) {
+      const rawGame =
+        (body.codingLabGameConfig && typeof body.codingLabGameConfig === "object"
+          ? body.codingLabGameConfig
+          : existingDoc?.codingLabGameConfig && typeof existingDoc.codingLabGameConfig === "object"
+          ? existingDoc.codingLabGameConfig
+          : {}) || {};
+      const rawGameMethod = String(rawGame.gradingMethod || "automatic").trim().toLowerCase();
+      const gameGradingMethod = ["automatic", "manual", "hybrid"].includes(rawGameMethod)
+        ? rawGameMethod
+        : "automatic";
+      const gameCriteria = Array.isArray(rawGame.rubricCriteria)
+        ? rawGame.rubricCriteria
+            .filter((c) => c && typeof c === "object" && String(c.type || "").trim())
+            .slice(0, 40)
+            .map((c, idx) => ({
+              id: String(c.id || `gcrit_${idx + 1}`).slice(0, 80),
+              label: String(c.label || `Criterion ${idx + 1}`).trim().slice(0, 200),
+              ...(c.description ? { description: String(c.description).trim().slice(0, 400) } : {}),
+              type: String(c.type).trim().slice(0, 60),
+              marks: Math.max(0, Math.min(500, Number(c.marks ?? 1) || 0)),
+              ...(c.blockType ? { blockType: String(c.blockType).trim().slice(0, 60) } : {}),
+              ...(c.minCount !== undefined ? { minCount: Math.max(0, Number(c.minCount) || 0) } : {}),
+              ...(c.maxAllowed !== undefined ? { maxAllowed: Math.max(1, Number(c.maxAllowed) || 1) } : {}),
+            }))
+        : [];
+      const gameRubricTotal = gameCriteria.reduce((acc, c) => acc + Number(c.marks || 0), 0);
+      const gameManualMarks = Math.max(0, Math.min(1000, Number(rawGame.manualRubricMaxMarks ?? 0) || 0));
+      const requestedMax = Number(body.maxScore ?? rawGame.maxScore ?? existingDoc?.maxScore ?? 0);
+      const computedGameMax =
+        Number.isFinite(requestedMax) && requestedMax > 0
+          ? Math.min(1000, Math.round(requestedMax))
+          : gameRubricTotal + gameManualMarks > 0
+          ? Math.min(1000, Math.round(gameRubricTotal + gameManualMarks))
+          : 20;
+
+      const codingLabGameConfig = {
+        engineVersion: "game-v2",
+        programmingEnvironment: "jaystarbliss-3d-blockly-v2",
+        gradingMethod: gameGradingMethod,
+        gameType: String(rawGame.gameType || "maze_adventures").trim().slice(0, 60),
+        challengeId: String(rawGame.challengeId || "w1-l1").trim().slice(0, 120),
+        challengeTitle: String(rawGame.challengeTitle || title).trim().slice(0, 200),
+        challengeVersion: Math.max(1, Number(rawGame.challengeVersion) || 1),
+        challengeSnapshot: rawGame.challengeSnapshot || null,
+        ...(rawGame.learningPathId ? { learningPathId: String(rawGame.learningPathId).trim().slice(0, 120) } : {}),
+        rubricCriteria: gameCriteria,
+        ...(gameManualMarks > 0 ? { manualRubricMaxMarks: gameManualMarks } : {}),
+        passMark: Math.max(0, Math.min(100, Number(rawGame.passMark ?? 50) || 50)),
+        allowHints: Boolean(rawGame.allowHints),
+        ...(rawGame.heroOverride ? { heroOverride: String(rawGame.heroOverride).trim().slice(0, 40) } : {}),
+      };
+
+      const resolvedGameGradingMode = gameGradingMethod === "automatic" ? "automatic" : "manual";
+      const resolvedGameReleasePolicy =
+        gameGradingMethod === "automatic" ? releaseGradesPolicy : "manual";
+
+      return {
+        deliveryMode: "CODING_LAB",
+        engineVersion: "game-v2",
+        workType,
+        hasPasscode,
+        hasTimeLimit,
+        limitOneAttempt,
+        maxAttempts,
+        title,
+        subject,
+        description,
+        ...(deliverables ? { deliverables } : {}),
+        ...(resourceTitle ? { resourceTitle } : {}),
+        ...(resourceUrl ? { resourceUrl, videoUrl: resourceUrl } : {}),
+        ...(learningResources.length > 0 ? { learningResources } : {}),
+        ...(programId ? { programId } : {}),
+        ...(programName ? { programName, programTitle: programName } : {}),
+        ...(subProgramName ? { subProgramName } : {}),
+        externalUrl: "",
+        classIds,
+        questions: [],
+        questionCount: 0,
+        maxScore: computedGameMax,
+        durationMinutes,
+        gradingMode: resolvedGameGradingMode,
+        releaseGradesPolicy: resolvedGameReleasePolicy,
+        codingLabGameConfig,
+        status,
+      };
     }
 
     const rawCoding =

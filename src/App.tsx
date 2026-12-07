@@ -58,6 +58,7 @@ const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 const MagicParticles = lazy(() => import("./pages/MagicParticles"));
 const CodingLabPlaygroundPage = lazy(() => import("./pages/CodingLabPlaygroundPage"));
 const CodingLabAssessmentPage = lazy(() => import("./pages/CodingLabAssessmentPage"));
+const CodingLabStudioPage = lazy(() => import("./pages/portal/CodingLabStudioPage"));
 const PortalLayout = lazy(() => import("./components/portal/PortalLayout"));
 const PortalHomeWithBilling = lazy(() => import("./pages/portal/PortalHomeWithBilling"));
 const BillingCenter = lazy(() => import("./pages/portal/BillingCenter"));
@@ -346,6 +347,7 @@ function AnimatedRoutes() {
           <Route path="assignments" element={<AssignmentCenter role="staff" />} />
           <Route path="milestones" element={<MilestoneCenter role="staff" />} />
           <Route path="assessments" element={<TutorExaminations />} />
+          <Route path="coding-lab" element={<CodingLabStudioPage />} />
           <Route path="exams" element={<TutorExaminations />} />
           <Route path="exam-history" element={<ExaminationHistory mode="history" />} />
           <Route path="exam-authoring" element={<TutorExaminations />} />
@@ -403,6 +405,7 @@ function AnimatedRoutes() {
           <Route index element={<AdminDashboard />} />
           <Route path="schedules" element={<AdminClassSchedules />} />
           <Route path="assessments" element={<TutorExaminations />} />
+          <Route path="coding-lab" element={<CodingLabStudioPage />} />
           <Route path="examinations" element={<TutorExaminations />} />
           <Route path="examination-history" element={<ExaminationHistory mode="history" />} />
           <Route path="academic-reporting" element={<AcademicReportingCenter />} />

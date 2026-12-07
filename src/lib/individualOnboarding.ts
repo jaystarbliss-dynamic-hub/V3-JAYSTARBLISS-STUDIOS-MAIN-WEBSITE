@@ -76,6 +76,7 @@ export const ALLOWED_RESTRICTED_STUDENT_PATHS = [
   '/portal/student/agreements',
   '/portal/student/payments',
   '/portal/student/billing',
+  '/coding-lab',
 ] as const;
 
 export function isRouteAllowedForRestrictedIndividualStudent(pathname: string): boolean {
@@ -85,7 +86,8 @@ export function isRouteAllowedForRestrictedIndividualStudent(pathname: string): 
     normalized === '/portal/student' ||
     normalized === '/portal/student/agreements' ||
     normalized === '/portal/student/payments' ||
-    normalized === '/portal/student/billing'
+    normalized === '/portal/student/billing' ||
+    normalized === '/coding-lab'
   );
 }
 

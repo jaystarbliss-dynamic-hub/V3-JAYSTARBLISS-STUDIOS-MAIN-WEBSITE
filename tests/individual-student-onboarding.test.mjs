@@ -73,8 +73,9 @@ test('Scenario A: Individual student self-registration initializes restricted on
   assert.equal(isRouteAllowedForRestrictedIndividualStudent('/portal/student/'), true);
   assert.equal(isRouteAllowedForRestrictedIndividualStudent('/portal/student/agreements/'), true);
   assert.equal(isRouteAllowedForRestrictedIndividualStudent('/portal/student/payments?reference=test'), true);
+  assert.equal(isRouteAllowedForRestrictedIndividualStudent('/coding-lab'), true);
 
-  // Blocked learning & operational routes while restricted
+  // Blocked learning & operational routes while restricted (note: /coding-lab/assessment/* stays blocked)
   const blockedPaths = [
     '/portal/student/courses',
     '/portal/student/assessments',
@@ -85,7 +86,6 @@ test('Scenario A: Individual student self-registration initializes restricted on
     '/portal/student/exams/att_123',
     '/portal/student/support',
     '/portal/student/settings',
-    '/coding-lab',
     '/coding-lab/assessment/att_123',
   ];
   for (const blockedPath of blockedPaths) {

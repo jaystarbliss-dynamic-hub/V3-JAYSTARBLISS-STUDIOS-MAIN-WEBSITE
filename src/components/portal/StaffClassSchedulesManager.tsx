@@ -3,6 +3,7 @@ import {
   CalendarClock,
   CalendarPlus,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock,
   Edit3,
@@ -10,11 +11,13 @@ import {
   FileText,
   Link2,
   Loader2,
+  MapPin,
   Plus,
   RefreshCw,
   Repeat,
   Save,
   School,
+  Trash2,
   Umbrella,
   User,
   Users,
@@ -22,6 +25,9 @@ import {
   X,
   XCircle,
   AlertCircle,
+  Calendar as CalendarIcon,
+  List,
+  Sparkles,
 } from 'lucide-react';
 import {
   collection,
@@ -42,25 +48,33 @@ import {
   fetchAcademicStudentsFallback,
 } from '../../lib/academicFallback';
 import { CANONICAL_CLASSES, classesMatch, normalizeClassList, normalizeClassName } from '../../lib/classes';
+import UnifiedMonthlyCalendar, {
+  type CalendarScheduleItem,
+  getScheduleStatusPresentation,
+} from './UnifiedMonthlyCalendar';
 import {
   type AuthorizedSchoolOption,
   type MeetingLinkUpdateScope,
   type PrivateStudentOption,
+  type ScheduleDeleteScope,
   SCHEDULE_DAYS_OF_WEEK,
   type TutorSchedulingScope,
   addMinutesToTime,
   calculateDurationMinutes,
   canTutorManageSchedule,
+  deleteScheduleWithScope,
   getLagosDateKey,
+  getLagosNowParts,
   isHistoricalOccurrence,
   loadSchedulingDirectory,
+  normalizeScheduleWithAuthoritativeStatus,
+  planScheduleDeletion,
   resolveOccurrenceMeetingLink,
-  updateScheduleMeetingLink,
   updateScheduleMeetingLinkWithScope,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
 
-export type Schedule = {
+export type Schedule = CalendarScheduleItem & {
   id: string;
   date: string;
   dayOfWeek?: string;
@@ -81,7 +95,7 @@ export type Schedule = {
   tutorEmail?: string;
   meetingLink?: string;
   defaultMeetingLink?: string;
-  linkSource?: 'INHERITED' | 'CUSTOM';
+  linkSource?: 'INHERITED' | 'CUSTOM' | 'CUSTOM_OVERRIDE' | string;
   meetingLinkUpdatedByUid?: string;
   meetingLinkUpdatedByName?: string;
   meetingLinkUpdatedAt?: string;
@@ -93,12 +107,16 @@ export type Schedule = {
   combinedClasses?: string[];
   targetType?: string;
   status?: string;
+  completionSource?: string | null;
+  isAutomaticallyCompleted?: boolean;
   deliveryMode?: string;
+  locationRoom?: string;
   recurring?: boolean;
   selectedDays?: string[];
   cancellationReason?: string;
   absenceReason?: string;
   rescheduleReason?: string;
+  notCompletedReason?: string;
   rescheduledToDate?: string;
   rescheduledToStartTime?: string;
   rescheduledToEndTime?: string;
@@ -120,6 +138,8 @@ type RosterAttendanceRow = {
   notes: string;
 };
 
+type EditScopeType = 'SINGLE' | 'SELECTED_FUTURE' | 'FUTURE_FROM_DATE' | 'SERIES';
+
 const monday = (date: string) => {
   const d = new Date(`${date}T12:00:00`);
   const n = d.getDay();
@@ -134,17 +154,31 @@ const label = (date: string) =>
     month: 'short',
   });
 
-const statusLabel = (status?: string) =>
-  String(status || 'SCHEDULED')
+const statusLabel = (status?: string) => {
+  const upper = String(status || 'SCHEDULED').toUpperCase();
+  if (upper === 'NOT_COMPLETED') return 'Not Completed';
+  if (upper === 'UPCOMING_AND_ONGOING') return 'Upcoming & Ongoing';
+  return upper
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
+};
 
-const needsReason = (status: string) => ['ABSENT', 'RESCHEDULED', 'CANCELLED'].includes(status);
+const needsReason = (status: string) =>
+  ['ABSENT', 'RESCHEDULED', 'CANCELLED', 'NOT_COMPLETED'].includes(status);
 
 const addDaysToDateStr = (dateStr: string, daysToAdd: number): string => {
   const parts = dateStr.split('-').map(Number);
   const utcDate = new Date(Date.UTC(parts[0], (parts[1] || 1) - 1, (parts[2] || 1) + daysToAdd, 12, 0, 0));
   return `${utcDate.getUTCFullYear()}-${String(utcDate.getUTCMonth() + 1).padStart(2, '0')}-${String(utcDate.getUTCDate()).padStart(2, '0')}`;
+};
+
+const getMonthBounds = (dateStr: string, monthOffset = 0): { startDate: string; endDate: string } => {
+  const [y, m] = dateStr.split('-').map(Number);
+  const first = new Date(Date.UTC(y || new Date().getFullYear(), (m || 1) - 1 + monthOffset, 1, 12, 0, 0));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0, 12, 0, 0));
+  const fmt = (d: Date) =>
+    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  return { startDate: fmt(first), endDate: fmt(last) };
 };
 
 interface Props {
@@ -173,28 +207,50 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
   const [studioPrograms, setStudioPrograms] = useState<string[]>([]);
   const [tutorScope, setTutorScope] = useState<TutorSchedulingScope | null>(null);
   const [students, setStudents] = useState<any[]>([]);
+  const [attendanceScheduleIds, setAttendanceScheduleIds] = useState<Set<string>>(new Set());
+
+  // View & Filter State
+  const [viewMode, setViewMode] = useState<'CALENDAR' | 'LIST'>('CALENDAR');
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getLagosNowParts().dateKey);
   const [selectedSchoolTab, setSelectedSchoolTab] = useState<string>(initialSchoolFilter);
   const [selectedPrivateStudentId, setSelectedPrivateStudentId] = useState<string>('ALL');
+  const [selectedProgramFilter, setSelectedProgramFilter] = useState<string>('ALL');
+  const [filterStatus, setFilterStatus] = useState<string>('UPCOMING_AND_ONGOING');
+  const [createMenuOpen, setCreateMenuOpen] = useState<boolean>(false);
 
-  // Single Session Edit Modal
+  // Edit Schedule Modal (Single / Selected Future / Future From Date / Series)
   const [editing, setEditing] = useState<Schedule | null>(null);
+  const [editScope, setEditScope] = useState<EditScopeType>('SINGLE');
+  const [editSelectedIds, setEditSelectedIds] = useState<string[]>([]);
   const [form, setForm] = useState({
     date: '',
     startTime: '',
+    durationMinutes: 60,
     endTime: '',
     title: '',
+    programName: '',
+    deliveryMode: 'online' as 'online' | 'physical',
+    locationRoom: '',
     meetingLink: '',
-    applyLinkToSeries: true,
   });
 
-  // Quick Meeting Link Modal (Per-Session / Selected Future / Series Default)
+  // Delete Schedule Confirmation Modal
+  const [deletingSchedule, setDeletingSchedule] = useState<Schedule | null>(null);
+  const [deleteScope, setDeleteScope] = useState<ScheduleDeleteScope>('SINGLE');
+  const [deleteSelectedIds, setDeleteSelectedIds] = useState<string[]>([]);
+  const [deleteSaving, setDeleteSaving] = useState<boolean>(false);
+
+  // Quick Meeting Link Modal (Per-Session / Selected Future / Date Range / Series Default)
   const [linkModalSchedule, setLinkModalSchedule] = useState<Schedule | null>(null);
   const [linkModalUrl, setLinkModalUrl] = useState('');
   const [linkModalScope, setLinkModalScope] = useState<MeetingLinkUpdateScope>('SINGLE');
   const [linkModalSelectedIds, setLinkModalSelectedIds] = useState<string[]>([]);
+  const [linkModalStartDate, setLinkModalStartDate] = useState<string>('');
+  const [linkModalEndDate, setLinkModalEndDate] = useState<string>('');
+  const [linkModalPreserveCustom, setLinkModalPreserveCustom] = useState<boolean>(false);
   const [linkSaving, setLinkSaving] = useState(false);
 
-  // Create Schedule / Timetable Modal (School & Program OR Private Student)
+  // Create Schedule / Timetable Modal (School & Program OR Private Student OR Single Session)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState<{
     scheduleLevel: 'school' | 'private';
@@ -214,6 +270,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     recurring: boolean;
     selectedDays: string[];
     weeks: number;
+    deliveryMode: 'online' | 'physical';
+    locationRoom: string;
     meetingLink: string;
   }>({
     scheduleLevel: 'private',
@@ -233,11 +291,13 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     recurring: true,
     selectedDays: ['Monday', 'Wednesday'],
     weeks: 8,
+    deliveryMode: 'online',
+    locationRoom: '',
     meetingLink: '',
   });
   const [creatingSchedule, setCreatingSchedule] = useState(false);
 
-  // Status / Reschedule Modal
+  // Status / Reschedule / Not Completed Override Modal
   const [statusEditing, setStatusEditing] = useState<Schedule | null>(null);
   const [statusForm, setStatusForm] = useState({
     status: 'SCHEDULED',
@@ -250,7 +310,6 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
   const [statusSaving, setStatusSaving] = useState(false);
   const [holidayWeek, setHolidayWeek] = useState<string | null>(null);
   const [holidayReason, setHolidayReason] = useState('Tutor holiday / no classes this week');
-  const [filterStatus, setFilterStatus] = useState('ALL');
 
   // Session Attendance Modal State
   const [attendanceSession, setAttendanceSession] = useState<Schedule | null>(null);
@@ -267,7 +326,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       const rawName = tutorName || effective.effectiveName || sessionStorage.getItem('userName') || user?.displayName || '';
       const email = effective.effectiveEmail || sessionStorage.getItem('userEmail') || user?.email || '';
 
-      const [dirData, fallbackSchools, fallbackStudents, allSchedSnap] = await Promise.all([
+      const [dirData, fallbackSchools, fallbackStudents, allSchedSnap, attendanceSnap] = await Promise.all([
         loadSchedulingDirectory({
           role: 'tutor',
           uid,
@@ -281,7 +340,15 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           ? Promise.resolve(propStudents)
           : fetchAcademicStudentsFallback().catch(() => []),
         getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
+        getDocs(collection(db, 'attendance')).catch(() => ({ docs: [] } as any)),
       ]);
+
+      const recordedScheduleIds = new Set<string>();
+      attendanceSnap.docs.forEach((d: any) => {
+        const sid = String(d.data()?.scheduleId || '').trim();
+        if (sid) recordedScheduleIds.add(sid);
+      });
+      setAttendanceScheduleIds(recordedScheduleIds);
 
       // Merge any prop/fallback schools into authorized schools list
       const schoolMap = new Map<string, AuthorizedSchoolOption>();
@@ -349,11 +416,16 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       };
 
       const nameLower = rawName.toLowerCase().trim();
-      const authorizedRows = Array.from(mergedMap.values()).filter((s) => {
-        if (uid && (s.tutorId === uid || s.createdByUid === uid)) return true;
-        if (nameLower && s.tutorName && s.tutorName.toLowerCase().trim() === nameLower) return true;
-        return canTutorManageSchedule(s, enhancedScope);
-      });
+      const authorizedRows = Array.from(mergedMap.values())
+        .filter((s) => {
+          if (uid && (s.tutorId === uid || s.createdByUid === uid)) return true;
+          if (nameLower && s.tutorName && s.tutorName.toLowerCase().trim() === nameLower) return true;
+          return canTutorManageSchedule(s, enhancedScope);
+        })
+        .map((s) => ({
+          ...normalizeScheduleWithAuthoritativeStatus(s),
+          attendanceRecorded: recordedScheduleIds.has(s.id),
+        }));
 
       setRows(authorizedRows);
     } catch (e) {
@@ -368,7 +440,18 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     void load();
   }, [tutorId, tutorName, effective.effectiveUid, effective.effectiveName]);
 
-  const filteredRows = useMemo(() => {
+  // Available programmes across loaded rows
+  const availableProgramFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    rows.forEach((r) => {
+      const p = String(r.programName || r.title || '').trim();
+      if (p) set.add(p);
+    });
+    return Array.from(set).sort();
+  }, [rows]);
+
+  // Scope-filtered rows (by School / Private Learner / Programme)
+  const audienceFilteredRows = useMemo(() => {
     const sorted = rows
       .slice()
       .sort(
@@ -377,11 +460,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           String(a.startTime || '').localeCompare(String(b.startTime || ''))
       );
     return sorted.filter((r) => {
-      if (
-        filterStatus !== 'ALL' &&
-        String(r.status || 'SCHEDULED').toUpperCase() !== filterStatus
-      ) {
-        return false;
+      if (selectedProgramFilter !== 'ALL') {
+        const p = String(r.programName || r.title || '').trim();
+        if (p !== selectedProgramFilter) return false;
       }
       if (selectedSchoolTab === 'PRIVATE') {
         const isPrivateRow =
@@ -400,27 +481,64 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       }
       return true;
     });
-  }, [rows, filterStatus, selectedSchoolTab, selectedPrivateStudentId]);
+  }, [rows, selectedSchoolTab, selectedPrivateStudentId, selectedProgramFilter]);
+
+  // Rows for Calendar View: show full month (all non-rescheduled when UPCOMING_AND_ONGOING or ALL is selected, or specific status when filtered)
+  const calendarRows = useMemo(() => {
+    return audienceFilteredRows.filter((r) => {
+      const st = String(r.status || 'SCHEDULED').toUpperCase();
+      if (filterStatus === 'UPCOMING_AND_ONGOING' || filterStatus === 'ALL') {
+        return st !== 'RESCHEDULED';
+      }
+      if (filterStatus === 'COMPLETED') {
+        return st === 'COMPLETED' || st === 'ATTENDED';
+      }
+      return st === filterStatus;
+    });
+  }, [audienceFilteredRows, filterStatus]);
+
+  // Rows for List View: default UPCOMING_AND_ONGOING keeps completed history out of active upcoming list
+  const listFilteredRows = useMemo(() => {
+    return audienceFilteredRows.filter((r) => {
+      const st = String(r.status || 'SCHEDULED').toUpperCase();
+      if (filterStatus === 'UPCOMING_AND_ONGOING') {
+        return st === 'SCHEDULED' || st === 'ONGOING';
+      }
+      if (filterStatus === 'ALL') {
+        return true;
+      }
+      if (filterStatus === 'COMPLETED') {
+        return st === 'COMPLETED' || st === 'ATTENDED';
+      }
+      return st === filterStatus;
+    });
+  }, [audienceFilteredRows, filterStatus]);
 
   const weeks = useMemo(() => {
     const map = new Map<string, Schedule[]>();
-    filteredRows.forEach((r) => {
+    listFilteredRows.forEach((r) => {
       if (!r.date) return;
       const w = monday(r.date);
       if (!map.has(w)) map.set(w, []);
       map.get(w)!.push(r);
     });
     return Array.from(map.entries());
-  }, [filteredRows]);
+  }, [listFilteredRows]);
 
   const counts = useMemo(
     () =>
-      rows.reduce((acc, r) => {
+      audienceFilteredRows.reduce((acc, r) => {
         const s = String(r.status || 'SCHEDULED').toUpperCase();
         acc[s] = (acc[s] || 0) + 1;
+        if (s === 'SCHEDULED' || s === 'ONGOING') {
+          acc.UPCOMING_AND_ONGOING = (acc.UPCOMING_AND_ONGOING || 0) + 1;
+        }
+        if (s === 'COMPLETED' || s === 'ATTENDED') {
+          acc.COMPLETED_TOTAL = (acc.COMPLETED_TOTAL || 0) + 1;
+        }
         return acc;
       }, {} as Record<string, number>),
-    [rows]
+    [audienceFilteredRows]
   );
 
   // Resolved class levels for School Schedule creation
@@ -436,7 +554,11 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     return createForm.classLevels;
   }, [createForm.classScope, createForm.rangeStart, createForm.rangeEnd, createForm.classLevels]);
 
-  const openCreateScheduleModal = (defaultLevel?: 'school' | 'private') => {
+  const openCreateScheduleModal = (
+    defaultLevel?: 'school' | 'private',
+    options?: { recurring?: boolean; prefillDate?: string }
+  ) => {
+    setCreateMenuOpen(false);
     const level =
       defaultLevel ||
       (selectedSchoolTab === 'PRIVATE'
@@ -450,7 +572,16 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         ? schools.find((s) => s.id === selectedSchoolTab) || schools[0]
         : schools[0];
     const defaultSchoolProg = defaultSchool?.programs?.[0];
-    const defaultPrivStudent = privateStudents[0];
+    const defaultPrivStudent =
+      selectedPrivateStudentId !== 'ALL'
+        ? privateStudents.find((s) => s.id === selectedPrivateStudentId) || privateStudents[0]
+        : privateStudents[0];
+
+    const startDate = options?.prefillDate || selectedDateKey || getLagosNowParts().dateKey;
+    const dayOfWeekName = new Date(`${startDate}T12:00:00`).toLocaleDateString('en-US', {
+      weekday: 'long',
+    });
+    const isRecurring = options?.recurring !== undefined ? options.recurring : true;
 
     setCreateForm({
       scheduleLevel: level,
@@ -471,13 +602,15 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           : defaultPrivStudent
           ? `${defaultPrivStudent.primaryProgram} – ${defaultPrivStudent.name}`
           : 'Private Coding Session',
-      startDate: new Date().toISOString().slice(0, 10),
+      startDate,
       startTime: '16:00',
       durationMinutes: 60,
       endTime: '17:00',
-      recurring: true,
-      selectedDays: ['Monday', 'Wednesday'],
-      weeks: 8,
+      recurring: isRecurring,
+      selectedDays: isRecurring ? [dayOfWeekName] : [dayOfWeekName],
+      weeks: isRecurring ? 8 : 1,
+      deliveryMode: 'online',
+      locationRoom: '',
       meetingLink: '',
     });
     setShowCreateModal(true);
@@ -492,10 +625,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       return toast.error('Class end time must be after the start time.');
     }
 
-    if (createForm.meetingLink.trim()) {
+    if (createForm.deliveryMode === 'online' && createForm.meetingLink.trim()) {
       const linkCheck = validateMeetingLink(createForm.meetingLink);
       if (!linkCheck.valid) {
-        return toast.error(linkCheck.error || 'Please enter a valid meeting URL.');
+        return toast.error(linkCheck.error || 'Please enter a valid HTTPS meeting URL.');
       }
     }
 
@@ -538,8 +671,11 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         effective.effectiveEmail || sessionStorage.getItem('userEmail') || user?.email || '';
 
       const linkValidation = validateMeetingLink(createForm.meetingLink);
-      const normalizedLink = createForm.meetingLink.trim() ? linkValidation.normalizedUrl : '';
-      const platform = linkValidation.platform;
+      const normalizedLink =
+        createForm.deliveryMode === 'online' && createForm.meetingLink.trim()
+          ? linkValidation.normalizedUrl
+          : '';
+      const platform = createForm.deliveryMode === 'online' ? linkValidation.platform : 'In-Person';
       const durationMinutes = calculateDurationMinutes(createForm.startTime, createForm.endTime);
 
       const numWeeks = createForm.recurring ? Math.max(1, Math.min(52, Number(createForm.weeks) || 8)) : 1;
@@ -608,7 +744,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 defaultMeetingLink: normalizedLink,
                 linkSource: 'INHERITED',
                 platform,
-                deliveryMode: normalizedLink ? 'online' : 'physical',
+                deliveryMode: createForm.deliveryMode,
+                locationRoom: createForm.deliveryMode === 'physical' ? createForm.locationRoom.trim() : '',
                 tutorId: actorUid,
                 tutorName: actorName,
                 tutorEmail: actorEmail,
@@ -657,7 +794,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 defaultMeetingLink: normalizedLink,
                 linkSource: 'INHERITED',
                 platform,
-                deliveryMode: 'online',
+                deliveryMode: createForm.deliveryMode,
+                locationRoom: createForm.deliveryMode === 'physical' ? createForm.locationRoom.trim() : '',
                 tutorId: actorUid,
                 tutorName: actorName,
                 tutorEmail: actorEmail,
@@ -697,27 +835,53 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
   const openQuickLinkModal = (r: Schedule) => {
     const resolved = resolveOccurrenceMeetingLink(r);
+    const weekStart = monday(r.date);
+    const weekEnd = addDaysToDateStr(weekStart, 6);
     setLinkModalSchedule(r);
     setLinkModalUrl(resolved.effectiveLink || '');
     setLinkModalScope('SINGLE');
     setLinkModalSelectedIds([r.id]);
+    setLinkModalStartDate(weekStart);
+    setLinkModalEndDate(weekEnd);
+    setLinkModalPreserveCustom(false);
+  };
+
+  const applyLinkDateRangePreset = (preset: 'THIS_WEEK' | 'THIS_MONTH' | 'NEXT_MONTH') => {
+    if (!linkModalSchedule) return;
+    const anchorDate = linkModalSchedule.date || getLagosNowParts().dateKey;
+    if (preset === 'THIS_WEEK') {
+      const start = monday(anchorDate);
+      setLinkModalStartDate(start);
+      setLinkModalEndDate(addDaysToDateStr(start, 6));
+    } else if (preset === 'THIS_MONTH') {
+      const bounds = getMonthBounds(anchorDate, 0);
+      setLinkModalStartDate(bounds.startDate);
+      setLinkModalEndDate(bounds.endDate);
+    } else {
+      const bounds = getMonthBounds(anchorDate, 1);
+      setLinkModalStartDate(bounds.startDate);
+      setLinkModalEndDate(bounds.endDate);
+    }
   };
 
   const upcomingSeriesSiblings = useMemo(() => {
-    if (!linkModalSchedule?.scheduleGroupId) return [];
+    const groupId =
+      linkModalSchedule?.scheduleGroupId ||
+      editing?.scheduleGroupId ||
+      deletingSchedule?.scheduleGroupId;
+    if (!groupId) return [];
     const todayLagos = getLagosDateKey(new Date());
     return rows
-      .filter(
-        (s) =>
-          s.scheduleGroupId === linkModalSchedule.scheduleGroupId &&
-          !isHistoricalOccurrence(s, todayLagos)
-      )
+      .filter((s) => s.scheduleGroupId === groupId && !isHistoricalOccurrence(s, todayLagos))
       .sort((a, b) => `${a.date} ${a.startTime || ''}`.localeCompare(`${b.date} ${b.startTime || ''}`));
-  }, [linkModalSchedule, rows]);
+  }, [linkModalSchedule, editing, deletingSchedule, rows]);
 
   const handleSaveMeetingLink = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!linkModalSchedule) return;
+    if (linkModalScope === 'DATE_RANGE' && (!linkModalStartDate || !linkModalEndDate || linkModalEndDate < linkModalStartDate)) {
+      return toast.error('Please select a valid start and end date for the date range.');
+    }
     setLinkSaving(true);
     try {
       const user = auth.currentUser;
@@ -740,6 +904,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
               ? linkModalSelectedIds
               : [linkModalSchedule.id]
             : undefined,
+        startDate: linkModalScope === 'DATE_RANGE' ? linkModalStartDate : undefined,
+        endDate: linkModalScope === 'DATE_RANGE' ? linkModalEndDate : undefined,
+        preserveCustomInDateRange: linkModalScope === 'DATE_RANGE' ? linkModalPreserveCustom : undefined,
         actorUid,
         actorName,
         actorRole: 'TUTOR',
@@ -764,7 +931,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           linkModalScope === 'RESET_TO_DEFAULT'
             ? `Session reverted to the series default meeting link.${suffix}`
             : result.updatedCount > 1
-            ? `Meeting link updated for ${result.updatedCount} upcoming sessions.${suffix}`
+            ? `Meeting link updated for ${result.updatedCount} scheduled sessions.${suffix}`
             : `Meeting link updated for this session.${suffix}`
         );
       }
@@ -780,19 +947,88 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
   const openEdit = (r: Schedule) => {
     const resolved = resolveOccurrenceMeetingLink(r);
+    const dur = r.durationMinutes || calculateDurationMinutes(r.startTime || '16:00', r.endTime || '17:00') || 60;
     setEditing(r);
+    setEditScope('SINGLE');
+    setEditSelectedIds([r.id]);
     setForm({
       date: r.date,
-      startTime: r.startTime || '',
-      endTime: r.endTime || '',
-      title: r.title || '',
+      startTime: r.startTime || '16:00',
+      durationMinutes: dur,
+      endTime: r.endTime || '17:00',
+      title: r.title || r.programName || '',
+      programName: r.programName || r.title || '',
+      deliveryMode: String(r.deliveryMode || 'online').toLowerCase() === 'physical' ? 'physical' : 'online',
+      locationRoom: r.locationRoom || '',
       meetingLink: resolved.effectiveLink || '',
-      applyLinkToSeries: false,
     });
   };
 
+  const openDeleteModal = (r: Schedule) => {
+    setDeletingSchedule(r);
+    setDeleteScope('SINGLE');
+    setDeleteSelectedIds([r.id]);
+  };
+
+  const deletePreviewPlan = useMemo(() => {
+    if (!deletingSchedule) return null;
+    const candidateOccurrences = deletingSchedule.scheduleGroupId
+      ? rows.filter((s) => s.scheduleGroupId === deletingSchedule.scheduleGroupId)
+      : [deletingSchedule];
+    return planScheduleDeletion({
+      occurrences: candidateOccurrences,
+      targetOccurrenceId: deletingSchedule.id,
+      selectedOccurrenceIds: deleteSelectedIds,
+      fromDate: deletingSchedule.date,
+      scope: deleteScope,
+      occurrenceIdsWithAttendance: attendanceScheduleIds,
+      now: new Date(),
+    });
+  }, [deletingSchedule, rows, deleteScope, deleteSelectedIds, attendanceScheduleIds]);
+
+  const handleConfirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletingSchedule) return;
+    setDeleteSaving(true);
+    try {
+      const result = await deleteScheduleWithScope({
+        scheduleId: deletingSchedule.id,
+        scheduleGroupId: deletingSchedule.scheduleGroupId,
+        scope: deleteScope,
+        selectedOccurrenceIds: deleteScope === 'SELECTED_FUTURE' ? deleteSelectedIds : undefined,
+        fromDate: deletingSchedule.date,
+      });
+
+      if (result.deletedCount === 0 && result.protectedHistoricalCount > 0) {
+        toast.info(
+          'Completed or past sessions with attendance history are protected and cannot be deleted. Use Status / Cancel if a session did not hold.'
+        );
+      } else {
+        const protectedNote =
+          result.protectedHistoricalCount > 0
+            ? ` (${result.protectedHistoricalCount} past/completed session${
+                result.protectedHistoricalCount === 1 ? '' : 's'
+              } preserved)`
+            : '';
+        toast.success(
+          `Deleted ${result.deletedCount} scheduled session${
+            result.deletedCount === 1 ? '' : 's'
+          }${protectedNote}.`
+        );
+      }
+
+      setDeletingSchedule(null);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to delete class schedule.');
+    } finally {
+      setDeleteSaving(false);
+    }
+  };
+
   const openStatus = (r: Schedule) => {
-    const status = String(r.status || 'SCHEDULED').toUpperCase();
+    const statusInfo = getScheduleStatusPresentation(r);
+    const status = statusInfo.status;
     setStatusEditing(r);
     setStatusForm({
       status,
@@ -801,6 +1037,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           ? r.absenceReason || ''
           : status === 'RESCHEDULED'
           ? r.rescheduleReason || ''
+          : status === 'NOT_COMPLETED'
+          ? r.notCompletedReason || ''
           : r.cancellationReason || '',
       newDate: r.rescheduledToDate || '',
       newStartTime: r.rescheduledToStartTime || r.startTime || '',
@@ -909,6 +1147,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         }.`
       );
       setAttendanceSession(null);
+      await load();
     } catch (err: any) {
       toast.error(err?.message || 'Could not save attendance.');
     } finally {
@@ -921,14 +1160,18 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     if (!editing) return;
     setSaving(true);
     try {
-      if (!form.date || !form.startTime || !form.endTime || form.endTime <= form.startTime) {
-        throw new Error('Please provide a valid date and time range.');
+      if (!form.startTime || !form.endTime || form.endTime <= form.startTime) {
+        throw new Error('Please provide a valid start and end time.');
+      }
+      if (editScope === 'SINGLE' && !form.date) {
+        throw new Error('Please provide a valid session date.');
       }
       const linkCheck = validateMeetingLink(form.meetingLink);
-      if (form.meetingLink.trim() && !linkCheck.valid) {
-        throw new Error(linkCheck.error || 'Please enter a valid meeting link URL.');
+      if (form.deliveryMode === 'online' && form.meetingLink.trim() && !linkCheck.valid) {
+        throw new Error(linkCheck.error || 'Please enter a valid HTTPS meeting link URL.');
       }
-      const cleanUrl = form.meetingLink.trim() ? linkCheck.normalizedUrl : '';
+      const cleanUrl =
+        form.deliveryMode === 'online' && form.meetingLink.trim() ? linkCheck.normalizedUrl : '';
       const actorUid = effective.effectiveUid || auth.currentUser?.uid || null;
       const actorName =
         tutorName ||
@@ -936,44 +1179,83 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         sessionStorage.getItem('userName') ||
         auth.currentUser?.displayName ||
         'Assigned Tutor';
+      const durationMinutes = calculateDurationMinutes(form.startTime, form.endTime);
 
-      const existingDefault = String(editing.defaultMeetingLink || '').trim();
-      const isCustomLink = Boolean(cleanUrl && existingDefault && cleanUrl !== existingDefault);
-      await updateDoc(doc(db, 'classSchedules', editing.id), {
-        date: form.date,
-        dayOfWeek: new Date(`${form.date}T12:00:00`).toLocaleDateString('en-US', {
-          weekday: 'long',
-        }),
-        startTime: form.startTime,
-        endTime: form.endTime,
-        durationMinutes: calculateDurationMinutes(form.startTime, form.endTime),
-        title: form.title.trim() || editing.title || 'Class session',
-        meetingLink: cleanUrl,
-        linkSource: isCustomLink ? 'CUSTOM' : 'INHERITED',
-        platform: linkCheck.platform,
-        updatedAt: serverTimestamp(),
-        editedBy: actorUid,
-        updatedByUid: actorUid,
-        updatedByName: actorName,
-        updatedByRole: 'TUTOR',
-        meetingLinkUpdatedByUid: actorUid,
-        meetingLinkUpdatedByName: actorName,
-        meetingLinkUpdatedAt: new Date().toISOString(),
-      });
-
-      if (form.applyLinkToSeries && editing.scheduleGroupId) {
-        await updateScheduleMeetingLink({
-          scheduleId: editing.id,
-          scheduleGroupId: editing.scheduleGroupId,
+      if (editScope === 'SINGLE' || !editing.scheduleGroupId) {
+        const existingDefault = String(editing.defaultMeetingLink || '').trim();
+        const isCustomLink = Boolean(cleanUrl && existingDefault && cleanUrl !== existingDefault);
+        await updateDoc(doc(db, 'classSchedules', editing.id), {
+          date: form.date,
+          dayOfWeek: new Date(`${form.date}T12:00:00`).toLocaleDateString('en-US', {
+            weekday: 'long',
+          }),
+          startTime: form.startTime,
+          endTime: form.endTime,
+          durationMinutes,
+          title: form.title.trim() || editing.title || 'Class session',
+          programName: form.programName.trim() || editing.programName || form.title.trim(),
+          deliveryMode: form.deliveryMode,
+          locationRoom: form.deliveryMode === 'physical' ? form.locationRoom.trim() : '',
           meetingLink: cleanUrl,
-          scope: 'ALL_FUTURE_INHERITED',
-          actorUid: actorUid || undefined,
-          actorName,
-          actorRole: 'TUTOR',
+          linkSource: isCustomLink ? 'CUSTOM_OVERRIDE' : 'INHERITED',
+          platform: form.deliveryMode === 'online' ? linkCheck.platform : 'In-Person',
+          updatedAt: serverTimestamp(),
+          editedBy: actorUid,
+          updatedByUid: actorUid,
+          updatedByName: actorName,
+          updatedByRole: 'TUTOR',
+          meetingLinkUpdatedByUid: actorUid,
+          meetingLinkUpdatedByName: actorName,
+          meetingLinkUpdatedAt: new Date().toISOString(),
         });
+        toast.success('Class session updated and synced to student portals.');
+      } else {
+        // Scoped future / series edit
+        const todayLagos = getLagosDateKey(new Date());
+        const groupSiblings = rows.filter(
+          (s) => s.scheduleGroupId === editing.scheduleGroupId
+        );
+        const selectedSet = new Set(editSelectedIds.length ? editSelectedIds : [editing.id]);
+        const targetSiblings = groupSiblings.filter((s) => {
+          // Never overwrite past completed sessions when editing a series
+          if (isHistoricalOccurrence(s, todayLagos) && s.id !== editing.id) return false;
+          if (editScope === 'SELECTED_FUTURE') return selectedSet.has(s.id);
+          if (editScope === 'FUTURE_FROM_DATE') return String(s.date || '') >= String(editing.date || '');
+          return true; // SERIES (all non-historical occurrences)
+        });
+
+        let batch = writeBatch(db);
+        let count = 0;
+        for (const sib of targetSiblings) {
+          batch.update(doc(db, 'classSchedules', sib.id), {
+            startTime: form.startTime,
+            endTime: form.endTime,
+            durationMinutes,
+            title: form.title.trim() || sib.title || 'Class session',
+            programName: form.programName.trim() || sib.programName || form.title.trim(),
+            deliveryMode: form.deliveryMode,
+            locationRoom: form.deliveryMode === 'physical' ? form.locationRoom.trim() : '',
+            meetingLink: cleanUrl,
+            defaultMeetingLink: cleanUrl,
+            platform: form.deliveryMode === 'online' ? linkCheck.platform : 'In-Person',
+            updatedAt: serverTimestamp(),
+            editedBy: actorUid,
+            updatedByUid: actorUid,
+            updatedByName: actorName,
+            updatedByRole: 'TUTOR',
+          });
+          count++;
+          if (count % 300 === 0) {
+            await batch.commit();
+            batch = writeBatch(db);
+          }
+        }
+        if (count % 300 !== 0) {
+          await batch.commit();
+        }
+        toast.success(`Updated ${count} upcoming session${count === 1 ? '' : 's'} in this schedule series.`);
       }
 
-      toast.success('Class session updated and synced to student portals.');
       setEditing(null);
       await load();
     } catch (e: any) {
@@ -1055,6 +1337,14 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         };
         if (next === 'ABSENT') updatePayload.absenceReason = statusForm.reason.trim();
         if (next === 'CANCELLED') updatePayload.cancellationReason = statusForm.reason.trim();
+        if (next === 'NOT_COMPLETED') {
+          updatePayload.notCompletedReason = statusForm.reason.trim();
+          updatePayload.completionSource = 'TUTOR_OVERRIDE';
+        }
+        if (next === 'COMPLETED') {
+          updatePayload.completionSource = 'MANUAL';
+          updatePayload.completedAt = new Date().toISOString();
+        }
         if (next === 'RESCHEDULED') {
           updatePayload.rescheduleReason = statusForm.reason.trim();
           updatePayload.rescheduledToDate = statusForm.newDate;
@@ -1084,11 +1374,13 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       .filter(
         (r) =>
           monday(r.date) === holidayWeek &&
-          !['COMPLETED', 'ABSENT', 'RESCHEDULED'].includes(String(r.status || '').toUpperCase())
+          !['COMPLETED', 'ATTENDED', 'NOT_COMPLETED', 'ABSENT', 'RESCHEDULED'].includes(
+            String(r.status || '').toUpperCase()
+          )
       )
       .map((r) => r.id);
     if (!ids.length) {
-      toast.info('There are no active sessions in that week.');
+      toast.info('There are no active upcoming sessions in that week.');
       setHolidayWeek(null);
       return;
     }
@@ -1147,24 +1439,72 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     [rows]
   );
 
+  const renderSessionManagementButtons = (r: Schedule) => {
+    const resolvedLink = resolveOccurrenceMeetingLink(r);
+    const linkCheck = validateMeetingLink(resolvedLink.effectiveLink);
+    const isPhysical = String(r.deliveryMode || 'online').toLowerCase() === 'physical';
+
+    return (
+      <>
+        {!isPhysical && (
+          <button
+            type="button"
+            onClick={() => openQuickLinkModal(r)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] text-slate-700 dark:text-slate-200 px-3 py-1.5 text-[11px] font-bold cursor-pointer transition-colors"
+          >
+            <Link2 size={12} /> {linkCheck.valid ? 'Update Link' : 'Set Class Link'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => void openTakeAttendance(r)}
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-700 text-white px-3 py-1.5 text-[11px] font-bold cursor-pointer transition-colors"
+        >
+          <ClipboardCheck size={12} /> Take Attendance
+        </button>
+        <button
+          type="button"
+          onClick={() => openStatus(r)}
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] px-3 py-1.5 text-[11px] font-bold cursor-pointer text-slate-700 dark:text-slate-200"
+        >
+          <FileText size={12} /> Status
+        </button>
+        <button
+          type="button"
+          onClick={() => openEdit(r)}
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] hover:bg-slate-100 dark:hover:bg-white/[0.1] px-3 py-1.5 text-[11px] font-bold cursor-pointer text-slate-700 dark:text-slate-200"
+        >
+          <Edit3 size={12} /> Edit
+        </button>
+        <button
+          type="button"
+          onClick={() => openDeleteModal(r)}
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 px-3 py-1.5 text-[11px] font-bold cursor-pointer text-rose-600 dark:text-rose-300"
+        >
+          <Trash2 size={12} /> Delete
+        </button>
+      </>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {/* Unified Schedule Filter & Action Toolbar (No redundant text block, no horizontal scrolling) */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3.5">
+      {/* Unified Single-Row Schedule Toolbar */}
+      <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] p-3.5 shadow-xs">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          {/* Left: Structured Audience Filter (All Schedules / Partner Schools / Private Learners) */}
+          {/* Left: Structured Audience, Programme & Status Dropdown Filters on One Line */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#070a10] p-1">
               <button
                 type="button"
                 onClick={() => {
                   setSelectedSchoolTab('ALL');
                   setSelectedPrivateStudentId('ALL');
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer tabular-nums ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums ${
                   selectedSchoolTab === 'ALL'
-                    ? 'bg-[#1E293B] text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#e11d48] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 All Schedules ({rows.length})
@@ -1178,10 +1518,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                     setSelectedSchoolTab(schools[0].id);
                   }
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer tabular-nums ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums ${
                   isSchoolScopeActive
-                    ? 'bg-[#1E293B] text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#e11d48] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <School size={13} />
@@ -1191,10 +1531,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setSelectedSchoolTab('PRIVATE')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer tabular-nums ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer tabular-nums ${
                   selectedSchoolTab === 'PRIVATE'
-                    ? 'bg-[#B91C1C] text-white shadow-2xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-[#e11d48] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Users size={13} />
@@ -1207,7 +1547,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 value={selectedSchoolTab}
                 onChange={(e) => setSelectedSchoolTab(e.target.value)}
                 aria-label="Filter schedules by partner school"
-                className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none focus:border-[#1E293B]"
+                className="h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#070a10] px-3 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-[#e11d48]"
               >
                 {schools.map((sch) => {
                   const count = rows.filter((r) => String(r.schoolId || '') === sch.id).length;
@@ -1225,7 +1565,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 value={selectedPrivateStudentId}
                 onChange={(e) => setSelectedPrivateStudentId(e.target.value)}
                 aria-label="Filter schedules by private learner"
-                className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-bold text-slate-800 dark:text-slate-100 outline-none focus:border-[#B91C1C]"
+                className="h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#070a10] px-3 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-[#e11d48]"
               >
                 <option value="ALL">All Assigned Private Learners ({privateStudents.length})</option>
                 {privateStudents.map((st) => (
@@ -1235,134 +1575,231 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 ))}
               </select>
             )}
+
+            {availableProgramFilterOptions.length > 1 && (
+              <select
+                value={selectedProgramFilter}
+                onChange={(e) => setSelectedProgramFilter(e.target.value)}
+                aria-label="Filter schedules by programme"
+                className="h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#070a10] px-3 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-[#e11d48]"
+              >
+                <option value="ALL">All Programmes</option>
+                {availableProgramFilterOptions.map((prog) => (
+                  <option key={prog} value={prog}>
+                    {prog}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Status Filter Dropdown on the Same Line as All Programmes & Create New */}
+            <select
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+              aria-label="Filter schedules by status"
+              className="h-9 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-[#070a10] px-3 text-xs font-bold text-slate-800 dark:text-white outline-none focus:border-[#e11d48] cursor-pointer"
+            >
+              <option value="UPCOMING_AND_ONGOING">
+                Upcoming &amp; Ongoing ({counts.UPCOMING_AND_ONGOING || 0})
+              </option>
+              <option value="SCHEDULED">Upcoming ({counts.SCHEDULED || 0})</option>
+              <option value="ONGOING">Live Now ({counts.ONGOING || 0})</option>
+              <option value="COMPLETED">
+                Completed / History ({counts.COMPLETED_TOTAL || 0})
+              </option>
+              <option value="NOT_COMPLETED">Not Completed ({counts.NOT_COMPLETED || 0})</option>
+              <option value="ABSENT">Absent ({counts.ABSENT || 0})</option>
+              <option value="CANCELLED">Cancelled ({counts.CANCELLED || 0})</option>
+              <option value="RESCHEDULED">Rescheduled ({counts.RESCHEDULED || 0})</option>
+              <option value="ALL">All Statuses ({audienceFilteredRows.length})</option>
+            </select>
           </div>
 
+          {/* Right: View Toggle (when in List mode), Refresh, Broadcast & Prominent + CREATE NEW Dropdown */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {viewMode === 'LIST' && (
+              <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-[#070a10] p-1">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('CALENDAR')}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-600 dark:text-slate-400 transition hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <CalendarIcon className="h-3.5 w-3.5" />
+                  Calendar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('LIST')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#e11d48] px-3 py-1.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+                >
+                  <List className="h-3.5 w-3.5" />
+                  List
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => void load()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.09] cursor-pointer"
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               <span>Refresh</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openCreateScheduleModal('private')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white px-3.5 py-2 text-xs font-black shadow-xs cursor-pointer transition-colors"
-            >
-              <User size={13} />
-              <span>+ Private Student Schedule</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openCreateScheduleModal('school')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white px-3.5 py-2 text-xs font-black shadow-xs cursor-pointer transition-colors"
-            >
-              <CalendarPlus size={14} />
-              <span>+ School Program Schedule</span>
             </button>
 
             {onBroadcastLiveLink && (
               <button
                 type="button"
                 onClick={onBroadcastLiveLink}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#1E293B] dark:border-slate-600 text-[#1E293B] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 px-3.5 py-2 text-xs font-black cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-white/[0.09] px-3.5 py-2 text-xs font-bold cursor-pointer transition-colors"
               >
                 <Video size={14} />
                 <span>Broadcast Live Link</span>
               </button>
             )}
+
+            {/* Prominent + CREATE NEW Dropdown Button */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setCreateMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white px-4 py-2 text-xs font-black shadow-xs cursor-pointer transition-colors"
+              >
+                <Plus size={15} />
+                <span>+ CREATE NEW</span>
+                <ChevronDown size={13} />
+              </button>
+
+              {createMenuOpen && (
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#0b0f17] p-2 shadow-2xl z-40">
+                  <button
+                    type="button"
+                    onClick={() => openCreateScheduleModal('private', { recurring: true })}
+                    className="flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <div className="mt-0.5 rounded-lg bg-sky-50 dark:bg-[#1e293b] p-1.5 text-sky-600 dark:text-sky-300">
+                      <User size={14} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                        1. Private Student Schedule
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Recurring or custom schedule for an assigned private learner
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openCreateScheduleModal('school', { recurring: true })}
+                    className="flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <div className="mt-0.5 rounded-lg bg-rose-50 dark:bg-[#e11d48]/20 p-1.5 text-[#e11d48] dark:text-rose-300">
+                      <School size={14} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                        2. School Programme Schedule
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Synchronized schedule for a partner school programme cohort
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCreateScheduleModal(
+                        selectedSchoolTab === 'PRIVATE' ? 'private' : 'school',
+                        { recurring: false, prefillDate: selectedDateKey }
+                      )
+                    }
+                    className="flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/[0.06] cursor-pointer"
+                  >
+                    <div className="mt-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 p-1.5 text-emerald-600 dark:text-emerald-300">
+                      <CalendarPlus size={14} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">
+                        3. Single Class Session
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        One-off class session on a specific date
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
-
-        {isSchoolScopeActive && schools.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-            {schools.map((sch) => {
-              const active = selectedSchoolTab === sch.id;
-              const count = rows.filter((r) => String(r.schoolId || '') === sch.id).length;
-              return (
-                <button
-                  key={sch.id}
-                  type="button"
-                  onClick={() => setSelectedSchoolTab(sch.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer tabular-nums ${
-                    active
-                      ? 'bg-[#1E293B] text-white shadow-2xs'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  }`}
-                >
-                  <School size={12} className={active ? 'text-white' : 'text-[#1E293B] dark:text-slate-300'} />
-                  <span>{sch.name}</span>
-                  <span className="text-[11px] opacity-80">({count})</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Status Filter Bar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap gap-2">
-        {[
-          'ALL',
-          'SCHEDULED',
-          'ONGOING',
-          'COMPLETED',
-          'ATTENDED',
-          'ABSENT',
-          'CANCELLED',
-          'RESCHEDULED',
-        ].map((status) => (
-          <button
-            key={status}
-            type="button"
-            onClick={() => setFilterStatus(status)}
-            className={`rounded-xl px-3 py-2 text-[11px] font-black cursor-pointer tabular-nums ${
-              filterStatus === status
-                ? 'bg-[#B91C1C] text-white'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            {statusLabel(status)}{' '}
-            <span className="opacity-70">
-              ({status === 'ALL' ? rows.length : counts[status] || 0})
-            </span>
-          </button>
-        ))}
       </div>
 
       {loading ? (
-        <div className="min-h-40 grid place-items-center text-sm text-slate-500">
-          <Loader2 className="animate-spin mr-2 inline" size={18} /> Loading your classes…
+        <div className="min-h-40 grid place-items-center text-sm text-slate-500 dark:text-slate-400">
+          <Loader2 className="animate-spin mr-2 inline" size={18} /> Loading your class schedules…
         </div>
+      ) : viewMode === 'CALENDAR' ? (
+        <UnifiedMonthlyCalendar
+          schedules={calendarRows}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          selectedDateKey={selectedDateKey}
+          onSelectDateKey={setSelectedDateKey}
+          onCreateOnDate={(dateKey) => {
+            setSelectedDateKey(dateKey);
+            openCreateScheduleModal(
+              selectedSchoolTab === 'PRIVATE' ? 'private' : schools.length > 0 ? 'school' : 'private',
+              { prefillDate: dateKey }
+            );
+          }}
+          showAttendanceBadge={true}
+          attendanceScheduleIds={attendanceScheduleIds}
+          renderSessionActions={(session) => renderSessionManagementButtons(session as Schedule)}
+          emptyDayMessage="No classes scheduled on this date."
+        />
       ) : !weeks.length ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center space-y-3">
+        <div className="rounded-2xl border border-dashed border-slate-200 dark:border-white/15 bg-white dark:bg-[#0d111a] p-8 text-center space-y-3">
           <CalendarClock className="mx-auto text-slate-400" size={32} />
           <div>
             <p className="text-sm font-black text-slate-900 dark:text-white">
-              No scheduled classes match this view
+              {filterStatus === 'UPCOMING_AND_ONGOING' && (counts.COMPLETED_TOTAL || 0) > 0
+                ? 'No upcoming or live classes in your active list'
+                : 'No scheduled classes match this view'}
             </p>
-            <p className="text-xs text-slate-500 mt-1">
-              Create a schedule for an assigned private student or school program to synchronize their portal timetable.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              {filterStatus === 'UPCOMING_AND_ONGOING' && (counts.COMPLETED_TOTAL || 0) > 0
+                ? `You have ${counts.COMPLETED_TOTAL} completed session${
+                    counts.COMPLETED_TOTAL === 1 ? '' : 's'
+                  } in your Completed / History view.`
+                : 'Create a schedule for an assigned private student or school programme to synchronize their portal timetable.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {filterStatus === 'UPCOMING_AND_ONGOING' && (counts.COMPLETED_TOTAL || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterStatus('COMPLETED')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-slate-800 dark:text-white px-4 py-2 text-xs font-bold cursor-pointer transition-colors"
+              >
+                View Completed / History ({counts.COMPLETED_TOTAL})
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => openCreateScheduleModal('private')}
+              onClick={() => openCreateScheduleModal('private', { recurring: true })}
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white px-4 py-2 text-xs font-black cursor-pointer transition-colors"
             >
               <Plus size={14} /> Schedule Private Student
             </button>
             <button
               type="button"
-              onClick={() => openCreateScheduleModal('school')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white px-4 py-2 text-xs font-black cursor-pointer transition-colors"
+              onClick={() => openCreateScheduleModal('school', { recurring: true })}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white px-4 py-2 text-xs font-black cursor-pointer transition-colors"
             >
-              <Plus size={14} /> Schedule School Program
+              <Plus size={14} /> Schedule School Programme
             </button>
           </div>
         </div>
@@ -1370,86 +1807,102 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         weeks.map(([week, weekRows]) => (
           <section
             key={week}
-            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+            className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] overflow-hidden shadow-xs"
           >
-            <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10">
               <div>
-                <p className="text-[10px] uppercase tracking-wider font-black text-brand-red">
+                <p className="text-[10px] uppercase tracking-wider font-black text-[#e11d48]">
                   Teaching week
                 </p>
-                <h3 className="text-sm font-black">Week of {label(week)}</h3>
-                <p className="text-[11px] text-slate-500">
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Week of {label(week)}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {weekRows.length} session{weekRows.length === 1 ? '' : 's'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setHolidayWeek(week)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-brand-red/30 text-brand-red hover:bg-brand-red/5 px-3 py-2 text-[11px] font-black cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 dark:border-[#e11d48]/40 text-[#e11d48] dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-[#e11d48]/10 px-3 py-2 text-[11px] font-black cursor-pointer"
               >
                 <Umbrella size={13} /> Mark week as holiday
               </button>
             </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="divide-y divide-slate-200 dark:divide-white/10">
               {weekRows.map((r) => {
-                const status = String(r.status || 'SCHEDULED').toUpperCase();
+                const statusInfo = getScheduleStatusPresentation(r);
                 const resolvedLink = resolveOccurrenceMeetingLink(r);
                 const linkCheck = validateMeetingLink(resolvedLink.effectiveLink);
-                const isSchoolRow = Boolean(r.schoolId) || String(r.targetType || '').toLowerCase() === 'school';
+                const isSchoolRow =
+                  Boolean(r.schoolId) || String(r.targetType || '').toLowerCase() === 'school';
+                const isPhysical = String(r.deliveryMode || 'online').toLowerCase() === 'physical';
                 const durationMins =
-                  r.durationMinutes || calculateDurationMinutes(r.startTime || '', r.endTime || '');
+                  r.durationMinutes ||
+                  calculateDurationMinutes(r.startTime || '', r.endTime || '');
+                const hasAttendance =
+                  attendanceScheduleIds.has(r.id) || Boolean(r.attendanceRecorded);
 
                 return (
                   <div
                     key={r.id}
-                    className="p-4 flex flex-col lg:flex-row lg:items-center gap-3"
+                    className="p-4 flex flex-col lg:flex-row lg:items-center gap-3 hover:bg-slate-50/70 dark:hover:bg-white/[0.01]"
                   >
-                    <div className="lg:w-44 shrink-0">
+                    <div className="lg:w-48 shrink-0">
                       <p className="text-xs font-black text-slate-900 dark:text-white">
                         {label(r.date)}
                       </p>
-                      <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
                         <Clock size={12} /> {r.startTime || '—'} – {r.endTime || '—'}
                         {durationMins > 0 ? ` (${durationMins}m)` : ''}
                       </p>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${statusInfo.textClass}`}
+                        >
+                          <span className={`h-2 w-2 rounded-full ${statusInfo.dotClass}`} />
+                          {statusInfo.label}
+                        </span>
+                      </div>
                     </div>
+
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
                         {isSchoolRow ? (
-                          <span className="inline-flex items-center gap-1 text-[#1E293B] dark:text-slate-200 uppercase tracking-wide">
-                            <School size={11} /> {r.schoolName || 'Partner School'}
+                          <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-200 uppercase tracking-wide">
+                            <School size={11} className="text-indigo-500 dark:text-indigo-400" />{' '}
+                            {r.schoolName || 'Partner School'}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 text-[#1E293B] dark:text-slate-200 uppercase tracking-wide">
-                            <User size={11} /> Private: {r.studentName || 'Private Learner'}
+                          <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-200 uppercase tracking-wide">
+                            <User size={11} className="text-sky-500 dark:text-sky-400" /> Private:{' '}
+                            {r.studentName || 'Private Learner'}
                           </span>
                         )}
 
-                        <span className="text-slate-300 dark:text-slate-700">·</span>
-                        <span className="uppercase tracking-wide text-[#B91C1C]">
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="uppercase tracking-wide text-[#e11d48]">
                           {r.programName || r.title || 'Academic Programme'}
                         </span>
 
                         {r.classLevel && (
                           <>
-                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="text-slate-300 dark:text-slate-600">·</span>
                             <span className="text-slate-600 dark:text-slate-300">
                               {r.classLevel}
                             </span>
                           </>
                         )}
 
-                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
                         <span
-                          className={`uppercase tracking-wider ${
-                            status === 'ABSENT' || status === 'CANCELLED'
-                              ? 'text-[#B91C1C]'
-                              : status === 'COMPLETED' || status === 'ATTENDED'
-                              ? 'text-[#1E293B] dark:text-white'
-                              : 'text-slate-500 dark:text-slate-400'
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            hasAttendance
+                              ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                              : 'bg-slate-100 dark:bg-white/[0.04] text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-white/10'
                           }`}
                         >
-                          {statusLabel(status)}
+                          {hasAttendance ? 'Attendance recorded' : 'Attendance pending'}
                         </span>
                       </div>
 
@@ -1458,27 +1911,37 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                       </p>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                        {linkCheck.valid ? (
-                          <span className="text-[#1E293B] dark:text-slate-200 font-bold inline-flex items-center gap-1.5">
-                            <Video size={12} /> {linkCheck.platform} Link Active
+                        {isPhysical ? (
+                          <span className="text-sky-700 dark:text-sky-300 font-bold inline-flex items-center gap-1">
+                            <MapPin size={12} /> Physical Class
+                            {r.locationRoom ? ` • ${r.locationRoom}` : ''}
+                          </span>
+                        ) : linkCheck.valid ? (
+                          <span className="text-slate-700 dark:text-slate-200 font-bold inline-flex items-center gap-1.5">
+                            <Video size={12} className="text-indigo-500 dark:text-indigo-400" />{' '}
+                            {linkCheck.platform} Link Active
                             <span
                               className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
-                                resolvedLink.linkSource === 'CUSTOM'
-                                  ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
-                                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                resolvedLink.linkSource === 'CUSTOM' ||
+                                resolvedLink.source === 'CUSTOM_OVERRIDE'
+                                  ? 'border-sky-200 dark:border-sky-400/30 bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-200'
+                                  : 'border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300'
                               }`}
                             >
-                              {resolvedLink.linkSource === 'CUSTOM' ? 'Custom session link' : 'Series default'}
+                              {resolvedLink.linkSource === 'CUSTOM' ||
+                              resolvedLink.source === 'CUSTOM_OVERRIDE'
+                                ? 'Custom Date Link'
+                                : 'Series Default'}
                             </span>
                           </span>
                         ) : (
                           <span className="text-slate-500 dark:text-slate-400 font-semibold inline-flex items-center gap-1">
-                            <Link2 size={12} /> Meeting link not set
+                            <Link2 size={12} /> Meeting link pending
                           </span>
                         )}
                         {(r.meetingLinkUpdatedByName || r.updatedByName) && (
                           <span>
-                            Link updated by{' '}
+                            Updated by{' '}
                             <strong className="text-slate-700 dark:text-slate-200">
                               {r.meetingLinkUpdatedByName || r.updatedByName}
                             </strong>
@@ -1486,13 +1949,18 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                         )}
                       </div>
 
-                      {status === 'ABSENT' && r.absenceReason && (
-                        <p className="text-[11px] text-[#B91C1C] mt-1">
-                          Reason: {r.absenceReason}
+                      {statusInfo.status === 'ABSENT' && r.absenceReason && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-300 mt-1">
+                          Absence reason: {r.absenceReason}
                         </p>
                       )}
-                      {status === 'RESCHEDULED' && (
-                        <p className="text-[11px] text-slate-700 dark:text-slate-300 font-semibold mt-1">
+                      {statusInfo.status === 'NOT_COMPLETED' && r.notCompletedReason && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                          Not completed reason: {r.notCompletedReason}
+                        </p>
+                      )}
+                      {statusInfo.status === 'RESCHEDULED' && (
+                        <p className="text-[11px] text-indigo-600 dark:text-indigo-300 font-semibold mt-1">
                           {r.rescheduleReason || 'Rescheduled'}
                           {r.rescheduledToDate
                             ? ` · New session: ${label(r.rescheduledToDate)} ${
@@ -1501,51 +1969,25 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                             : ''}
                         </p>
                       )}
-                      {status === 'CANCELLED' && r.cancellationReason && (
-                        <p className="text-[11px] text-slate-500 mt-1">
-                          Reason: {r.cancellationReason}
+                      {statusInfo.status === 'CANCELLED' && r.cancellationReason && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-300 mt-1">
+                          Cancellation reason: {r.cancellationReason}
                         </p>
                       )}
                     </div>
+
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {linkCheck.valid && (
+                      {!isPhysical && linkCheck.valid && statusInfo.status !== 'CANCELLED' && (
                         <a
                           href={linkCheck.normalizedUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white px-3 py-2 text-[11px] font-black shadow-2xs transition-colors"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white px-3 py-1.5 text-[11px] font-black shadow-2xs transition-colors"
                         >
-                          <Video size={13} /> Join Class <ExternalLink size={11} />
+                          <Video size={12} /> Join Class <ExternalLink size={11} />
                         </a>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => openQuickLinkModal(r)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#1E293B] text-slate-700 dark:text-slate-200 px-3 py-2 text-[11px] font-black cursor-pointer transition-colors"
-                      >
-                        <Link2 size={13} /> {linkCheck.valid ? 'Update Link' : 'Set Class Link'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void openTakeAttendance(r)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white px-3 py-2 text-[11px] font-black cursor-pointer transition-colors"
-                      >
-                        <ClipboardCheck size={13} /> Take Attendance
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openStatus(r)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-[11px] font-black cursor-pointer text-slate-700 dark:text-slate-200"
-                      >
-                        <FileText size={13} /> Status
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEdit(r)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-[11px] font-black cursor-pointer text-slate-700 dark:text-slate-200"
-                      >
-                        <Edit3 size={13} /> Edit
-                      </button>
+                      {renderSessionManagementButtons(r)}
                     </div>
                   </div>
                 );
@@ -1555,9 +1997,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         ))
       )}
 
-      {/* TUTOR CREATE SCHEDULE MODAL (School-Program Level OR Individual Private-Student Level) */}
+      {/* TUTOR CREATE SCHEDULE MODAL (School-Program Level OR Individual Private-Student Level OR Single Session) */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <form
             onSubmit={handleCreateScheduleSubmit}
             className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
@@ -1571,7 +2013,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                   Create Synchronized Class Schedule
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Schedules automatically synchronize to the relevant student and parent portals.
+                  Schedules automatically synchronize to the relevant student, parent, and school portals.
                 </p>
               </div>
               <button
@@ -1618,7 +2060,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                         Assigned Private Student
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Appears strictly in the selected private student&apos;s portal.
+                        Appears strictly in the selected private student&apos;s and parent&apos;s portal.
                       </p>
                     </div>
                   </button>
@@ -1648,10 +2090,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                     </div>
                     <div>
                       <p className="text-xs font-black text-slate-900 dark:text-white">
-                        School &amp; Program Cohort
+                        School &amp; Programme Cohort
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Shared automatically with all students in that school &amp; program.
+                        Shared automatically with all students in that school, programme &amp; class level.
                       </p>
                     </div>
                   </button>
@@ -1692,16 +2134,11 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                         </option>
                       ))}
                     </select>
-                    {privateStudents.length === 0 && (
-                      <p className="text-[11px] text-[#B91C1C] mt-1 font-medium">
-                        No private students are currently assigned to your tutor profile.
-                      </p>
-                    )}
                   </div>
 
                   <div>
                     <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                      Student&apos;s Enrolled Program
+                      Student&apos;s Enrolled Programme
                     </label>
                     {(() => {
                       const selectedSt = privateStudents.find(
@@ -1740,6 +2177,19 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                       );
                     })()}
                   </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      Session / Lesson Title
+                    </label>
+                    <input
+                      type="text"
+                      value={createForm.title}
+                      onChange={(e) => setCreateForm((prev) => ({ ...prev, title: e.target.value }))}
+                      placeholder="e.g. Python & Robotics – Zoe Aniebiet"
+                      className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4">
@@ -1775,7 +2225,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
                     <div>
                       <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                        School Program
+                        School Programme
                       </label>
                       {(() => {
                         const sch = schools.find((s) => s.id === createForm.schoolId);
@@ -1829,7 +2279,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                         }
                         className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
                       >
-                        <option value="all">All Classes Enrolled in Program</option>
+                        <option value="all">All Classes Enrolled in Programme</option>
                         <option value="range">Class Range (e.g. Grade 1 – Grade 6)</option>
                         <option value="specific">Specific Classes</option>
                       </select>
@@ -2075,35 +2525,81 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 )}
               </div>
 
-              {/* 4. Online Classroom / Meeting Link */}
-              <div className="space-y-2 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <Video size={14} className="text-brand-red" />
-                  <span>3. Online Classroom / Meeting Link</span>
-                </label>
-                <input
-                  type="text"
-                  value={createForm.meetingLink}
-                  onChange={(e) =>
-                    setCreateForm((prev) => ({ ...prev, meetingLink: e.target.value }))
-                  }
-                  placeholder="https://meet.google.com/... or https://zoom.us/j/..."
-                  className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-medium"
-                />
-                {createForm.meetingLink.trim() ? (
-                  createLinkValidation.valid ? (
-                    <p className="text-[11px] font-bold text-[#1E293B] dark:text-slate-200 flex items-center gap-1">
-                      <CheckCircle2 size={12} /> Valid {createLinkValidation.platform} link — Join Class button will be active for students.
-                    </p>
-                  ) : (
-                    <p className="text-[11px] font-bold text-[#B91C1C] flex items-center gap-1">
-                      <AlertCircle size={12} /> {createLinkValidation.error}
-                    </p>
-                  )
+              {/* 4. Delivery Mode (Online vs Physical) & Meeting Link / Venue */}
+              <div className="space-y-3 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Video size={14} className="text-brand-red" />
+                    <span>3. Class Delivery Mode &amp; Joining Details</span>
+                  </label>
+                  <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                    <button
+                      type="button"
+                      onClick={() => setCreateForm((prev) => ({ ...prev, deliveryMode: 'online' }))}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                        createForm.deliveryMode === 'online'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Online Live Class
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreateForm((prev) => ({ ...prev, deliveryMode: 'physical' }))}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer ${
+                        createForm.deliveryMode === 'physical'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                          : 'text-slate-500'
+                      }`}
+                    >
+                      Physical / In-Person
+                    </button>
+                  </div>
+                </div>
+
+                {createForm.deliveryMode === 'physical' ? (
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      Physical Venue / Classroom / ICT Lab
+                    </label>
+                    <input
+                      type="text"
+                      value={createForm.locationRoom}
+                      onChange={(e) =>
+                        setCreateForm((prev) => ({ ...prev, locationRoom: e.target.value }))
+                      }
+                      placeholder="e.g. School ICT Lab 2 / Robotics Innovation Room"
+                      className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-medium"
+                    />
+                  </div>
                 ) : (
-                  <p className="text-[11px] text-slate-500">
-                    Optional now — you can also add or update the joining link later at any time.
-                  </p>
+                  <>
+                    <input
+                      type="text"
+                      value={createForm.meetingLink}
+                      onChange={(e) =>
+                        setCreateForm((prev) => ({ ...prev, meetingLink: e.target.value }))
+                      }
+                      placeholder="https://meet.google.com/... or https://zoom.us/j/... or https://teams.microsoft.com/..."
+                      className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-medium"
+                    />
+                    {createForm.meetingLink.trim() ? (
+                      createLinkValidation.valid ? (
+                        <p className="text-[11px] font-bold text-[#1E293B] dark:text-slate-200 flex items-center gap-1">
+                          <CheckCircle2 size={12} /> Valid {createLinkValidation.platform} HTTPS link — Join Class button will be active for students.
+                        </p>
+                      ) : (
+                        <p className="text-[11px] font-bold text-[#B91C1C] flex items-center gap-1">
+                          <AlertCircle size={12} /> {createLinkValidation.error}
+                        </p>
+                      )
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        Optional now — you can configure individual, weekly, or monthly links later at any time.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -2133,9 +2629,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         </div>
       )}
 
-      {/* QUICK MEETING LINK CONFIGURATION MODAL (Per-Session / Selected Future / Series Default) */}
+      {/* QUICK MEETING LINK CONFIGURATION MODAL (Individual / Selected Future / Date Range / Series Default) */}
       {linkModalSchedule && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveMeetingLink}
             className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto"
@@ -2143,10 +2639,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-[10px] uppercase tracking-wider font-black text-[#1E293B] dark:text-slate-300">
-                  Per-Session Classroom Link
+                  Classroom Link Manager
                 </p>
                 <h3 className="text-base font-black text-slate-900 dark:text-white">
-                  Configure Joining Link
+                  Configure Joining Link (Single, Weekly, Monthly or Series)
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {linkModalSchedule.programName || linkModalSchedule.title} ·{' '}
@@ -2175,7 +2671,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                   type="text"
                   value={linkModalUrl}
                   onChange={(e) => setLinkModalUrl(e.target.value)}
-                  placeholder="https://teams.microsoft.com/l/meetup-join/..."
+                  placeholder="https://teams.microsoft.com/l/meetup-join/... or https://meet.google.com/..."
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2.5 text-sm"
                 />
                 {linkModalUrl.trim() && (
@@ -2207,10 +2703,10 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                   />
                   <div>
                     <p className="font-bold text-slate-900 dark:text-white">
-                      This session only ({label(linkModalSchedule.date)})
+                      1. This session only ({label(linkModalSchedule.date)})
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Sets a custom weekly link for this date without touching any other session.
+                      Sets a custom link for this specific date without changing any other session.
                     </p>
                   </div>
                 </label>
@@ -2221,16 +2717,34 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                       <input
                         type="radio"
                         name="linkScope"
+                        checked={linkModalScope === 'DATE_RANGE'}
+                        onChange={() => setLinkModalScope('DATE_RANGE')}
+                        className="mt-0.5 text-[#B91C1C]"
+                      />
+                      <div>
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          2. Sessions within a date range (Weekly or Monthly link)
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Apply a weekly or monthly link to all sessions between Start Date and End Date.
+                        </p>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <input
+                        type="radio"
+                        name="linkScope"
                         checked={linkModalScope === 'SELECTED_FUTURE'}
                         onChange={() => setLinkModalScope('SELECTED_FUTURE')}
                         className="mt-0.5 text-[#B91C1C]"
                       />
                       <div>
                         <p className="font-bold text-slate-900 dark:text-white">
-                          Selected upcoming dates in this series
+                          3. Selected upcoming dates in this series
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Choose specific upcoming class dates to assign this link to.
+                          Pick specific upcoming class dates to assign this link to.
                         </p>
                       </div>
                     </label>
@@ -2245,16 +2759,35 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                       />
                       <div>
                         <p className="font-bold text-slate-900 dark:text-white">
-                          Update default link for future sessions
+                          4. Update default link for all future sessions (preserve custom overrides)
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          Updates future inherited sessions while preserving custom weekly overrides and past/completed classes.
+                          Updates future inherited sessions while preserving custom date links and past classes.
+                        </p>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <input
+                        type="radio"
+                        name="linkScope"
+                        checked={linkModalScope === 'ALL_FUTURE'}
+                        onChange={() => setLinkModalScope('ALL_FUTURE')}
+                        className="mt-0.5 text-[#B91C1C]"
+                      />
+                      <div>
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          5. Replace link for all future sessions (including custom overrides)
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Resets all upcoming sessions in this series to use this new default link.
                         </p>
                       </div>
                     </label>
 
                     {linkModalSchedule.defaultMeetingLink &&
-                      resolveOccurrenceMeetingLink(linkModalSchedule).linkSource === 'CUSTOM' && (
+                      (resolveOccurrenceMeetingLink(linkModalSchedule).linkSource === 'CUSTOM' ||
+                        resolveOccurrenceMeetingLink(linkModalSchedule).source === 'CUSTOM_OVERRIDE') && (
                         <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 p-2.5 text-xs cursor-pointer">
                           <input
                             type="radio"
@@ -2277,6 +2810,74 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 )}
               </div>
             </div>
+
+            {linkModalScope === 'DATE_RANGE' && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-3 bg-slate-50/50 dark:bg-slate-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                    Quick Range Presets:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyLinkDateRangePreset('THIS_WEEK')}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold hover:border-[#B91C1C]"
+                    >
+                      This Week
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyLinkDateRangePreset('THIS_MONTH')}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold hover:border-[#B91C1C]"
+                    >
+                      This Month
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyLinkDateRangePreset('NEXT_MONTH')}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold hover:border-[#B91C1C]"
+                    >
+                      Next Month
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      From Date
+                    </label>
+                    <input
+                      type="date"
+                      value={linkModalStartDate}
+                      onChange={(e) => setLinkModalStartDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                      To Date
+                    </label>
+                    <input
+                      type="date"
+                      value={linkModalEndDate}
+                      onChange={(e) => setLinkModalEndDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={linkModalPreserveCustom}
+                    onChange={(e) => setLinkModalPreserveCustom(e.target.checked)}
+                    className="rounded border-slate-300 text-[#B91C1C]"
+                  />
+                  <span>Preserve any existing custom single-session overrides inside this date range</span>
+                </label>
+              </div>
+            )}
 
             {linkModalScope === 'SELECTED_FUTURE' && upcomingSeriesSiblings.length > 0 && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-h-44 overflow-y-auto bg-slate-50/50 dark:bg-slate-950/30">
@@ -2344,7 +2945,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
       {/* Take Session Attendance Modal */}
       {attendanceSession && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSaveAttendance}
             className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90dvh]"
@@ -2485,79 +3086,404 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         </div>
       )}
 
+      {/* SCOPED EDIT SCHEDULE MODAL (Single Session / Selected Future / Future From Date / Series) */}
       {editing && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
           <form
             onSubmit={saveEdit}
-            className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 p-6 space-y-4"
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-black">Edit class session</h3>
+                <p className="text-[10px] uppercase tracking-wider font-black text-brand-red">
+                  Edit Class Schedule
+                </p>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  Update Session or Recurring Series
+                </h3>
                 <p className="text-xs text-slate-500">
-                  Update session time, title, or online classroom link.
+                  {editing.schoolName || editing.studentName} · {label(editing.date)}
                 </p>
               </div>
               <button type="button" onClick={() => setEditing(null)}>
                 <X size={18} />
               </button>
             </div>
-            <input
-              type="text"
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              placeholder="Session title"
-              className="w-full rounded-xl border px-3 py-2.5 text-sm"
-            />
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="date"
-                value={form.date}
-                onChange={(e) => setForm({ ...form, date: e.target.value })}
-                className="rounded-xl border px-3 py-2.5 text-sm"
-              />
-              <input
-                type="time"
-                value={form.startTime}
-                onChange={(e) => setForm({ ...form, startTime: e.target.value })}
-                className="rounded-xl border px-3 py-2.5 text-sm"
-              />
-              <input
-                type="time"
-                value={form.endTime}
-                onChange={(e) => setForm({ ...form, endTime: e.target.value })}
-                className="rounded-xl border px-3 py-2.5 text-sm"
-              />
-            </div>
-            <input
-              type="text"
-              value={form.meetingLink}
-              onChange={(e) => setForm({ ...form, meetingLink: e.target.value })}
-              placeholder="Meeting link (https://meet.google.com/...)"
-              className="w-full rounded-xl border px-3 py-2.5 text-sm"
-            />
+
             {editing.scheduleGroupId && (
-              <label className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.applyLinkToSeries}
-                  onChange={(e) => setForm({ ...form, applyLinkToSeries: e.target.checked })}
-                  className="rounded border-slate-300 text-brand-red"
-                />
-                <span>Sync meeting link across all recurring sessions in this series</span>
-              </label>
+              <div className="space-y-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
+                  Edit Scope
+                </label>
+                <select
+                  value={editScope}
+                  onChange={(e) => setEditScope(e.target.value as EditScopeType)}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                >
+                  <option value="SINGLE">This session only ({label(editing.date)})</option>
+                  <option value="FUTURE_FROM_DATE">
+                    This and all future sessions from {label(editing.date)}
+                  </option>
+                  <option value="SELECTED_FUTURE">Selected upcoming sessions in this series</option>
+                  <option value="SERIES">Entire upcoming schedule series</option>
+                </select>
+                <p className="text-[10px] text-slate-500">
+                  Past completed sessions are automatically protected from series edits.
+                </p>
+              </div>
             )}
-            <button
-              disabled={saving}
-              className="w-full rounded-xl bg-brand-red text-white py-2.5 text-xs font-black inline-flex items-center justify-center gap-2"
-            >
-              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} Save
-              changes
-            </button>
+
+            {editScope === 'SELECTED_FUTURE' && upcomingSeriesSiblings.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 max-h-36 overflow-y-auto">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Select sessions to update ({editSelectedIds.length} selected):
+                </p>
+                {upcomingSeriesSiblings.map((sib) => (
+                  <label key={sib.id} className="flex items-center gap-2 text-xs py-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editSelectedIds.includes(sib.id)}
+                      onChange={(e) =>
+                        setEditSelectedIds((prev) =>
+                          e.target.checked
+                            ? Array.from(new Set([...prev, sib.id]))
+                            : prev.filter((id) => id !== sib.id)
+                        )
+                      }
+                      className="rounded border-slate-300 text-brand-red"
+                    />
+                    <span>
+                      {label(sib.date)} ({sib.startTime}–{sib.endTime})
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                  Lesson / Session Title
+                </label>
+                <input
+                  type="text"
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="Session title"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                  Programme Name
+                </label>
+                <input
+                  type="text"
+                  value={form.programName}
+                  onChange={(e) => setForm({ ...form, programName: e.target.value })}
+                  placeholder="Programme name"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {editScope === 'SINGLE' && (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    value={form.date}
+                    onChange={(e) => setForm({ ...form, date: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                  Start Time
+                </label>
+                <input
+                  type="time"
+                  value={form.startTime}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setForm({
+                      ...form,
+                      startTime: nextStart,
+                      endTime: addMinutesToTime(nextStart, form.durationMinutes),
+                    });
+                  }}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                  End Time
+                </label>
+                <input
+                  type="time"
+                  value={form.endTime}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      endTime: e.target.value,
+                      durationMinutes: calculateDurationMinutes(form.startTime, e.target.value),
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  Delivery Mode
+                </label>
+                <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, deliveryMode: 'online' })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                      form.deliveryMode === 'online'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Online
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, deliveryMode: 'physical' })}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                      form.deliveryMode === 'physical'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    Physical
+                  </button>
+                </div>
+              </div>
+
+              {form.deliveryMode === 'physical' ? (
+                <input
+                  type="text"
+                  value={form.locationRoom}
+                  onChange={(e) => setForm({ ...form, locationRoom: e.target.value })}
+                  placeholder="Physical venue / classroom (e.g. ICT Lab 1)"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={form.meetingLink}
+                  onChange={(e) => setForm({ ...form, meetingLink: e.target.value })}
+                  placeholder="Meeting link (https://meet.google.com/...)"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditing(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-xl bg-brand-red hover:bg-red-800 text-white px-5 py-2 text-xs font-black inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                <span>Save Changes</span>
+              </button>
+            </div>
           </form>
         </div>
       )}
 
+      {/* SAFE DELETE SCHEDULE MODAL (Single Session / Selected Future / Future From Date / Series) */}
+      {deletingSchedule && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmDelete}
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-wider font-black text-rose-600">
+                  Delete Class Schedule
+                </p>
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
+                  Remove Session or Recurring Schedule
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {deletingSchedule.title || deletingSchedule.programName} ·{' '}
+                  {deletingSchedule.schoolName || deletingSchedule.studentName} ·{' '}
+                  {label(deletingSchedule.date)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setDeletingSchedule(null)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                Which session(s) would you like to delete?
+              </label>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                <input
+                  type="radio"
+                  name="deleteScope"
+                  checked={deleteScope === 'SINGLE'}
+                  onChange={() => setDeleteScope('SINGLE')}
+                  className="mt-0.5 text-rose-600"
+                />
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white">
+                    Delete this session only ({label(deletingSchedule.date)})
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Removes only this date from the timetable; all other recurring sessions remain active.
+                  </p>
+                </div>
+              </label>
+
+              {deletingSchedule.scheduleGroupId && (
+                <>
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <input
+                      type="radio"
+                      name="deleteScope"
+                      checked={deleteScope === 'FUTURE_FROM_DATE'}
+                      onChange={() => setDeleteScope('FUTURE_FROM_DATE')}
+                      className="mt-0.5 text-rose-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        Delete this and all future sessions from {label(deletingSchedule.date)}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Ends this recurring schedule from this date onward while keeping earlier history intact.
+                      </p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <input
+                      type="radio"
+                      name="deleteScope"
+                      checked={deleteScope === 'SELECTED_FUTURE'}
+                      onChange={() => setDeleteScope('SELECTED_FUTURE')}
+                      className="mt-0.5 text-rose-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        Delete selected future sessions
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Choose specific upcoming dates to remove from this recurring schedule.
+                      </p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 text-xs cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <input
+                      type="radio"
+                      name="deleteScope"
+                      checked={deleteScope === 'SERIES'}
+                      onChange={() => setDeleteScope('SERIES')}
+                      className="mt-0.5 text-rose-600"
+                    />
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        Delete entire upcoming recurring schedule series
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Removes all upcoming sessions in this series while preserving past completed/attended records.
+                      </p>
+                    </div>
+                  </label>
+                </>
+              )}
+            </div>
+
+            {deleteScope === 'SELECTED_FUTURE' && upcomingSeriesSiblings.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-1.5 max-h-36 overflow-y-auto">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                  Select upcoming dates to delete ({deleteSelectedIds.length} selected):
+                </p>
+                {upcomingSeriesSiblings.map((sib) => (
+                  <label key={sib.id} className="flex items-center gap-2 text-xs py-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteSelectedIds.includes(sib.id)}
+                      onChange={(e) =>
+                        setDeleteSelectedIds((prev) =>
+                          e.target.checked
+                            ? Array.from(new Set([...prev, sib.id]))
+                            : prev.filter((id) => id !== sib.id)
+                        )
+                      }
+                      className="rounded border-slate-300 text-rose-600"
+                    />
+                    <span>
+                      {label(sib.date)} ({sib.startTime}–{sib.endTime})
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {deletePreviewPlan && (
+              <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/20 p-3.5 text-xs space-y-1">
+                <p className="font-bold text-rose-900 dark:text-rose-200">
+                  Confirmation Summary: {deletePreviewPlan.deletedCount} upcoming session
+                  {deletePreviewPlan.deletedCount === 1 ? '' : 's'} will be permanently removed.
+                </p>
+                {deletePreviewPlan.protectedHistoricalCount > 0 && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {deletePreviewPlan.protectedHistoricalCount} past, completed, or attendance-recorded session
+                    {deletePreviewPlan.protectedHistoricalCount === 1 ? ' is' : 's are'} protected and will be preserved in academic history.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeletingSchedule(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deleteSaving || (deletePreviewPlan ? deletePreviewPlan.deletedCount === 0 : false)}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {deleteSaving ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                <span>
+                  Confirm Delete ({deletePreviewPlan?.deletedCount || 0})
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* STATUS & TUTOR OVERRIDE MODAL (Includes NOT_COMPLETED override for auto-completed classes) */}
       {statusEditing && (
         <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4">
           <form
@@ -2567,13 +3493,13 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[10px] uppercase tracking-wider font-black text-brand-red">
-                  Class status
+                  Class Status &amp; Override
                 </p>
-                <h3 className="text-base font-black">
+                <h3 className="text-base font-black text-slate-900 dark:text-white">
                   Update {statusEditing.title || statusEditing.programName || 'class session'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  A reason is required for absent, cancelled or rescheduled sessions.
+                  Classes automatically mark Completed after their end time in Africa/Lagos time. If a past class did not hold, select Not Completed, Cancelled, or Rescheduled.
                 </p>
               </div>
               <button type="button" onClick={() => setStatusEditing(null)}>
@@ -2583,19 +3509,19 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             <select
               value={statusForm.status}
               onChange={(e) => setStatusForm({ ...statusForm, status: e.target.value })}
-              className="w-full rounded-xl border px-3 py-2.5 text-sm font-bold"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm font-bold"
             >
               {[
-                'SCHEDULED',
-                'ONGOING',
-                'COMPLETED',
-                'ATTENDED',
-                'ABSENT',
-                'CANCELLED',
-                'RESCHEDULED',
+                { value: 'SCHEDULED', label: 'Scheduled (Upcoming)' },
+                { value: 'ONGOING', label: 'Ongoing / Live Now' },
+                { value: 'COMPLETED', label: 'Completed (Class Held)' },
+                { value: 'NOT_COMPLETED', label: 'Not Completed (Override — Class Did Not Hold)' },
+                { value: 'ABSENT', label: 'Absent' },
+                { value: 'CANCELLED', label: 'Cancelled' },
+                { value: 'RESCHEDULED', label: 'Rescheduled' },
               ].map((s) => (
-                <option key={s} value={s}>
-                  {statusLabel(s)}
+                <option key={s.value} value={s.value}>
+                  {s.label}
                 </option>
               ))}
             </select>
@@ -2605,8 +3531,12 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 value={statusForm.reason}
                 onChange={(e) => setStatusForm({ ...statusForm, reason: e.target.value })}
                 rows={4}
-                placeholder="Explain why this class was absent, cancelled or rescheduled..."
-                className="w-full rounded-xl border p-3 text-sm"
+                placeholder={
+                  statusForm.status === 'NOT_COMPLETED'
+                    ? 'Explain why this scheduled class did not hold...'
+                    : 'Explain why this class was absent, cancelled or rescheduled...'
+                }
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-sm"
               />
             )}
             {statusForm.status === 'RESCHEDULED' && (
@@ -2641,14 +3571,14 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             )}
             <button
               disabled={statusSaving}
-              className="w-full rounded-xl bg-brand-red text-white py-2.5 text-xs font-black inline-flex items-center justify-center gap-2"
+              className="w-full rounded-xl bg-brand-red text-white py-2.5 text-xs font-black inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               {statusSaving ? (
                 <Loader2 size={14} className="animate-spin" />
               ) : (
                 <CalendarClock size={14} />
               )}{' '}
-              Save status
+              Save Status
             </button>
           </form>
         </div>
@@ -2664,7 +3594,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
               </button>
             </div>
             <p className="text-xs text-slate-500">
-              All active sessions in this teaching week will be marked cancelled with the holiday
+              All active upcoming sessions in this teaching week will be marked cancelled with the holiday
               reason.
             </p>
             <textarea

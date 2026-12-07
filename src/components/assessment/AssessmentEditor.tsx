@@ -76,13 +76,16 @@ import {
 } from '../../lib/programHierarchy';
 import { CODING_LAB_CONFIG } from '../../config/codingLabConfig';
 import type { CodingLabAssessmentConfig } from '../../types/codingLab';
-import { CodingLabAssessmentConfigPanel } from '../coding-lab/CodingLabAssessmentConfigPanel';
+import type { CodingLabGameAssessmentConfig } from '../../../api/_lib/coding-lab-game/types';
+import {
+  CodingLabAssessmentConfigPanel,
+  buildDefaultGameAssessmentConfig,
+} from '../coding-lab/CodingLabAssessmentConfigPanel';
 import { CodingLabSubmissionReviewModal } from '../coding-lab/CodingLabSubmissionReviewModal';
 import {
   expandCanonicalClassRangeString,
   isSchoolProgrammeActiveForTerm,
   normalizeSchoolProgrammeRecord,
-  resolveSchoolCodingLabEligibility,
 } from '../../lib/schoolProgrammeEntitlement';
 
 const generateAccessCode = () =>
@@ -210,6 +213,14 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       ? 'EXTERNAL_LINK'
       : 'NATIVE'
   );
+  const isLegacyScratchExam = Boolean(
+    initialExam?.deliveryMode === 'CODING_LAB' &&
+      (initialExam?.engineVersion === 'scratch-v1' ||
+        (initialExam?.codingLabConfig && !initialExam?.codingLabGameConfig))
+  );
+  const codingLabEngineVersion: 'game-v2' | 'scratch-v1' = isLegacyScratchExam
+    ? 'scratch-v1'
+    : 'game-v2';
   const [codingLabConfig, setCodingLabConfig] = useState<CodingLabAssessmentConfig>(() => {
     const existing = initialExam?.codingLabConfig;
     return {
@@ -223,6 +234,12 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       disableCustomAudio: true,
       disableMicrophoneRecording: true,
     };
+  });
+  const [codingLabGameConfig, setCodingLabGameConfig] = useState<CodingLabGameAssessmentConfig>(() => {
+    if (initialExam?.codingLabGameConfig && initialExam.codingLabGameConfig.challengeSnapshot) {
+      return initialExam.codingLabGameConfig as CodingLabGameAssessmentConfig;
+    }
+    return buildDefaultGameAssessmentConfig(undefined, Number(initialExam?.maxScore) || 20);
   });
   const [codingLabMaxScore, setCodingLabMaxScore] = useState<number>(
     Number(initialExam?.maxScore) > 0 ? Number(initialExam.maxScore) : 20
@@ -363,7 +380,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
     return [];
   }, [gradeTargetMode, classIds, targetClass, canonicalSelectableClasses]);
 
-  // Evaluate whether the selected school(s) and class(es) qualify for Integrated Coding Lab
+  // Coding Lab is universally available to all authenticated students (school & private/individual)
   const codingLabFormatEligibility = useMemo(() => {
     if (!CODING_LAB_CONFIG.enabled) {
       return {
@@ -372,61 +389,14 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         reason: 'Coding Lab is disabled by platform configuration.',
       };
     }
-    if (recipientMode === 'PRIVATE_LEARNERS' || targetSchoolIds.length === 0) {
-      return {
-        eligible: false,
-        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
-        reason: 'Coding Lab is only available for partner school programmes with Coding Lab enabled.',
-      };
-    }
-    if (effectiveTargetClasses.length === 0) {
-      return {
-        eligible: false,
-        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
-        reason: 'Select a target class covered by an active Coding Lab programme.',
-      };
-    }
-
-    const selectedSchools = assignedSchools.filter((s) => targetSchoolIds.includes(s.id));
-    if (selectedSchools.length === 0) {
-      return {
-        eligible: false,
-        qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
-        reason: 'Selected school was not found in your authorized schools.',
-      };
-    }
-
-    const allQualifying: ReturnType<typeof normalizeSchoolProgrammeRecord>[] = [];
-    for (const sch of selectedSchools) {
-      const check = resolveSchoolCodingLabEligibility({
-        schoolDoc: sch,
-        isLocked: sch.isPaidEntitled === false,
-        targetClasses: effectiveTargetClasses,
-      });
-      if (!check.eligible) {
-        return {
-          eligible: false,
-          qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
-          reason:
-            check.reason ||
-            `${sch.name} does not have an active, paid programme with Coding Lab enabled for the selected class.`,
-        };
-      }
-      check.qualifyingProgrammes.forEach((qp) => {
-        if (!allQualifying.some((existing) => existing.id === qp.id)) {
-          allQualifying.push(qp);
-        }
-      });
-    }
-
     return {
-      eligible: allQualifying.length > 0,
-      qualifyingProgrammes: allQualifying,
+      eligible: true,
+      qualifyingProgrammes: [] as ReturnType<typeof normalizeSchoolProgrammeRecord>[],
       reason: undefined,
     };
-  }, [recipientMode, targetSchoolIds, effectiveTargetClasses, assignedSchools]);
+  }, []);
 
-  // Reactive guard: prevent forcing CODING_LAB via stale state, URL manipulation, or switching to a non-qualifying school/class
+  // Reactive guard: only fall back if Coding Lab is globally disabled
   useEffect(() => {
     if (deliveryMode === 'CODING_LAB' && !codingLabFormatEligibility.eligible) {
       setDeliveryMode('NATIVE');
@@ -717,6 +687,14 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   const totalMarks = useMemo(() => {
     if (deliveryMode === 'EXTERNAL_LINK') return initialExam?.maxScore || 100;
     if (deliveryMode === 'CODING_LAB') {
+      if (codingLabEngineVersion === 'game-v2') {
+        const rubricTotal = (codingLabGameConfig.rubricCriteria || []).reduce(
+          (sum, c) => sum + (Number(c.marks) || 0),
+          0
+        );
+        const manualPart = Number(codingLabGameConfig.manualRubricMaxMarks || 0);
+        return Math.max(codingLabMaxScore || 0, rubricTotal + manualPart, 1);
+      }
       const rubricTotal = (codingLabConfig.rubricCriteria || []).reduce(
         (sum, c) => sum + (Number(c.marks) || 0),
         0
@@ -725,7 +703,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       return Math.max(codingLabMaxScore || 0, rubricTotal + manualPart, 1);
     }
     return questions.reduce((acc, q) => acc + (Number(q.points) || 0), 0);
-  }, [questions, deliveryMode, initialExam, codingLabConfig, codingLabMaxScore]);
+  }, [questions, deliveryMode, initialExam, codingLabEngineVersion, codingLabGameConfig, codingLabConfig, codingLabMaxScore]);
 
   // Recipient names summary
   const recipientSummary = useMemo(() => {
@@ -1175,17 +1153,34 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
       }
     }
 
-    if (
-      deliveryMode === 'CODING_LAB' &&
-      codingLabConfig.gradingMethod === 'automatic' &&
-      (targetStatus || status) !== 'draft' &&
-      (!Array.isArray(codingLabConfig.rubricCriteria) || codingLabConfig.rubricCriteria.length === 0)
-    ) {
-      setSaveErrorMessage(
-        'Automatic Coding Lab grading requires at least one structural rubric criterion before publishing.'
-      );
-      setActiveTab('questions');
-      return;
+    if (deliveryMode === 'CODING_LAB' && (targetStatus || status) !== 'draft') {
+      if (codingLabEngineVersion === 'game-v2') {
+        if (!codingLabGameConfig.challengeSnapshot) {
+          setSaveErrorMessage('Please select a 3D Coding Lab mission before publishing.');
+          setActiveTab('questions');
+          return;
+        }
+        if (
+          codingLabGameConfig.gradingMethod === 'automatic' &&
+          (!Array.isArray(codingLabGameConfig.rubricCriteria) ||
+            codingLabGameConfig.rubricCriteria.length === 0)
+        ) {
+          setSaveErrorMessage(
+            'Automatic Coding Lab grading requires at least one execution rubric criterion before publishing.'
+          );
+          setActiveTab('questions');
+          return;
+        }
+      } else if (
+        codingLabConfig.gradingMethod === 'automatic' &&
+        (!Array.isArray(codingLabConfig.rubricCriteria) || codingLabConfig.rubricCriteria.length === 0)
+      ) {
+        setSaveErrorMessage(
+          'Automatic Coding Lab grading requires at least one structural rubric criterion before publishing.'
+        );
+        setActiveTab('questions');
+        return;
+      }
     }
 
     if (targetSchoolIds.length === 0 && targetStudentIds.length === 0) {
@@ -1288,23 +1283,33 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
         questions: deliveryMode === 'NATIVE' ? questions : [],
         assessmentLayout: deliveryMode === 'NATIVE' ? assessmentLayout : null,
         ...(deliveryMode === 'CODING_LAB'
-          ? {
-              codingLabConfig,
-              schoolProgramId:
-                codingLabFormatEligibility.qualifyingProgrammes[0]?.id || programId.trim(),
-            }
+          ? codingLabEngineVersion === 'game-v2'
+            ? {
+                engineVersion: 'game-v2',
+                codingLabGameConfig,
+                schoolProgramId: programId.trim(),
+              }
+            : {
+                engineVersion: 'scratch-v1',
+                codingLabConfig,
+                schoolProgramId: programId.trim(),
+              }
           : {}),
         // Settings
         makeQuiz,
         gradingMode:
           deliveryMode === 'CODING_LAB'
-            ? codingLabConfig.gradingMethod === 'automatic'
+            ? (codingLabEngineVersion === 'game-v2'
+                ? codingLabGameConfig.gradingMethod
+                : codingLabConfig.gradingMethod) === 'automatic'
               ? 'automatic'
               : 'manual'
             : gradingMode,
         releaseGradesPolicy:
           deliveryMode === 'CODING_LAB'
-            ? codingLabConfig.gradingMethod === 'automatic'
+            ? (codingLabEngineVersion === 'game-v2'
+                ? codingLabGameConfig.gradingMethod
+                : codingLabConfig.gradingMethod) === 'automatic'
               ? releaseGradesPolicy
               : 'manual'
             : gradingMode === 'automatic'
@@ -1463,10 +1468,6 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                       {assignedSchools.map((sch) => {
                         const isSelected =
                           recipientMode !== 'PRIVATE_LEARNERS' && targetSchoolIds.includes(sch.id);
-                        const schoolCodingCheck = resolveSchoolCodingLabEligibility({
-                          schoolDoc: sch,
-                          isLocked: sch.isPaidEntitled === false,
-                        });
                         const activeProgs = (
                           Array.isArray(sch.programs) ? sch.programs : []
                         )
@@ -1504,9 +1505,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                   <School size={15} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
                                   {sch.name}
                                 </span>
-                                {schoolCodingCheck.eligible && (
+                                {CODING_LAB_CONFIG.enabled && (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                                    <Code2 size={11} /> Coding Lab Programme Active
+                                    <Code2 size={11} /> 3D Coding Lab Ready
                                   </span>
                                 )}
                               </div>
@@ -1519,7 +1520,6 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                     >
                                       {prog.name}
                                       {prog.classRange ? ` (${prog.classRange})` : ''}
-                                      {prog.hasCodingLab ? ' · 🧩 Coding Lab' : ''}
                                     </span>
                                   ))}
                                 </div>
@@ -1538,9 +1538,6 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                           onClick={() => {
                             setRecipientMode('PRIVATE_LEARNERS');
                             setTargetSchoolIds([]);
-                            if (deliveryMode === 'CODING_LAB') {
-                              setDeliveryMode('NATIVE');
-                            }
                           }}
                           className={`p-4 rounded-2xl border flex items-start gap-3.5 cursor-pointer transition-all ${
                             recipientMode === 'PRIVATE_LEARNERS'
@@ -1555,9 +1552,6 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                             onChange={() => {
                               setRecipientMode('PRIVATE_LEARNERS');
                               setTargetSchoolIds([]);
-                              if (deliveryMode === 'CODING_LAB') {
-                                setDeliveryMode('NATIVE');
-                              }
                             }}
                             className="mt-1 w-4 h-4 accent-[#B91C1C]"
                           />
@@ -1567,7 +1561,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                               Private / Individual Learners ({assignedPrivateStudents.length})
                             </span>
                             <span className="text-xs text-slate-500 mt-0.5 block">
-                              Create a Native or External Link assessment for assigned private learners.
+                              Create a Native, 3D Coding Lab, or External Link assessment for assigned private learners.
                             </span>
                           </div>
                         </label>
@@ -1639,13 +1633,6 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                           const isSelected =
                             (classIds.length > 0 && classIds.includes(cls)) ||
                             (classIds.length === 0 && targetClass === cls);
-                          const classCodingEligibility = selectedSchoolForSetup
-                            ? resolveSchoolCodingLabEligibility({
-                                schoolDoc: selectedSchoolForSetup,
-                                isLocked: selectedSchoolForSetup.isPaidEntitled === false,
-                                targetClass: cls,
-                              })
-                            : { eligible: false, qualifyingProgrammes: [] };
 
                           return (
                             <button
@@ -1670,9 +1657,9 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                   <Check size={14} className="text-[#B91C1C] dark:text-red-400 shrink-0" />
                                 )}
                               </div>
-                              {classCodingEligibility.eligible && (
+                              {CODING_LAB_CONFIG.enabled && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                                  <Code2 size={10} /> Coding Lab
+                                  <Code2 size={10} /> 3D Coding Lab
                                 </span>
                               )}
                             </button>
@@ -2664,8 +2651,17 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                 <div className="space-y-4">
                   <CodingLabAssessmentConfigPanel
                     assessmentId={initialExam?.id}
+                    engineVersion={codingLabEngineVersion}
+                    gameConfig={codingLabGameConfig}
                     config={codingLabConfig}
                     maxScore={totalMarks}
+                    onGameConfigChange={(nextGameConfig, suggestedMax) => {
+                      setCodingLabGameConfig(nextGameConfig);
+                      if (typeof suggestedMax === 'number' && Number.isFinite(suggestedMax) && suggestedMax > 0) {
+                        setCodingLabMaxScore(suggestedMax);
+                      }
+                      markDirty();
+                    }}
                     onChange={(nextConfig, suggestedMax) => {
                       setCodingLabConfig(nextConfig);
                       if (typeof suggestedMax === 'number' && Number.isFinite(suggestedMax) && suggestedMax > 0) {

@@ -6,7 +6,10 @@ import { auth, db } from '../../lib/firebase';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import {
   doesScheduleMatchStudent,
+  getLagosNowParts,
+  resolveAuthoritativeScheduleStatus,
   resolveFullStudentEnrollmentContext,
+  resolveOccurrenceMeetingLink,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
 
@@ -81,9 +84,9 @@ const StudentLiveClassrooms: React.FC = () => {
         ]);
 
         const sessionMap = new Map<string, LiveSession>();
-        const now = new Date();
-        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const lagosNow = getLagosNowParts();
+        const todayStr = lagosNow.dateKey;
+        const currentTimeStr = `${String(Math.floor(lagosNow.minutesOfDay / 60)).padStart(2, '0')}:${String(lagosNow.minutesOfDay % 60).padStart(2, '0')}`;
 
         // 1. Process personal links
         linkSnaps.forEach(snap => {
@@ -122,7 +125,7 @@ const StudentLiveClassrooms: React.FC = () => {
           });
         });
 
-        // 2. Process class schedules using authoritative StudentEnrollmentContext
+        // 2. Process class schedules using authoritative StudentEnrollmentContext & Africa/Lagos status resolver
         const effective = getEffectiveAuth();
         const enrollmentCtx = await resolveFullStudentEnrollmentContext(
           effective.effectiveUid || uid
@@ -144,34 +147,22 @@ const StudentLiveClassrooms: React.FC = () => {
           const date = r.date || '';
           const startTime = r.startTime || '';
           const endTime = r.endTime || '';
-          const explicitStatus = String(r.status || '').toUpperCase();
+          const resolvedStatus = resolveAuthoritativeScheduleStatus(r, lagosNow).status;
+          if (resolvedStatus === 'RESCHEDULED') return;
 
           let status: LiveSession['status'] = 'UPCOMING';
-
-          if (explicitStatus === 'COMPLETED' || explicitStatus === 'ATTENDED' || explicitStatus === 'CANCELLED') {
+          if (resolvedStatus === 'ONGOING') {
+            status = 'LIVE_NOW';
+          } else if (
+            resolvedStatus === 'COMPLETED' ||
+            resolvedStatus === 'ATTENDED' ||
+            resolvedStatus === 'CANCELLED' ||
+            resolvedStatus === 'NOT_COMPLETED' ||
+            resolvedStatus === 'ABSENT'
+          ) {
             status = 'COMPLETED';
-          } else if (date) {
-            if (date < todayStr) {
-              status = 'COMPLETED';
-            } else if (date > todayStr) {
-              // Strictly UPCOMING if date is in the future
-              status = 'UPCOMING';
-            } else {
-              // Today: compare start and end times
-              if (startTime && endTime) {
-                if (currentTimeStr < startTime) {
-                  status = 'UPCOMING';
-                } else if (currentTimeStr >= startTime && currentTimeStr <= endTime) {
-                  status = 'LIVE_NOW';
-                } else {
-                  status = 'COMPLETED';
-                }
-              } else if (explicitStatus === 'ONGOING') {
-                status = 'LIVE_NOW';
-              } else {
-                status = 'UPCOMING';
-              }
-            }
+          } else {
+            status = 'UPCOMING';
           }
 
           let formattedDate = date;
@@ -187,11 +178,13 @@ const StudentLiveClassrooms: React.FC = () => {
             }
           }
 
+          const resolvedLink = resolveOccurrenceMeetingLink(r);
+
           sessionMap.set(`sch-${r.id}`, {
             id: r.id,
             title: r.title || r.programName || 'Classroom Session',
-            url: r.meetingLink || r.url || '',
-            platform: r.platform || 'Virtual Classroom',
+            url: resolvedLink.effectiveLink || r.url || '',
+            platform: resolvedLink.platform || r.platform || 'Virtual Classroom',
             description: r.description || (r.classLevel ? `Target Class: ${r.classLevel}` : undefined),
             meetingTime: startTime && endTime ? `${startTime} – ${endTime}` : r.meetingTime,
             date,

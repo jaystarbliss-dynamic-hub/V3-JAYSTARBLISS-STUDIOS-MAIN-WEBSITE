@@ -1,185 +1,840 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { AlertCircle, ArrowLeft, Loader2, Lock } from 'lucide-react';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+import {
+  ArrowLeft,
+  Bot,
+  Bug,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Code2,
+  Cog,
+  Compass,
+  Cpu,
+  Flag,
+  Gamepad2,
+  Gem,
+  GitBranch,
+  GraduationCap,
+  KeyRound,
+  Loader2,
+  Lock,
+  Play,
+  Repeat,
+  ShieldCheck,
+  Sliders,
+  Star,
+  TrendingUp,
+  Trophy,
+  Wrench,
+} from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import SEO from '../components/ui/SEO';
-import CodingLabEditorHost from '../components/coding-lab/CodingLabEditorHost';
 import { CODING_LAB_CONFIG } from '../config/codingLabConfig';
-import { getActiveImpersonation } from '../utils/impersonation';
-import { resolveSchoolCodingLabEligibility } from '../lib/schoolProgrammeEntitlement';
+import {
+  ALL_BUILTIN_CODING_LAB_LEVELS,
+  CODING_LAB_GAME_REGISTRY,
+  CODING_LAB_WORLDS,
+  computeProgressionState,
+  resolveAgeBandFromStudentProfile,
+} from '../../api/_lib/coding-lab-game/curriculum';
+import type {
+  CodingLabGameTypeId,
+  CodingLabLearningPath,
+  CodingLabLevelDefinition,
+  HeroStyleId,
+} from '../../api/_lib/coding-lab-game/types';
+import {
+  checkCurrentUserCodingStudioAccess,
+  fetchStudentCodingLabHubData,
+  submitAssignmentGameEvidence,
+  updateSelectedHeroPreference,
+  verifyAndRecordGameRun,
+  type CodingLabStudentHubData,
+} from '../services/codingLab/CodingLabGameService';
+import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
+import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
 
-/**
- * Dedicated Full-Screen Coding Lab — Project Playground Mode.
- * Strictly local (.sb3 download/import + bounded IndexedDB device recovery).
- * Protected by programme-scoped Coding Lab entitlement.
- */
+import arenaMazeImg from '../assets/images/arena_maze_adventures_1796667022459.jpg';
+import arenaPatternImg from '../assets/images/arena_pattern_planet_1796667023238.jpg';
+import arenaSpaceImg from '../assets/images/arena_space_explorer_1796667023286.jpg';
+import arenaFactoryImg from '../assets/images/arena_robot_factory_1796667025575.jpg';
+import arenaDebugImg from '../assets/images/arena_debugging_arena_1796667026492.jpg';
+import arenaCreatorImg from '../assets/images/arena_creator_universe_1796667027079.jpg';
+
+const ARENA_ILLUSTRATIONS: Record<CodingLabGameTypeId, string> = {
+  maze_adventures: arenaMazeImg,
+  pattern_planet: arenaPatternImg,
+  space_explorer: arenaSpaceImg,
+  robot_factory: arenaFactoryImg,
+  debugging_arena: arenaDebugImg,
+  creator_universe: arenaCreatorImg,
+};
+
+const WORLD_ILLUSTRATIONS: Record<number, string> = {
+  1: arenaMazeImg,
+  2: arenaSpaceImg,
+  3: arenaPatternImg,
+  4: arenaPatternImg,
+  5: arenaMazeImg,
+  6: arenaDebugImg,
+  7: arenaSpaceImg,
+  8: arenaFactoryImg,
+  9: arenaDebugImg,
+  10: arenaCreatorImg,
+};
+
+const HERO_OPTIONS: Array<{
+  id: HeroStyleId;
+  label: string;
+  tagline: string;
+  tintBg: string;
+  tintText: string;
+}> = [
+  {
+    id: 'explorer_bot',
+    label: 'Explorer Bot',
+    tagline: 'Friendly walking bot',
+    tintBg: 'bg-sky-50 border-sky-200',
+    tintText: 'text-sky-600',
+  },
+  {
+    id: 'autonomous_rover',
+    label: 'Solar Rover',
+    tagline: '4-wheel adventure rover',
+    tintBg: 'bg-sky-50 border-sky-200',
+    tintText: 'text-sky-600',
+  },
+  {
+    id: 'hover_drone',
+    label: 'Hover Drone',
+    tagline: 'Flying scout drone',
+    tintBg: 'bg-sky-50 border-sky-200',
+    tintText: 'text-sky-600',
+  },
+];
+
+const AGE_BAND_LABELS: Record<string, string> = {
+  early_6_8: 'Ages 6–8 · Foundations Track',
+  primary_9_11: 'Ages 9–11 · Builder Track',
+  junior_12_14: 'Ages 12–14 · Logic & Systems Track',
+  senior_15_18: 'Ages 15–18 · Algorithms & Architecture Track',
+};
+
+function extractFirstName(rawCandidates: Array<unknown>): string {
+  const genericWords = new Set(['learner', 'student', 'user', 'coder', 'guest', 'member', '']);
+  for (const candidate of rawCandidates) {
+    const cleaned = String(candidate || '').trim();
+    if (!cleaned) continue;
+    // If email was passed as last fallback, take portion before '@'
+    const base = cleaned.includes('@') ? cleaned.split('@')[0] : cleaned;
+    const token = base
+      .replace(/[._-]+/g, ' ')
+      .trim()
+      .split(/\s+/)[0];
+    if (!token) continue;
+    if (genericWords.has(token.toLowerCase())) continue;
+    return token.charAt(0).toUpperCase() + token.slice(1);
+  }
+  return 'Friend';
+}
+
+function renderMissionTypeIcon(level: CodingLabLevelDefinition, className = 'w-7 h-7') {
+  const hasKeys = level.objects.some((o) => o.type === 'key' || o.type === 'door');
+  const hasGems = level.objects.some((o) => o.type === 'gem' || o.type === 'battery');
+  const hasSwitches = level.objects.some((o) => o.type === 'switch');
+
+  if (level.gameType === 'debugging_arena') return <Bug className={className} />;
+  if (level.gameType === 'robot_factory') return <Cog className={className} />;
+  if (level.gameType === 'space_explorer') return <Sliders className={className} />;
+  if (level.gameType === 'creator_universe') return <Trophy className={className} />;
+  if (level.gameType === 'pattern_planet') return <Repeat className={className} />;
+  if (hasKeys) return <KeyRound className={className} />;
+  if (hasSwitches) return <GitBranch className={className} />;
+  if (hasGems) return <Gem className={className} />;
+  if (level.worldNumber === 3) return <Repeat className={className} />;
+  if (level.worldNumber === 6) return <Cpu className={className} />;
+  if (level.levelNumber === 1) return <Flag className={className} />;
+  return <Compass className={className} />;
+}
+
+interface CircularRingProps {
+  percent: number;
+  valueLabel: string;
+  caption: string;
+  strokeHex: string;
+  trackHex?: string;
+}
+
+const CircularStatRing: React.FC<CircularRingProps> = ({
+  percent,
+  valueLabel,
+  caption,
+  strokeHex,
+  trackHex = '#E2EEF8',
+}) => {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const radius = 34;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference - (clamped / 100) * circumference;
+
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <div className="relative w-20 h-20 flex items-center justify-center">
+        <svg className="w-20 h-20 -rotate-90" viewBox="0 0 84 84" aria-hidden="true">
+          <circle
+            cx="42"
+            cy="42"
+            r={radius}
+            fill="none"
+            stroke={trackHex}
+            strokeWidth="7"
+          />
+          <circle
+            cx="42"
+            cy="42"
+            r={radius}
+            fill="none"
+            stroke={strokeHex}
+            strokeWidth="7"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={offset}
+          />
+        </svg>
+        <span className="absolute text-sm font-extrabold text-slate-800 tabular-nums">
+          {valueLabel}
+        </span>
+      </div>
+      <span className="text-xs font-semibold text-slate-500 text-center">{caption}</span>
+    </div>
+  );
+};
+
+interface ArenaArtworkProps {
+  src: string;
+  alt: string;
+  accentHex: string;
+  className?: string;
+}
+
+const ArenaArtwork: React.FC<ArenaArtworkProps> = ({ src, alt, accentHex, className = '' }) => {
+  const [failed, setFailed] = useState(false);
+
+  if (failed || !src) {
+    return (
+      <div
+        className={`flex items-center justify-center text-white ${className}`}
+        style={{
+          background: `linear-gradient(135deg, ${accentHex} 0%, #38BDF8 100%)`,
+        }}
+      >
+        <Gamepad2 className="w-8 h-8 opacity-90" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+};
+
 const CodingLabPlaygroundPage: React.FC = () => {
   const navigate = useNavigate();
-  const [checkingAccess, setCheckingAccess] = useState(true);
-  const [accessAllowed, setAccessAllowed] = useState(false);
-  const [denialReason, setDenialReason] = useState('');
-  const [returnPath, setReturnPath] = useState('/portal/student');
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | null>(null);
+  const [userProfile, setUserProfile] = useState<{
+    uid: string;
+    name: string;
+    firstName: string;
+    role: string;
+    schoolId: string;
+    studentClass: string;
+    ageBand: string;
+  } | null>(null);
+
+  const [hubData, setHubData] = useState<CodingLabStudentHubData | null>(null);
+  const [selectedHero, setSelectedHero] = useState<HeroStyleId>('explorer_bot');
+  const [viewMode, setViewMode] = useState<'home' | 'map'>('home');
+  const [selectedWorldNumber, setSelectedWorldNumber] = useState<number>(1);
+  const [selectedArenaFilter, setSelectedArenaFilter] = useState<CodingLabGameTypeId | null>(null);
+  const [selectedChapterPage, setSelectedChapterPage] = useState<number>(0);
+  const [hasCodingStudioAccess, setHasCodingStudioAccess] = useState<boolean>(false);
+  const [activeLevel, setActiveLevel] = useState<CodingLabLevelDefinition | null>(null);
+  const [activeAssignmentId, setActiveAssignmentId] = useState<string | null>(null);
+  const [activePath, setActivePath] = useState<CodingLabLearningPath | null>(null);
+  const [showComplianceModal, setShowComplianceModal] = useState(false);
+  const [worldDropdownOpen, setWorldDropdownOpen] = useState(false);
+  const worldDropdownRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!worldDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (worldDropdownRef.current && !worldDropdownRef.current.contains(e.target as Node)) {
+        setWorldDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [worldDropdownOpen]);
+
+  // Universal authenticated access + reliable first-name lookup across all student/user collections
+  useEffect(() => {
     let active = true;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      const uid = user?.uid || '';
+      if (!uid) {
+        navigate('/portal', { replace: true });
+        return;
+      }
 
-    const verifyAccess = async (firebaseUid: string) => {
       try {
-        const activeImp = getActiveImpersonation();
-        const isMasquerading = Boolean(activeImp?.isMasquerading);
-        const uid =
-          (isMasquerading
-            ? activeImp?.targetUser?.uid || activeImp?.targetUser?.id
-            : '') ||
-          firebaseUid ||
-          sessionStorage.getItem('userId') ||
-          '';
+        const cachedStudentId = sessionStorage.getItem('studentId') || '';
+        const sessionStudentName =
+          sessionStorage.getItem('studentName') || sessionStorage.getItem('userName') || '';
 
-        const cachedRole = String(
-          (isMasquerading ? activeImp?.targetUser?.role : '') ||
-            sessionStorage.getItem('userRole') ||
-            ''
-        )
-          .trim()
-          .toLowerCase();
+        const directFetches = [
+          getDoc(doc(db, 'users', uid)).catch(() => null),
+          getDoc(doc(db, 'students', uid)).catch(() => null),
+          getDoc(doc(db, 'individualStudents', uid)).catch(() => null),
+          cachedStudentId && cachedStudentId !== uid
+            ? getDoc(doc(db, 'students', cachedStudentId)).catch(() => null)
+            : Promise.resolve(null),
+          cachedStudentId && cachedStudentId !== uid
+            ? getDoc(doc(db, 'individualStudents', cachedStudentId)).catch(() => null)
+            : Promise.resolve(null),
+        ];
 
-        if (!uid) {
-          if (active) {
-            setAccessAllowed(false);
-            setDenialReason('Please sign in through your student or tutor portal to access Coding Lab.');
-            setReturnPath('/portal');
-            setCheckingAccess(false);
+        const [userSnap, studentSnap, indivSnap, cachedStudentSnap, cachedIndivSnap] =
+          await Promise.all(directFetches);
+
+        const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : {};
+        let studentDoc: Record<string, any> = {
+          ...(cachedIndivSnap?.exists() ? (cachedIndivSnap.data() as Record<string, any>) : {}),
+          ...(indivSnap?.exists() ? (indivSnap.data() as Record<string, any>) : {}),
+          ...(cachedStudentSnap?.exists() ? (cachedStudentSnap.data() as Record<string, any>) : {}),
+          ...(studentSnap?.exists() ? (studentSnap.data() as Record<string, any>) : {}),
+        };
+
+        // If student profile doc ID differs from auth uid and wasn't cached, query by firebaseUid/userId
+        if (!studentDoc.firstName && !studentDoc.fullName && !studentDoc.name) {
+          const fallbackQueries = await Promise.all([
+            getDocs(query(collection(db, 'students'), where('firebaseUid', '==', uid), limit(1))).catch(
+              () => null
+            ),
+            getDocs(
+              query(collection(db, 'individualStudents'), where('firebaseUid', '==', uid), limit(1))
+            ).catch(() => null),
+            getDocs(query(collection(db, 'students'), where('userId', '==', uid), limit(1))).catch(
+              () => null
+            ),
+            getDocs(
+              query(collection(db, 'individualStudents'), where('userId', '==', uid), limit(1))
+            ).catch(() => null),
+          ]);
+          for (const snap of fallbackQueries) {
+            if (snap && !snap.empty) {
+              studentDoc = { ...studentDoc, ...(snap.docs[0].data() as Record<string, any>) };
+              break;
+            }
           }
-          return;
         }
 
-        // Check user profile role
-        const userSnap = await getDoc(doc(db, 'users', uid)).catch(() => null);
-        const userData = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : null;
-        const effectiveRole = String(userData?.role || cachedRole || '')
-          .trim()
-          .toLowerCase();
+        const accountStatus = String(
+          userDoc.accountStatus || userDoc.status || studentDoc.accountStatus || ''
+        ).toUpperCase();
 
         if (
-          effectiveRole === 'admin' ||
-          effectiveRole === 'super_admin' ||
-          effectiveRole === 'tutor' ||
-          effectiveRole === 'staff'
+          accountStatus === 'SUSPENDED' ||
+          accountStatus === 'DISABLED' ||
+          accountStatus === 'BANNED'
         ) {
           if (active) {
-            setAccessAllowed(true);
-            setReturnPath(
-              effectiveRole === 'admin' || effectiveRole === 'super_admin'
-                ? '/admin/schools'
-                : '/portal/staff'
+            setAccessDeniedMessage(
+              'Your account is currently suspended. Please contact Jaystarbliss Studios support.'
             );
-            setCheckingAccess(false);
+            setCheckingAuth(false);
           }
           return;
         }
 
-        const studentDocId = isMasquerading
-          ? activeImp?.targetUser?.studentDocId || activeImp?.targetUser?.id || uid
-          : sessionStorage.getItem('studentDocId') || uid;
+        const role = String(
+          userDoc.role || sessionStorage.getItem('userRole') || 'student'
+        ).toLowerCase();
 
-        const studentSnap = studentDocId
-          ? await getDoc(doc(db, 'students', studentDocId)).catch(() => null)
-          : null;
-        const studentData = studentSnap?.exists()
-          ? (studentSnap.data() as Record<string, any>)
-          : null;
-
-        const resolvedSchoolId = String(
-          studentData?.schoolId ||
-            userData?.schoolId ||
-            (isMasquerading ? activeImp?.targetUser?.schoolId : '') ||
-            sessionStorage.getItem('schoolId') ||
+        const fullName = String(
+          studentDoc.fullName ||
+            studentDoc.name ||
+            userDoc.fullName ||
+            userDoc.name ||
+            sessionStudentName ||
+            user?.displayName ||
             ''
         ).trim();
 
-        if (!resolvedSchoolId || resolvedSchoolId.toLowerCase() === 'private') {
-          if (active) {
-            setAccessAllowed(false);
-            setDenialReason(
-              'Coding Lab is only available to learners enrolled under an approved, active school programme with Coding Lab enabled.'
-            );
-            setReturnPath('/portal/student');
-            setCheckingAccess(false);
-          }
-          return;
-        }
-
-        const [schoolSnap, subSnap] = await Promise.all([
-          getDoc(doc(db, 'schools', resolvedSchoolId)).catch(() => null),
-          getDoc(doc(db, 'billingSubscriptions', `school_${resolvedSchoolId}`)).catch(() => null),
+        const firstName = extractFirstName([
+          studentDoc.firstName,
+          studentDoc.first_name,
+          userDoc.firstName,
+          userDoc.first_name,
+          studentDoc.fullName,
+          studentDoc.name,
+          userDoc.fullName,
+          userDoc.name,
+          sessionStudentName,
+          user?.displayName,
+          user?.email,
         ]);
 
-        if (!schoolSnap?.exists()) {
-          if (active) {
-            setAccessAllowed(false);
-            setDenialReason('Your school record could not be verified for Coding Lab access.');
-            setReturnPath('/portal/student');
-            setCheckingAccess(false);
-          }
-          return;
-        }
-
-        const schoolDoc = { id: schoolSnap.id, ...(schoolSnap.data() as Record<string, any>) };
-        const subscriptionDoc = subSnap?.exists()
-          ? (subSnap.data() as Record<string, any>)
-          : null;
-
-        const check = resolveSchoolCodingLabEligibility({
-          schoolDoc,
-          subscriptionDoc,
-          studentDoc: studentData || userData,
+        const schoolId = String(
+          studentDoc.schoolId || userDoc.schoolId || sessionStorage.getItem('schoolId') || ''
+        );
+        const studentClass = String(
+          studentDoc.class || studentDoc.grade || userDoc.educationLevel || ''
+        );
+        const ageBandInfo = resolveAgeBandFromStudentProfile({
+          age: Number(studentDoc.age || userDoc.age || 0) || undefined,
+          className: studentClass,
         });
+        const ageBand = ageBandInfo.label;
 
-        if (active) {
-          setAccessAllowed(check.eligible);
-          setDenialReason(
-            check.eligible
-              ? ''
-              : check.reason ||
-                  'Your school programme does not currently have Coding Lab enabled.'
-          );
-          setReturnPath(effectiveRole === 'school' ? '/portal/school' : '/portal/student');
-          setCheckingAccess(false);
+        const [data, studioAccess] = await Promise.all([
+          fetchStudentCodingLabHubData({
+            uid,
+            schoolId,
+            studentClass,
+          }),
+          role === 'staff' ||
+          role === 'tutor' ||
+          role === 'instructor' ||
+          role === 'admin' ||
+          role === 'super_admin'
+            ? checkCurrentUserCodingStudioAccess(uid)
+            : Promise.resolve(false),
+        ]);
+
+        if (!active) return;
+        setHasCodingStudioAccess(studioAccess);
+        setUserProfile({
+          uid,
+          name: fullName || firstName,
+          firstName,
+          role,
+          schoolId,
+          studentClass,
+          ageBand,
+        });
+        setHubData(data);
+        setSelectedHero(data.progress.selectedHero || 'explorer_bot');
+        setSelectedWorldNumber(data.progress.currentWorldNumber || 1);
+
+        // Deep-link launch from Assignments or Learning Paths
+        const qAssignmentId = searchParams.get('assignmentId');
+        const qChallengeId = searchParams.get('challengeId');
+        const qPathId = searchParams.get('pathId');
+
+        if (qAssignmentId) {
+          const task = data.assignedTasks.find((t) => t.id === qAssignmentId);
+          if (task?.challengeSnapshot) {
+            setActiveAssignmentId(task.id);
+            setActiveLevel(task.challengeSnapshot);
+          } else if (task?.challengeId) {
+            const match =
+              data.levels.find((l) => l.id === task.challengeId) ||
+              data.customChallenges.find((c) => c.id === task.challengeId);
+            if (match) {
+              setActiveAssignmentId(task.id);
+              setActiveLevel(match);
+            }
+          }
+        } else if (qChallengeId) {
+          const match =
+            data.levels.find((l) => l.id === qChallengeId) ||
+            data.customChallenges.find((c) => c.id === qChallengeId);
+          if (match) {
+            setActiveLevel(match);
+          }
+        } else if (qPathId) {
+          const pathMatch = data.learningPaths.find((p) => p.id === qPathId);
+          if (pathMatch && pathMatch.challengeIds.length > 0) {
+            setActivePath(pathMatch);
+            const firstId = pathMatch.challengeIds[0];
+            const firstLvl =
+              pathMatch.challengeSnapshots?.find((s) => s.id === firstId) ||
+              data.levels.find((l) => l.id === firstId) ||
+              data.customChallenges.find((c) => c.id === firstId);
+            if (firstLvl) setActiveLevel(firstLvl);
+          }
         }
+
+        setCheckingAuth(false);
       } catch {
         if (active) {
-          setAccessAllowed(false);
-          setDenialReason('Unable to verify your school programme Coding Lab entitlement.');
-          setCheckingAccess(false);
+          const fallbackFirstName = extractFirstName([
+            sessionStorage.getItem('studentName'),
+            sessionStorage.getItem('userName'),
+            user?.displayName,
+            user?.email,
+          ]);
+          setHubData({
+            levels: ALL_BUILTIN_CODING_LAB_LEVELS,
+            customChallenges: [],
+            learningPaths: [],
+            progress: {
+              studentUid: uid,
+              totalXp: 0,
+              completedCount: 0,
+              completedLevelIds: [],
+              masteredConcepts: [],
+              unlockedWorlds: [1],
+              currentWorldNumber: 1,
+              selectedHero: 'explorer_bot',
+              activeLearningPathIds: [],
+            },
+            completedMap: {},
+            assignedTasks: [],
+          });
+          setUserProfile({
+            uid,
+            name: fallbackFirstName,
+            firstName: fallbackFirstName,
+            role: String(sessionStorage.getItem('userRole') || 'student').toLowerCase(),
+            schoolId: '',
+            studentClass: '',
+            ageBand: 'primary_9_11',
+          });
+          setCheckingAuth(false);
         }
       }
-    };
-
-    const unsub = onAuthStateChanged(auth, (user) => {
-      if (!active) return;
-      void verifyAccess(user?.uid || '');
     });
 
     return () => {
       active = false;
       unsub();
     };
-  }, []);
+  }, [navigate, searchParams]);
+
+  const isStaffOrAdmin =
+    userProfile?.role === 'staff' ||
+    userProfile?.role === 'tutor' ||
+    userProfile?.role === 'admin' ||
+    userProfile?.role === 'super_admin' ||
+    userProfile?.role === 'instructor';
+
+  const portalBackPath = useMemo(() => {
+    if (!userProfile) return '/portal';
+    if (userProfile.role === 'admin' || userProfile.role === 'super_admin') return '/admin';
+    if (
+      userProfile.role === 'staff' ||
+      userProfile.role === 'tutor' ||
+      userProfile.role === 'instructor'
+    ) {
+      return '/portal/staff';
+    }
+    if (userProfile.role === 'school' || userProfile.role === 'school_admin') {
+      return '/portal/school';
+    }
+    if (userProfile.role === 'parent') return '/portal/parent';
+    return '/portal/student';
+  }, [userProfile]);
+
+  const allLevels = hubData?.levels || ALL_BUILTIN_CODING_LAB_LEVELS;
+
+  const unlockedWorldSet = useMemo(() => {
+    return new Set(hubData?.progress?.unlockedWorlds || [1]);
+  }, [hubData]);
+
+  const completedSet = useMemo(
+    () => new Set(hubData?.progress?.completedLevelIds || []),
+    [hubData]
+  );
+
+  // Strict step-by-step sequential unlocking:
+  // Level 1 is unlocked; every subsequent level requires the preceding level to be completed.
+  const sequentiallyUnlockedLevelIds = useMemo(() => {
+    const unlockedIds = new Set<string>();
+    if (allLevels.length === 0) return unlockedIds;
+
+    // First global level is always unlocked
+    unlockedIds.add(allLevels[0].id);
+
+    for (let i = 0; i < allLevels.length; i++) {
+      const current = allLevels[i];
+      if (completedSet.has(current.id)) {
+        unlockedIds.add(current.id);
+        if (i + 1 < allLevels.length) {
+          unlockedIds.add(allLevels[i + 1].id);
+        }
+      }
+    }
+
+    // Also ensure within any unlocked world or arena filter, level 1 of an unlocked world is playable
+    // and completing level k in the current view unlocks level k+1 in that view.
+    for (const w of CODING_LAB_WORLDS) {
+      if (unlockedWorldSet.has(w.worldNumber)) {
+        const firstInWorld = allLevels.find(
+          (l) => l.worldNumber === w.worldNumber && l.levelNumber === 1
+        );
+        if (firstInWorld) unlockedIds.add(firstInWorld.id);
+      }
+    }
+
+    return unlockedIds;
+  }, [allLevels, completedSet, unlockedWorldSet]);
+
+  const totalStarsEarned = useMemo(() => {
+    const map = hubData?.completedMap || {};
+    return Object.values(map).reduce((sum, rec) => sum + Number(rec?.bestStars || 0), 0);
+  }, [hubData]);
+
+  const maxAvailableStars = allLevels.length * 3;
+  const overallProgressPercent =
+    allLevels.length > 0
+      ? Math.round(((hubData?.progress?.completedCount || 0) / allLevels.length) * 100)
+      : 0;
+
+  // Next recommended level for the Continue Playing spotlight (strictly sequential)
+  const nextRecommendedLevel = useMemo(() => {
+    return (
+      allLevels.find(
+        (l) => !completedSet.has(l.id) && sequentiallyUnlockedLevelIds.has(l.id)
+      ) ||
+      allLevels.find((l) => !completedSet.has(l.id)) ||
+      allLevels[0]
+    );
+  }, [allLevels, completedSet, sequentiallyUnlockedLevelIds]);
+
+  const featuredArena = useMemo(() => {
+    const type = nextRecommendedLevel?.gameType || 'maze_adventures';
+    return (
+      CODING_LAB_GAME_REGISTRY.find((g) => g.id === type) || CODING_LAB_GAME_REGISTRY[0]
+    );
+  }, [nextRecommendedLevel]);
+
+  const visibleLevelsForMap = useMemo(() => {
+    if (selectedArenaFilter) {
+      return allLevels
+        .filter((l) => l.gameType === selectedArenaFilter)
+        .sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
+    }
+    return allLevels
+      .filter((l) => l.worldNumber === selectedWorldNumber)
+      .sort((a, b) => a.levelNumber - b.levelNumber);
+  }, [allLevels, selectedArenaFilter, selectedWorldNumber]);
+
+  const CHAPTER_SIZE = 30;
+  const totalChaptersForMap = Math.max(1, Math.ceil(visibleLevelsForMap.length / CHAPTER_SIZE));
+  const safeChapterPage = Math.min(selectedChapterPage, totalChaptersForMap - 1);
+  const paginatedLevelsForMap = useMemo(() => {
+    const startIdx = safeChapterPage * CHAPTER_SIZE;
+    return visibleLevelsForMap.slice(startIdx, startIdx + CHAPTER_SIZE);
+  }, [visibleLevelsForMap, safeChapterPage]);
+
+  const handleSelectHero = (hero: HeroStyleId) => {
+    setSelectedHero(hero);
+    void updateSelectedHeroPreference(hero);
+  };
+
+  const openArenaLevelMap = (gameId: CodingLabGameTypeId) => {
+    const entry = CODING_LAB_GAME_REGISTRY.find((g) => g.id === gameId);
+    setSelectedArenaFilter(gameId);
+    setSelectedChapterPage(0);
+    if (entry && entry.primaryWorldNumbers.length > 0) {
+      setSelectedWorldNumber(entry.primaryWorldNumbers[0]);
+    }
+    setViewMode('map');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openWorldLevelMap = (worldNumber: number) => {
+    setSelectedArenaFilter(null);
+    setSelectedWorldNumber(worldNumber);
+    setSelectedChapterPage(0);
+    setViewMode('map');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const getNextPlayableLevel = useCallback((): CodingLabLevelDefinition | null => {
+    if (!activeLevel) return null;
+    if (activePath) {
+      const idx = activePath.challengeIds.indexOf(activeLevel.id);
+      if (idx >= 0 && idx + 1 < activePath.challengeIds.length) {
+        const nextId = activePath.challengeIds[idx + 1];
+        return (
+          activePath.challengeSnapshots?.find((s) => s.id === nextId) ||
+          hubData?.levels.find((l) => l.id === nextId) ||
+          hubData?.customChallenges.find((c) => c.id === nextId) ||
+          null
+        );
+      }
+      return null;
+    }
+    const idx = allLevels.findIndex((l) => l.id === activeLevel.id);
+    if (idx >= 0 && idx + 1 < allLevels.length) {
+      return allLevels[idx + 1];
+    }
+    return null;
+  }, [activeLevel, activePath, allLevels, hubData]);
+
+  // Crash-proof level completion handler (never throws inside setState updater!)
+  const handleVerifyPlaygroundRun = useCallback(
+    async ({
+      workspaceJson,
+      compiledAst,
+      execution,
+      heroStyle,
+    }: {
+      workspaceJson: Record<string, unknown>;
+      compiledAst: any;
+      execution: { stars: number; totalBlocks: number; stepsExecuted: number; passed: boolean };
+      heroStyle: HeroStyleId;
+    }) => {
+      if (!activeLevel) return { xpAwarded: 0 };
+      const levelSnapshot = activeLevel;
+
+      const applyLocalCompletion = (
+        serverProgress?: CodingLabStudentHubData['progress'] | null,
+        serverRunId?: string,
+        serverStars?: number,
+        serverBlocks?: number,
+        serverSteps?: number,
+        xpDelta?: number
+      ) => {
+        setHubData((prev) => {
+          if (!prev) return prev;
+          const prevCompletedMap = prev.completedMap || {};
+          const prevRec = prevCompletedMap[levelSnapshot.id];
+          const prevIds = Array.isArray(prev.progress?.completedLevelIds)
+            ? prev.progress.completedLevelIds
+            : [];
+          const mergedCompletedIds = Array.from(new Set([...prevIds, levelSnapshot.id]));
+          const derived = computeProgressionState(mergedCompletedIds);
+
+          const safeProgress: CodingLabStudentHubData['progress'] =
+            serverProgress && typeof serverProgress === 'object'
+              ? {
+                  studentUid: serverProgress.studentUid || prev.progress.studentUid,
+                  totalXp: Number(serverProgress.totalXp ?? prev.progress.totalXp ?? 0),
+                  completedCount: Number(
+                    serverProgress.completedCount ?? mergedCompletedIds.length
+                  ),
+                  completedLevelIds: Array.isArray(serverProgress.completedLevelIds)
+                    ? serverProgress.completedLevelIds
+                    : mergedCompletedIds,
+                  masteredConcepts: Array.isArray(serverProgress.masteredConcepts)
+                    ? serverProgress.masteredConcepts
+                    : derived.masteredConcepts,
+                  unlockedWorlds: Array.isArray(serverProgress.unlockedWorlds)
+                    ? serverProgress.unlockedWorlds
+                    : derived.unlockedWorlds,
+                  currentWorldNumber: Number(
+                    serverProgress.currentWorldNumber ??
+                      prev.progress.currentWorldNumber ??
+                      1
+                  ),
+                  selectedHero: serverProgress.selectedHero || heroStyle,
+                  activeLearningPathIds: Array.isArray(serverProgress.activeLearningPathIds)
+                    ? serverProgress.activeLearningPathIds
+                    : prev.progress.activeLearningPathIds || [],
+                  updatedAt: serverProgress.updatedAt || new Date().toISOString(),
+                }
+              : {
+                  ...prev.progress,
+                  totalXp:
+                    Number(prev.progress.totalXp || 0) +
+                    (prevRec?.completed ? 0 : Number(xpDelta ?? levelSnapshot.xpReward ?? 50)),
+                  completedCount: mergedCompletedIds.length,
+                  completedLevelIds: mergedCompletedIds,
+                  masteredConcepts: derived.masteredConcepts,
+                  unlockedWorlds: derived.unlockedWorlds,
+                  currentWorldNumber:
+                    derived.unlockedWorlds[derived.unlockedWorlds.length - 1] ||
+                    prev.progress.currentWorldNumber ||
+                    1,
+                  selectedHero: heroStyle,
+                  updatedAt: new Date().toISOString(),
+                };
+
+          return {
+            ...prev,
+            progress: safeProgress,
+            completedMap: {
+              ...prevCompletedMap,
+              [levelSnapshot.id]: {
+                levelId: levelSnapshot.id,
+                worldNumber: levelSnapshot.worldNumber,
+                levelNumber: levelSnapshot.levelNumber,
+                completed: true,
+                bestStars: Math.max(
+                  Number(prevRec?.bestStars || 0),
+                  Number(serverStars ?? execution.stars ?? 1)
+                ),
+                bestBlocks: Number(serverBlocks ?? execution.totalBlocks ?? 0),
+                bestSteps: Number(serverSteps ?? execution.stepsExecuted ?? 0),
+                attempts: Number(prevRec?.attempts || 0) + 1,
+                lastRunId: serverRunId || prevRec?.lastRunId || 'verified-session',
+              },
+            },
+          };
+        });
+      };
+
+      try {
+        const resp = await verifyAndRecordGameRun({
+          levelId: levelSnapshot.id,
+          challengeId: levelSnapshot.isCustom ? levelSnapshot.id : undefined,
+          workspaceJson,
+          compiledAst,
+          heroStyle,
+        });
+        applyLocalCompletion(
+          resp.progress,
+          resp.runId,
+          resp.execution?.stars,
+          resp.execution?.totalBlocks,
+          resp.execution?.stepsExecuted,
+          resp.xpAwarded
+        );
+        return { xpAwarded: Number(resp.xpAwarded ?? 0) };
+      } catch (err) {
+        // Never crash the page when completing a level! Update local session progress cleanly
+        // and surface a gentle non-blocking sync notice in the victory dialog.
+        const alreadyDone = Boolean(hubData?.completedMap?.[levelSnapshot.id]?.completed);
+        const fallbackXp = alreadyDone ? 0 : Number(levelSnapshot.xpReward || 50);
+        applyLocalCompletion(null, undefined, execution.stars, execution.totalBlocks, execution.stepsExecuted, fallbackXp);
+        console.warn('Coding Lab server verification notice:', err);
+        return { xpAwarded: fallbackXp };
+      }
+    },
+    [activeLevel, hubData?.completedMap]
+  );
 
   if (!CODING_LAB_CONFIG.enabled) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
-        <div className="max-w-md text-center space-y-3">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Coding Lab Unavailable</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Coding Lab is currently disabled by platform configuration.
+      <div className="min-h-screen bg-[#EEF7FF] text-slate-800 flex items-center justify-center p-6">
+        <div className="max-w-md text-center space-y-4 rounded-3xl bg-white border border-sky-100 shadow-sm p-8">
+          <Code2 className="w-10 h-10 text-sky-600 mx-auto" />
+          <h1 className="text-xl font-bold text-slate-900">Coding Lab Unavailable</h1>
+          <p className="text-sm text-slate-500">
+            Coding Lab is currently turned off in platform settings.
           </p>
           <button
             type="button"
-            onClick={() => navigate('/portal/student')}
-            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold cursor-pointer"
+            onClick={() => navigate('/portal')}
+            className="px-5 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold cursor-pointer"
           >
             Return to Portal
           </button>
@@ -188,56 +843,1146 @@ const CodingLabPlaygroundPage: React.FC = () => {
     );
   }
 
-  if (checkingAccess) {
+  if (checkingAuth) {
     return (
-      <div className="h-[100dvh] w-full flex flex-col items-center justify-center bg-slate-50 text-slate-700 gap-3">
-        <Loader2 size={28} className="animate-spin text-[#B91C1C]" />
-        <div className="text-sm font-semibold">Verifying Programme Coding Lab Access...</div>
+      <div className="min-h-[100dvh] bg-[#EEF7FF] text-slate-700 flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 animate-spin text-sky-600" />
+        <p className="text-sm font-semibold text-slate-600">Opening Coding Lab...</p>
       </div>
     );
   }
 
-  if (!accessAllowed) {
+  if (accessDeniedMessage) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-6">
-        <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-sm text-center space-y-4">
-          <div className="mx-auto w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
-            <Lock size={22} />
-          </div>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-            Coding Lab Not Enabled for Your Programme
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            {denialReason ||
-              'Coding Lab is only accessible when your school has an approved, active, and paid programme with Coding Lab enabled for your class.'}
-          </p>
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => navigate(returnPath)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 cursor-pointer"
-            >
-              <ArrowLeft size={15} />
-              Return to Portal
-            </button>
-          </div>
+      <div className="min-h-[100dvh] bg-[#EEF7FF] text-slate-800 flex items-center justify-center p-6">
+        <div className="max-w-md text-center space-y-4 rounded-3xl bg-white border border-sky-100 shadow-sm p-8">
+          <Lock className="w-10 h-10 text-rose-500 mx-auto" />
+          <h1 className="text-xl font-bold text-slate-900">Account Restricted</h1>
+          <p className="text-sm text-slate-500">{accessDeniedMessage}</p>
+          <button
+            type="button"
+            onClick={() => navigate('/portal')}
+            className="px-5 py-2.5 rounded-full bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
+          >
+            Back to Portal
+          </button>
         </div>
       </div>
     );
   }
 
+  // Active 3D Gameplay Session
+  if (activeLevel) {
+    const nextLvl = getNextPlayableLevel();
+    return (
+      <>
+        <SEO
+          title={`${activeLevel.title} | Jaystarbliss Coding Lab`}
+          description="Play, think, build, and code in Jaystarbliss Studios 3D Coding Lab."
+        />
+        <CodingLabGamePlayer
+          level={activeLevel}
+          mode={activeAssignmentId ? 'assignment' : 'playground'}
+          initialHero={selectedHero}
+          onHeroChange={handleSelectHero}
+          backLabel={activeAssignmentId ? 'Exit Assignment' : 'Level Map'}
+          onBack={() => {
+            setActiveLevel(null);
+            setActiveAssignmentId(null);
+            setActivePath(null);
+            if (searchParams.toString()) setSearchParams({});
+          }}
+          nextLevelLabel={nextLvl ? `Next: ${nextLvl.title}` : 'Back to Levels'}
+          onNextLevel={() => {
+            if (nextLvl) {
+              setSelectedWorldNumber(nextLvl.worldNumber);
+              setActiveLevel(nextLvl);
+            } else {
+              setActiveLevel(null);
+            }
+          }}
+          onVerifyPlaygroundRun={handleVerifyPlaygroundRun}
+          onSubmitOfficialWork={
+            activeAssignmentId
+              ? async ({ workspaceJson, compiledAst, heroStyle }) => {
+                  await submitAssignmentGameEvidence({
+                    assignmentId: activeAssignmentId,
+                    challengeId: activeLevel.id,
+                    workspaceJson,
+                    compiledAst,
+                    heroStyle,
+                  });
+                  setActiveLevel(null);
+                  setActiveAssignmentId(null);
+                  navigate('/portal/student/assignments');
+                }
+              : undefined
+          }
+        />
+      </>
+    );
+  }
+
+  const currentWorldMeta =
+    CODING_LAB_WORLDS.find((w) => w.worldNumber === selectedWorldNumber) || CODING_LAB_WORLDS[0];
+  const activeArenaMeta = selectedArenaFilter
+    ? CODING_LAB_GAME_REGISTRY.find((g) => g.id === selectedArenaFilter) || null
+    : null;
+  const mapAccentHex = activeArenaMeta?.accentHex || currentWorldMeta.accentHex;
+
+  const featuredArenaLevels = allLevels.filter((l) => l.gameType === featuredArena.id);
+  const featuredArenaDone = featuredArenaLevels.filter((l) => completedSet.has(l.id)).length;
+  const featuredArenaPercent =
+    featuredArenaLevels.length > 0
+      ? Math.round((featuredArenaDone / featuredArenaLevels.length) * 100)
+      : 0;
+
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-slate-100">
+    <div className="relative min-h-[100dvh] text-slate-800 pb-16">
       <SEO
-        title="Coding Lab | Jaystarbliss Dynamic Institute"
-        description="Build interactive visual programming projects in Coding Lab and save standard .sb3 project files directly to your computer."
+        title="Coding Lab — Play. Think. Build. Code. | Jaystarbliss Studios"
+        description="Friendly 3D game-based programming centre for Jaystarbliss Studios learners."
       />
-      <CodingLabEditorHost
-        mode="playground"
-        fullViewport
-        onExit={() => navigate(returnPath)}
-        exitLabel="Back to Portal"
+
+      {/* Animated Cheerful Coding Land Backdrop */}
+      <CodingLandBackdrop
+        variant={viewMode === 'map' ? 'world' : 'home'}
+        accentHex={mapAccentHex}
       />
+
+      {/* Clean, Simple 3-Zone Top Bar */}
+      <header className="sticky top-0 z-30 bg-white/92 border-b border-sky-100 px-4 sm:px-6 lg:px-8 py-3 shadow-xs">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
+          {/* Zone 1: Back + Clean Brand Wordmark */}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => (viewMode === 'map' ? setViewMode('home') : navigate(portalBackPath))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{viewMode === 'map' ? 'Home' : 'Portal'}</span>
+            </button>
+            <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              Coding Lab
+            </span>
+          </div>
+
+          {/* Zone 2: Clean Single-Line Navigation Links */}
+          <nav className="hidden sm:flex items-center gap-6 text-sm font-semibold text-slate-600">
+            <button
+              type="button"
+              onClick={() => setViewMode('home')}
+              className={`py-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                viewMode === 'home'
+                  ? 'border-sky-500 text-sky-700'
+                  : 'border-transparent hover:text-slate-900'
+              }`}
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedArenaFilter(null);
+                setViewMode('map');
+              }}
+              className={`py-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                viewMode === 'map'
+                  ? 'border-sky-500 text-sky-700'
+                  : 'border-transparent hover:text-slate-900'
+              }`}
+            >
+              Level Map
+            </button>
+            {isStaffOrAdmin && hasCodingStudioAccess && (
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(
+                    userProfile?.role === 'admin' || userProfile?.role === 'super_admin'
+                      ? '/admin/coding-lab'
+                      : '/portal/staff/coding-lab'
+                  )
+                }
+                className="py-1 border-b-2 border-transparent hover:text-sky-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Enter Coding Studio
+              </button>
+            )}
+          </nav>
+
+          {/* Zone 3: Quiet Tabular Progress Readout + Primary Continue Action */}
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="hidden md:flex items-center gap-3 text-xs font-bold text-slate-600 tabular-nums">
+              <span className="inline-flex items-center gap-1 text-amber-600">
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                {totalStarsEarned} Stars
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="inline-flex items-center gap-1 text-sky-700">
+                <Trophy className="w-3.5 h-3.5 text-sky-500" />
+                {hubData?.progress?.totalXp || 0} XP
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (nextRecommendedLevel) {
+                  setActiveAssignmentId(null);
+                  setActivePath(null);
+                  setActiveLevel(nextRecommendedLevel);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Next</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* =================================================================== */}
+      {/* VIEW 1: SIMPLE, CHEERFUL EDCLUB-INSPIRED WELCOME HOME               */}
+      {/* =================================================================== */}
+      {viewMode === 'home' && (
+        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10 space-y-10">
+          {/* Personalized Friendly Greeting + Teacher Entry Switcher */}
+          <section className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
+                Hello, {userProfile?.firstName || 'Friend'}.
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 font-medium">
+                {isStaffOrAdmin
+                  ? 'You are viewing the live student Coding Lab experience (3,000 playable levels across 10 worlds). Play any challenge directly.'
+                  : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · Pick a coding world and start building your next adventure.`}
+              </p>
+            </div>
+
+            {isStaffOrAdmin && hasCodingStudioAccess && (
+              <div className="shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      userProfile?.role === 'admin' || userProfile?.role === 'super_admin'
+                        ? '/admin/coding-lab'
+                        : '/portal/staff/coding-lab'
+                    )
+                  }
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Enter Coding Studio</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Top Split: One Featured Spotlight Tile + Soft Rounded Progress Panel (EdClub Style) */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Left: Single Featured Course / Continue Playing Tile */}
+            <div className="lg:col-span-5 rounded-3xl bg-white border border-sky-100 shadow-sm p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-4">
+                <div className="overflow-hidden rounded-2xl aspect-4/3 bg-sky-50">
+                  <ArenaArtwork
+                    src={ARENA_ILLUSTRATIONS[featuredArena.id]}
+                    alt={`${featuredArena.title} game world illustration`}
+                    accentHex={featuredArena.accentHex}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-xs font-bold text-sky-600">
+                    Up Next · World {nextRecommendedLevel?.worldNumber || 1}, Level{' '}
+                    {nextRecommendedLevel?.levelNumber || 1}
+                  </div>
+                  <h2 className="text-xl font-extrabold text-slate-900">{featuredArena.title}</h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    {nextRecommendedLevel?.title || featuredArena.tagline}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-600 tabular-nums">
+                  <span>{hubData?.progress?.totalXp || 0} XP</span>
+                  <span>
+                    {featuredArenaDone}/{featuredArenaLevels.length} Levels · {totalStarsEarned}{' '}
+                    Stars
+                  </span>
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-sky-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    style={{ width: `${Math.max(4, featuredArenaPercent)}%` }}
+                  />
+                </div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (nextRecommendedLevel) {
+                        setActiveAssignmentId(null);
+                        setActivePath(null);
+                        setActiveLevel(nextRecommendedLevel);
+                      }
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-extrabold shadow-sm transition-colors cursor-pointer"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Continue Adventure</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openArenaLevelMap(featuredArena.id)}
+                    className="py-3 px-4 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Levels
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Soft Rounded Progress Rings + Companion Selector */}
+            <div className="lg:col-span-7 rounded-3xl bg-white border border-sky-100 shadow-sm p-6 flex flex-col justify-between gap-6">
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-extrabold text-slate-900">Your Coding Journey</h2>
+                  <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                    {hubData?.progress?.masteredConcepts?.length || 0} coding skills practiced
+                  </span>
+                </div>
+
+                {/* EdClub-inspired Clean Circular Progress Rings */}
+                <div className="grid grid-cols-3 gap-4 py-2">
+                  <CircularStatRing
+                    percent={overallProgressPercent}
+                    valueLabel={`${hubData?.progress?.completedCount || 0}/${allLevels.length}`}
+                    caption="Levels Cleared"
+                    strokeHex="#22C55E"
+                  />
+                  <CircularStatRing
+                    percent={
+                      maxAvailableStars > 0
+                        ? Math.round((totalStarsEarned / maxAvailableStars) * 100)
+                        : 0
+                    }
+                    valueLabel={`${totalStarsEarned}`}
+                    caption="Stars Earned"
+                    strokeHex="#F59E0B"
+                  />
+                  <CircularStatRing
+                    percent={Math.round((unlockedWorldSet.size / CODING_LAB_WORLDS.length) * 100)}
+                    valueLabel={`${unlockedWorldSet.size}/10`}
+                    caption="Worlds Open"
+                    strokeHex="#0EA5E9"
+                  />
+                </div>
+              </div>
+
+              {/* Soft Inline Companion Switcher */}
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-extrabold text-slate-700">Choose Your 3D Coding Buddy</span>
+                  <span className="text-slate-500">Appears inside every 3D world</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {HERO_OPTIONS.map((hero) => {
+                    const active = selectedHero === hero.id;
+                    return (
+                      <button
+                        key={hero.id}
+                        type="button"
+                        onClick={() => handleSelectHero(hero.id)}
+                        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? `${hero.tintBg} ring-2 ring-sky-400/50`
+                            : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Bot
+                            className={`w-4 h-4 shrink-0 ${
+                              active ? hero.tintText : 'text-slate-400'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-slate-900 truncate">
+                              {hero.label}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {hero.tagline}
+                            </div>
+                          </div>
+                        </div>
+                        {active && (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Assigned Missions & Learning Paths (Clean Vertical List, Not Cards!) */}
+          {((hubData?.assignedTasks.length || 0) > 0 ||
+            (hubData?.learningPaths.length || 0) > 0) && (
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="w-5 h-5 text-amber-500" />
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  Your Assigned Missions &amp; Paths
+                </h2>
+              </div>
+
+              <div className="rounded-3xl bg-white border border-sky-100 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                {hubData?.assignedTasks.map((task) => (
+                  <div
+                    key={task.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 hover:bg-amber-50/40 transition-colors"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-bold text-amber-600">
+                        Tutor Assignment · {task.subject}
+                        {task.dueDate ? ` · Due ${task.dueDate}` : ''}
+                      </div>
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                        {task.title}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target =
+                          task.challengeSnapshot ||
+                          allLevels.find((l) => l.id === task.challengeId) ||
+                          hubData.customChallenges.find((c) => c.id === task.challengeId);
+                        if (target) {
+                          setActiveAssignmentId(task.id);
+                          setActiveLevel(target);
+                        }
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Start Assignment</span>
+                    </button>
+                  </div>
+                ))}
+
+                {hubData?.learningPaths.map((lp) => {
+                  const doneInPath = lp.challengeIds.filter((id) => completedSet.has(id)).length;
+                  return (
+                    <div
+                      key={lp.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 hover:bg-sky-50/40 transition-colors"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs font-bold text-sky-600 tabular-nums">
+                          Learning Path · {doneInPath}/{lp.challengeIds.length} Completed
+                        </div>
+                        <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                          {lp.title}
+                        </h3>
+                        {lp.description && (
+                          <p className="text-xs text-slate-500 line-clamp-1">{lp.description}</p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextId =
+                            lp.challengeIds.find((id) => !completedSet.has(id)) ||
+                            lp.challengeIds[0];
+                          const lvl =
+                            lp.challengeSnapshots?.find((s) => s.id === nextId) ||
+                            allLevels.find((l) => l.id === nextId) ||
+                            hubData.customChallenges.find((c) => c.id === nextId);
+                          if (lvl) {
+                            setActivePath(lp);
+                            setActiveAssignmentId(null);
+                            setActiveLevel(lvl);
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Play Path</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Game Arenas — Clean Illustrated List (No Cluttered Card Grid!) */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                Coding Game Arenas
+              </h2>
+              <span className="text-xs font-semibold text-slate-500">
+                Pick an arena to open its numbered level map
+              </span>
+            </div>
+
+            <div className="rounded-3xl bg-white border border-sky-100 shadow-sm divide-y divide-slate-100 overflow-hidden">
+              {CODING_LAB_GAME_REGISTRY.map((game) => {
+                const arenaLevels = allLevels.filter((l) => l.gameType === game.id);
+                const doneCount = arenaLevels.filter((l) => completedSet.has(l.id)).length;
+                const pct =
+                  arenaLevels.length > 0 ? Math.round((doneCount / arenaLevels.length) * 100) : 0;
+
+                return (
+                  <div
+                    key={game.id}
+                    onClick={() => openArenaLevelMap(game.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openArenaLevelMap(game.id);
+                      }
+                    }}
+                    className="group flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 p-4 sm:p-5 hover:bg-sky-50/55 transition-colors cursor-pointer"
+                  >
+                    {/* Relevant Custom Illustration Thumbnail */}
+                    <div className="w-full sm:w-40 h-36 sm:h-28 rounded-2xl overflow-hidden shrink-0 bg-sky-50 shadow-xs">
+                      <ArenaArtwork
+                        src={ARENA_ILLUSTRATIONS[game.id]}
+                        alt={`${game.title} illustration`}
+                        accentHex={game.accentHex}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                      />
+                    </div>
+
+                    {/* Arena Details & Progress */}
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-base sm:text-lg font-extrabold text-slate-900 group-hover:text-sky-700 transition-colors">
+                          {game.title}
+                        </h3>
+                        <span className="text-xs font-bold text-slate-500 tabular-nums">
+                          {doneCount}/{arenaLevels.length} Levels Cleared
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-600 leading-snug">{game.tagline}</p>
+                      <div className="text-xs text-slate-500">
+                        Skills: {game.conceptsSummary}
+                      </div>
+                      <div className="h-2 w-full max-w-md rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${Math.max(doneCount > 0 ? 6 : 0, pct)}%`,
+                            backgroundColor: game.accentHex,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Action Arrow */}
+                    <div className="flex sm:flex-col items-center justify-end shrink-0">
+                      <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-sky-50 group-hover:bg-sky-600 text-sky-700 group-hover:text-white text-xs font-bold transition-colors whitespace-nowrap">
+                        <span>Open Levels</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 10 Coding Worlds — Clean Illustrated List */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+                All 10 Coding Worlds
+              </h2>
+              <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                {allLevels.length} live playable levels · 3,000-level curriculum path
+              </span>
+            </div>
+
+            <div className="rounded-3xl bg-white border border-sky-100 shadow-sm divide-y divide-slate-100 overflow-hidden">
+              {CODING_LAB_WORLDS.map((w) => {
+                const unlocked = unlockedWorldSet.has(w.worldNumber);
+                const worldLevels = allLevels.filter((l) => l.worldNumber === w.worldNumber);
+                const worldDone = worldLevels.filter((l) => completedSet.has(l.id)).length;
+                const worldPct =
+                  worldLevels.length > 0 ? Math.round((worldDone / worldLevels.length) * 100) : 0;
+
+                return (
+                  <div
+                    key={w.id}
+                    onClick={() => openWorldLevelMap(w.worldNumber)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openWorldLevelMap(w.worldNumber);
+                      }
+                    }}
+                    className={`group flex flex-col sm:flex-row sm:items-center gap-4 px-4 sm:px-5 py-3.5 transition-colors cursor-pointer ${
+                      unlocked ? 'hover:bg-emerald-50/40' : 'bg-slate-50/45 hover:bg-slate-50'
+                    }`}
+                  >
+                    {/* World Thumbnail */}
+                    <div className="relative w-24 h-16 rounded-2xl overflow-hidden shrink-0 bg-sky-50">
+                      <ArenaArtwork
+                        src={WORLD_ILLUSTRATIONS[w.worldNumber] || arenaMazeImg}
+                        alt={`World ${w.worldNumber}: ${w.name}`}
+                        accentHex={w.accentHex}
+                        className={`w-full h-full object-cover ${
+                          unlocked ? '' : 'grayscale opacity-70'
+                        }`}
+                      />
+                      {!unlocked && (
+                        <div className="absolute inset-0 bg-slate-900/35 flex items-center justify-center">
+                          <Lock className="w-4 h-4 text-white" />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* World Info */}
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                        <span style={{ color: w.accentHex }}>World {w.worldNumber}</span>
+                        <span className="text-slate-300">·</span>
+                        <span className="text-slate-500">{w.subtitle}</span>
+                      </div>
+                      <div className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                        {w.name}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="h-1.5 w-32 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(worldDone > 0 ? 8 : 0, worldPct)}%`,
+                              backgroundColor: w.accentHex,
+                            }}
+                          />
+                        </div>
+                        <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                          {worldDone}/{worldLevels.length} cleared · Slots {w.levelSlotStart}–
+                          {w.levelSlotEnd}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Right CTA */}
+                    <div className="flex items-center justify-end shrink-0">
+                      {unlocked ? (
+                        <span className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-emerald-50 group-hover:bg-emerald-500 text-emerald-700 group-hover:text-white text-xs font-bold transition-colors whitespace-nowrap">
+                          <span>Explore</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400 whitespace-nowrap">
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Locked</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Tutor-Created Custom Challenges (Clean Simple List) */}
+          {(hubData?.customChallenges.length || 0) > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-sky-600" />
+                <h2 className="text-lg font-extrabold text-slate-900">Tutor Challenges</h2>
+              </div>
+              <div className="rounded-3xl bg-white border border-sky-100 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                {hubData?.customChallenges.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-sky-50/40 transition-colors"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-bold text-sky-600">
+                        Custom Challenge · World {ch.worldNumber}
+                      </div>
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                        {ch.title}
+                      </h3>
+                      <p className="text-xs text-slate-500 line-clamp-1">{ch.objective}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveAssignmentId(null);
+                        setActivePath(null);
+                        setActiveLevel(ch);
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Play</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Clean Quiet Attribution Footer */}
+          <footer className="pt-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-slate-400" />
+              <span>
+                Jaystarbliss Coding Lab · Powered by Google Blockly (Apache-2.0) &amp; Three.js (MIT)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowComplianceModal(true)}
+              className="text-sky-700 font-semibold hover:underline cursor-pointer"
+            >
+              Open-Source Licensing &amp; Attributions
+            </button>
+          </footer>
+        </main>
+      )}
+
+      {/* =================================================================== */}
+      {/* VIEW 2: EDCLUB-STYLE NUMBERED LEVEL MAP OVER ANIMATED CODING LAND   */}
+      {/* =================================================================== */}
+      {viewMode === 'map' && (
+        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
+          {/* Top World/Arena Banner & Single-Button World Switcher Dropdown (No Horizontal Tab Scrollbar!) */}
+          <section className="rounded-3xl bg-white/95 border border-sky-100 shadow-sm p-4 sm:p-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+                <div className="w-16 h-14 sm:w-20 sm:h-16 rounded-2xl overflow-hidden shrink-0 bg-sky-50 shadow-xs">
+                  <ArenaArtwork
+                    src={
+                      activeArenaMeta
+                        ? ARENA_ILLUSTRATIONS[activeArenaMeta.id]
+                        : WORLD_ILLUSTRATIONS[currentWorldMeta.worldNumber] || arenaMazeImg
+                    }
+                    alt={activeArenaMeta ? activeArenaMeta.title : currentWorldMeta.name}
+                    accentHex={mapAccentHex}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-bold" style={{ color: mapAccentHex }}>
+                    {activeArenaMeta
+                      ? 'Game Arena Level Map'
+                      : `World ${currentWorldMeta.worldNumber} · ${currentWorldMeta.subtitle}`}
+                  </div>
+                  <h1 className="text-lg sm:text-2xl font-extrabold text-slate-900 truncate">
+                    {activeArenaMeta ? activeArenaMeta.title : currentWorldMeta.name}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-snug">
+                    {activeArenaMeta ? activeArenaMeta.tagline : currentWorldMeta.description}
+                  </p>
+                </div>
+              </div>
+
+              {/* Right Column: Progress Readout + Combined World Switcher Dropdown Button */}
+              <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 shrink-0">
+                <div className="flex items-center gap-3 text-xs sm:text-sm font-bold text-slate-700 tabular-nums">
+                  <span className="inline-flex items-center gap-1">
+                    <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                    {totalStarsEarned} Stars
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Trophy className="w-4 h-4 text-sky-500" />
+                    {hubData?.progress?.totalXp || 0} XP
+                  </span>
+                  <span className="text-slate-300">·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-600">
+                    <TrendingUp className="w-4 h-4" />
+                    {overallProgressPercent}%
+                  </span>
+                </div>
+
+                {/* Single Creative Combined World Switcher Button + Illustrated Dropdown List */}
+                <div ref={worldDropdownRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setWorldDropdownOpen((o) => !o)}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-extrabold shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Compass className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span>
+                      {selectedArenaFilter
+                        ? 'Switch Coding World'
+                        : `World ${currentWorldMeta.worldNumber}: ${currentWorldMeta.name}`}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-sky-600 transition-transform ${
+                        worldDropdownOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {worldDropdownOpen && (
+                    <div className="absolute right-0 mt-2 w-80 sm:w-96 max-h-[380px] overflow-y-auto rounded-3xl bg-white border border-sky-100 shadow-2xl p-2 z-50 divide-y divide-slate-100">
+                      <div className="px-3 py-2 flex items-center justify-between text-[11px] font-extrabold text-slate-500">
+                        <span>Choose a Coding World</span>
+                        <span>{unlockedWorldSet.size}/10 Open</span>
+                      </div>
+                      {CODING_LAB_WORLDS.map((w) => {
+                        const isSelected =
+                          !selectedArenaFilter && selectedWorldNumber === w.worldNumber;
+                        const unlocked = unlockedWorldSet.has(w.worldNumber);
+                        const wLevels = allLevels.filter((l) => l.worldNumber === w.worldNumber);
+                        const wDone = wLevels.filter((l) => completedSet.has(l.id)).length;
+
+                        return (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedArenaFilter(null);
+                              setSelectedWorldNumber(w.worldNumber);
+                              setSelectedChapterPage(0);
+                              setWorldDropdownOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors cursor-pointer first:rounded-t-2xl last:rounded-b-2xl ${
+                              isSelected
+                                ? 'bg-sky-50 text-sky-950'
+                                : 'hover:bg-slate-50 text-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="relative w-11 h-9 rounded-xl overflow-hidden shrink-0 bg-sky-50">
+                                <ArenaArtwork
+                                  src={WORLD_ILLUSTRATIONS[w.worldNumber] || arenaMazeImg}
+                                  alt={w.name}
+                                  accentHex={w.accentHex}
+                                  className={`w-full h-full object-cover ${
+                                    unlocked ? '' : 'grayscale opacity-70'
+                                  }`}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+                                  <span style={{ color: w.accentHex }}>World {w.worldNumber}</span>
+                                  {!unlocked && <Lock className="w-3 h-3 text-slate-400" />}
+                                </div>
+                                <div className="text-xs font-extrabold text-slate-900 truncate">
+                                  {w.name}
+                                </div>
+                                <div className="text-[10px] text-slate-500 truncate">
+                                  {w.subtitle}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                                {wDone}/{wLevels.length}
+                              </span>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Locked World Notice (if student clicks a world not yet unlocked) */}
+          {!selectedArenaFilter && !unlockedWorldSet.has(currentWorldMeta.worldNumber) ? (
+            <section className="rounded-3xl bg-white/95 border border-sky-100 shadow-sm p-8 text-center max-w-lg mx-auto space-y-3">
+              <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-500 flex items-center justify-center mx-auto">
+                <Lock className="w-7 h-7" />
+              </div>
+              <h2 className="text-lg font-extrabold text-slate-900">
+                Unlock {currentWorldMeta.name}
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Complete at least{' '}
+                <strong className="text-slate-900">
+                  {currentWorldMeta.requiredMasteredFromPrevWorld}
+                </strong>{' '}
+                mastery levels in World {currentWorldMeta.worldNumber - 1} to open these challenges!
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedWorldNumber(Math.max(1, currentWorldMeta.worldNumber - 1))}
+                className="px-5 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Go to World {Math.max(1, currentWorldMeta.worldNumber - 1)}
+              </button>
+            </section>
+          ) : (
+            /* EdClub-Style 5-Column Numbered Level Grid floating over Animated Coding Land */
+            <section className="space-y-5">
+              {/* Compact Chapter Range Dropdown + Interactive Movable Slider */}
+              {totalChaptersForMap > 1 && (
+                <div className="rounded-3xl bg-white/95 border border-sky-100 shadow-xs px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-xs font-extrabold text-slate-800 whitespace-nowrap">
+                      Chapter {safeChapterPage + 1} of {totalChaptersForMap}
+                    </span>
+                    <div className="relative">
+                      <select
+                        aria-label="Select level chapter range"
+                        value={safeChapterPage}
+                        onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
+                        className="appearance-none rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 pl-3.5 pr-8 py-1.5 text-xs font-extrabold text-sky-800 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-sky-400"
+                      >
+                        {Array.from({ length: totalChaptersForMap }, (_, chIdx) => {
+                          const startL = chIdx * CHAPTER_SIZE + 1;
+                          const endL = Math.min(
+                            (chIdx + 1) * CHAPTER_SIZE,
+                            visibleLevelsForMap.length
+                          );
+                          return (
+                            <option key={chIdx} value={chIdx}>
+                              Levels {startL}–{endL} (Chapter {chIdx + 1})
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <ChevronDown className="w-3.5 h-3.5 text-sky-700 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {visibleLevelsForMap.length} Playable Levels
+                    </span>
+                  </div>
+
+                  {/* Interactive Movable Chapter Slider + Prev/Next controls */}
+                  <div className="flex items-center gap-2.5 flex-1 max-w-md">
+                    <button
+                      type="button"
+                      disabled={safeChapterPage <= 0}
+                      onClick={() => setSelectedChapterPage((p) => Math.max(0, p - 1))}
+                      className="px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 disabled:opacity-40 text-sky-700 text-xs font-extrabold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    >
+                      Prev
+                    </button>
+                    <div className="flex-1 flex flex-col gap-1">
+                      <input
+                        type="range"
+                        aria-label="Slide across level chapters"
+                        min={0}
+                        max={totalChaptersForMap - 1}
+                        step={1}
+                        value={safeChapterPage}
+                        onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
+                        className="w-full h-2 rounded-lg appearance-none bg-sky-100 accent-sky-600 cursor-pointer"
+                      />
+                      <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 tabular-nums px-0.5">
+                        <span>1–{Math.min(CHAPTER_SIZE, visibleLevelsForMap.length)}</span>
+                        <span className="text-sky-700">
+                          Viewing {safeChapterPage * CHAPTER_SIZE + 1}–
+                          {Math.min((safeChapterPage + 1) * CHAPTER_SIZE, visibleLevelsForMap.length)}
+                        </span>
+                        <span>
+                          {(totalChaptersForMap - 1) * CHAPTER_SIZE + 1}–{visibleLevelsForMap.length}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={safeChapterPage >= totalChaptersForMap - 1}
+                      onClick={() =>
+                        setSelectedChapterPage((p) => Math.min(totalChaptersForMap - 1, p + 1))
+                      }
+                      className="px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 disabled:opacity-40 text-sky-700 text-xs font-extrabold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                {paginatedLevelsForMap.map((lvl, idxInPage) => {
+                  const mapIndex = safeChapterPage * CHAPTER_SIZE + idxInPage;
+                  const prevInMap = mapIndex > 0 ? visibleLevelsForMap[mapIndex - 1] : null;
+                  const rec = hubData?.completedMap?.[lvl.id];
+                  const isDone = Boolean(rec?.completed || completedSet.has(lvl.id));
+                  const isUnlocked =
+                    isDone ||
+                    sequentiallyUnlockedLevelIds.has(lvl.id) ||
+                    (mapIndex === 0 && unlockedWorldSet.has(lvl.worldNumber)) ||
+                    Boolean(prevInMap && completedSet.has(prevInMap.id));
+                  const bestStars = Number(rec?.bestStars || 0);
+                  const worldMeta =
+                    CODING_LAB_WORLDS.find((w) => w.worldNumber === lvl.worldNumber) ||
+                    currentWorldMeta;
+
+                  return (
+                    <button
+                      key={lvl.id}
+                      type="button"
+                      disabled={!isUnlocked}
+                      onClick={() => {
+                        if (!isUnlocked) return;
+                        setActiveAssignmentId(null);
+                        setActivePath(null);
+                        setActiveLevel(lvl);
+                      }}
+                      className={`group relative rounded-2xl bg-white border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[172px] ${
+                        isUnlocked
+                          ? 'border-sky-100 shadow-sm hover:shadow-md hover:-translate-y-1 cursor-pointer'
+                          : 'border-slate-200/80 bg-white/75 opacity-75 cursor-not-allowed'
+                      }`}
+                    >
+                      {/* Colored Top Accent Strip (exact EdClub blue/world top edge) */}
+                      <div
+                        className="h-1.5 w-full"
+                        style={{
+                          backgroundColor: isUnlocked ? worldMeta.accentHex : '#CBD5E1',
+                        }}
+                      />
+
+                      {/* Top Row: Bold Level Number + Lock if locked */}
+                      <div className="flex items-center justify-between px-3.5 pt-2.5">
+                        <span className="text-lg font-black text-slate-800 tabular-nums leading-none">
+                          {selectedArenaFilter ? lvl.globalLevelNumber : lvl.levelNumber}
+                        </span>
+                        {!isUnlocked && <Lock className="w-4 h-4 text-slate-400" />}
+                      </div>
+
+                      {/* Center: Clean Playful Mission Icon + Stars / Checkmark */}
+                      <div className="flex flex-col items-center justify-center px-3 py-2 gap-1.5">
+                        <div
+                          className="w-12 h-12 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
+                          style={{
+                            backgroundColor: isUnlocked ? `${worldMeta.accentHex}1A` : '#F1F5F9',
+                            color: isUnlocked ? worldMeta.accentHex : '#94A3B8',
+                          }}
+                        >
+                          {renderMissionTypeIcon(lvl, 'w-6 h-6')}
+                        </div>
+
+                        {/* Stars or Green Completed Checkmark (mirroring EdClub Screenshot 2!) */}
+                        {isDone ? (
+                          <div className="flex items-center justify-center gap-1 -mt-1">
+                            <div className="flex items-center gap-0.5">
+                              {[1, 2, 3].map((n) => (
+                                <Star
+                                  key={n}
+                                  className={`w-4 h-4 ${
+                                    n <= bestStars
+                                      ? 'text-amber-400 fill-amber-400 drop-shadow-xs'
+                                      : 'text-slate-200 fill-slate-100'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <span
+                              className="ml-0.5 w-5 h-5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center shadow-xs"
+                              title="Completed"
+                            >
+                              <Check className="w-3 h-3 stroke-[3]" />
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-0.5 h-5">
+                            {[1, 2, 3].map((n) => (
+                              <Star key={n} className="w-3.5 h-3.5 text-slate-200" />
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Bottom Centered Level Title */}
+                      <div className="px-3 pb-3 pt-1 text-center">
+                        <div className="text-xs font-bold text-slate-700 truncate">
+                          {lvl.title}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Clean Honest Curriculum Capacity Footnote */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-white/85 border border-sky-100 text-xs text-slate-600">
+                <span>
+                  Showing <strong className="text-slate-900">{visibleLevelsForMap.length}</strong>{' '}
+                  playable levels ready right now
+                  {!selectedArenaFilter
+                    ? ` in World ${currentWorldMeta.worldNumber} (curriculum slots ${currentWorldMeta.levelSlotStart}–${currentWorldMeta.levelSlotEnd}).`
+                    : '.'}
+                </span>
+                {isStaffOrAdmin && hasCodingStudioAccess && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(
+                        userProfile?.role === 'admin' || userProfile?.role === 'super_admin'
+                          ? '/admin/coding-lab'
+                          : '/portal/staff/coding-lab'
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-sky-700 font-bold hover:underline cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Open Coding Studio</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+        </main>
+      )}
+
+      {/* Open-Source Attributions Modal */}
+      {showComplianceModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="max-w-lg w-full rounded-3xl bg-white border border-sky-100 shadow-xl p-6 space-y-4">
+            <h3 className="text-base font-extrabold text-slate-900">
+              Coding Lab Open-Source Attributions
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {CODING_LAB_CONFIG.compliance.independentProductNotice}
+            </p>
+            <ul className="space-y-2 text-xs text-slate-700">
+              {CODING_LAB_CONFIG.compliance.gameEngineLicenses.map((item) => (
+                <li
+                  key={item.name}
+                  className="flex items-center justify-between rounded-2xl bg-sky-50/70 border border-sky-100 px-3.5 py-2.5"
+                >
+                  <span className="font-bold text-slate-900">{item.name}</span>
+                  <span className="text-emerald-700 font-mono font-semibold">{item.license}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-[11px] text-slate-500">
+              {CODING_LAB_CONFIG.compliance.requiredScratchAttribution}
+            </p>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowComplianceModal(false)}
+                className="px-5 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

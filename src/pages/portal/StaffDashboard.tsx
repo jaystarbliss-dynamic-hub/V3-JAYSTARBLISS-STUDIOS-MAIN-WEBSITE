@@ -40,6 +40,7 @@ import {
   Upload,
   Loader2,
   ImagePlus,
+  Code2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -71,6 +72,7 @@ import PortalHeroBanner, {
 import { Bar3DShape } from '../../components/charts/Bar3DShape';
 import { uploadImageToCloudinary } from '../../lib/cloudinary';
 import { isValidTutorPhotoUrl } from '../../lib/tutorDirectory';
+import { resolveTeacherCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
 
 type ScopeMode = 'OVERALL' | 'SCHOOL' | 'PRIVATE';
 
@@ -117,6 +119,7 @@ const StaffDashboard: React.FC = () => {
   const [tutorPublicProfileStatus, setTutorPublicProfileStatus] = useState('PENDING_REVIEW');
   const [tutorApprovalFlags, setTutorApprovalFlags] = useState<{ approvalStatus?: string; verified?: boolean }>({});
   const [uploadingTutorPhoto, setUploadingTutorPhoto] = useState(false);
+  const [hasCodingStudioAccess, setHasCodingStudioAccess] = useState(false);
 
   const fetchStaffData = async () => {
     setLoading(true);
@@ -174,6 +177,12 @@ const StaffDashboard: React.FC = () => {
         approvalStatus: tData?.approvalStatus,
         verified: tData?.verified === true,
       });
+      setHasCodingStudioAccess(
+        resolveTeacherCodingStudioAccess({
+          userDoc: uData,
+          tutorDoc: tData,
+        })
+      );
       setTutorPhotoChecked(true);
 
       setStudents(loadedStudents);
@@ -756,6 +765,20 @@ const StaffDashboard: React.FC = () => {
             >
               <BookOpenCheck size={13} className="text-[#B91C1C]" /> Assessments
             </Link>
+            <Link
+              to="/coding-lab"
+              className={PORTAL_BANNER_BTN_LIGHT}
+            >
+              <Code2 size={13} className="text-sky-600" /> Enter Coding Lab
+            </Link>
+            {hasCodingStudioAccess && (
+              <Link
+                to="/portal/staff/coding-lab"
+                className={PORTAL_BANNER_BTN_LIGHT}
+              >
+                <Code2 size={13} className="text-emerald-600" /> Enter Coding Studio
+              </Link>
+            )}
           </>
         }
       />

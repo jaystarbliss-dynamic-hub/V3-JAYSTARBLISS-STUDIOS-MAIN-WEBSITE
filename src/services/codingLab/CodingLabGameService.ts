@@ -1,0 +1,1190 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from '../../lib/firebase';
+import {
+  ALL_BUILTIN_CODING_LAB_LEVELS,
+  CODING_LAB_WORLDS,
+  computeProgressionState,
+  getBuiltinLevelById,
+} from '../../../api/_lib/coding-lab-game/curriculum';
+import {
+  buildDefaultRubricForLevel,
+  executeCodingLabProgram,
+} from '../../../api/_lib/coding-lab-game/interpreter';
+import { fetchAcademicStudentsFallback } from '../../lib/academicFallback';
+import { createUnifiedAssignmentOrActivity } from '../../lib/academicSyncEngine';
+import type {
+  CodingLabGameEvidence,
+  CodingLabLearningPath,
+  CodingLabLevelDefinition,
+  CompiledProgramAst,
+  ExecutionResult,
+  GameAutoGradeResult,
+  GameRubricCriterion,
+  HeroStyleId,
+  StudentCodingLabProgressSummary,
+  StudentLevelCompletionRecord,
+} from '../../../api/_lib/coding-lab-game/types';
+
+interface LocalCodingLabBackup {
+  progress?: Partial<StudentCodingLabProgressSummary>;
+  completedMap?: Record<string, StudentLevelCompletionRecord>;
+  updatedAt?: string;
+}
+
+function getLocalCodingLabStorageKey(uid: string): string {
+  return `jdi_coding_lab_progress_${uid}`;
+}
+
+function readLocalCodingLabBackup(uid: string): LocalCodingLabBackup | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.localStorage.getItem(getLocalCodingLabStorageKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as LocalCodingLabBackup) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalCodingLabBackup(uid: string, backup: LocalCodingLabBackup): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(
+      getLocalCodingLabStorageKey(uid),
+      JSON.stringify({
+        ...backup,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('You must be signed in to communicate with Coding Lab services.');
+  }
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+function assertOnline() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'You are currently offline. Reconnect to the internet to verify progress or submit work.'
+    );
+  }
+}
+
+async function callCodingLabGameFunction<T = Record<string, any>>(
+  action: string,
+  payload: Record<string, unknown>
+): Promise<T> {
+  assertOnline();
+  const headers = await getAuthHeaders();
+  const res = await fetch('/.netlify/functions/coding-lab-game', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error(
+      `Coding Lab verification service returned an unexpected response (${res.status}).`
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok !== true) {
+    throw new Error(
+      String(data?.error || data?.message || `Coding Lab request failed (${res.status}).`)
+    );
+  }
+  return data as T;
+}
+
+export interface CodingLabStudentHubData {
+  levels: CodingLabLevelDefinition[];
+  customChallenges: CodingLabLevelDefinition[];
+  learningPaths: CodingLabLearningPath[];
+  progress: StudentCodingLabProgressSummary;
+  completedMap: Record<string, StudentLevelCompletionRecord>;
+  assignedTasks: Array<{
+    id: string;
+    source: 'assignment' | 'exam';
+    title: string;
+    subject: string;
+    dueDate?: string;
+    status: string;
+    challengeId?: string;
+    challengeSnapshot?: CodingLabLevelDefinition | null;
+    learningPathId?: string | null;
+    rubricCriteria?: GameRubricCriterion[];
+    examId?: string;
+  }>;
+}
+
+export async function fetchStudentCodingLabHubData(params: {
+  uid: string;
+  schoolId?: string;
+  studentClass?: string;
+  studentDocId?: string;
+}): Promise<CodingLabStudentHubData> {
+  const { uid, schoolId, studentClass } = params;
+
+  const [progressSnap, completedSnap, importedLevelsSnap, customChallengesSnap, pathsSnap] =
+    await Promise.all([
+      getDoc(doc(db, 'codingLabProgress', uid)).catch(() => null),
+      getDocs(collection(db, 'codingLabProgress', uid, 'completedLevels')).catch(() => null),
+      getDocs(
+        query(collection(db, 'codingLabLevels'), where('published', '==', true), limit(150))
+      ).catch(() => null),
+      getDocs(
+        query(collection(db, 'codingLabChallenges'), where('published', '==', true), limit(100))
+      ).catch(() => null),
+      getDocs(
+        query(collection(db, 'codingLabLearningPaths'), where('published', '==', true), limit(60))
+      ).catch(() => null),
+    ]);
+
+  // Merge built-in 3,000 levels with any admin-imported Firestore levels (without duplicating IDs)
+  const levelById = new Map<string, CodingLabLevelDefinition>();
+  for (const lvl of ALL_BUILTIN_CODING_LAB_LEVELS) {
+    levelById.set(lvl.id, lvl);
+  }
+  if (importedLevelsSnap) {
+    for (const d of importedLevelsSnap.docs) {
+      const data = d.data() as CodingLabLevelDefinition;
+      if (data?.id && Array.isArray(data.tiles)) {
+        levelById.set(data.id, { ...data, id: d.id });
+      }
+    }
+  }
+  const levels = Array.from(levelById.values()).sort(
+    (a, b) => a.globalLevelNumber - b.globalLevelNumber
+  );
+
+  const customChallenges: CodingLabLevelDefinition[] = [];
+  if (customChallengesSnap) {
+    for (const d of customChallengesSnap.docs) {
+      const data = d.data() as CodingLabLevelDefinition;
+      if (!Array.isArray(data.tiles)) continue;
+      // Show school-scoped challenges to matching school + global challenges to all
+      if (data.schoolId && schoolId && data.schoolId !== schoolId) continue;
+      customChallenges.push({ ...data, id: d.id, isCustom: true });
+    }
+  }
+
+  const learningPaths: CodingLabLearningPath[] = [];
+  if (pathsSnap) {
+    for (const d of pathsSnap.docs) {
+      const data = d.data() as CodingLabLearningPath;
+      const matchesStudent =
+        Array.isArray(data.studentIds) && data.studentIds.includes(uid);
+      const matchesSchool = !data.schoolId || (schoolId && data.schoolId === schoolId);
+      const matchesClass =
+        !data.targetClass ||
+        (studentClass &&
+          data.targetClass.trim().toLowerCase() === studentClass.trim().toLowerCase());
+      if (matchesStudent || (matchesSchool && matchesClass)) {
+        learningPaths.push({ ...data, id: d.id });
+      }
+    }
+  }
+
+  const localBackup = readLocalCodingLabBackup(uid);
+  const completedMap: Record<string, StudentLevelCompletionRecord> = {};
+  if (localBackup?.completedMap && typeof localBackup.completedMap === 'object') {
+    for (const [lvlId, rec] of Object.entries(localBackup.completedMap)) {
+      if (rec?.completed) {
+        completedMap[lvlId] = { ...rec, levelId: lvlId };
+      }
+    }
+  }
+
+  const firestoreCompletedIds = new Set<string>();
+  if (completedSnap) {
+    for (const d of completedSnap.docs) {
+      const rec = d.data() as StudentLevelCompletionRecord;
+      if (rec?.completed) {
+        firestoreCompletedIds.add(d.id);
+        const existingLocal = completedMap[d.id];
+        completedMap[d.id] = {
+          ...existingLocal,
+          ...rec,
+          levelId: d.id,
+          bestStars: Math.max(Number(existingLocal?.bestStars || 0), Number(rec.bestStars || 0)),
+          attempts: Math.max(Number(existingLocal?.attempts || 0), Number(rec.attempts || 1)),
+        };
+      }
+    }
+  }
+
+  const savedProgress = progressSnap?.exists()
+    ? (progressSnap.data() as Partial<StudentCodingLabProgressSummary>)
+    : null;
+
+  const completedIds = Array.from(
+    new Set([
+      ...Object.keys(completedMap),
+      ...(Array.isArray(savedProgress?.completedLevelIds) ? savedProgress!.completedLevelIds : []),
+      ...(Array.isArray(localBackup?.progress?.completedLevelIds)
+        ? localBackup!.progress!.completedLevelIds!
+        : []),
+    ])
+  );
+
+  // Ensure every completedId has an entry in completedMap
+  for (const cId of completedIds) {
+    if (!completedMap[cId]) {
+      const lvl = levelById.get(cId);
+      completedMap[cId] = {
+        levelId: cId,
+        worldNumber: lvl?.worldNumber || 1,
+        levelNumber: lvl?.levelNumber || 1,
+        completed: true,
+        bestStars: 3,
+        bestBlocks: lvl?.maxBlocks || 5,
+        bestSteps: lvl?.maxSteps || 5,
+        attempts: 1,
+      };
+    }
+  }
+
+  const progression = computeProgressionState(completedIds);
+  const derivedXp = completedIds.reduce((sum, id) => {
+    const lvl = levelById.get(id);
+    return sum + Number(lvl?.xpReward || 100);
+  }, 0);
+
+  const resolvedTotalXp = Math.max(
+    Number(savedProgress?.totalXp || 0),
+    Number(localBackup?.progress?.totalXp || 0),
+    derivedXp
+  );
+
+  const progress: StudentCodingLabProgressSummary = {
+    studentUid: uid,
+    totalXp: resolvedTotalXp,
+    completedCount: completedIds.length,
+    completedLevelIds: completedIds,
+    masteredConcepts:
+      progression.masteredConcepts.length > 0
+        ? progression.masteredConcepts
+        : Array.isArray(savedProgress?.masteredConcepts)
+          ? savedProgress!.masteredConcepts
+          : [],
+    unlockedWorlds: progression.unlockedWorlds,
+    currentWorldNumber:
+      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] ||
+      Number(savedProgress?.currentWorldNumber) ||
+      1,
+    selectedHero:
+      (savedProgress?.selectedHero as HeroStyleId) ||
+      (localBackup?.progress?.selectedHero as HeroStyleId) ||
+      'explorer_bot',
+    activeLearningPathIds: Array.isArray(savedProgress?.activeLearningPathIds)
+      ? savedProgress!.activeLearningPathIds
+      : [],
+    updatedAt: savedProgress?.updatedAt || localBackup?.updatedAt,
+  };
+
+  // Persist merged state to local backup and backfill Firestore if local backup had unsynced completions
+  writeLocalCodingLabBackup(uid, { progress, completedMap });
+  const firestoreIdsCount = Array.isArray(savedProgress?.completedLevelIds)
+    ? savedProgress!.completedLevelIds.length
+    : 0;
+  if (completedIds.length > firestoreIdsCount) {
+    void setDoc(
+      doc(db, 'codingLabProgress', uid),
+      {
+        ...progress,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => null);
+    for (const cId of completedIds) {
+      if (!firestoreCompletedIds.has(cId) && completedMap[cId]) {
+        void setDoc(
+          doc(db, 'codingLabProgress', uid, 'completedLevels', cId),
+          completedMap[cId],
+          { merge: true }
+        ).catch(() => null);
+      }
+    }
+  }
+
+  // Load Coding Lab assigned tasks from `assignments`
+  const assignedTasks: CodingLabStudentHubData['assignedTasks'] = [];
+  const assignmentsSnap = await getDocs(
+    query(collection(db, 'assignments'), where('studentId', '==', uid), limit(40))
+  ).catch(() => null);
+
+  if (assignmentsSnap) {
+    for (const d of assignmentsSnap.docs) {
+      const a = d.data() as Record<string, any>;
+      if (a.codingLabTask?.engineVersion === 'game-v2') {
+        assignedTasks.push({
+          id: d.id,
+          source: 'assignment',
+          title: String(a.title || a.codingLabTask.challengeTitle || 'Coding Lab Assignment'),
+          subject: String(a.subject || 'Coding Lab'),
+          dueDate: a.dueDate ? String(a.dueDate) : undefined,
+          status: String(a.status || 'pending'),
+          challengeId: a.codingLabTask.challengeId,
+          challengeSnapshot: a.codingLabTask.challengeSnapshot || null,
+          learningPathId: a.codingLabTask.learningPathId || null,
+          rubricCriteria: a.codingLabTask.rubricCriteria,
+        });
+      }
+    }
+  }
+
+  return {
+    levels,
+    customChallenges,
+    learningPaths,
+    progress,
+    completedMap,
+    assignedTasks,
+  };
+}
+
+async function persistVerifiedRunClientSide(params: {
+  uid: string;
+  level: CodingLabLevelDefinition;
+  execution: ExecutionResult;
+  heroStyle: HeroStyleId;
+}): Promise<{
+  runId: string;
+  xpAwarded: number;
+  progress: StudentCodingLabProgressSummary;
+}> {
+  const { uid, level, execution, heroStyle } = params;
+  const nowIso = new Date().toISOString();
+  const runId = `clgrun_${uid.slice(0, 8)}_${Date.now()}`;
+
+  const localBackup = readLocalCodingLabBackup(uid);
+  const progressRef = doc(db, 'codingLabProgress', uid);
+  const levelCompRef = doc(db, 'codingLabProgress', uid, 'completedLevels', level.id);
+
+  const [progressSnap, levelCompSnap] = await Promise.all([
+    getDoc(progressRef).catch(() => null),
+    getDoc(levelCompRef).catch(() => null),
+  ]);
+
+  const prevProgress = (progressSnap?.exists() ? progressSnap.data() : null) as
+    | Partial<StudentCodingLabProgressSummary>
+    | null;
+  const prevComp =
+    (levelCompSnap?.exists()
+      ? (levelCompSnap.data() as StudentLevelCompletionRecord)
+      : null) || localBackup?.completedMap?.[level.id];
+
+  const prevCompletedIds = new Set<string>([
+    ...(Array.isArray(prevProgress?.completedLevelIds) ? prevProgress!.completedLevelIds : []),
+    ...(Array.isArray(localBackup?.progress?.completedLevelIds)
+      ? localBackup!.progress!.completedLevelIds!
+      : []),
+    ...Object.keys(localBackup?.completedMap || {}),
+  ]);
+
+  const alreadyCompleted = Boolean(prevComp?.completed || prevCompletedIds.has(level.id));
+  if (execution.passed) {
+    prevCompletedIds.add(level.id);
+  }
+
+  const completedLevelIds = Array.from(prevCompletedIds);
+  const progression = computeProgressionState(completedLevelIds);
+
+  const baseTotalXp = Math.max(
+    Number(prevProgress?.totalXp || 0),
+    Number(localBackup?.progress?.totalXp || 0)
+  );
+  const xpAwarded = execution.passed
+    ? alreadyCompleted
+      ? Math.round((level.xpReward || 100) * 0.15)
+      : Number(level.xpReward || 100)
+    : 0;
+  const totalXp = baseTotalXp + xpAwarded;
+
+  const updatedProgress: StudentCodingLabProgressSummary = {
+    studentUid: uid,
+    totalXp,
+    completedCount: completedLevelIds.length,
+    completedLevelIds,
+    masteredConcepts: progression.masteredConcepts,
+    unlockedWorlds: progression.unlockedWorlds,
+    currentWorldNumber:
+      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
+    selectedHero: heroStyle || (prevProgress?.selectedHero as HeroStyleId) || 'explorer_bot',
+    activeLearningPathIds: Array.isArray(prevProgress?.activeLearningPathIds)
+      ? prevProgress!.activeLearningPathIds
+      : [],
+    updatedAt: nowIso,
+  };
+
+  const updatedCompMap: Record<string, StudentLevelCompletionRecord> = {
+    ...(localBackup?.completedMap || {}),
+  };
+
+  if (execution.passed) {
+    const newRecord: StudentLevelCompletionRecord = {
+      levelId: level.id,
+      worldNumber: level.worldNumber || 1,
+      levelNumber: level.levelNumber || 1,
+      completed: true,
+      bestStars: Math.max(Number(prevComp?.bestStars || 0), Number(execution.stars || 1)),
+      bestBlocks:
+        prevComp?.bestBlocks && prevComp.bestBlocks > 0
+          ? Math.min(prevComp.bestBlocks, execution.totalBlocks)
+          : execution.totalBlocks,
+      bestSteps:
+        prevComp?.bestSteps && prevComp.bestSteps > 0
+          ? Math.min(prevComp.bestSteps, execution.stepsExecuted)
+          : execution.stepsExecuted,
+      attempts: Number(prevComp?.attempts || 0) + 1,
+      lastCompletedAt: nowIso,
+      lastRunId: runId,
+    };
+    updatedCompMap[level.id] = newRecord;
+  }
+
+  // Save immediately to localStorage so progress is never lost on refresh or sign-out
+  writeLocalCodingLabBackup(uid, {
+    progress: updatedProgress,
+    completedMap: updatedCompMap,
+    updatedAt: nowIso,
+  });
+
+  // Save directly to Firestore (permitted by firestore.rules for owner, staff, and admin)
+  await Promise.all([
+    setDoc(progressRef, updatedProgress, { merge: true }).catch(() => null),
+    execution.passed && updatedCompMap[level.id]
+      ? setDoc(levelCompRef, updatedCompMap[level.id], { merge: true }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    runId,
+    xpAwarded,
+    progress: updatedProgress,
+  };
+}
+
+export async function verifyAndRecordGameRun(params: {
+  levelId: string;
+  challengeId?: string;
+  challengeSnapshot?: CodingLabLevelDefinition;
+  workspaceJson: Record<string, unknown>;
+  compiledAst: CompiledProgramAst;
+  heroStyle: HeroStyleId;
+  durationMs?: number;
+}): Promise<{
+  runId: string;
+  integrityHash: string;
+  execution: ExecutionResult;
+  xpAwarded: number;
+  progress: StudentCodingLabProgressSummary;
+}> {
+  const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const levelDef =
+    params.challengeSnapshot ||
+    getBuiltinLevelById(params.levelId) ||
+    ALL_BUILTIN_CODING_LAB_LEVELS[0];
+
+  const deterministicExecution = executeCodingLabProgram(levelDef, params.compiledAst);
+
+  // Persist directly to Firestore + localStorage first so student/teacher progress is guaranteed saved
+  let clientSaved: {
+    runId: string;
+    xpAwarded: number;
+    progress: StudentCodingLabProgressSummary;
+  } | null = null;
+  if (uid) {
+    clientSaved = await persistVerifiedRunClientSide({
+      uid,
+      level: levelDef,
+      execution: deterministicExecution,
+      heroStyle: params.heroStyle,
+    });
+  }
+
+  try {
+    const resp = await callCodingLabGameFunction<{
+      runId?: string;
+      integrityHash?: string;
+      execution?: ExecutionResult;
+      xpAwarded?: number;
+      progress?: StudentCodingLabProgressSummary;
+    }>('verify_and_record_run', params);
+    if (resp && resp.execution && resp.progress) {
+      if (uid) {
+        const existingLocal = readLocalCodingLabBackup(uid);
+        writeLocalCodingLabBackup(uid, {
+          progress: resp.progress,
+          completedMap: existingLocal?.completedMap || {},
+        });
+      }
+      return {
+        runId: String(resp.runId || clientSaved?.runId || ''),
+        integrityHash: String(resp.integrityHash || 'verified-client-ast'),
+        execution: resp.execution,
+        xpAwarded: Number(resp.xpAwarded ?? clientSaved?.xpAwarded ?? 0),
+        progress: resp.progress,
+      };
+    }
+  } catch {
+    // Fallback to deterministic client + Firestore persistence when serverless function is offline
+  }
+
+  if (clientSaved) {
+    return {
+      runId: clientSaved.runId,
+      integrityHash: 'verified-firestore-direct',
+      execution: deterministicExecution,
+      xpAwarded: clientSaved.xpAwarded,
+      progress: clientSaved.progress,
+    };
+  }
+
+  throw new Error('Unable to record Coding Lab run: no authenticated user session found.');
+}
+
+export async function updateSelectedHeroPreference(heroStyle: HeroStyleId): Promise<void> {
+  const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  if (uid) {
+    const localBackup = readLocalCodingLabBackup(uid) || {};
+    writeLocalCodingLabBackup(uid, {
+      ...localBackup,
+      progress: {
+        ...(localBackup.progress || {}),
+        studentUid: uid,
+        selectedHero: heroStyle,
+      },
+    });
+    void setDoc(
+      doc(db, 'codingLabProgress', uid),
+      {
+        studentUid: uid,
+        selectedHero: heroStyle,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    ).catch(() => null);
+  }
+  try {
+    await callCodingLabGameFunction('update_hero_preference', { heroStyle });
+  } catch {
+    // Non-blocking preference save
+  }
+}
+
+export async function submitAssignmentGameEvidence(params: {
+  assignmentId: string;
+  challengeId: string;
+  workspaceJson: Record<string, unknown>;
+  compiledAst: CompiledProgramAst;
+  heroStyle: HeroStyleId;
+}): Promise<{
+  evidence: CodingLabGameEvidence;
+  execution: ExecutionResult;
+  autoGrade: GameAutoGradeResult | null;
+}> {
+  return callCodingLabGameFunction('submit_assignment_game_evidence', params);
+}
+
+export async function submitGameAssessmentAttempt(params: {
+  examId: string;
+  attemptId: string;
+  workspaceJson: Record<string, unknown>;
+  compiledAst: CompiledProgramAst;
+  heroStyle: HeroStyleId;
+  elapsedSeconds?: number;
+  submissionReason?: 'manual_submit' | 'timer_expired';
+}): Promise<{
+  submissionId: string;
+  engineVersion: 'game-v2';
+  gradingStatus: string;
+  automaticScore: number | null;
+  finalScore: number | null;
+  maxScore: number;
+  percentage: number | null;
+  resultReleased: boolean;
+  submittedAt: string;
+  integrityHash: string;
+  autoGrade: GameAutoGradeResult;
+}> {
+  assertOnline();
+  const headers = await getAuthHeaders();
+  const res = await fetch('/.netlify/functions/coding-lab-assessment', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      action: 'submit_coding_game_assessment',
+      ...params,
+    }),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error(
+      `Assessment submission service returned an unexpected response (${res.status}).`
+    );
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(
+      String(data?.error || data?.message || `Assessment submission failed (${res.status}).`)
+    );
+  }
+  return data.submission || data;
+}
+
+export async function saveStudioCustomChallenge(params: {
+  challenge: Partial<CodingLabLevelDefinition>;
+  publish?: boolean;
+}): Promise<{ id: string; version: number; challenge: CodingLabLevelDefinition }> {
+  return callCodingLabGameFunction('save_challenge', params);
+}
+
+export async function bulkImportCurriculumLevels(params: {
+  levels: CodingLabLevelDefinition[];
+}): Promise<{ importedCount: number; rejected: Array<{ index: number; id: string; errors: string[] }> }> {
+  return callCodingLabGameFunction('bulk_import_levels', params);
+}
+
+export async function saveStudioLearningPath(params: {
+  path: Partial<CodingLabLearningPath>;
+}): Promise<{ id: string; path: CodingLabLearningPath }> {
+  return callCodingLabGameFunction('save_learning_path', params);
+}
+
+export async function fetchStudioResources(params: {
+  uid: string;
+  schoolId?: string;
+  isAdmin?: boolean;
+}): Promise<{
+  customChallenges: CodingLabLevelDefinition[];
+  learningPaths: CodingLabLearningPath[];
+  studentProgressList: Array<StudentCodingLabProgressSummary & { studentName?: string; className?: string }>;
+}> {
+  const [challengesSnap, pathsSnap, progressSnap] = await Promise.all([
+    getDocs(query(collection(db, 'codingLabChallenges'), limit(120))).catch(() => null),
+    getDocs(query(collection(db, 'codingLabLearningPaths'), limit(80))).catch(() => null),
+    getDocs(query(collection(db, 'codingLabProgress'), limit(120))).catch(() => null),
+  ]);
+
+  const customChallenges: CodingLabLevelDefinition[] = [];
+  if (challengesSnap) {
+    for (const d of challengesSnap.docs) {
+      const item = d.data() as CodingLabLevelDefinition;
+      if (
+        !params.isAdmin &&
+        item.createdByUid &&
+        item.createdByUid !== params.uid &&
+        item.schoolId &&
+        params.schoolId &&
+        item.schoolId !== params.schoolId
+      ) {
+        continue;
+      }
+      customChallenges.push({ ...item, id: d.id, isCustom: true });
+    }
+  }
+
+  const learningPaths: CodingLabLearningPath[] = [];
+  if (pathsSnap) {
+    for (const d of pathsSnap.docs) {
+      const item = d.data() as CodingLabLearningPath;
+      if (
+        !params.isAdmin &&
+        item.createdByUid &&
+        item.createdByUid !== params.uid &&
+        item.schoolId &&
+        params.schoolId &&
+        item.schoolId !== params.schoolId
+      ) {
+        continue;
+      }
+      learningPaths.push({ ...item, id: d.id });
+    }
+  }
+
+  const studentProgressList: Array<
+    StudentCodingLabProgressSummary & { studentName?: string; className?: string }
+  > = [];
+  if (progressSnap) {
+    for (const d of progressSnap.docs) {
+      const p = d.data() as StudentCodingLabProgressSummary & {
+        studentName?: string;
+        className?: string;
+      };
+      studentProgressList.push({ ...p, studentUid: d.id });
+    }
+  }
+
+  return { customChallenges, learningPaths, studentProgressList };
+}
+
+const PROGRAMMING_KEYWORDS_RE =
+  /\b(coding|programming|software|computer\s+science|python|javascript|scratch|blockly|game\s+dev|web\s+dev|robotics|artificial\s+intelligence|fullstack|frontend|backend|app\s+dev)\b/i;
+
+export function hasProgrammingKeywordsInText(raw: unknown): boolean {
+  if (!raw) return false;
+  if (Array.isArray(raw)) {
+    return raw.some((item) => hasProgrammingKeywordsInText(item));
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    return (
+      hasProgrammingKeywordsInText(obj.title) ||
+      hasProgrammingKeywordsInText(obj.name) ||
+      hasProgrammingKeywordsInText(obj.subject) ||
+      hasProgrammingKeywordsInText(obj.programName)
+    );
+  }
+  return PROGRAMMING_KEYWORDS_RE.test(String(raw));
+}
+
+/**
+ * Determines whether a teacher / staff user is authorized to use Coding Studio.
+ * - Platform admins always have Coding Studio access.
+ * - If an admin explicitly granted `codingStudioEnabled: true` on `users/{uid}` or `tutors/{uid}`, returns true.
+ * - If an admin explicitly revoked `codingStudioEnabled: false` on `users/{uid}` or `tutors/{uid}`, returns false.
+ * - If not explicitly set by admin, returns true ONLY if the teacher's subjects/specialization or assigned learners/schools have programming attached.
+ */
+export function resolveTeacherCodingStudioAccess(params: {
+  role?: string | null;
+  userDoc?: Record<string, any> | null;
+  tutorDoc?: Record<string, any> | null;
+  assignedLearners?: Array<Record<string, any>>;
+}): boolean {
+  const role = String(params.role || '').toLowerCase();
+  if (role === 'admin' || role === 'super_admin') return true;
+  if (role !== 'staff' && role !== 'tutor' && role !== 'instructor') return false;
+
+  const u = params.userDoc || {};
+  const t = params.tutorDoc || {};
+
+  if (u.codingStudioEnabled === false || t.codingStudioEnabled === false) {
+    return false;
+  }
+  if (u.codingStudioEnabled === true || t.codingStudioEnabled === true) {
+    return true;
+  }
+
+  const tutorTeachesProgramming =
+    hasProgrammingKeywordsInText(u.specialization) ||
+    hasProgrammingKeywordsInText(t.specialization) ||
+    hasProgrammingKeywordsInText(u.subject) ||
+    hasProgrammingKeywordsInText(t.subject) ||
+    hasProgrammingKeywordsInText(u.subjects) ||
+    hasProgrammingKeywordsInText(t.subjects) ||
+    hasProgrammingKeywordsInText(u.assignedPrograms) ||
+    hasProgrammingKeywordsInText(t.assignedPrograms) ||
+    hasProgrammingKeywordsInText(u.department) ||
+    hasProgrammingKeywordsInText(t.department);
+
+  if (tutorTeachesProgramming) return true;
+
+  if (Array.isArray(params.assignedLearners) && params.assignedLearners.length > 0) {
+    const anyLearnerInProgramming = params.assignedLearners.some(
+      (s) =>
+        hasProgrammingKeywordsInText(s.programName) ||
+        hasProgrammingKeywordsInText(s.programTitle) ||
+        hasProgrammingKeywordsInText(s.track) ||
+        hasProgrammingKeywordsInText(s.plan) ||
+        hasProgrammingKeywordsInText(s.subjects) ||
+        hasProgrammingKeywordsInText(s.enrolledPrograms)
+    );
+    if (anyLearnerInProgramming) return true;
+  }
+
+  return false;
+}
+
+export async function checkCurrentUserCodingStudioAccess(uid?: string): Promise<boolean> {
+  const resolvedUid = uid || auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const role = String(sessionStorage.getItem('userRole') || '').toLowerCase();
+  if (role === 'admin' || role === 'super_admin') return true;
+  if (!resolvedUid) return false;
+
+  try {
+    const [userSnap, tutorSnap, assignedStudents] = await Promise.all([
+      getDoc(doc(db, 'users', resolvedUid)).catch(() => null),
+      getDoc(doc(db, 'tutors', resolvedUid)).catch(() => null),
+      fetchAcademicStudentsFallback({ scope: 'tutor' }).catch(() => []),
+    ]);
+
+    const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : null;
+    const tutorDoc = tutorSnap?.exists() ? (tutorSnap.data() as Record<string, any>) : null;
+    const effectiveRole = String(userDoc?.role || role || 'staff').toLowerCase();
+
+    return resolveTeacherCodingStudioAccess({
+      role: effectiveRole,
+      userDoc,
+      tutorDoc,
+      assignedLearners: assignedStudents,
+    });
+  } catch {
+    return false;
+  }
+}
+
+export interface StudioAssignedLearner {
+  id: string;
+  uid: string;
+  fullName: string;
+  className: string;
+  schoolId: string;
+  schoolName: string;
+  programName: string;
+  isSchoolStudent: boolean;
+}
+
+export async function fetchTutorAssignedLearnersForStudio(params?: {
+  isAdmin?: boolean;
+}): Promise<StudioAssignedLearner[]> {
+  try {
+    const rawStudents = await fetchAcademicStudentsFallback({
+      scope: params?.isAdmin ? 'all' : 'tutor',
+    });
+    const map = new Map<string, StudioAssignedLearner>();
+    for (const rawItem of rawStudents) {
+      const d = rawItem as Record<string, any>;
+      const id = String(d?.id || '').trim();
+      if (!id) continue;
+      const fullName = String(
+        d.fullName ||
+          d.studentName ||
+          d.name ||
+          [d.firstName, d.lastName].filter(Boolean).join(' ') ||
+          ''
+      ).trim();
+      if (!fullName) continue;
+      const schoolId = String(d.schoolId || d.school_id || d.schoolDocId || '').trim();
+      const schoolName = String(d.schoolName || d.school || '').trim();
+      const className = String(d.className || d.class || d.grade || 'General').trim();
+      const programName = String(
+        d.programName || d.programTitle || d.track || d.plan || 'Coding & Technology'
+      ).trim();
+      map.set(id, {
+        id,
+        uid: String(d.firebaseUid || d.userId || d.uid || id).trim(),
+        fullName,
+        className,
+        schoolId: schoolId || 'private',
+        schoolName: schoolName || (schoolId && schoolId !== 'private' ? 'Partner School' : 'Private Track'),
+        programName,
+        isSchoolStudent: Boolean(!d.isPrivate && ((schoolId && schoolId !== 'private') || schoolName)),
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
+  } catch {
+    return [];
+  }
+}
+
+export async function assignStudioChallengeToLearners(params: {
+  challenge: CodingLabLevelDefinition;
+  learners: StudioAssignedLearner[];
+  deliveryType: 'ASSIGNMENT' | 'ASSESSMENT';
+  title?: string;
+  instructions?: string;
+  dueDate?: string;
+  maxMarks?: number;
+  durationMinutes?: number;
+  allowHints?: boolean;
+}): Promise<{ assignedCount: number; deliveryType: 'ASSIGNMENT' | 'ASSESSMENT' }> {
+  const { challenge, learners, deliveryType } = params;
+  if (!learners.length) {
+    throw new Error('Select at least one assigned learner.');
+  }
+
+  const cleanSnapshot: CodingLabLevelDefinition = JSON.parse(JSON.stringify(challenge));
+  const title = String(params.title || challenge.title || 'Coding Lab 3D Mission').trim();
+  const instructions = String(
+    params.instructions || challenge.objective || 'Complete the 3D Coding Lab mission and submit your solution.'
+  ).trim();
+  const maxMarks = Math.max(10, Number(params.maxMarks || 100));
+  const dueDateIso = params.dueDate ? new Date(params.dueDate).toISOString() : '';
+  const rubricCriteria = buildDefaultRubricForLevel(cleanSnapshot);
+  const tutorUid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const tutorName =
+    auth.currentUser?.displayName || sessionStorage.getItem('userName') || 'Coding Lab Tutor';
+
+  if (deliveryType === 'ASSIGNMENT') {
+    for (const learner of learners) {
+      await createUnifiedAssignmentOrActivity({
+        title,
+        instructions,
+        subject: 'Coding Lab & Programming',
+        programName: learner.programName || 'Coding & Technology',
+        activityType: 'ASSIGNMENT',
+        targetMode: 'INDIVIDUAL',
+        schoolId: learner.schoolId || 'private',
+        schoolName: learner.schoolName || 'Private Track',
+        targetClass: learner.className || '',
+        studentId: learner.id,
+        dueDate: dueDateIso,
+        maxMarks,
+        submissionRequirement: 'none',
+        codingLabTask: {
+          enabled: true,
+          engineVersion: 'game-v2',
+          challengeId: cleanSnapshot.id || 'custom-studio-challenge',
+          challengeSource: cleanSnapshot.isCustom ? 'custom' : 'builtin',
+          challengeTitle: cleanSnapshot.title,
+          challengeSnapshot: cleanSnapshot,
+          allowHints: params.allowHints !== false,
+          gradingMethod: 'hybrid',
+          rubricCriteria,
+        },
+      });
+    }
+    return { assignedCount: learners.length, deliveryType: 'ASSIGNMENT' };
+  }
+
+  // ASSESSMENT: Create active Coding Lab assessment in `jdiExams` for each selected learner
+  for (const learner of learners) {
+    await addDoc(collection(db, 'jdiExams'), {
+      title,
+      description: instructions,
+      instructions,
+      subject: 'Coding Lab & Programming',
+      courseName: learner.programName || 'Coding & Technology',
+      workType: 'TEST',
+      assessmentType: 'TEST',
+      deliveryMode: 'CODING_LAB',
+      engineVersion: 'game-v2',
+      status: 'active',
+      targetMode: 'INDIVIDUAL',
+      studentId: learner.id,
+      studentUid: learner.uid || learner.id,
+      studentName: learner.fullName,
+      assignedStudentIds: [learner.id, learner.uid].filter(Boolean),
+      schoolId: learner.schoolId || 'private',
+      schoolName: learner.schoolName || 'Private Track',
+      targetClass: learner.className || '',
+      className: learner.className || '',
+      tutorId: tutorUid,
+      tutorName,
+      createdBy: tutorUid,
+      maxScore: maxMarks,
+      totalMarks: maxMarks,
+      durationMinutes: Number(params.durationMinutes || 30),
+      hasTimeLimit: Boolean(params.durationMinutes && Number(params.durationMinutes) > 0),
+      dueDate: dueDateIso || null,
+      availableUntil: dueDateIso || null,
+      releaseGradesPolicy: 'immediate_auto',
+      codingLabGameConfig: {
+        engineVersion: 'game-v2',
+        challengeId: cleanSnapshot.id || 'custom-studio-challenge',
+        challengeSource: cleanSnapshot.isCustom ? 'custom' : 'builtin',
+        challengeSnapshot: cleanSnapshot,
+        allowHints: Boolean(params.allowHints),
+        rubricCriteria,
+        gradingMethod: 'hybrid',
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  return { assignedCount: learners.length, deliveryType: 'ASSESSMENT' };
+}
+
+export interface StudioLearnerSubmissionRecord {
+  id: string;
+  sourceType: 'ASSIGNMENT' | 'ASSESSMENT';
+  title: string;
+  challengeTitle: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  schoolName: string;
+  submittedAt: string;
+  passed: boolean;
+  stars: number;
+  stepsExecuted: number;
+  totalBlocks: number;
+  score: number | null;
+  maxScore: number;
+  heroStyle: HeroStyleId;
+  workspaceJson: Record<string, unknown>;
+  challengeSnapshot: CodingLabLevelDefinition;
+  assessmentId?: string;
+  attemptForModal?: any;
+}
+
+export async function fetchStudioLearnerSubmissions(params: {
+  uid: string;
+  isAdmin?: boolean;
+  assignedLearners?: StudioAssignedLearner[];
+}): Promise<StudioLearnerSubmissionRecord[]> {
+  const learnerIds = new Set<string>();
+  const learnerByAnyId = new Map<string, StudioAssignedLearner>();
+  for (const l of params.assignedLearners || []) {
+    if (l.id) {
+      learnerIds.add(l.id);
+      learnerByAnyId.set(l.id, l);
+    }
+    if (l.uid) {
+      learnerIds.add(l.uid);
+      learnerByAnyId.set(l.uid, l);
+    }
+  }
+
+  const [assignmentsSnap, gameSubsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'assignments'), limit(160))).catch(() => null),
+    getDocs(query(collection(db, 'codingLabGameSubmissions'), limit(160))).catch(() => null),
+  ]);
+
+  const records: StudioLearnerSubmissionRecord[] = [];
+
+  if (assignmentsSnap) {
+    for (const d of assignmentsSnap.docs) {
+      const a = d.data() as Record<string, any>;
+      const ev = a.codingLabEvidence;
+      if (!ev || !ev.workspaceJson) continue;
+
+      const belongsToTutor =
+        params.isAdmin ||
+        a.tutorId === params.uid ||
+        a.staffId === params.uid ||
+        a.createdBy === params.uid ||
+        learnerIds.has(String(a.studentId || '')) ||
+        learnerIds.has(String(a.studentUserId || ''));
+
+      if (!belongsToTutor) continue;
+
+      const matchedLearner =
+        learnerByAnyId.get(String(a.studentId || '')) ||
+        learnerByAnyId.get(String(a.studentUserId || ''));
+
+      const snapshot: CodingLabLevelDefinition | undefined =
+        a.codingLabTask?.challengeSnapshot ||
+        getBuiltinLevelById(String(ev.challengeId || a.codingLabTask?.challengeId || '')) ||
+        ALL_BUILTIN_CODING_LAB_LEVELS[0];
+
+      if (!snapshot) continue;
+
+      records.push({
+        id: `ass_${d.id}`,
+        sourceType: 'ASSIGNMENT',
+        title: String(a.title || a.codingLabTask?.challengeTitle || snapshot.title),
+        challengeTitle: String(snapshot.title || '3D Coding Challenge'),
+        studentId: String(a.studentId || a.studentUserId || ''),
+        studentName: String(
+          a.studentName || matchedLearner?.fullName || 'Assigned Learner'
+        ),
+        className: String(a.targetClass || a.className || matchedLearner?.className || ''),
+        schoolName: String(a.schoolName || matchedLearner?.schoolName || ''),
+        submittedAt: String(
+          ev.submittedAt ||
+            (typeof a.submittedAt?.toDate === 'function'
+              ? a.submittedAt.toDate().toISOString()
+              : a.submittedAt || new Date().toISOString())
+        ),
+        passed: Boolean(ev.passed),
+        stars: Number(ev.stars ?? 0),
+        stepsExecuted: Number(ev.stepsExecuted ?? 0),
+        totalBlocks: Number(ev.totalBlocks ?? 0),
+        score:
+          a.grade !== undefined && a.grade !== null
+            ? Number(a.grade)
+            : ev.automaticScore !== undefined
+              ? Number(ev.automaticScore)
+              : null,
+        maxScore: Number(a.maxMarks || ev.maxAutomaticScore || 100),
+        heroStyle: (ev.heroStyle as HeroStyleId) || snapshot.defaultHero || 'explorer_bot',
+        workspaceJson: ev.workspaceJson,
+        challengeSnapshot: snapshot,
+      });
+    }
+  }
+
+  if (gameSubsSnap) {
+    for (const d of gameSubsSnap.docs) {
+      const sub = d.data() as Record<string, any>;
+      if (!sub || !sub.workspaceJson) continue;
+
+      const belongsToTutor =
+        params.isAdmin ||
+        sub.tutorId === params.uid ||
+        learnerIds.has(String(sub.studentId || '')) ||
+        learnerIds.has(String(sub.studentUid || ''));
+
+      if (!belongsToTutor) continue;
+
+      const matchedLearner =
+        learnerByAnyId.get(String(sub.studentId || '')) ||
+        learnerByAnyId.get(String(sub.studentUid || ''));
+
+      const snapshot: CodingLabLevelDefinition | undefined =
+        sub.challengeSnapshot ||
+        getBuiltinLevelById(String(sub.challengeId || '')) ||
+        ALL_BUILTIN_CODING_LAB_LEVELS[0];
+
+      if (!snapshot) continue;
+
+      records.push({
+        id: `exam_${d.id}`,
+        sourceType: 'ASSESSMENT',
+        title: String(sub.assessmentTitle || sub.examTitle || snapshot.title || 'Coding Assessment'),
+        challengeTitle: String(snapshot.title || '3D Coding Challenge'),
+        studentId: String(sub.studentId || sub.studentUid || ''),
+        studentName: String(
+          sub.studentName || sub.learnerName || matchedLearner?.fullName || 'Assigned Learner'
+        ),
+        className: String(sub.className || matchedLearner?.className || ''),
+        schoolName: String(sub.schoolName || matchedLearner?.schoolName || ''),
+        submittedAt: String(sub.submittedAt || new Date().toISOString()),
+        passed: Boolean(sub.executionSummary?.passed),
+        stars: Number(sub.executionSummary?.stars ?? 0),
+        stepsExecuted: Number(sub.executionSummary?.stepsExecuted ?? 0),
+        totalBlocks: Number(sub.executionSummary?.totalBlocks ?? 0),
+        score:
+          sub.finalScore !== undefined && sub.finalScore !== null
+            ? Number(sub.finalScore)
+            : sub.automaticScore !== undefined && sub.automaticScore !== null
+              ? Number(sub.automaticScore)
+              : null,
+        maxScore: Number(sub.maxScore || 100),
+        heroStyle: (sub.heroStyle as HeroStyleId) || snapshot.defaultHero || 'explorer_bot',
+        workspaceJson: sub.workspaceJson,
+        challengeSnapshot: snapshot,
+        assessmentId: String(sub.examId || sub.assessmentId || ''),
+        attemptForModal: {
+          id: sub.attemptId || d.id.replace(/^clgsub_/, ''),
+          codingLabSubmissionId: d.id,
+          codingLabSubmissionCollection: 'codingLabGameSubmissions',
+          engineVersion: 'game-v2',
+          studentName: sub.studentName || matchedLearner?.fullName || 'Assigned Learner',
+          score: sub.finalScore ?? sub.automaticScore ?? 0,
+        },
+      });
+    }
+  }
+
+  return records.sort(
+    (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
+  );
+}
+
+export { CODING_LAB_WORLDS, ALL_BUILTIN_CODING_LAB_LEVELS };

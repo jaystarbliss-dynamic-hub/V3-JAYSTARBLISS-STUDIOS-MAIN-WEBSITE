@@ -26,7 +26,13 @@ import {
   isPlatformAdminRole,
   isTutorRole,
 } from '../../api/_lib/jdi-assessment.js';
-import { resolveSchoolCodingLabEligibility } from '../../api/_lib/school-programme-entitlement';
+import {
+  buildDefaultRubricForLevel,
+  compileBlocklyWorkspaceToAst,
+  gradeCodingLabGameRun,
+} from '../../api/_lib/coding-lab-game/interpreter';
+import { ALL_BUILTIN_CODING_LAB_LEVELS } from '../../api/_lib/coding-lab-game/curriculum';
+import type { CodingLabLevelDefinition, HeroStyleId } from '../../api/_lib/coding-lab-game/types';
 
 const HEADERS = {
   'Content-Type': 'application/json',
@@ -200,58 +206,8 @@ export const handler: Handler = async (event) => {
       };
     }
 
-    // Verify school programme Coding Lab entitlement before accepting a live submission
-    const resolvedSchoolId = String(
-      initialAttempt.schoolId || exam.schoolId || caller.schoolId || ''
-    ).trim();
-    if (!resolvedSchoolId || resolvedSchoolId.toLowerCase() === 'private') {
-      return {
-        statusCode: 403,
-        headers: HEADERS,
-        body: JSON.stringify({
-          error: 'Coding Lab submissions are only permitted under an active school programme.',
-        }),
-      };
-    }
-    const [schoolSnap, subSnap] = await Promise.all([
-      adminDb.collection('schools').doc(resolvedSchoolId).get().catch(() => null),
-      adminDb
-        .collection('billingSubscriptions')
-        .doc(`school_${resolvedSchoolId}`)
-        .get()
-        .catch(() => null),
-    ]);
-    if (!schoolSnap?.exists) {
-      return {
-        statusCode: 403,
-        headers: HEADERS,
-        body: JSON.stringify({
-          error: 'School record could not be verified for Coding Lab submission.',
-        }),
-      };
-    }
-    const programmeCheck = resolveSchoolCodingLabEligibility({
-      schoolDoc: { id: schoolSnap.id, ...(schoolSnap.data() || {}) },
-      subscriptionDoc: subSnap?.exists ? subSnap.data() || null : null,
-      targetClass: String(
-        initialAttempt.className ||
-          initialAttempt.studentClass ||
-          exam.targetClass ||
-          ''
-      ),
-      programmeId: String(exam.schoolProgramId || exam.programId || '').trim() || undefined,
-    });
-    if (!programmeCheck.eligible) {
-      return {
-        statusCode: 403,
-        headers: HEADERS,
-        body: JSON.stringify({
-          error:
-            programmeCheck.reason ||
-            'Your school programme does not currently have active Coding Lab entitlement.',
-        }),
-      };
-    }
+    // Universal authenticated student access for Coding Lab assessments (no school-programme gating).
+    // Attempt ownership, exam binding, and account integrity checks above remain strictly enforced.
 
     // Load & SHA-256 verify project payload outside transaction (chunks subcollection read)
     let loaded;
@@ -473,7 +429,223 @@ export const handler: Handler = async (event) => {
   }
 
   // =========================================================================
+  // ACTION 1B: LEARNER SUBMITS GAME-V2 CODING LAB ASSESSMENT (SERVER-VERIFIED)
+  // =========================================================================
+  if (action === 'submit_coding_game_assessment') {
+    const examId = String(body.examId || body.assessmentId || '').trim();
+    const attemptId = String(body.attemptId || '').trim();
+    if (!examId || !attemptId) {
+      return {
+        statusCode: 400,
+        headers: HEADERS,
+        body: JSON.stringify({ ok: false, error: 'examId and attemptId are required.' }),
+      };
+    }
+
+    const examRef = adminDb.collection('jdiExams').doc(examId);
+    const attemptRef = adminDb.collection('jdiExamAttempts').doc(attemptId);
+    const submissionId = `clgsub_${attemptId}`;
+    const submissionRef = adminDb.collection('codingLabGameSubmissions').doc(submissionId);
+
+    const [examSnap, initialAttemptSnap] = await Promise.all([examRef.get(), attemptRef.get()]);
+    if (!examSnap.exists || !initialAttemptSnap.exists) {
+      return {
+        statusCode: 404,
+        headers: HEADERS,
+        body: JSON.stringify({ ok: false, error: 'Assessment or attempt not found.' }),
+      };
+    }
+
+    const exam = examSnap.data() as Record<string, any>;
+    const initialAttempt = initialAttemptSnap.data() as Record<string, any>;
+    const attemptOwner = String(initialAttempt.studentUid || initialAttempt.userId || '');
+    if (attemptOwner !== uid) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({ ok: false, error: 'You cannot submit another learner’s attempt.' }),
+      };
+    }
+    if (String(initialAttempt.examId || '') !== examId) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({ ok: false, error: 'Attempt does not match this assessment.' }),
+      };
+    }
+
+    const gameConfig = (exam.codingLabGameConfig || {}) as Record<string, any>;
+    const challengeSnapshot: CodingLabLevelDefinition =
+      gameConfig.challengeSnapshot ||
+      ALL_BUILTIN_CODING_LAB_LEVELS.find((l) => l.id === gameConfig.challengeId) ||
+      ALL_BUILTIN_CODING_LAB_LEVELS[0];
+
+    const maxScore = Math.max(1, Number(exam.maxScore || initialAttempt.maxScore || 20));
+    const gradingMethod = String(gameConfig.gradingMethod || 'automatic').toLowerCase();
+    const rubricCriteria =
+      Array.isArray(gameConfig.rubricCriteria) && gameConfig.rubricCriteria.length > 0
+        ? gameConfig.rubricCriteria
+        : buildDefaultRubricForLevel(challengeSnapshot, maxScore);
+
+    const rawSource =
+      body.workspaceJson && typeof body.workspaceJson === 'object'
+        ? body.workspaceJson
+        : body.compiledAst;
+    const compiledAst = compileBlocklyWorkspaceToAst(rawSource, challengeSnapshot.allowedBlocks);
+    const autoGrade = gradeCodingLabGameRun(challengeSnapshot, compiledAst, rubricCriteria);
+
+    const integrityHash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          uid,
+          examId,
+          attemptId,
+          challengeId: challengeSnapshot.id,
+          main: compiledAst.main,
+          functions: compiledAst.functions,
+        })
+      )
+      .digest('hex');
+
+    const isAutoOnly = gradingMethod === 'automatic';
+    const releaseImmediately =
+      isAutoOnly && String(exam.releaseGradesPolicy || 'immediate').toLowerCase() === 'immediate';
+    const finalScore = isAutoOnly ? Math.min(maxScore, autoGrade.automaticScore) : null;
+    const percentage =
+      finalScore !== null ? calculateScorePercentage(finalScore, maxScore) : null;
+    const attemptStatus = isAutoOnly
+      ? releaseImmediately
+        ? 'released'
+        : 'graded'
+      : 'submitted';
+    const submittedAtIso = new Date().toISOString();
+    const heroStyle: HeroStyleId =
+      body.heroStyle === 'autonomous_rover' || body.heroStyle === 'hover_drone'
+        ? body.heroStyle
+        : 'explorer_bot';
+
+    try {
+      const txResult = await adminDb.runTransaction(async (tx) => {
+        const [liveAttemptSnap, existingSubSnap] = await Promise.all([
+          tx.get(attemptRef),
+          tx.get(submissionRef),
+        ]);
+        if (existingSubSnap.exists) {
+          const existing = existingSubSnap.data() as Record<string, any>;
+          if (existing.integrityHash === integrityHash) {
+            return { status: 200, submission: existing, idempotent: true };
+          }
+          return {
+            status: 409,
+            error: 'A submission for this attempt has already been finalized.',
+          };
+        }
+
+        const liveStatus = String(liveAttemptSnap.data()?.status || 'in_progress').toLowerCase();
+        if (liveStatus !== 'in_progress') {
+          return { status: 409, error: 'This assessment attempt is already closed.' };
+        }
+
+        const submissionDoc = {
+          id: submissionId,
+          engineVersion: 'game-v2',
+          assessmentId: examId,
+          attemptId,
+          learnerUid: uid,
+          learnerName: String(initialAttempt.studentName || caller.name),
+          schoolId: String(initialAttempt.schoolId || exam.schoolId || caller.schoolId || ''),
+          tutorId: String(exam.tutorId || ''),
+          challengeId: challengeSnapshot.id,
+          challengeVersion: challengeSnapshot.version || 1,
+          challengeSnapshot,
+          heroStyle,
+          workspaceJson: body.workspaceJson || {},
+          compiledAst,
+          integrityHash,
+          gradingMethod,
+          gradingStatus: isAutoOnly ? 'graded' : 'pending_manual_review',
+          automaticScore: autoGrade.automaticScore,
+          maxAutomaticScore: autoGrade.maxAutomaticScore,
+          manualScore: null,
+          finalScore,
+          maxScore,
+          percentage,
+          criterionResults: autoGrade.criterionResults,
+          executionSummary: autoGrade.executionSummary,
+          autoGrade,
+          gradeOverrides: [],
+          tutorFeedback: '',
+          resultReleased: releaseImmediately,
+          releasedAt: releaseImmediately ? submittedAtIso : null,
+          submittedAt: submittedAtIso,
+          submissionReason: String(body.submissionReason || 'manual_submit'),
+        };
+
+        const cleanSubmissionDoc = JSON.parse(JSON.stringify(submissionDoc));
+
+        tx.set(submissionRef, {
+          ...cleanSubmissionDoc,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+
+        tx.set(
+          attemptRef,
+          {
+            engineVersion: 'game-v2',
+            codingLabSubmissionId: submissionId,
+            codingLabSubmissionCollection: 'codingLabGameSubmissions',
+            codingLabCriterionResults: autoGrade.criterionResults,
+            codingLabExecutionSummary: autoGrade.executionSummary,
+            status: attemptStatus,
+            score: finalScore,
+            maxScore,
+            percentage,
+            autoGraded: isAutoOnly,
+            resultReleased: releaseImmediately,
+            releasedAt: releaseImmediately ? FieldValue.serverTimestamp() : null,
+            submittedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        return { status: 200, submission: submissionDoc, idempotent: false };
+      });
+
+      if (txResult.status !== 200) {
+        return {
+          statusCode: txResult.status,
+          headers: HEADERS,
+          body: JSON.stringify({ ok: false, error: txResult.error || 'Submission failed.' }),
+        };
+      }
+
+      return {
+        statusCode: 200,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: true,
+          idempotent: Boolean(txResult.idempotent),
+          submission: txResult.submission,
+        }),
+      };
+    } catch (err) {
+      return {
+        statusCode: 500,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Submission transaction failed.',
+        }),
+      };
+    }
+  }
+
+  // =========================================================================
   // ACTION 2: TUTOR / ADMIN GRADES OR OVERRIDES A CODING LAB SUBMISSION
+  // Supports both `codingLabGameSubmissions` (game-v2) and legacy `codingLabSubmissions` (scratch-v1)
   // =========================================================================
   if (action === 'grade_coding_submission') {
     if (!isTutorRole(caller.role) && !isPlatformAdminRole(caller.role)) {
@@ -494,10 +666,16 @@ export const handler: Handler = async (event) => {
       };
     }
 
-    const [examSnap, subSnap] = await Promise.all([
+    const [examSnap, gameSubSnap, legacySubSnap] = await Promise.all([
       adminDb.collection('jdiExams').doc(assessmentId).get(),
+      adminDb.collection('codingLabGameSubmissions').doc(submissionId).get(),
       adminDb.collection('codingLabSubmissions').doc(submissionId).get(),
     ]);
+
+    const targetCollection = gameSubSnap.exists
+      ? 'codingLabGameSubmissions'
+      : 'codingLabSubmissions';
+    const subSnap = gameSubSnap.exists ? gameSubSnap : legacySubSnap;
 
     if (!examSnap.exists || !subSnap.exists) {
       return { statusCode: 404, headers: HEADERS, body: JSON.stringify({ error: 'Assessment or submission not found.' }) };
@@ -561,7 +739,7 @@ export const handler: Handler = async (event) => {
       : existingSub.releasedAt || null;
 
     const batch = adminDb.batch();
-    batch.update(adminDb.collection('codingLabSubmissions').doc(submissionId), {
+    batch.update(adminDb.collection(targetCollection).doc(submissionId), {
       manualScore: manualScore !== undefined ? manualScore : null,
       finalScore,
       percentage,

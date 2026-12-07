@@ -38,9 +38,9 @@ import {
 import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificationHelpers';
 import PortalOnboardingTour from './PortalOnboardingTour';
 import type { PortalTourRole } from '../../lib/portalTour';
-import { resolveSchoolCodingLabEligibility } from '../../lib/schoolProgrammeEntitlement';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import { isRouteAllowedForRestrictedIndividualStudent } from '../../lib/individualOnboarding';
+import { checkCurrentUserCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
 import './portal-polish.css';
 
 type NavItem = {
@@ -106,6 +106,7 @@ function resolvePortalPageTitle(pathname: string, role: string, navGroups: NavGr
   if (clean.endsWith('/courses') || clean.endsWith('/learning-tracks')) return 'Learning & Tracks';
   if (clean.endsWith('/achievements')) return 'Achievements';
   if (clean.endsWith('/edge-club')) return 'Ed Club';
+  if (clean === '/portal/staff/coding-lab') return 'Coding Lab Studio';
   if (clean.endsWith('/coding-lab')) return 'Coding Lab';
   if (clean.endsWith('/roster')) return 'Learners Roster';
   if (clean.endsWith('/learner-progress')) return 'Learner Progress';
@@ -196,6 +197,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   });
   const [tourReplayToken, setTourReplayToken] = useState(0);
   const [sidebarBadgeCounts, setSidebarBadgeCounts] = useState<Record<string, number>>({});
+  const [staffCodingStudioAccess, setStaffCodingStudioAccess] = useState<boolean>(false);
   const profileRef = useRef<HTMLDivElement>(null);
   const { loading: onboardingLoading, state: individualOnboarding } = useIndividualStudentOnboarding(
     role === 'student'
@@ -328,6 +330,9 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           .catch(() => undefined);
       }
       if (role === 'staff') {
+        void checkCurrentUserCodingStudioAccess(targetUid)
+          .then((granted) => setStaffCodingStudioAccess(Boolean(granted)))
+          .catch(() => setStaffCodingStudioAccess(false));
         void getDoc(doc(db, 'tutors', targetUid))
           .then(tSnap => {
             if (!tSnap.exists()) return;
@@ -479,23 +484,13 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               const sData = schoolSnap.data() as any;
               const schoolImg = String(sData.logoUrl || sData.photoURL || sData.avatarUrl || '').trim();
               setPhotoURL(schoolImg || null);
-              const codingLabCheck = resolveSchoolCodingLabEligibility({
-                schoolDoc: { id: schoolSnap.id, ...sData },
-                isLocked: Boolean(entitlement?.isLocked),
-                studentDoc: studentData || userData,
-              });
-              setStudentFeatures((prev) => ({
-                ...prev,
-                codingLab: codingLabCheck.eligible,
-              }));
             } else {
               setPhotoURL(null);
-              setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
             }
           } else {
             setPhotoURL(null);
-            setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
           }
+          setStudentFeatures((prev) => ({ ...prev, codingLab: CODING_LAB_CONFIG.enabled }));
         } else {
           // Individual / Parent-onboarded student can use their own photo if set, else name initial
           const personalImg = String(
@@ -507,7 +502,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               ''
           ).trim();
           setPhotoURL(personalImg || null);
-          setStudentFeatures((prev) => ({ ...prev, codingLab: false }));
+          setStudentFeatures((prev) => ({ ...prev, codingLab: CODING_LAB_CONFIG.enabled }));
         }
 
         setStudentBillingUnlocked(
@@ -763,34 +758,44 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     }
 
     if (role === 'student') {
-      // Restricted self-registered individual students ONLY see Dashboard, Agreements & Documents, and Billing Center
+      // Restricted self-registered individual students ONLY see Dashboard, Agreements & Documents, Billing Center, and Coding Lab (narrow exception)
       if (isRestrictedIndividualStudent) {
+        const restrictedItems: NavItem[] = [
+          {
+            name: 'Dashboard',
+            path: '/portal/student',
+            icon: <LayoutDashboard size={19} />,
+            desc: 'Application & onboarding overview',
+            tourId: 'nav-dashboard',
+          },
+          {
+            name: 'Agreements & Documents',
+            path: '/portal/student/agreements',
+            icon: <FileCheck2 size={19} />,
+            desc: 'Proposals, contracts & electronic signature',
+            tourId: 'nav-agreements',
+          },
+          {
+            name: 'Billing Center',
+            path: '/portal/student/payments',
+            icon: <CreditCard size={19} />,
+            desc: 'Approved programme fees & payments',
+            tourId: 'nav-payments',
+          },
+        ];
+        if (CODING_LAB_CONFIG.enabled) {
+          restrictedItems.push({
+            name: 'Coding Lab',
+            path: '/coding-lab',
+            icon: <Code2 size={19} />,
+            desc: '3D game-based coding missions & practice',
+            tourId: 'nav-coding-lab',
+          });
+        }
         return [
           {
             label: 'Onboarding Portal',
-            items: [
-              {
-                name: 'Dashboard',
-                path: '/portal/student',
-                icon: <LayoutDashboard size={19} />,
-                desc: 'Application & onboarding overview',
-                tourId: 'nav-dashboard',
-              },
-              {
-                name: 'Agreements & Documents',
-                path: '/portal/student/agreements',
-                icon: <FileCheck2 size={19} />,
-                desc: 'Proposals, contracts & electronic signature',
-                tourId: 'nav-agreements',
-              },
-              {
-                name: 'Billing Center',
-                path: '/portal/student/payments',
-                icon: <CreditCard size={19} />,
-                desc: 'Approved programme fees & payments',
-                tourId: 'nav-payments',
-              },
-            ],
+            items: restrictedItems,
           },
         ];
       }
@@ -802,8 +807,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       if (studentFeatures.edClub) {
         academicItems.push({ name: 'Ed Club', path: '/portal/student/edge-club', icon: <Keyboard size={19} />, desc: 'Keyboarding & speed typing portal', tourId: 'nav-edge-club' });
       }
-      if (CODING_LAB_CONFIG.enabled && studentFeatures.codingLab === true) {
-        academicItems.push({ name: 'Coding Lab', path: '/coding-lab', icon: <Code2 size={19} />, desc: 'Visual block coding sandbox', tourId: 'nav-coding-lab' });
+      if (CODING_LAB_CONFIG.enabled) {
+        academicItems.push({ name: 'Coding Lab', path: '/coding-lab', icon: <Code2 size={19} />, desc: '3D game-based programming centre', tourId: 'nav-coding-lab' });
       }
 
       const scheduleItems: NavItem[] = [];
@@ -878,6 +883,19 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           label: 'Academics & Assessments',
           items: [
             { name: 'Assessments', path: '/portal/staff/assessments', icon: <ClipboardCheck size={19} />, desc: 'Create & manage assignments, activities, tests & assessments', tourId: 'nav-assessments' },
+            ...(CODING_LAB_CONFIG.enabled
+              ? [
+                  {
+                    name: 'Coding Lab',
+                    path: '/coding-lab',
+                    icon: <Code2 size={19} />,
+                    desc: staffCodingStudioAccess
+                      ? 'Play 3D coding challenges & access Coding Studio'
+                      : 'Play 3D coding challenges & experience what learners see',
+                    tourId: 'nav-coding-lab',
+                  },
+                ]
+              : []),
             { name: 'Assessment History', path: '/portal/staff/exam-history', icon: <History size={19} />, desc: 'Review history across assignments, activities, tests & assessments', tourId: 'nav-exam-history' },
             { name: 'Academic Reporting', path: '/portal/staff/academic-reporting', icon: <FileText size={19} />, desc: 'Grading profiles, reference lookup & official performance reports', tourId: 'nav-academic-reporting' },
             { name: 'Reference Lookup', path: '/portal/staff/reference-lookup', icon: <ShieldCheck size={19} />, desc: 'Search & verify JDI report and resource reference numbers', tourId: 'nav-reference-lookup' },
@@ -956,6 +974,13 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
   const isItemActive = (path: string) => {
     if (location.pathname === path) return true;
+    if (
+      path === '/coding-lab' &&
+      (location.pathname === '/portal/staff/coding-lab' ||
+        location.pathname.startsWith('/portal/staff/coding-lab/'))
+    ) {
+      return true;
+    }
     // Highlight Assessments in tutor sidebar when on /portal/staff/exams, /portal/staff/assignments, or /portal/staff/exam-authoring
     if (
       role === 'staff' &&

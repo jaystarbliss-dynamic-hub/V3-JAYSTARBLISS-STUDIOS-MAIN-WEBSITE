@@ -1,0 +1,1543 @@
+# JAYSTARBLISS STUDIOS
+# UNIFIED CLASS SCHEDULES – GOOGLE CALENDAR-STYLE REDESIGN & COMPLETE SCHEDULING MANAGEMENT
+
+**Repository:** https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE
+
+**Branch:** main
+
+**Feature:** Class Schedules, Calendar, Tutor Scheduling Management, School Timetables and Class Attendance.
+
+**Implementation:** Repository-aware redesign and functional enhancement of the existing class scheduling system.
+
+---
+
+# 1. PROJECT OBJECTIVE
+
+We want to fundamentally improve the Class Schedules experience across the Jaystarbliss Studios platform.
+
+The current scheduling system works primarily through grouped weekly and chronological lists.
+
+We want to introduce a proper, interactive, Google Calendar-style experience while retaining the existing list-based functionality as an alternative viewing mode.
+
+The new scheduling experience must be consistent across:
+
+1. Student Portal.
+2. Parent Portal.
+3. Tutor/Staff Portal.
+4. School Portal.
+5. Administrator Portal.
+
+The most important change is that parents and students should be able to view their classes in a proper monthly calendar.
+
+Tutors must also have a much better calendar interface for creating and managing their schedules.
+
+Tutors should be able to independently create, edit, update, reschedule and delete schedules within their authorised teaching scope. They must no longer depend on an administrator to perform ordinary scheduling operations.
+
+Schools must have their programme and class timetables configured by their assigned teachers/tutors, with those schedules automatically synchronised to the appropriate student and parent portals.
+
+**Do not build a new standalone scheduling application. Improve and extend the existing scheduling infrastructure.**
+
+Do not rebuild unrelated sections of Jaystarbliss Studios.
+
+---
+
+# 2. MANDATORY REPOSITORY AUDIT BEFORE IMPLEMENTATION
+
+You must inspect the existing connected repository before changing any code.
+
+Do not assume the current implementation from this prompt alone.
+
+Read the actual source files and follow the existing integrations.
+
+The following files are particularly important.
+
+## A. Student and parent scheduling
+
+- `src/pages/portal/PortalCalendar.tsx`
+- `src/pages/portal/StudentLiveClassrooms.tsx`
+- `src/lib/scheduleEngine.ts`
+
+Understand:
+
+- How student identities are resolved.
+- How school enrolment is identified.
+- How programme enrolment is matched.
+- How individual student schedules are matched.
+- How a parent’s linked children are resolved.
+- How class schedules are fetched.
+- How current class status is calculated.
+- How meeting links are resolved.
+- How Join Class buttons are displayed.
+
+Do not compromise student or parent schedule isolation.
+
+## B. Tutor scheduling management
+
+- `src/components/portal/StaffClassSchedulesManager.tsx`
+- `src/pages/portal/PortalLiveClasses.tsx`
+
+Understand:
+
+- How tutors obtain their authorised school list.
+- How assigned private students are resolved.
+- How schedules are created.
+- How recurring schedules are generated.
+- How individual sessions are edited.
+- How attendance is recorded.
+- How class statuses are changed.
+- How meeting links are updated.
+- How recurring schedule groups are identified.
+
+The existing tutor manager is the primary implementation point for the new tutor calendar experience.
+
+## C. School scheduling
+
+- `src/components/portal/SchoolClassScheduleTimeline.tsx`
+- `src/pages/portal/SchoolDashboard.tsx`
+
+Understand:
+
+- How school class schedules are retrieved.
+- How multiple programmes are displayed.
+- How class levels are grouped.
+- How combined class sessions are represented.
+- How individual session statuses are displayed.
+- How the school portal receives tutor-created timetables.
+
+Retain the existing school-level programme and class filtering.
+
+## D. Administrator scheduling
+
+- `src/pages/admin/AdminClassSchedules.tsx`
+
+Understand the existing administrator functionality for:
+
+- Creating recurring timetables.
+- Combining multiple classes.
+- Configuring different time slots.
+- Editing entire timetable series.
+- Editing individual occurrences.
+- Deleting timetable series.
+- Deleting individual occurrences.
+- Managing teacher assignments.
+- Configuring meeting links.
+
+Administrators must retain their existing higher-level management capabilities.
+
+## E. Backend scheduling infrastructure
+
+- `netlify/functions/class-schedules.ts`
+- `netlify/functions/class-schedule-status.ts`
+- `netlify/functions/academic-attendance.ts`
+- `api/_lib/schedule-link-planner.ts`
+- `api/_lib/firebase-admin`
+
+Understand all existing HTTP methods, operations, authorisation checks and Firestore interactions.
+
+## F. Firestore security
+
+Inspect:
+
+- `firestore.rules`
+
+Pay particular attention to:
+
+`match /classSchedules/{scheduleId}`
+
+Understand the current read, create, update and delete permissions.
+
+Also inspect the `attendance` collection rules.
+
+Do not weaken security while expanding tutor functionality.
+
+## G. Existing platform routes
+
+Inspect `src/App.tsx` and `src/components/portal/PortalLayout.tsx`.
+
+Preserve the existing routes and role-specific navigation, including:
+
+- `/portal/student/schedules`
+- `/portal/student/calendar`
+- `/portal/parent/schedules`
+- `/portal/parent/calendar`
+- `/portal/staff/classes`
+- `/portal/staff/calendar`
+- `/portal/school/schedules`
+- `/portal/school/calendar`
+- `/admin/schedules`
+
+Do not break routes or create duplicate scheduling pages unnecessarily.
+
+## Audit deliverable
+
+Before implementing, establish a dependency map documenting:
+
+- Current schedule data structures.
+- Current recurring schedule implementation.
+- Current programme and class matching.
+- Tutor permissions.
+- Student schedule filtering.
+- Parent-linked-child filtering.
+- School schedule visibility.
+- Meeting-link inheritance.
+- Attendance records.
+- Status transitions.
+- Existing automatic completion calculations.
+- Existing schedule creation and deletion pathways.
+- Firestore access rules.
+
+Identify every part of the application that reads or displays class schedules.
+
+The redesign must remain consistent everywhere.
+
+---
+
+# 3. THE NEW CALENDAR EXPERIENCE
+
+We want a proper monthly calendar comparable in its navigation and usability to Google Calendar.
+
+Use the Google Calendar screenshot supplied as the visual reference for layout, particularly the calendar grid, month navigation, view controls and prominent Create New button.
+
+Do not copy Google branding or imitate its entire interface.
+
+This should be a Jaystarbliss Studios calendar experience.
+
+## Monthly calendar layout
+
+The calendar must display an entire month, not merely a weekly timeline.
+
+It should have:
+
+- Month and year heading.
+- Previous-month button.
+- Next-month button.
+- Today button.
+- Calendar view selector.
+- List view selector.
+- Clearly visible weekday headings.
+- Individual date cells.
+- Class-event indicators.
+- Current-day highlighting.
+- Selected-day highlighting.
+
+Use a proper seven-column calendar grid.
+
+Use Monday as the first day of the week to remain consistent with the existing scheduling utilities.
+
+The calendar must correctly render months containing five or six calendar rows.
+
+Include adjacent-month dates in a visually subdued style where appropriate.
+
+### Desktop presentation
+
+On PCs and laptops:
+
+- Display the entire month in a clear calendar grid.
+- Make date cells visually distinct.
+- Use consistent spacing.
+- Give each cell a clearly identifiable boundary.
+- Ensure the calendar uses available horizontal space.
+- Display class information inside cells in a compact, readable way.
+- Show event times where space allows.
+- Indicate multiple classes on the same date.
+- Use a `+N more` indicator when a date has more sessions than can comfortably fit.
+
+The calendar should resemble a proper desktop scheduling application.
+
+### Mobile presentation
+
+On mobile phones:
+
+- Keep all seven weekday columns visible.
+- Maintain square date cells using an appropriate aspect ratio.
+- Scale down typography and internal spacing.
+- Display day numbers clearly.
+- Use small event indicators or compact class counts.
+- Prevent horizontal scrolling.
+- Prevent event text from breaking the calendar layout.
+- Ensure the calendar fits the available screen width.
+- Keep navigation and view controls accessible.
+
+Do not simply shrink the desktop interface without adjusting the content.
+
+The mobile calendar must remain a genuine monthly calendar.
+
+Where multiple classes occur on one date, show compact indicators rather than forcing full event details into a tiny square.
+
+---
+
+# 4. VIEWING CLASS DETAILS
+
+This is one of the most important parts.
+
+When a parent or student hovers over or clicks a date, they should be able to see the classes scheduled for that date.
+
+Hover must not be the only interaction.
+
+Clicking must also work on desktop, tablets and mobile phones.
+
+### Desktop interaction
+
+When a user hovers over a date, display an appropriate lightweight preview.
+
+When they click the date, open a properly designed popover or day-details panel.
+
+### Mobile interaction
+
+When a user taps a date, open a responsive bottom sheet or equivalent mobile-friendly panel containing all classes for that date.
+
+### Details to display
+
+For each class, show:
+
+- Class or lesson title.
+- Programme name.
+- Date.
+- Starting time.
+- Ending time.
+- Duration.
+- Assigned tutor's name.
+- Student name where relevant.
+- School name where relevant.
+- Grade/class level where relevant.
+- Online or physical class status.
+- Physical class location where applicable.
+- Meeting platform.
+- Class status.
+- Meeting link availability.
+
+For parents, identify which child the class belongs to.
+
+A parent with multiple enrolled children must be able to distinguish their children's sessions clearly.
+
+### Join Class button
+
+Where a valid online meeting link exists, display a clearly identifiable:
+
+**JOIN CLASS**
+
+button.
+
+When clicked:
+
+- Resolve the correct meeting link for that particular occurrence.
+- Validate the HTTPS URL using the existing meeting-link utilities.
+- Open the meeting in a new tab.
+- Never accidentally use another week's custom meeting link.
+- Respect whether the session uses an inherited or custom meeting link.
+
+If the link has not been configured, show:
+
+**Meeting link not configured yet.**
+
+Do not display a broken Join Class button.
+
+For physical lessons, display the class location rather than a virtual joining button.
+
+A tutor must be able to add the joining link later, and the appropriate button must become available automatically when the schedule is updated.
+
+---
+
+# 5. CALENDAR MODE AND LIST MODE
+
+We are not removing the current list-based schedule experience.
+
+We are introducing two viewing modes.
+
+## A. Calendar mode
+
+This is the new monthly calendar described above.
+
+It should be the primary and default experience for parents and students.
+
+It must also be available to tutors and appropriate school users.
+
+## B. List mode
+
+Retain the existing chronological schedule implementation.
+
+The current grouped weekly and daily presentation is useful for users who prefer reading their schedules as a list.
+
+Preserve its important features, including:
+
+- Teaching week grouping.
+- Day grouping.
+- Individual session information.
+- Session expansion.
+- Class status.
+- Tutor information.
+- Join links.
+- Reschedule information.
+- Absence and cancellation reasons.
+
+Do not throw away this existing functionality.
+
+Improve its default filtering.
+
+### Default status filtering
+
+Currently, some existing schedule screens initialise their status filters to `ALL`.
+
+Change the normal list view so it initially displays:
+
+**Upcoming & Ongoing**
+
+This means:
+
+- Show upcoming scheduled classes.
+- Show currently ongoing classes.
+- Do not clutter the default view with historical completed sessions.
+
+Provide a separate History/Completed view for previous classes.
+
+Where an active-status filter is labelled "All", make its behaviour truthful: completed historical sessions must remain separate from the default active timetable.
+
+Provide additional filters where useful:
+
+- Upcoming.
+- Ongoing.
+- Completed/History.
+- Cancelled.
+- Absent.
+- Rescheduled.
+- Not Completed.
+
+Do not make completed sessions appear by default merely because a filter is set to `ALL`.
+
+### View switching
+
+Switching between Calendar and List should not discard the user's selected:
+
+- School.
+- Child.
+- Class.
+- Programme.
+- Date range.
+
+The two views must use the same underlying schedule records and status rules.
+
+---
+
+# 6. STUDENT PORTAL
+
+Every student should be able to access their own class schedule.
+
+Use the existing student route:
+
+`/portal/student/schedules`
+
+and the existing calendar route.
+
+Do not build a new student scheduling authentication system.
+
+The student calendar must display only classes assigned to that student.
+
+For private learners:
+
+- Match the individual student record.
+- Match their enrolled programme.
+- Display their assigned tutor.
+- Display the appropriate meeting link.
+
+For school learners:
+
+- Match the school.
+- Match the enrolled programme.
+- Match the correct grade/class.
+- Display the applicable class sessions.
+- Display the assigned tutor.
+- Display the appropriate joining link.
+
+Do not expose classes from unrelated programmes, schools or individual students.
+
+Preserve:
+
+- `resolveFullStudentEnrollmentContext`
+- `doesScheduleMatchStudent`
+- Existing student ID and email compatibility.
+- Parent-enrolment handling.
+- Existing student account security.
+
+When the student clicks a date, display the class details and Join Class action.
+
+---
+
+# 7. PARENT PORTAL
+
+Parents must also have a complete monthly calendar experience.
+
+Use the existing:
+
+`/portal/parent/schedules`
+
+and existing calendar routes.
+
+A parent should see schedules belonging to their linked children.
+
+### Multiple children
+
+Where a parent has more than one child, provide a simple child selector:
+
+- All Children.
+- Child A.
+- Child B.
+- Other linked children.
+
+Selecting a child should update both Calendar mode and List mode.
+
+The parent must be able to see which child has which class.
+
+Do not mix schedules between unrelated parents.
+
+Continue using the existing linked-child resolution logic and authorised parent/child relationship.
+
+### Parent interaction
+
+The parent should be able to:
+
+- Navigate between months.
+- Select a date.
+- See all of the child's classes on that date.
+- See the tutor.
+- See class times.
+- See programme and class details.
+- See whether the class is online or physical.
+- Join an available online class.
+- See whether a class is completed, cancelled or rescheduled.
+
+Parents should not receive tutor editing controls.
+
+The parent calendar is primarily a read-only scheduling and joining experience.
+
+---
+
+# 8. TUTOR / STAFF PORTAL – COMPLETE SCHEDULING MANAGEMENT
+
+This is another major priority.
+
+Tutors must have a much more intuitive schedule management experience.
+
+Currently, the staff portal uses:
+
+`/portal/staff/classes`
+
+which renders `PortalLiveClasses` and `StaffClassSchedulesManager`.
+
+The staff calendar route also uses the existing tutor scheduling manager.
+
+Improve these existing interfaces.
+
+Do not introduce a separate standalone tutor scheduling application.
+
+## Google Calendar-style toolbar
+
+Create a clean calendar toolbar.
+
+At the top right, provide a prominent:
+
+**+ CREATE NEW**
+
+button.
+
+This should be one of the most visible controls.
+
+The toolbar should also include:
+
+- Month navigation.
+- Today.
+- Calendar/List toggle.
+- Date navigation.
+- School filter.
+- Private student filter.
+- Programme filter.
+- Status filter.
+
+On mobile, controls should wrap or collapse into accessible menus without horizontal overflow.
+
+## Create New menu
+
+When the tutor selects Create New, allow them to choose:
+
+1. Private Student Schedule.
+2. School Programme Schedule.
+3. Single Class Session.
+
+Keep the creation process straightforward.
+
+Do not force tutors through unnecessary administrative steps.
+
+---
+
+# 9. INDIVIDUAL STUDENT SCHEDULE CREATION
+
+Every individual learner should have a schedule configured for their relevant enrolled programme or programmes.
+
+A tutor should be able to:
+
+- Select an authorised student.
+- Select the student's enrolled programme.
+- Enter the class title.
+- Select a date.
+- Select the start time.
+- Select the end time.
+- Configure recurrence.
+- Select recurring days.
+- Enter a meeting link, if available.
+- Select online or physical delivery.
+- Enter a physical venue where necessary.
+- Save the schedule.
+
+The schedule must be associated with the correct child.
+
+Where a child is parent-enrolled, the same schedule must appear in the child's student portal and the linked parent's portal.
+
+Where a student has multiple programmes, do not mistakenly assign every class to every programme.
+
+The schedule must be programme-specific.
+
+### Recurring sessions
+
+Continue supporting:
+
+- Single sessions.
+- Weekly recurring sessions.
+- Multiple selected days.
+- Defined recurrence periods.
+- Individual occurrence management.
+
+Retain the existing schedule group and occurrence relationships where practical.
+
+Use the existing schedule utilities rather than rebuilding recurrence calculations from scratch.
+
+---
+
+# 10. SCHOOL PROGRAMME SCHEDULE CREATION
+
+Tutors must also be able to create schedules for schools.
+
+The tutor should be able to:
+
+1. Select an authorised partner school.
+2. Select the programme.
+3. Select the applicable class or grade levels.
+4. Choose whether the schedule applies to one class, selected classes, a grade range or all eligible classes.
+5. Set the session title.
+6. Set the date and time.
+7. Configure recurrence.
+8. Configure the online meeting link or physical location.
+9. Publish the timetable.
+
+The resulting schedule must automatically become available to the appropriate enrolled students.
+
+### School class matching
+
+Preserve the existing school and programme matching.
+
+For example:
+
+A teacher creates a schedule for:
+
+- School: Example Academy.
+- Programme: Digital Technology.
+- Classes: Grade 4 and Grade 5.
+- Day: Tuesday.
+- Time: 10:00 AM–11:00 AM.
+
+Only students who satisfy the existing school, class and applicable programme matching rules should receive that schedule.
+
+Parents of those students should also see the relevant classes.
+
+Do not broadcast one school's timetable to every student.
+
+Do not mix private individual schedules with school programme schedules.
+
+### Combined classes
+
+Preserve the current support for combined classes.
+
+One class session may apply to several class levels, but the calendar must still display the relevant class information correctly.
+
+---
+
+# 11. FULL TUTOR SCHEDULE MANAGEMENT – CREATE, EDIT AND DELETE
+
+Tutors must have meaningful control over their own schedules.
+
+The existing StaffClassSchedulesManager provides schedule creation, single-session editing and meeting-link management, but it does not currently expose the complete delete workflow available to administrators.
+
+Complete this functionality.
+
+Tutors must be able to:
+
+### Create
+
+Create individual student and school programme schedules within their authorised assignments.
+
+### Edit
+
+Edit an individual session.
+
+Edit the recurring schedule series.
+
+Adjust future occurrences.
+
+Change:
+
+- Class title.
+- Programme.
+- Date.
+- Day.
+- Start time.
+- End time.
+- Duration.
+- Class location.
+- Meeting link.
+- Delivery mode where applicable.
+- Applicable class levels.
+
+When editing recurring schedules, provide appropriate options:
+
+- This session only.
+- This and selected future sessions.
+- All applicable future sessions.
+- Entire future schedule series.
+
+Do not blindly overwrite past completed sessions.
+
+### Delete
+
+Provide two separate deletion actions:
+
+**Delete this session**
+
+Deletes or safely archives only the selected occurrence.
+
+**Delete recurring schedule**
+
+Removes or safely archives the applicable future recurring series.
+
+Where necessary, provide an option to remove only future occurrences from a selected date.
+
+### Important historical-data protection
+
+Do not permanently delete historical sessions that contain attendance records, completion information or other academic history.
+
+For historical or completed occurrences, use an appropriate archival or cancellation mechanism.
+
+Never delete related attendance records or student history simply because a tutor changes a recurring timetable.
+
+Display a confirmation before deleting multiple occurrences.
+
+The tutor must know whether they are deleting:
+
+- One class.
+- Several selected future classes.
+- The entire future series.
+
+### Tutor permissions
+
+Tutors must be able to manage schedules assigned to them or created by them within their authorised teaching scope.
+
+They must not be able to:
+
+- Edit another unrelated tutor's timetable.
+- Delete schedules belonging to another tutor without proper authorisation.
+- Schedule learners they are not authorised to teach.
+- Modify a school programme outside their assigned scope.
+- Reassign themselves to other tutors' classes.
+
+Administrators retain platform-wide scheduling permissions.
+
+**The objective is to eliminate unnecessary admin dependency, not to eliminate role-based permissions.**
+
+---
+
+# 12. MEETING LINK CONFIGURATION – INDIVIDUAL, WEEKLY AND MONTHLY
+
+Meeting links are extremely important.
+
+The current project already includes a meeting-link planner:
+
+`api/_lib/schedule-link-planner.ts`
+
+It supports:
+
+- `SINGLE`
+- `SELECTED_FUTURE`
+- `ALL_FUTURE_INHERITED`
+- `ALL_FUTURE`
+- `RESET_TO_DEFAULT`
+
+Retain and extend this implementation.
+
+Tutors must be able to configure a joining link for:
+
+1. One specific session.
+2. Selected sessions.
+3. A particular week.
+4. A selected date range.
+5. A complete month.
+6. All applicable future sessions in a recurring series.
+7. The recurring series default.
+
+### Example
+
+A tutor has a weekly class scheduled for every Tuesday.
+
+They can configure:
+
+- January's meetings to use Link A.
+- February's meetings to use Link B.
+- One particular Tuesday to use Link C.
+- All future Tuesdays to inherit Link D.
+
+This must be possible without accidentally overwriting other sessions.
+
+Introduce an appropriate bounded date-range capability into the existing link planner where required.
+
+For instance:
+
+`DATE_RANGE`
+
+The tutor should be able to select a start date and end date.
+
+A week or month can be represented by that date range.
+
+### Link inheritance rules
+
+Preserve:
+
+- Default meeting links.
+- Occurrence-specific overrides.
+- Historical link protection.
+- Custom link source tracking.
+- Platform identification.
+
+Changing a recurring default must not destroy individual custom overrides unless the tutor explicitly chooses to replace them.
+
+Do not rewrite completed sessions' joining links.
+
+### Adding links later
+
+A tutor must be able to open an existing schedule and configure its missing meeting link.
+
+This should work for the entire future series or selected dates.
+
+The parent and student Join Class buttons should automatically use the updated effective link.
+
+Continue using:
+
+`resolveOccurrenceMeetingLink`
+
+and:
+
+`validateMeetingLinkUrl`
+
+Do not duplicate meeting-link resolution logic.
+
+---
+
+# 13. CLASS STATUS AND AUTOMATIC COMPLETION
+
+This needs particular attention because the existing application currently calculates class completion differently across different screens.
+
+For example:
+
+- `SchoolClassScheduleTimeline.tsx` calculates automatic completion based on date/time.
+- `StudentLiveClassrooms.tsx` also derives completed status from date/time.
+- `PortalCalendar.tsx` primarily displays the stored schedule status.
+- `StaffClassSchedulesManager.tsx` uses stored status for filtering.
+
+This produces inconsistent status displays.
+
+We need one authoritative class-status system.
+
+## Automatic completion requirement
+
+When a class session has ended and the tutor has not explicitly changed its status, the system should automatically mark the session as:
+
+**COMPLETED**
+
+For example:
+
+A class is scheduled for Monday, 10:00 AM–11:00 AM.
+
+Once 11:00 AM has passed on the scheduled date, the session should become COMPLETED automatically.
+
+A class from the previous day that is still marked SCHEDULED should also be automatically completed, provided no explicit exception was recorded.
+
+Use the existing Africa/Lagos timezone utilities, particularly `getLagosDateKey`, and ensure date/time calculations are consistent across the frontend and backend.
+
+Do not rely on the user's computer timezone.
+
+## Tutor override
+
+Tutors must still be able to update the status after automatic completion.
+
+Introduce an explicit status such as:
+
+`NOT_COMPLETED`
+
+This allows a tutor to return to a class and indicate that the session did not actually take place.
+
+Require an appropriate reason for this override.
+
+An explicit tutor override must not be silently overwritten by the automatic completion process.
+
+The tutor should also be able to correct the status later.
+
+## Status categories
+
+Maintain compatibility with existing statuses:
+
+- `SCHEDULED`
+- `ONGOING`
+- `COMPLETED`
+- `ATTENDED`
+- `ABSENT`
+- `CANCELLED`
+- `RESCHEDULED`
+
+Introduce and validate `NOT_COMPLETED` for the new explicit override, while retaining compatibility with historical records.
+
+Do not break existing status consumers.
+
+## Automatic completion implementation
+
+Implement completion authoritatively.
+
+Do not simply hide the issue with frontend-only date calculations.
+
+Use an appropriate server-side reconciliation mechanism that can:
+
+- Identify eligible past sessions.
+- Determine whether their scheduled end time has passed.
+- Update their stored status.
+- Record the automatic completion timestamp.
+- Record whether completion was automatic or tutor-confirmed.
+- Preserve explicit cancellation, rescheduling and other overrides.
+
+Use an existing Netlify scheduled-function capability if suitable, or implement an efficient idempotent reconciliation mechanism through the existing schedule backend.
+
+Do not introduce an unconfigured background service and claim that it works.
+
+If reconciliation is performed on reads, ensure it is efficient and consistent.
+
+The resulting status must appear correctly in every scheduling interface.
+
+---
+
+# 14. IMPORTANT: CLASS COMPLETION IS NOT INDIVIDUAL ATTENDANCE
+
+The existing platform separates:
+
+**Class session status** from **individual student attendance**.
+
+Preserve that distinction.
+
+The class may be marked COMPLETED automatically even if the tutor forgot to record the attendance roster.
+
+However:
+
+**Do not automatically mark every student as PRESENT merely because the class end time has passed.**
+
+That would create inaccurate attendance records.
+
+The attendance system must continue to represent real recorded attendance.
+
+The existing individual attendance statuses include:
+
+- PRESENT
+- ABSENT
+- LATE
+- EXCUSED
+
+Preserve these values.
+
+When attendance has not been recorded, display an appropriate indication:
+
+**Attendance not recorded.**
+
+The session status can still be COMPLETED.
+
+### Tutor attendance workflow
+
+Preserve the existing attendance workflow in:
+
+`netlify/functions/academic-attendance.ts`
+
+Tutors must continue to be able to open an individual session and record the appropriate attendance for the relevant students.
+
+For school sessions, use the appropriate student roster.
+
+For private lessons, use the individual student record.
+
+Attendance must remain associated with the correct:
+
+- Student.
+- Class session.
+- Date.
+- Tutor.
+- School where applicable.
+
+Do not introduce a second attendance database.
+
+### Status synchronisation
+
+The automatic completion and explicit override rules must be respected in:
+
+- Parent Calendar.
+- Student Calendar.
+- Tutor Calendar.
+- Tutor List View.
+- School Timetable.
+- Student Live Classrooms.
+- Administrator Schedule Management.
+
+Every screen should resolve the same session status using the shared status rules.
+
+---
+
+# 15. SCHOOL PORTAL SCHEDULE EXPERIENCE
+
+The existing school portal displays schedules through:
+
+`SchoolDashboard.tsx`
+
+and:
+
+`SchoolClassScheduleTimeline.tsx`
+
+Improve this experience so school administrators can view the same class schedule information in calendar mode and list mode.
+
+Preserve the existing:
+
+- Programme filters.
+- Grade/class filters.
+- Upcoming/History separation.
+- Combined cohort display.
+- Tutor details.
+- Session status.
+- Join Class functionality.
+
+The school calendar should show all applicable sessions for that school, grouped by programme/class as appropriate.
+
+School administrators should be able to identify:
+
+- Which classes are scheduled on a particular date.
+- Which tutors are teaching.
+- Which programmes are involved.
+- Which grade levels are involved.
+- The session times.
+- Whether a session is online or physical.
+- Whether a class was completed, cancelled or rescheduled.
+
+The assigned tutors remain responsible for creating and managing the actual school timetable.
+
+Do not accidentally make school administrators administrators of every tutor's private timetable.
+
+Preserve the existing school read-only permissions unless an explicitly authorised school-level operation already exists.
+
+---
+
+# 16. SHARED DATA AND BACKEND ARCHITECTURE
+
+The existing authoritative schedule collection is:
+
+`classSchedules`
+
+Continue using it.
+
+Preserve the existing schedule-group and occurrence architecture.
+
+Important existing fields include:
+
+- `id`
+- `scheduleGroupId`
+- `targetType`
+- `studentId`
+- `studentName`
+- `parentId`
+- `parentEmail`
+- `schoolId`
+- `schoolName`
+- `programId`
+- `programName`
+- `classLevel`
+- `classLevels`
+- `date`
+- `dayOfWeek`
+- `selectedDays`
+- `startTime`
+- `endTime`
+- `durationMinutes`
+- `recurring`
+- `occurrenceIndex`
+- `occurrenceTotal`
+- `tutorId`
+- `tutorName`
+- `meetingLink`
+- `defaultMeetingLink`
+- `linkSource`
+- `platform`
+- `deliveryMode`
+- `locationRoom`
+- `status`
+- `createdByUid`
+- `createdByRole`
+- `updatedAt`
+
+Add or adapt fields only where necessary.
+
+Possible additions include:
+
+- `completionSource`
+- `completedAt`
+- `statusUpdatedAt`
+- `statusUpdatedBy`
+- `notCompletedReason`
+- `archivedAt`
+- `archivedBy`
+
+Avoid creating a second schedule collection.
+
+## Backend
+
+Continue using Netlify Functions and Firebase Admin SDK.
+
+Do not introduce Firebase Cloud Functions or another backend.
+
+Extend:
+
+`netlify/functions/class-schedules.ts`
+
+to provide secure schedule operations.
+
+The existing endpoint supports:
+
+- GET
+- POST
+- PATCH
+
+It currently provides creation, single-occurrence updates, recurring-series updates and meeting-link updates.
+
+Add the necessary secure deletion actions for:
+
+- A single occurrence.
+- A recurring schedule.
+- Selected future occurrences or future series dates.
+
+Every operation must verify ownership and permissions on the server.
+
+Do not rely solely on hiding buttons in the frontend.
+
+Use the existing tutor identity resolution and schedule ownership checks.
+
+### Important security audit
+
+The existing schedule frontend contains direct Firestore reads and client-side filtering.
+
+The Firestore rules currently permit broad authenticated schedule reads.
+
+Audit these access paths carefully.
+
+Ensure students, parents and other users cannot retrieve unrelated students' private timetable information simply by reading the collection directly.
+
+Where appropriate, use the authenticated `class-schedules` endpoint as the role-scoped source of schedule records.
+
+Preserve any intentional trusted admin/staff access.
+
+Do not break working Firestore operations while improving privacy.
+
+### Firestore rules
+
+Review and update:
+
+`firestore.rules`
+
+Maintain role-specific permissions.
+
+Tutors should be able to create, edit and delete their own authorised schedules.
+
+Administrators should retain their existing permissions.
+
+Students and parents should have appropriate read access only to schedules that concern them.
+
+School users should see only relevant school schedules.
+
+No student or parent should be able to change meeting links, tutor assignments, class status, other students' details or timetable configuration.
+
+---
+
+# 17. KEEP ALL EXISTING SCHEDULING INTEGRATIONS WORKING
+
+Do not break:
+
+- Parent-linked-child resolution.
+- Student programme matching.
+- Private student schedules.
+- Parent-enrolled student schedules.
+- School programme schedules.
+- Class range matching.
+- Combined class timetables.
+- Tutor-to-school assignments.
+- Tutor-to-student assignments.
+- Recurring weekly sessions.
+- Meeting-link inheritance.
+- Custom per-session meeting links.
+- Meeting platform identification.
+- Attendance rosters.
+- Absence reasons.
+- Cancellation reasons.
+- Reschedule information.
+- Student Live Classrooms.
+- Existing class-link broadcasting.
+- Administrator schedule management.
+- Existing schedule records.
+
+Pay particular attention to:
+
+`src/lib/scheduleEngine.ts`
+
+Reuse:
+
+- `resolveFullStudentEnrollmentContext`
+- `doesScheduleMatchStudent`
+- `loadSchedulingDirectory`
+- `canTutorManageSchedule`
+- `resolveOccurrenceMeetingLink`
+- `getLagosDateKey`
+
+where appropriate.
+
+Do not duplicate identity matching and permission logic unnecessarily.
+
+---
+
+# 18. RESPONSIVE DESIGN AND BRANDING
+
+Follow the existing Jaystarbliss Studios design system.
+
+Use:
+
+- Existing brand colours.
+- Existing light/dark theme.
+- Lucide React icons.
+- Existing typography.
+- Existing portal spacing and styling conventions.
+
+The calendar should feel modern and professional.
+
+Avoid excessive cards, unnecessary explanations and clutter.
+
+The calendar itself should be the primary visual element.
+
+### Desktop
+
+Prioritise a spacious month grid with:
+
+- Obvious date boundaries.
+- Clear date numbering.
+- Readable class indicators.
+- Compact event labels.
+- Convenient navigation.
+
+### Mobile
+
+Prioritise:
+
+- Seven visible columns.
+- Square cells.
+- Good touch targets.
+- Compact event indicators.
+- A bottom-sheet class details view.
+- Compact top controls.
+- No sideways scrolling.
+
+Test across common mobile widths.
+
+Do not let event titles, tutor names or meeting links expand a calendar cell beyond its intended dimensions.
+
+---
+
+# 19. TESTING AND ACCEPTANCE CRITERIA
+
+Do not consider this implementation complete merely because the calendar looks correct.
+
+All scheduling workflows must function.
+
+## Calendar tests
+
+- Full monthly calendar loads correctly.
+- Previous/next month navigation works.
+- Today navigation works.
+- Calendar/List switching works.
+- Five-row and six-row months render correctly.
+- Event indicators appear on the correct dates.
+- Multiple classes on one date are displayed appropriately.
+- Clicking a date shows the correct sessions.
+- Desktop hover works.
+- Mobile tapping works.
+- Mobile bottom-sheet details work.
+- Square mobile cells remain intact.
+- No overflow or horizontal scrolling.
+
+## Student tests
+
+- Students see their own schedules.
+- Programme-specific matching works.
+- School class matching works.
+- Unrelated students' schedules are not visible.
+- Join Class opens the correct meeting.
+- Missing links display the correct notice.
+
+## Parent tests
+
+- Linked children are resolved correctly.
+- Multiple children can be filtered.
+- Each child's schedule is identifiable.
+- Parents cannot see unrelated student schedules.
+- Correct meeting links are displayed.
+- Parent calendar and list views show consistent data.
+
+## Tutor tests
+
+- Tutors can create individual schedules.
+- Tutors can create school schedules.
+- Tutors can create recurring sessions.
+- Tutors can edit a single occurrence.
+- Tutors can edit their authorised recurring series.
+- Tutors can delete an individual future session.
+- Tutors can delete or archive an authorised future schedule series.
+- Tutors cannot modify another tutor's unrelated schedule.
+- Tutors can update meeting links.
+- Tutors can configure day, week and month date ranges.
+- Custom links are not accidentally overwritten.
+- Tutors can record attendance.
+- Tutors can explicitly override automatic completion.
+
+## School tests
+
+- School schedules are correctly displayed.
+- Programme filters work.
+- Grade/class filters work.
+- Combined class schedules work.
+- Tutor details are displayed.
+- School timetable visibility remains isolated to the correct school.
+
+## Automatic completion tests
+
+- A scheduled class becomes completed when its end time passes.
+- A past class is no longer left indefinitely as scheduled.
+- Africa/Lagos time is respected.
+- Automatic completion is consistent across all relevant views.
+- Cancelled classes remain cancelled.
+- Rescheduled classes are handled correctly.
+- Explicit NOT_COMPLETED overrides remain intact.
+- Tutors can correct automatically completed sessions.
+- Automatic completion does not mark every learner PRESENT.
+- Missing attendance is clearly distinguishable from recorded attendance.
+
+## Existing functionality tests
+
+- Existing recurring schedules remain visible.
+- Existing records remain intact.
+- Meeting-link defaults still work.
+- Custom occurrence links still work.
+- Historical attendance remains intact.
+- Student Live Classrooms continues to work.
+- AdminClassSchedules continues to work.
+- School dashboard schedule integration continues to work.
+- Existing portal navigation continues to work.
+
+## Automated tests
+
+Add appropriate tests for:
+
+- Monthly calendar date generation.
+- Monday-first week layout.
+- Calendar event grouping.
+- Date-range link updates.
+- Recurrence generation.
+- Tutor ownership.
+- Schedule deletion permissions.
+- Automatic status reconciliation.
+- Africa/Lagos date/time calculations.
+- NOT_COMPLETED overrides.
+- Attendance/session-status separation.
+- Parent/student visibility filtering.
+
+Inspect the complete existing test suite and CI workflows before changing test commands.
+
+Run the existing quality checks:
+
+`npm run lint`
+
+`npm run build`
+
+`npm run typecheck:functions`
+
+Run any relevant existing tests and add focused schedule and attendance tests.
+
+Do not remove meaningful existing tests to make the build pass.
+
+---
+
+# 20. IMPLEMENTATION ORDER
+
+Work incrementally.
+
+### PHASE 1 – AUDIT
+
+Map all existing schedule and attendance dependencies.
+
+Identify the current differences between the parent/student, tutor, school and administrator experiences.
+
+Identify all direct Firestore reads.
+
+### PHASE 2 – SHARED CALENDAR
+
+Create a reusable monthly calendar component.
+
+Implement:
+
+- Month grid.
+- Navigation.
+- Date selection.
+- Event indicators.
+- Day details.
+- Mobile interactions.
+- Calendar/List toggle.
+
+Make it reusable across the relevant portal screens.
+
+### PHASE 3 – STUDENT AND PARENT INTEGRATION
+
+Integrate the shared calendar into PortalCalendar.
+
+Implement linked-child selection for parents.
+
+Preserve student programme and school matching.
+
+### PHASE 4 – TUTOR CALENDAR
+
+Redesign StaffClassSchedulesManager.
+
+Implement a Google Calendar-inspired toolbar and prominent Create New button.
+
+Add calendar/list modes.
+
+Retain the existing schedule creation, meeting links and attendance functionality.
+
+### PHASE 5 – TUTOR CRUD
+
+Implement complete tutor schedule management.
+
+Add single-session and recurring-series editing.
+
+Add secure single-occurrence and series deletion.
+
+Preserve historical records and attendance.
+
+### PHASE 6 – SCHOOL PORTAL
+
+Integrate the shared calendar into the school scheduling experience.
+
+Retain programme and class filtering.
+
+### PHASE 7 – MEETING LINKS
+
+Extend the existing link planner to support bounded date ranges for weekly and monthly configurations.
+
+Preserve existing inheritance and custom override behaviour.
+
+### PHASE 8 – AUTOMATIC COMPLETION
+
+Implement a central, server-authoritative schedule completion system.
+
+Synchronise the outcome across every schedule view.
+
+Introduce the explicit tutor override for NOT_COMPLETED.
+
+Keep individual attendance separate.
+
+### PHASE 9 – SECURITY
+
+Update Netlify Functions and Firestore rules.
+
+Verify schedule ownership and audience visibility.
+
+Ensure tutors cannot access other tutors' unrelated schedules.
+
+### PHASE 10 – QUALITY ASSURANCE
+
+Test all roles, routes, calendar views, mobile layouts, attendance workflows and historical records.
+
+Fix all identified problems before declaring completion.
+
+---
+
+# 21. NON-NEGOTIABLE DEVELOPMENT INSTRUCTIONS
+
+1. Do not rebuild the entire platform.
+2. Do not create a separate scheduling application.
+3. Do not create duplicate schedule or attendance collections unnecessarily.
+4. Do not replace the existing Firebase project.
+5. Do not introduce a second backend.
+6. Do not remove the existing list view.
+7. Do not remove existing tutor scheduling functionality.
+8. Do not restrict ordinary tutor schedule management to administrators.
+9. Do not give tutors unrestricted access to unrelated tutors' schedules.
+10. Do not delete historical attendance or completed class records.
+11. Do not overwrite custom meeting links unintentionally.
+12. Do not automatically mark children present without attendance evidence.
+13. Do not calculate completion differently on different screens.
+14. Do not use frontend-only security.
+15. Do not implement fake calendar events or nonfunctional actions.
+16. Do not break the existing school, parent or student portals.
+17. Do not redesign unrelated portal sections.
+18. Do not commit, push or deploy automatically. Prepare the modifications in the connected working environment for review.
+
+Make the smallest appropriate architectural changes while delivering the complete experience.
+
+---
+
+# 22. FINAL DELIVERY REPORT
+
+At the end, provide:
+
+1. Existing files modified.
+2. New reusable calendar components created.
+3. Student calendar changes.
+4. Parent calendar changes.
+5. Tutor calendar changes.
+6. School timetable changes.
+7. Tutor create/edit/delete functionality.
+8. Meeting-link configuration improvements.
+9. Automatic completion implementation.
+10. Attendance changes, if any.
+11. Backend functions updated.
+12. Firestore rules updated.
+13. Security improvements.
+14. Mobile responsiveness testing.
+15. Automated tests completed.
+16. Failed tests or unresolved problems.
+17. Any manual configuration still required.
+
+Clearly distinguish implemented features from outstanding work.
+
+---
+
+# FINAL EXPECTATION
+
+We want to transform the existing Class Schedules section into a unified scheduling system that is genuinely easy to use.
+
+Parents and students should be able to open their portal, see a complete monthly calendar, identify their classes, view the tutor and class times, inspect the details and join an online class directly.
+
+Tutors should be able to open their own scheduling calendar, select Create New, create individual or school programme schedules, manage recurring timetables, edit individual dates, configure meeting links for particular days or entire date ranges, record attendance and manage their own schedules without unnecessary administrator intervention.
+
+Schools should automatically receive the correct programme and class timetables configured by their assigned teachers.
+
+All existing list-based functionality, attendance, student matching, parent relationships, recurring schedules and administrative controls must continue to work.
+
+**The end result should feel like a professional Google Calendar-style scheduling experience, fully integrated into the existing Jaystarbliss Studios educational platform.**
