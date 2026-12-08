@@ -36,6 +36,7 @@ import { CardSkeleton } from '../components/ui/Skeleton';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { CODING_LAB_CONFIG } from '../config/codingLabConfig';
 import { useToast } from '../contexts/ToastContext';
+import { PortfolioIntroOverlay } from '../components/portfolio/PortfolioIntroOverlay';
 
 export interface ShowcaseProjectItem {
   id: string;
@@ -196,9 +197,13 @@ const Portfolio: React.FC = () => {
   });
   const [selectedCategory, setSelectedCategory] = useState('ALL');
 
-  // Hero carousel index
+  // Hero carousel index & intro curtain state
   const [heroIndex, setHeroIndex] = useState(0);
-  const [heroPaused, setHeroPaused] = useState(false);
+  const [heroImageErrorId, setHeroImageErrorId] = useState<string | null>(null);
+  const [showIntro, setShowIntro] = useState<boolean>(() => !searchParams.get('project'));
+  const handleIntroComplete = useCallback(() => {
+    setShowIntro(false);
+  }, []);
 
   // Selected project for TwinTales-style detail view
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(() =>
@@ -242,7 +247,7 @@ const Portfolio: React.FC = () => {
         const dbs = getAllClientDatabases();
         const byId = new Map<string, ShowcaseProjectItem>();
 
-        await Promise.all(
+        const fetchPromise = Promise.all(
           dbs.map(async (clientDb) => {
             try {
               const pSnap = await getDocs(query(collection(clientDb, 'portfolio')));
@@ -273,6 +278,12 @@ const Portfolio: React.FC = () => {
             }
           })
         );
+
+        const timeoutPromise = new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 7500);
+        });
+
+        await Promise.race([fetchPromise, timeoutPromise]);
 
         if (!mounted) return;
         const list = Array.from(byId.values()).sort((a, b) => {
@@ -312,14 +323,24 @@ const Portfolio: React.FC = () => {
     return [...explicitHero, ...remainder].slice(0, 10);
   }, [projects]);
 
-  // Auto-advance TwinTales hero slideshow (2.5s)
+  // Collect live showcase images for the intro trailer background reels
+  const introReelImages = useMemo(
+    () =>
+      projects
+        .flatMap((p) => [p.heroImage, p.featuredImage])
+        .filter((url): url is string => Boolean(url))
+        .slice(0, 10),
+    [projects]
+  );
+
+  // Auto-advance TwinTales hero slideshow every 2.5s regardless of mouse hover
   useEffect(() => {
-    if (heroSlides.length <= 1 || heroPaused || selectedProjectId) return;
+    if (heroSlides.length <= 1 || selectedProjectId || showIntro) return;
     const timer = window.setInterval(() => {
       setHeroIndex((prev) => (prev + 1) % heroSlides.length);
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [heroSlides.length, heroPaused, selectedProjectId]);
+  }, [heroSlides.length, selectedProjectId, showIntro]);
 
   const safeHeroIndex = heroSlides.length > 0 ? heroIndex % heroSlides.length : 0;
   const activeHeroProject = heroSlides[safeHeroIndex] || null;
@@ -969,11 +990,19 @@ const Portfolio: React.FC = () => {
         /* VIEW B: TWINTALES HERO SLIDESHOW + POSTER CATALOG SECTIONS          */
         /* =================================================================== */
         <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] text-slate-900 dark:text-white pb-20">
+          {showIntro && (
+            <PortfolioIntroOverlay
+              reelImages={introReelImages}
+              isDataReady={!loading}
+              onComplete={handleIntroComplete}
+            />
+          )}
+
           {/* 1. TWINTALES-STYLE FULL-BLEED HERO SLIDESHOW (TOP 5–10 PROJECTS) */}
           <section
-            className="relative w-full min-h-[300px] sm:min-h-[540px] lg:min-h-[580px] bg-[#090d16] text-white overflow-hidden flex items-end border-b border-slate-800/80"
-            onMouseEnter={() => setHeroPaused(true)}
-            onMouseLeave={() => setHeroPaused(false)}
+            className={`relative w-full bg-[#090d16] text-white overflow-hidden flex items-end border-b border-slate-800/80 ${
+              activeHeroProject || loading ? 'min-h-[100dvh]' : 'min-h-[380px] sm:min-h-[440px]'
+            }`}
           >
             {activeHeroProject ? (
               <>
@@ -985,12 +1014,14 @@ const Portfolio: React.FC = () => {
                   aria-label={`Open ${activeHeroProject.title}`}
                   className="absolute inset-0 cursor-pointer"
                 >
-                  {(activeHeroProject.heroImage || activeHeroProject.featuredImage) ? (
+                  {(activeHeroProject.heroImage || activeHeroProject.featuredImage) &&
+                  heroImageErrorId !== activeHeroProject.id ? (
                     <img
                       key={activeHeroProject.id}
                       src={activeHeroProject.heroImage || activeHeroProject.featuredImage}
                       alt={activeHeroProject.title}
                       referrerPolicy="no-referrer"
+                      onError={() => setHeroImageErrorId(activeHeroProject.id)}
                       className="w-full h-full object-cover object-center opacity-85 transition-all duration-700"
                     />
                   ) : (
@@ -1127,26 +1158,33 @@ const Portfolio: React.FC = () => {
                   </div>
                 </div>
               </>
-            ) : (
-              /* Clean Header When 0 Projects Are Uploaded Yet (No Fake/Demo Work!) */
-              <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-20 pb-8 sm:pt-28 sm:pb-12 w-full">
-                <div className="max-w-2xl space-y-2.5 sm:space-y-4">
-                  <h1 className="text-lg sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-tight">
-                    Our Projects
-                  </h1>
-                  <p className="text-[11px] sm:text-base text-slate-300 leading-relaxed">
-                    Explore real software platforms, websites, and playable student creations engineered at Jaystarbliss Studios, or jump straight into our 20-level 3D Coding Game.
-                  </p>
-                  {CODING_LAB_CONFIG.enabled && (
-                    <div className="pt-1 sm:pt-2">
-                      <Link
-                        to="/coding-game"
-                        className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 sm:px-6 sm:py-3 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-sm font-extrabold shadow-lg shadow-[#e11d48]/30 transition-all"
-                      >
-                        <Gamepad2 size={14} className="sm:w-4 sm:h-4" />
-                        <span>Play Coding Game (20 Free Levels)</span>
-                      </Link>
+            ) : loading ? (
+              /* Full-Viewport Shimmer Skeleton Hero While Showcase Slides Load */
+              <div className="relative w-full min-h-[100dvh] flex items-end bg-gradient-to-br from-[#0f172a] via-[#111827] to-[#090d16]">
+                <div className="absolute inset-0 bg-[radial-gradient(circle_at_70%_35%,rgba(225,29,72,0.14),transparent_55%)] pointer-events-none" />
+                <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-20 pb-8 sm:pt-28 sm:pb-14 w-full">
+                  <div className="max-w-2xl space-y-3 sm:space-y-4 animate-pulse">
+                    <div className="h-7 sm:h-12 w-3/4 rounded-xl bg-white/10" />
+                    <div className="h-3.5 sm:h-4 w-1/2 rounded-lg bg-white/10" />
+                    <div className="flex items-center gap-3 pt-2">
+                      <div className="h-8 sm:h-11 w-28 sm:w-40 rounded-xl bg-[#e11d48]/50" />
+                      <div className="h-8 sm:h-11 w-24 sm:w-32 rounded-xl bg-white/10" />
                     </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* Clean Ambient Header State When 0 Projects Are Uploaded Yet */
+              <div className="relative z-10 container mx-auto px-4 sm:px-6 lg:px-8 max-w-7xl pt-24 pb-10 sm:pt-32 sm:pb-14 w-full">
+                <div className="max-w-xl space-y-3">
+                  {CODING_LAB_CONFIG.enabled && (
+                    <Link
+                      to="/coding-game"
+                      className="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 py-2 sm:px-6 sm:py-3 rounded-lg sm:rounded-xl bg-[#e11d48] hover:bg-[#be123c] text-white text-[10px] sm:text-sm font-extrabold shadow-lg shadow-[#e11d48]/30 transition-all"
+                    >
+                      <Gamepad2 size={14} className="sm:w-4 sm:h-4" />
+                      <span>Play Coding Game (20 Free Levels)</span>
+                    </Link>
                   )}
                 </div>
               </div>
