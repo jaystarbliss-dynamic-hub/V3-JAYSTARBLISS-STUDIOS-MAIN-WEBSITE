@@ -61,7 +61,6 @@ import { FintechTransactionDetailsModal } from '../../components/portal/FintechT
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, formatNormalizedClassDisplay, normalizeClassName } from '../../lib/classes';
-import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import {
   type StudentEnrollmentContext,
   doesScheduleMatchStudent,
@@ -82,6 +81,16 @@ import {
   fetchAssessmentsAndQuizzesForParent,
   fetchAssignmentsForParent,
 } from '../../lib/academicSyncEngine';
+import {
+  PORTAL_CACHE_TTL,
+  getPortalCache,
+  invalidatePortalCacheByTag,
+  setPortalCache,
+} from '../../lib/portalDataCache';
+import {
+  usePortalPageState,
+  usePortalScrollRestoration,
+} from '../../hooks/usePortalPageState';
 
 interface ChildRecord {
   id: string;
@@ -152,8 +161,22 @@ const ParentDashboard: React.FC = () => {
   const [assignments, setAssignments] = useState<UnifiedAssignmentRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [expandedChildId, setExpandedChildId] = useState<string | null>(null);
-  const [analyticsChildId, setAnalyticsChildId] = useState<string>('all');
+  const [parentUiState, setParentUiState] = usePortalPageState<{
+    expandedChildId: string | null;
+    analyticsChildId: string;
+  }>(
+    'parent_dashboard_ui',
+    { expandedChildId: null, analyticsChildId: 'all' },
+    'parent'
+  );
+  const expandedChildId = parentUiState.expandedChildId;
+  const analyticsChildId = parentUiState.analyticsChildId;
+  const setExpandedChildId = (val: string | null) =>
+    setParentUiState((prev) => ({ ...prev, expandedChildId: val }));
+  const setAnalyticsChildId = (val: string) =>
+    setParentUiState((prev) => ({ ...prev, analyticsChildId: val }));
+
+  usePortalScrollRestoration('parent_dashboard', 'parent');
 
   const [showEnrollModal, setShowEnrollModal] = useState(false);
   const [studentName, setStudentName] = useState('');
@@ -175,10 +198,47 @@ const ParentDashboard: React.FC = () => {
     if (entitlementLoading) return;
     let cancelled = false;
     const lockedChildSet = new Set(entitlement?.lockedChildIds || []);
+    const cacheNamespace = `parent_dashboard_snapshot_${lockedChildIdsKey}_${allChildrenLocked ? 'locked' : 'open'}`;
+
+    type ParentDashboardSnapshot = {
+      children: ChildRecord[];
+      payments: any[];
+      enrollments: any[];
+      childProgress: Record<string, ProgressRecord>;
+      schedules: any[];
+      assessments: UnifiedAssessmentQuizRecord[];
+      assignments: UnifiedAssignmentRecord[];
+    };
+
     const fetchParentData = async () => {
-      setLoading(true);
+      const cached = getPortalCache<ParentDashboardSnapshot>(
+        cacheNamespace,
+        'parent',
+        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
+        { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
+      );
+      if (cached?.data) {
+        setChildren(cached.data.children || []);
+        setPayments(cached.data.payments || []);
+        setEnrollments(cached.data.enrollments || []);
+        setChildProgress(cached.data.childProgress || {});
+        setSchedules(cached.data.schedules || []);
+        setAssessments(cached.data.assessments || []);
+        setAssignments(cached.data.assignments || []);
+        if ((cached.data.children || []).length === 1 && !expandedChildId) {
+          setExpandedChildId(cached.data.children[0].id);
+        }
+        setLoading(false);
+        if (cached.isFresh) {
+          const cachedProgMap = await fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>());
+          if (!cancelled) setProgramsMap(cachedProgMap);
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+
       setEnrollError('');
-      void migrateAllFirestoreClasses().catch(() => undefined);
       try {
         const effective = getEffectiveAuth();
         const user = auth.currentUser;
@@ -325,12 +385,66 @@ const ParentDashboard: React.FC = () => {
           return !keys.some((k) => lockedChildSet.has(k));
         });
 
-        const [paymentResult, enrollmentResult, schedSnap, linkedProfiles] = await Promise.allSettled([
+        // Scoped schedule queries for this parent & unlocked children (replaces full `classSchedules` scan)
+        const fetchScopedParentSchedules = async (): Promise<any[]> => {
+          if (allChildrenLocked || unlockedChildList.length === 0) return [];
+          const childIdsForQuery = Array.from(
+            new Set(
+              unlockedChildList
+                .flatMap((c: any) => [c.id, c.linkedStudentId, c.studentDocId, c.firebaseUid])
+                .map((v) => String(v || '').trim())
+                .filter(Boolean)
+            )
+          );
+          const schoolIdsForQuery = Array.from(
+            new Set(
+              unlockedChildList
+                .map((c: any) => String(c.schoolId || '').trim())
+                .filter((v) => Boolean(v) && v !== 'private' && v !== 'none')
+            )
+          );
+          const schedQueries: Promise<any>[] = [];
+          if (userUid) {
+            schedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('parentId', '==', userUid), limit(60))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          }
+          for (let i = 0; i < childIdsForQuery.length; i += 10) {
+            schedQueries.push(
+              getDocs(
+                query(
+                  collection(db, 'classSchedules'),
+                  where('studentId', 'in', childIdsForQuery.slice(i, i + 10)),
+                  limit(80)
+                )
+              ).catch(() => ({ docs: [] }))
+            );
+          }
+          for (let i = 0; i < schoolIdsForQuery.length; i += 10) {
+            schedQueries.push(
+              getDocs(
+                query(
+                  collection(db, 'classSchedules'),
+                  where('schoolId', 'in', schoolIdsForQuery.slice(i, i + 10)),
+                  limit(100)
+                )
+              ).catch(() => ({ docs: [] }))
+            );
+          }
+          const snaps = await Promise.all(schedQueries);
+          const map = new Map<string, any>();
+          snaps.forEach((snap) => {
+            snap?.docs?.forEach((d: any) => map.set(d.id, { id: d.id, ...d.data() }));
+          });
+          return Array.from(map.values());
+        };
+
+        const [paymentResult, enrollmentResult, schedResult, linkedProfiles] = await Promise.allSettled([
           getDocs(query(collection(db, 'payments'), where('parentId', '==', userUid), limit(50))),
           getDocs(query(collection(db, 'enrollment_requests'), where('parentId', '==', userUid), limit(25))),
-          allChildrenLocked || unlockedChildList.length === 0
-            ? Promise.resolve(null)
-            : getDocs(collection(db, 'classSchedules')),
+          fetchScopedParentSchedules(),
           allChildrenLocked || unlockedChildList.length === 0
             ? Promise.resolve([])
             : resolveParentLinkedChildren(userUid, userEmail),
@@ -339,36 +453,37 @@ const ParentDashboard: React.FC = () => {
         const fullProgMap = await fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>());
         if (!cancelled) setProgramsMap(fullProgMap);
 
+        let resolvedPayments: any[] = [];
         if (paymentResult.status === 'fulfilled') {
-          setPayments(
-            paymentResult.value.docs
-              .map((paymentDoc) => ({ id: paymentDoc.id, ...paymentDoc.data() }))
-              .filter(
-                (payment: any) =>
-                  payment.parentId === userUid ||
-                  payment.parentId === userEmail ||
-                  payment.parentEmail === userEmail
-              )
-          );
+          resolvedPayments = paymentResult.value.docs
+            .map((paymentDoc) => ({ id: paymentDoc.id, ...paymentDoc.data() }))
+            .filter(
+              (payment: any) =>
+                payment.parentId === userUid ||
+                payment.parentId === userEmail ||
+                payment.parentEmail === userEmail
+            );
+          setPayments(resolvedPayments);
         } else {
           console.warn('Payment lookup failed:', paymentResult.reason);
           setPayments([]);
         }
 
+        let resolvedEnrollments: any[] = [];
         if (enrollmentResult.status === 'fulfilled') {
-          setEnrollments(
-            enrollmentResult.value.docs.map((enrollmentDoc) => ({
-              id: enrollmentDoc.id,
-              ...enrollmentDoc.data(),
-            }))
-          );
+          resolvedEnrollments = enrollmentResult.value.docs.map((enrollmentDoc) => ({
+            id: enrollmentDoc.id,
+            ...enrollmentDoc.data(),
+          }));
+          setEnrollments(resolvedEnrollments);
         } else {
           console.warn('Enrollment lookup failed:', enrollmentResult.reason);
           setEnrollments([]);
         }
 
-        if (schedSnap.status === 'fulfilled' && schedSnap.value && unlockedChildList.length > 0) {
-          const allScheds = schedSnap.value.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+        let resolvedSchedules: any[] = [];
+        if (schedResult.status === 'fulfilled' && Array.isArray(schedResult.value) && unlockedChildList.length > 0) {
+          const allScheds = schedResult.value;
           const childContexts: StudentEnrollmentContext[] = unlockedChildList.map((c) => {
             const cAny = c as any;
             const cSchoolId = String(cAny.schoolId || '').trim();
@@ -401,15 +516,19 @@ const ParentDashboard: React.FC = () => {
               parentEmails: new Set([userEmail].filter(Boolean)),
             };
           });
-          const parentScheds = allScheds.filter((s: any) => {
+          resolvedSchedules = allScheds.filter((s: any) => {
             const targetSid = String(s.studentId || s.childId || '').trim();
             if (targetSid && lockedChildSet.has(targetSid)) return false;
             return childContexts.some((ctx) => doesScheduleMatchStudent(s, ctx));
           });
-          setSchedules(parentScheds);
+          setSchedules(resolvedSchedules);
         } else {
           setSchedules([]);
         }
+
+        let resolvedProgressMap: Record<string, ProgressRecord> = {};
+        let resolvedAssessments: UnifiedAssessmentQuizRecord[] = [];
+        let resolvedAssignments: UnifiedAssignmentRecord[] = [];
 
         if (unlockedChildList.length > 0 && !allChildrenLocked) {
           const progressResults = await Promise.allSettled(
@@ -426,11 +545,10 @@ const ParentDashboard: React.FC = () => {
           );
 
           if (!cancelled) {
-            const progressMap: Record<string, ProgressRecord> = {};
             progressResults.forEach((result) => {
-              if (result.status === 'fulfilled') progressMap[result.value[0]] = result.value[1];
+              if (result.status === 'fulfilled') resolvedProgressMap[result.value[0]] = result.value[1];
             });
-            setChildProgress(progressMap);
+            setChildProgress(resolvedProgressMap);
           }
 
           if (linkedProfiles.status === 'fulfilled' && linkedProfiles.value.length > 0) {
@@ -446,8 +564,14 @@ const ParentDashboard: React.FC = () => {
                 fetchAssignmentsForParent(unlockedProfiles),
               ]);
               if (!cancelled) {
-                if (assessRes.status === 'fulfilled') setAssessments(assessRes.value);
-                if (assignRes.status === 'fulfilled') setAssignments(assignRes.value);
+                if (assessRes.status === 'fulfilled') {
+                  resolvedAssessments = assessRes.value;
+                  setAssessments(resolvedAssessments);
+                }
+                if (assignRes.status === 'fulfilled') {
+                  resolvedAssignments = assignRes.value;
+                  setAssignments(resolvedAssignments);
+                }
               }
             } else if (!cancelled) {
               setAssessments([]);
@@ -458,6 +582,26 @@ const ParentDashboard: React.FC = () => {
           setChildProgress({});
           setAssessments([]);
           setAssignments([]);
+        }
+
+        if (!cancelled) {
+          setPortalCache<ParentDashboardSnapshot>(
+            cacheNamespace,
+            {
+              children: childList,
+              payments: resolvedPayments,
+              enrollments: resolvedEnrollments,
+              childProgress: resolvedProgressMap,
+              schedules: resolvedSchedules,
+              assessments: resolvedAssessments,
+              assignments: resolvedAssignments,
+            },
+            {
+              roleHint: 'parent',
+              storage: 'session',
+              tags: ['parent_dashboard', 'enrollments', 'schedules'],
+            }
+          );
         }
       } catch (error) {
         console.error('Error loading parent dashboard:', error);
@@ -696,6 +840,7 @@ const ParentDashboard: React.FC = () => {
         requestCreated,
         ...current.filter((e) => e.id !== requestCreated.id),
       ]);
+      invalidatePortalCacheByTag('parent_dashboard');
       setEnrollSuccess(
         `Enrollment request submitted for ${trimmedName}. Admissions will review it, configure billing, assign a mentor, and schedule sessions.`
       );

@@ -24,6 +24,32 @@ import {
   isSchoolBillingEntitledForOperations,
   normalizeSchoolProgrammeRecord,
 } from './schoolProgrammeEntitlement';
+import {
+  buildActiveSessionScopeKey,
+  deduplicatePendingRequest,
+  getPortalCache,
+  PORTAL_CACHE_TTL,
+  setPortalCache,
+} from './portalDataCache';
+
+const tutorContextMemCache = new Map<
+  string,
+  { value: TutorAssignedContext; timestamp: number }
+>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('jaystar:session-scope-changed', () => {
+    tutorContextMemCache.clear();
+  });
+}
+
+function chunkValues<T>(items: T[], size = 10): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
 
 const assignmentFields = [
   'tutorId',
@@ -150,11 +176,23 @@ const buildSafeTutorSchoolMeta = (
  * all legacy/alias tutor document IDs, and all assigned partner schools.
  */
 export async function resolveTutorAssignedContext(): Promise<TutorAssignedContext> {
-  const effective = getEffectiveAuth();
-  const currentUser = auth.currentUser;
-  const uid = String(effective.effectiveUid || currentUser?.uid || '').trim();
-  const userSnap = uid ? await getDoc(doc(db, 'users', uid)).catch(() => null) : null;
-  const userData: Record<string, any> = userSnap?.exists() ? userSnap.data() || {} : {};
+  const scopeKey = buildActiveSessionScopeKey('staff');
+  const cached = tutorContextMemCache.get(scopeKey);
+  if (cached && Date.now() - cached.timestamp < PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS) {
+    return cached.value;
+  }
+
+  return deduplicatePendingRequest(`tutor_ctx::${scopeKey}`, async () => {
+    const innerCached = tutorContextMemCache.get(scopeKey);
+    if (innerCached && Date.now() - innerCached.timestamp < PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS) {
+      return innerCached.value;
+    }
+
+    const effective = getEffectiveAuth();
+    const currentUser = auth.currentUser;
+    const uid = String(effective.effectiveUid || currentUser?.uid || '').trim();
+    const userSnap = uid ? await getDoc(doc(db, 'users', uid)).catch(() => null) : null;
+    const userData: Record<string, any> = userSnap?.exists() ? userSnap.data() || {} : {};
 
   const email = normLower(
     effective.effectiveEmail ||
@@ -226,13 +264,20 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
   if (Array.isArray(userData.assignedSchools)) userData.assignedSchools.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
   if (Array.isArray(userData.assignedSchoolIds)) userData.assignedSchoolIds.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
 
-  // Discover alias tutor IDs and school bindings from `tutors`, `staff`, and `staffSchoolAccess`
-  const [tutorsSnap, staffSnap, accessSnap, schoolsSnap] = await Promise.all([
-    getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'staff')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'staffSchoolAccess')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-  ]);
+  // Discover alias tutor IDs and school bindings from `tutors`, `staff`, and `staffSchoolAccess` (bounded & skipped for admins)
+  const [tutorsSnap, staffSnap, accessSnap, schoolsSnap] = isAdmin
+    ? [
+        { docs: [] } as any,
+        { docs: [] } as any,
+        { docs: [] } as any,
+        await getDocs(query(collection(db, 'schools'), limit(300))).catch(() => ({ docs: [] } as any)),
+      ]
+    : await Promise.all([
+        getDocs(query(collection(db, 'tutors'), limit(150))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staff'), limit(150))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staffSchoolAccess'), limit(150))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schools'), limit(250))).catch(() => ({ docs: [] } as any)),
+      ]);
 
   const checkAndAddTutorDoc = (d: any) => {
     const data = d.data() || {};
@@ -411,7 +456,7 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
 
   assignedSchools.sort((a, b) => a.name.localeCompare(b.name));
 
-  return {
+  const resolvedContext: TutorAssignedContext = {
     uid,
     email,
     name,
@@ -422,6 +467,10 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
     assignedSchoolIds,
     schoolNameMap,
   };
+
+  tutorContextMemCache.set(scopeKey, { value: resolvedContext, timestamp: Date.now() });
+  return resolvedContext;
+  });
 }
 
 export async function fetchAcademicStudentsFallback(options?: {
@@ -432,150 +481,297 @@ export async function fetchAcademicStudentsFallback(options?: {
   const currentUser = auth.currentUser;
   if (!currentUser && !effective.isMasquerading) return [];
 
-  const uid = String(effective.effectiveUid || currentUser?.uid || '').trim();
-  const userSnap = uid ? await getDoc(doc(db, 'users', uid)).catch(() => null) : null;
-  const userData: Record<string, any> = userSnap?.exists() ? userSnap.data() || {} : {};
-  const rawRole = String(
-    effective.effectiveRole ||
-      userData.role ||
-      sessionStorage.getItem('userRole') ||
-      localStorage.getItem('jaystar_cached_user_role') ||
-      ''
-  )
-    .trim()
-    .toUpperCase();
-  const role =
-    options?.scope === 'all'
-      ? 'ADMIN'
-      : options?.scope === 'school'
-      ? 'SCHOOL'
-      : options?.scope === 'tutor'
-      ? 'TUTOR'
-      : rawRole;
+  const cacheKey = `academic_students_${options?.scope || 'auto'}_${options?.schoolId || 'all'}`;
+  const cachedStudents = getPortalCache<AcademicStudentRecord[]>(
+    cacheKey,
+    undefined,
+    PORTAL_CACHE_TTL.OPERATIONAL_FRESH_MS,
+    { allowStale: false }
+  );
+  if (cachedStudents?.data) {
+    return cachedStudents.data;
+  }
 
-  const docs = new Map<string, any>();
-  const addDocEntry = (id: string, data: any) => {
-    if (!id) return;
-    const prev = docs.get(id) || {};
-    docs.set(id, { ...prev, ...data, id });
-  };
+  return deduplicatePendingRequest(
+    `${buildActiveSessionScopeKey()}::${cacheKey}`,
+    async () => {
+      const uid = String(effective.effectiveUid || currentUser?.uid || '').trim();
+      const userSnap = uid ? await getDoc(doc(db, 'users', uid)).catch(() => null) : null;
+      const userData: Record<string, any> = userSnap?.exists() ? userSnap.data() || {} : {};
+      const rawRole = String(
+        effective.effectiveRole ||
+          userData.role ||
+          sessionStorage.getItem('userRole') ||
+          localStorage.getItem('jaystar_cached_user_role') ||
+          ''
+      )
+        .trim()
+        .toUpperCase();
+      const role =
+        options?.scope === 'all'
+          ? 'ADMIN'
+          : options?.scope === 'school'
+          ? 'SCHOOL'
+          : options?.scope === 'tutor'
+          ? 'TUTOR'
+          : rawRole;
 
-  let schoolNameMap = new Map<string, string>();
+      const docs = new Map<string, any>();
+      const addDocEntry = (id: string, data: any) => {
+        if (!id) return;
+        const prev = docs.get(id) || {};
+        docs.set(id, { ...prev, ...data, id });
+      };
 
-  if (['TUTOR', 'STAFF', 'INSTRUCTOR', 'TEACHER', 'FACULTY'].includes(role)) {
-    const ctx = await resolveTutorAssignedContext();
-    schoolNameMap = ctx.schoolNameMap;
-    const nameLower = normLower(ctx.name);
+      let schoolNameMap = new Map<string, string>();
 
-    const [indSnap, stdSnap, enrollSnap, schedSnap] = await Promise.all([
-      getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-      getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-      getDocs(collection(db, 'enrollment_requests')).catch(() => ({ docs: [] } as any)),
-      getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
-    ]);
+      if (['TUTOR', 'STAFF', 'INSTRUCTOR', 'TEACHER', 'FACULTY'].includes(role)) {
+        const ctx = await resolveTutorAssignedContext();
+        schoolNameMap = ctx.schoolNameMap;
+        const nameLower = normLower(ctx.name);
 
-    // Identify any private student IDs linked via classSchedules for this tutor
-    const scheduleStudentIds = new Set<string>();
-    schedSnap.docs?.forEach((d: any) => {
-      const sc = d.data() || {};
-      const scTutorId = String(sc.tutorId || '').trim();
-      const scTutorEmail = normLower(sc.tutorEmail);
-      const scTutorName = normLower(sc.tutorName);
-      const hasConflictingTutorId = Boolean(scTutorId && !ctx.aliasTutorIds.has(scTutorId));
-      const matchesTutor =
-        (scTutorId && ctx.aliasTutorIds.has(scTutorId)) ||
-        (!hasConflictingTutorId && ctx.email && scTutorEmail === ctx.email) ||
-        (!hasConflictingTutorId && nameLower && scTutorName === nameLower);
-      if (matchesTutor) {
-        if (sc.studentId) {
-          const rawSid = String(sc.studentId).trim();
-          scheduleStudentIds.add(rawSid);
-          if (rawSid.startsWith('student_')) {
-            scheduleStudentIds.add(rawSid.replace(/^student_/, ''));
+        let indDocs: any[] = [];
+        let stdDocs: any[] = [];
+        let enrollDocs: any[] = [];
+        let schedDocs: any[] = [];
+
+        if (ctx.isAdmin) {
+          const [indSnap, stdSnap, enrollSnap, schedSnap] = await Promise.all([
+            getDocs(query(collection(db, 'individualStudents'), limit(400))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'students'), limit(400))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'enrollment_requests'), limit(250))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'classSchedules'), limit(250))).catch(() => ({ docs: [] } as any)),
+          ]);
+          indDocs = indSnap.docs || [];
+          stdDocs = stdSnap.docs || [];
+          enrollDocs = enrollSnap.docs || [];
+          schedDocs = schedSnap.docs || [];
+        } else {
+          const tutorIdBatches = chunkValues(Array.from(ctx.aliasTutorIds).filter(Boolean), 10);
+          const schoolIdBatches = chunkValues(Array.from(ctx.assignedSchoolIds).filter(Boolean), 10);
+
+          const schedQueries: Promise<any>[] = [];
+          tutorIdBatches.forEach((batch) => {
+            schedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('tutorId', 'in', batch), limit(120))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          });
+          if (ctx.email) {
+            schedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('tutorEmail', '==', ctx.email), limit(80))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          }
+          schoolIdBatches.forEach((batch) => {
+            schedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('schoolId', 'in', batch), limit(150))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          });
+
+          const stdQueries: Promise<any>[] = [];
+          const indQueries: Promise<any>[] = [];
+          const enrollQueries: Promise<any>[] = [];
+
+          schoolIdBatches.forEach((batch) => {
+            stdQueries.push(
+              getDocs(query(collection(db, 'students'), where('schoolId', 'in', batch), limit(250))).catch(
+                () => ({ docs: [] })
+              )
+            );
+            indQueries.push(
+              getDocs(query(collection(db, 'individualStudents'), where('schoolId', 'in', batch), limit(250))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          });
+
+          tutorIdBatches.forEach((batch) => {
+            for (const field of ['tutorId', 'staffId', 'assignedTutorId'] as const) {
+              stdQueries.push(
+                getDocs(query(collection(db, 'students'), where(field, 'in', batch), limit(120))).catch(
+                  () => ({ docs: [] })
+                )
+              );
+              indQueries.push(
+                getDocs(query(collection(db, 'individualStudents'), where(field, 'in', batch), limit(120))).catch(
+                  () => ({ docs: [] })
+                )
+              );
+            }
+            enrollQueries.push(
+              getDocs(query(collection(db, 'enrollment_requests'), where('tutorId', 'in', batch), limit(100))).catch(
+                () => ({ docs: [] })
+              )
+            );
+          });
+
+          if (ctx.email) {
+            stdQueries.push(
+              getDocs(query(collection(db, 'students'), where('tutorEmail', '==', ctx.email), limit(80))).catch(
+                () => ({ docs: [] })
+              )
+            );
+            indQueries.push(
+              getDocs(
+                query(collection(db, 'individualStudents'), where('tutorEmail', '==', ctx.email), limit(80))
+              ).catch(() => ({ docs: [] }))
+            );
+          }
+
+          const [schedSnaps, stdSnaps, indSnaps, enrollSnaps] = await Promise.all([
+            Promise.all(schedQueries),
+            Promise.all(stdQueries),
+            Promise.all(indQueries),
+            Promise.all(enrollQueries),
+          ]);
+
+          const dedupeSnapDocs = (snaps: any[]) => {
+            const map = new Map<string, any>();
+            snaps.forEach((snap) => snap?.docs?.forEach((d: any) => map.set(d.id, d)));
+            return Array.from(map.values());
+          };
+
+          schedDocs = dedupeSnapDocs(schedSnaps);
+          stdDocs = dedupeSnapDocs(stdSnaps);
+          indDocs = dedupeSnapDocs(indSnaps);
+          enrollDocs = dedupeSnapDocs(enrollSnaps);
+        }
+
+        // Identify any private student IDs linked via classSchedules for this tutor
+        const scheduleStudentIds = new Set<string>();
+        schedDocs.forEach((d: any) => {
+          const sc = d.data() || {};
+          const scTutorId = String(sc.tutorId || '').trim();
+          const scTutorEmail = normLower(sc.tutorEmail);
+          const scTutorName = normLower(sc.tutorName);
+          const hasConflictingTutorId = Boolean(scTutorId && !ctx.aliasTutorIds.has(scTutorId));
+          const matchesTutor =
+            (scTutorId && ctx.aliasTutorIds.has(scTutorId)) ||
+            (!hasConflictingTutorId && ctx.email && scTutorEmail === ctx.email) ||
+            (!hasConflictingTutorId && nameLower && scTutorName === nameLower);
+          if (matchesTutor) {
+            if (sc.studentId) {
+              const rawSid = String(sc.studentId).trim();
+              scheduleStudentIds.add(rawSid);
+              if (rawSid.startsWith('student_')) {
+                scheduleStudentIds.add(rawSid.replace(/^student_/, ''));
+              }
+            }
+          }
+        });
+
+        // Direct fetch any schedule-linked student IDs not already retrieved by scoped queries
+        if (!ctx.isAdmin && scheduleStudentIds.size > 0) {
+          const alreadyFetchedIds = new Set<string>([
+            ...stdDocs.map((d: any) => d.id),
+            ...indDocs.map((d: any) => d.id),
+          ]);
+          const missingIds = Array.from(scheduleStudentIds)
+            .filter((sid) => sid && !alreadyFetchedIds.has(sid))
+            .slice(0, 40);
+          if (missingIds.length > 0) {
+            const directSnaps = await Promise.all(
+              missingIds.flatMap((sid) => [
+                getDoc(doc(db, 'individualStudents', sid))
+                  .then((snap) => (snap.exists() ? { col: 'individualStudents', snap } : null))
+                  .catch(() => null),
+                getDoc(doc(db, 'students', sid))
+                  .then((snap) => (snap.exists() ? { col: 'students', snap } : null))
+                  .catch(() => null),
+              ])
+            );
+            directSnaps.forEach((item) => {
+              if (!item) return;
+              if (item.col === 'individualStudents') indDocs.push(item.snap);
+              else stdDocs.push(item.snap);
+            });
           }
         }
-      }
-    });
 
-    const isStudentAssignedToTutor = (docId: string, s: Record<string, any>): boolean => {
-      if (ctx.isAdmin) return true;
-      const sSchoolId = String(s.schoolId || s.school_id || '').trim();
-      if (sSchoolId && ctx.assignedSchoolIds.has(sSchoolId)) return true;
+        const isStudentAssignedToTutor = (docId: string, s: Record<string, any>): boolean => {
+          if (ctx.isAdmin) return true;
+          const sSchoolId = String(s.schoolId || s.school_id || '').trim();
+          if (sSchoolId && ctx.assignedSchoolIds.has(sSchoolId)) return true;
 
-      if (scheduleStudentIds.has(docId)) return true;
-      if (s.enrollmentRequestId && scheduleStudentIds.has(String(s.enrollmentRequestId))) return true;
+          if (scheduleStudentIds.has(docId)) return true;
+          if (s.enrollmentRequestId && scheduleStudentIds.has(String(s.enrollmentRequestId))) return true;
 
-      for (const field of assignmentFields) {
-        const val = String(s[field] || '').trim();
-        if (val && ctx.aliasTutorIds.has(val)) return true;
-      }
+          for (const field of assignmentFields) {
+            const val = String(s[field] || '').trim();
+            if (val && ctx.aliasTutorIds.has(val)) return true;
+          }
 
-      if (ctx.email && normLower(s.tutorEmail) === ctx.email) return true;
-      if (nameLower && normLower(s.tutorName || s.assignedTutorName) === nameLower) return true;
+          if (ctx.email && normLower(s.tutorEmail) === ctx.email) return true;
+          if (nameLower && normLower(s.tutorName || s.assignedTutorName) === nameLower) return true;
 
-      if (Array.isArray(s.assignedTutors)) {
-        const matchedInArray = s.assignedTutors.some((at: any) => {
-          if (!at) return false;
-          if (typeof at === 'string') return ctx.aliasTutorIds.has(at.trim());
-          const atId = String(at.tutorId || at.id || at.uid || at.staffId || '').trim();
-          const atEmail = normLower(at.tutorEmail || at.email);
-          const atName = normLower(at.tutorName || at.name);
-          return (
-            (atId && ctx.aliasTutorIds.has(atId)) ||
-            (ctx.email && atEmail === ctx.email) ||
-            (nameLower && atName === nameLower)
-          );
+          if (Array.isArray(s.assignedTutors)) {
+            const matchedInArray = s.assignedTutors.some((at: any) => {
+              if (!at) return false;
+              if (typeof at === 'string') return ctx.aliasTutorIds.has(at.trim());
+              const atId = String(at.tutorId || at.id || at.uid || at.staffId || '').trim();
+              const atEmail = normLower(at.tutorEmail || at.email);
+              const atName = normLower(at.tutorName || at.name);
+              return (
+                (atId && ctx.aliasTutorIds.has(atId)) ||
+                (ctx.email && atEmail === ctx.email) ||
+                (nameLower && atName === nameLower)
+              );
+            });
+            if (matchedInArray) return true;
+          }
+
+          return false;
+        };
+
+        stdDocs.forEach((d: any) => {
+          const data = d.data() || {};
+          if (isStudentAssignedToTutor(d.id, data)) {
+            addDocEntry(d.id, { docSource: 'students', ...data });
+          }
         });
-        if (matchedInArray) return true;
-      }
 
-      return false;
-    };
+        indDocs.forEach((d: any) => {
+          const data = d.data() || {};
+          if (isStudentAssignedToTutor(d.id, data)) {
+            addDocEntry(d.id, { docSource: 'individualStudents', ...data });
+          }
+        });
 
-    stdSnap.docs?.forEach((d: any) => {
-      const data = d.data() || {};
-      if (isStudentAssignedToTutor(d.id, data)) {
-        addDocEntry(d.id, { docSource: 'students', ...data });
-      }
-    });
-
-    indSnap.docs?.forEach((d: any) => {
-      const data = d.data() || {};
-      if (isStudentAssignedToTutor(d.id, data)) {
-        addDocEntry(d.id, { docSource: 'individualStudents', ...data });
-      }
-    });
-
-    // Also check enrollment_requests for any private/parent learner assigned to this tutor
-    enrollSnap.docs?.forEach((d: any) => {
-      const data = d.data() || {};
-      if (isStudentAssignedToTutor(d.id, data)) {
-        const targetId = String(data.studentDocId || data.studentId || d.id).trim();
-        // Check if already present by name
-        const cName = normLower(data.studentName || data.childName || data.fullName);
-        const alreadyExists = Array.from(docs.values()).some(
-          (existing) =>
-            existing.id === targetId ||
-            (cName && normLower(existing.fullName || existing.studentName || existing.name) === cName)
-        );
-        if (!alreadyExists && cName) {
-          addDocEntry(targetId, {
-            fullName: data.studentName || data.childName || data.fullName || 'Private Learner',
-            studentName: data.studentName || data.childName || data.fullName || 'Private Learner',
-            class: data.class || data.grade || data.studentAge || 'Grade 1',
-            plan: data.programName || data.track || data.learningTrack || 'Private Coaching',
-            parentId: data.parentId || '',
-            parentName: data.parentName || '',
-            parentEmail: data.parentEmail || data.email || '',
-            tutorId: data.tutorId || ctx.uid,
-            tutorName: data.tutorName || ctx.name,
-            studentType: 'parent',
-            docSource: 'enrollment_requests',
-          });
-        }
-      }
-    });
-  } else if (role === 'PARENT') {
+        // Also check enrollment_requests for any private/parent learner assigned to this tutor
+        enrollDocs.forEach((d: any) => {
+          const data = d.data() || {};
+          if (isStudentAssignedToTutor(d.id, data)) {
+            const targetId = String(data.studentDocId || data.studentId || d.id).trim();
+            // Check if already present by name
+            const cName = normLower(data.studentName || data.childName || data.fullName);
+            const alreadyExists = Array.from(docs.values()).some(
+              (existing) =>
+                existing.id === targetId ||
+                (cName && normLower(existing.fullName || existing.studentName || existing.name) === cName)
+            );
+            if (!alreadyExists && cName) {
+              addDocEntry(targetId, {
+                fullName: data.studentName || data.childName || data.fullName || 'Private Learner',
+                studentName: data.studentName || data.childName || data.fullName || 'Private Learner',
+                class: data.class || data.grade || data.studentAge || 'Grade 1',
+                plan: data.programName || data.track || data.learningTrack || 'Private Coaching',
+                parentId: data.parentId || '',
+                parentName: data.parentName || '',
+                parentEmail: data.parentEmail || data.email || '',
+                tutorId: data.tutorId || ctx.uid,
+                tutorName: data.tutorName || ctx.name,
+                studentType: 'parent',
+                docSource: 'enrollment_requests',
+              });
+            }
+          }
+        });
+      } else if (role === 'PARENT') {
     const parentEmail = normLower(
       effective.effectiveEmail || userData.email || currentUser?.email || ''
     );
@@ -643,7 +839,7 @@ export async function fetchAcademicStudentsFallback(options?: {
     }
   } else if (role.includes('ADMIN')) {
     const [schoolsSnap, indSnap, stdSnap] = await Promise.all([
-      getDocs(collection(db, 'schools')).catch(() => null),
+      getDocs(query(collection(db, 'schools'), limit(300))).catch(() => null),
       getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => null),
       getDocs(query(collection(db, 'students'), limit(500))).catch(() => null),
     ]);
@@ -720,7 +916,13 @@ export async function fetchAcademicStudentsFallback(options?: {
     deduplicated.set(s.id, record);
   });
 
-  return Array.from(deduplicated.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
+      const result = Array.from(deduplicated.values()).sort((a, b) =>
+        a.fullName.localeCompare(b.fullName)
+      );
+      setPortalCache(cacheKey, result, { tags: ['academic_students', 'staff_dashboard'] });
+      return result;
+    }
+  );
 }
 
 export async function fetchAcademicSchoolsFallback() {

@@ -2,53 +2,105 @@ import { useEffect, useRef } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
-import { useLocation } from 'react-router-dom';
 
-const record = async (_token: string, payload: Record<string, unknown>) => {
+const AUDIT_SESSION_PREFIX = 'jaystar_audit_session_';
+const ACTION_COOLDOWN_MS = 2500;
+
+const record = async (payload: Record<string, unknown>) => {
   try {
-    if (auth.currentUser) {
-      const uid = auth.currentUser.uid;
-      const email = auth.currentUser.email || '';
-      await addDoc(collection(db, 'activityLogs'), {
-        ...payload,
-        actorId: uid,
-        userId: uid,
-        userEmail: email,
-        createdAt: serverTimestamp(),
-        timestamp: new Date().toISOString()
-      }).catch(() => {});
-    }
+    if (!auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+    const email = auth.currentUser.email || '';
+    const role =
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('userRole')) ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('jaystar_cached_user_role')) ||
+      'user';
+    await addDoc(collection(db, 'activityLogs'), {
+      ...payload,
+      actorId: uid,
+      userId: uid,
+      userEmail: email,
+      userType: role,
+      role,
+      createdAt: serverTimestamp(),
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
   } catch {
-    // Silent catch for telemetry
+    // Silent catch for audit telemetry
   }
 };
 
 const safeTargetText = (target: Element | null) => {
   if (!target) return '';
-  const element = target.closest('button,a,[role="button"],input[type="submit"],input[type="button"]') as HTMLElement | null;
-  return String(element?.getAttribute('aria-label') || element?.getAttribute('title') || element?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const element = target.closest(
+    '[data-audit],button,a,[role="button"],input[type="submit"],input[type="button"]'
+  ) as HTMLElement | null;
+  return String(
+    element?.getAttribute('aria-label') ||
+      element?.getAttribute('title') ||
+      element?.textContent ||
+      ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
 };
 
+/**
+ * Low-write security & business audit tracker.
+ *
+ * Writes to `activityLogs` ONLY for high-value events:
+ *   1. Authenticated login session start (deduplicated once per browser session per UID)
+ *   2. Explicit `data-audit="..."` security/business action controls
+ *   3. Meaningful form submissions (with short deduplication cooldown)
+ *
+ * Ordinary UI button clicks and route transitions do NOT write to Firestore.
+ */
 const AuditActivityTracker = () => {
-  const location = useLocation();
-  const tokenRef = useRef('');
-  const previousUserRef = useRef<string>('');
+  const activeUidRef = useRef<string>('');
+  const recentActionMapRef = useRef<Map<string, number>>(new Map());
+
+  const shouldRecordAction = (actionKey: string): boolean => {
+    const now = Date.now();
+    const lastAt = recentActionMapRef.current.get(actionKey) || 0;
+    if (now - lastAt < ACTION_COOLDOWN_MS) return false;
+    recentActionMapRef.current.set(actionKey, now);
+    // Keep map compact
+    if (recentActionMapRef.current.size > 40) {
+      const oldestKey = recentActionMapRef.current.keys().next().value;
+      if (oldestKey) recentActionMapRef.current.delete(oldestKey);
+    }
+    return true;
+  };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!user) {
-        tokenRef.current = '';
+        activeUidRef.current = '';
         return;
       }
-      previousUserRef.current = user.uid;
+      if (activeUidRef.current === user.uid) return;
+      activeUidRef.current = user.uid;
+
+      const sessionKey = `${AUDIT_SESSION_PREFIX}${user.uid}`;
       try {
-        tokenRef.current = await user.getIdToken();
-        await record(tokenRef.current, {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1') {
+          return;
+        }
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(sessionKey, '1');
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      try {
+        await record({
           type: 'login_session',
           action: 'LOGIN_SESSION_ACTIVE',
           message: 'Authenticated portal session active.',
           route: window.location.pathname,
-          details: { sessionStartedAt: new Date().toISOString() }
+          details: { sessionStartedAt: new Date().toISOString() },
         });
       } catch (error) {
         console.debug('Audit session bootstrap failed:', error);
@@ -58,51 +110,57 @@ const AuditActivityTracker = () => {
   }, []);
 
   useEffect(() => {
-    const token = tokenRef.current;
-    if (!token) return;
-    void record(token, {
-      type: 'page_view',
-      action: 'PAGE_VIEW',
-      message: `Viewed ${location.pathname}`,
-      route: `${location.pathname}${location.search}`,
-      details: { pathname: location.pathname, search: location.search }
-    });
-  }, [location.pathname, location.search]);
-
-  useEffect(() => {
     const handleClick = (event: MouseEvent) => {
-      const token = tokenRef.current;
-      if (!token) return;
+      if (!activeUidRef.current) return;
       const target = event.target as Element | null;
-      const element = target?.closest('button,a,[role="button"],input[type="submit"],input[type="button"]') as HTMLElement | null;
-      if (!element) return;
-      const label = safeTargetText(target);
-      if (!label && !element.dataset.audit) return;
-      void record(token, {
+      // Only log explicitly opted-in business/security audit actions (`data-audit`)
+      const auditedElement = target?.closest('[data-audit]') as HTMLElement | null;
+      if (!auditedElement) return;
+      const auditAction = auditedElement.dataset.audit?.trim();
+      if (!auditAction) return;
+      const label = safeTargetText(auditedElement);
+      const dedupeKey = `click:${auditAction}:${window.location.pathname}`;
+      if (!shouldRecordAction(dedupeKey)) return;
+
+      void record({
         type: 'ui_action',
-        action: element.dataset.audit || 'UI_INTERACTION',
-        message: label || 'User interaction',
+        action: auditAction,
+        message: label || auditAction,
         route: window.location.pathname,
         details: {
-          target: element.tagName.toLowerCase(),
+          target: auditedElement.tagName.toLowerCase(),
           label,
-          href: element instanceof HTMLAnchorElement ? element.getAttribute('href') || '' : '',
-          id: element.id || ''
-        }
+          href:
+            auditedElement instanceof HTMLAnchorElement
+              ? auditedElement.getAttribute('href') || ''
+              : '',
+          id: auditedElement.id || '',
+        },
       });
     };
 
     const handleSubmit = (event: SubmitEvent) => {
-      const token = tokenRef.current;
-      if (!token) return;
+      if (!activeUidRef.current) return;
       const form = event.target as HTMLFormElement | null;
       if (!form) return;
-      void record(token, {
+      // Skip purely client-side search/filter forms
+      const roleAttr = (form.getAttribute('role') || '').toLowerCase();
+      if (roleAttr === 'search' || form.dataset.noAudit === 'true') return;
+
+      const formName =
+        form.getAttribute('name') ||
+        form.id ||
+        form.getAttribute('aria-label') ||
+        'portal_form';
+      const dedupeKey = `submit:${formName}:${window.location.pathname}`;
+      if (!shouldRecordAction(dedupeKey)) return;
+
+      void record({
         type: 'form_submit',
         action: 'FORM_SUBMITTED',
-        message: `Submitted ${form.getAttribute('aria-label') || form.getAttribute('name') || 'form'}`,
+        message: `Submitted ${formName}`,
         route: window.location.pathname,
-        details: { form: form.getAttribute('name') || form.id || form.getAttribute('aria-label') || 'anonymous_form' }
+        details: { form: formName },
       });
     };
 

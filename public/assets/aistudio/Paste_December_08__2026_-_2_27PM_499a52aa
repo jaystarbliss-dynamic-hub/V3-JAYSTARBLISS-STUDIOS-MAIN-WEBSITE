@@ -1,0 +1,2250 @@
+# MASTER ENGINEERING PROMPT
+# V3 JAYSTARBLISS STUDIOS — FIRESTORE OPTIMIZATION, INTELLIGENT CACHING & PORTAL PERFORMANCE OVERHAUL
+
+## PROJECT
+V3 Jaystarbliss Studios Main Website and Learning Management Platform
+
+## REPOSITORY
+https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE
+
+## PRIMARY OBJECTIVE
+
+Conduct a comprehensive engineering investigation and develop a detailed, implementation-ready technical plan to optimize the existing V3 Jaystarbliss Studios application.
+
+The primary objective is to significantly reduce Firestore document reads and writes, eliminate unnecessary database requests, introduce intelligent application-wide caching, preserve dashboard and page state during navigation, improve data synchronization, and establish an architecture capable of supporting substantial user growth.
+
+We are targeting an architecture that can eventually support approximately 50,000–100,000 daily active users, without assuming that daily active users are equivalent to simultaneous concurrent users.
+
+**IMPORTANT: This is initially a planning and investigation task. Do not modify the repository, write implementation code into project files, commit changes, deploy anything, alter Firebase configuration, or perform migrations. First inspect the existing application and produce a complete implementation blueprint.**
+
+The implementation will be authorized separately after the plan has been reviewed.
+
+---
+
+# PART 1 — UNDERSTAND THE EXISTING ARCHITECTURE BEFORE MAKING RECOMMENDATIONS
+
+Start by inspecting the actual repository.
+
+Do not rely on assumptions, generic recommendations, or descriptions from previous conversations. The current repository is the source of truth.
+
+First establish:
+
+1. The current branch.
+2. The latest commit SHA.
+3. The existing application structure.
+4. The frontend framework and versions.
+5. The Firebase SDK version.
+6. The existing Firestore database configuration.
+7. The existing authentication architecture.
+8. The existing serverless/backend architecture.
+9. The current routing and dashboard structure.
+10. Existing caching, persistence and real-time synchronization mechanisms.
+11. Current security rules and Firestore indexes.
+12. Existing background processes and database-triggered operations.
+
+Inspect the package manifest and relevant configuration files before recommending architectural changes.
+
+The application currently has an established Firebase-based architecture. It uses Firebase Authentication and Cloud Firestore, with Netlify Functions handling a number of server-side operations.
+
+Preserve this architecture throughout the proposed optimization.
+
+**Do not introduce Supabase at this stage.**
+
+We have deliberately decided to optimize the existing Firebase implementation before introducing a second database.
+
+## 1.1 Important files to investigate
+
+Use these files as initial investigation targets. They are not the complete scope. Discover every additional relevant file through repository-wide searches.
+
+### Shared infrastructure
+
+- `src/lib/firebase.ts`
+- `src/lib/portalDataCache.ts`
+- `src/App.tsx`
+- `src/main.tsx`
+- `src/components/portal/PortalLayout.tsx`
+- `src/contexts/NotificationContext.tsx`
+- `src/contexts/SubscriptionEntitlementContext.tsx`
+- `src/components/ui/AuditActivityTracker.tsx`
+- `firestore.rules`
+- `firestore.indexes.json`
+- `firebase.json`
+- `netlify.toml`
+- `package.json`
+
+### Dashboard components
+
+- `src/pages/admin/AdminDashboard.tsx`
+- `src/pages/portal/StudentDashboard.tsx`
+- `src/pages/portal/ParentDashboard.tsx`
+- `src/pages/portal/StaffDashboard.tsx`
+- `src/pages/portal/SchoolDashboard.tsx`
+- `src/pages/portal/PortalHomeWithBilling.tsx`
+
+### Academic and data services
+
+- `src/lib/academicSyncEngine.ts`
+- `src/lib/academicFallback.ts`
+- `src/lib/programmeEnrollments.ts`
+- `src/lib/billing.ts`
+- `src/lib/billingFirestoreFallback.ts`
+- `src/lib/financialAnalytics.ts`
+- `src/lib/programHierarchy.ts`
+- `src/lib/classMigration.ts`
+- `src/lib/academicSyncEngine.ts`
+
+### Backend and serverless functions
+
+Inspect all relevant files under:
+
+- `netlify/functions/`
+- `api/`
+- `api/_lib/`
+
+Pay particular attention to:
+
+- Academic data retrieval.
+- Student directory retrieval.
+- Attendance retrieval.
+- Class schedule retrieval.
+- Billing and subscription retrieval.
+- Notification generation.
+- Dashboard analytics.
+- Authentication and authorization.
+- Student and parent identity resolution.
+
+Do not restrict the investigation to these files. Search the entire repository.
+
+## 1.2 Perform a comprehensive database-operation inventory
+
+Search the entire codebase for:
+
+- `getDocs`
+- `getDoc`
+- `getCountFromServer`
+- `onSnapshot`
+- `setDoc`
+- `addDoc`
+- `updateDoc`
+- `deleteDoc`
+- `writeBatch`
+- `runTransaction`
+- `collection`
+- `query`
+- `where`
+- `orderBy`
+- `limit`
+- `startAfter`
+- `getPortalCache`
+- `setPortalCache`
+- `clearAllPortalCaches`
+- Any custom Firestore wrapper or query abstraction.
+
+Also investigate network requests to Netlify Functions that may indirectly trigger Firestore operations.
+
+For every discovered database operation, document:
+
+1. Exact file path.
+2. Function or component containing the operation.
+3. Collection or document accessed.
+4. Type of operation.
+5. Query constraints.
+6. Whether the operation retrieves a complete collection.
+7. Maximum number of documents retrieved, if limited.
+8. Whether the application filters the returned documents locally.
+9. What action triggers the operation.
+10. Whether the operation is repeated during component re-rendering or navigation.
+11. Whether the operation overlaps with another request for the same data.
+12. Whether a cache already exists.
+13. Whether the operation should be cached, paginated, aggregated, or synchronized in real time.
+14. Whether the operation can be eliminated or replaced with a cheaper operation.
+15. Its estimated risk to daily Firestore read or write consumption.
+
+Produce a complete inventory rather than selecting only a few obvious examples.
+
+---
+
+# PART 2 — INVESTIGATE WHY DASHBOARDS LOSE THEIR STATE WHEN USERS NAVIGATE
+
+This is one of our most important requirements.
+
+We have observed the following behaviour:
+
+A user opens their portal dashboard. The dashboard loads its information successfully.
+
+The user then navigates to another section, such as:
+
+- Assessments & Work.
+- Assignments.
+- Billing.
+- Resources.
+- Class Schedules.
+- Learning & Tracks.
+- Other portal modules.
+
+When the user returns to the dashboard, it behaves as though it is opening for the first time.
+
+Previously loaded information does not consistently appear immediately. The dashboard can display a loader and perform another database-fetching operation.
+
+This is undesirable.
+
+## 2.1 Investigate the React Router component lifecycle
+
+Inspect:
+
+- `src/App.tsx`
+- `src/components/portal/PortalLayout.tsx`
+- `src/pages/portal/PortalHomeWithBilling.tsx`
+- All dashboard components.
+
+Determine exactly which components remain mounted when a user navigates between portal routes and which are unmounted and subsequently recreated.
+
+Establish whether the current routing structure causes dashboard component state to be destroyed when the user leaves the dashboard.
+
+Do not confuse these separate concepts:
+
+- React component state.
+- Application-level state.
+- In-memory data caching.
+- Session storage.
+- Local storage.
+- Firestore offline persistence.
+- Browser HTTP caching.
+- Service-worker caching.
+
+They serve different purposes and must be handled appropriately.
+
+## 2.2 Create a persistent page-state architecture
+
+Design an approach that allows the application to remember previously opened portal pages even when their React components are unmounted.
+
+The desired behaviour:
+
+1. A user opens the dashboard.
+2. Its data loads.
+3. The application stores the dashboard's successfully loaded state.
+4. The user opens another page.
+5. The dashboard component may unmount normally, but its relevant cached state remains available.
+6. The user returns to the dashboard.
+7. The dashboard displays its previously loaded content immediately.
+8. The application does not automatically repeat the entire Firestore-fetching sequence merely because the route changed.
+
+The same principle should apply to other previously visited portal sections.
+
+### Preserve relevant page state
+
+Investigate how to preserve:
+
+- Previously loaded records.
+- Active dashboard tabs.
+- Search terms.
+- Selected children.
+- Selected schools.
+- Selected students.
+- Selected academic sessions.
+- Filters.
+- Sorting.
+- Expanded and collapsed sections.
+- Pagination positions.
+- Selected records.
+- Scroll positions.
+- Relevant UI preferences.
+- Unfinished form drafts, where appropriate and safe.
+
+Do not save sensitive information unnecessarily.
+
+Do not keep every portal route permanently mounted just to preserve its state.
+
+Evaluate the available approaches, explain their trade-offs, and recommend the most appropriate architecture for this existing React Router application.
+
+Prefer a centralized, user-scoped page-state and data-state management system over scattered component-level workarounds.
+
+The solution must not introduce unnecessary memory consumption or leave hidden real-time listeners running for every previously visited page.
+
+---
+
+# PART 3 — REDESIGN THE EXISTING CACHING SYSTEM
+
+Existing file:
+
+`src/lib/portalDataCache.ts`
+
+The repository already contains an initial stale-while-revalidate cache implementation.
+
+Investigate it carefully before redesigning anything.
+
+The existing implementation includes:
+
+- In-memory caching.
+- Session storage.
+- Local storage.
+- User-specific cache namespaces.
+- Effective user and role handling.
+- Impersonation-aware cache keys.
+- School and student identity information.
+- Cache expiry through configurable maximum age.
+- Cache invalidation functions.
+
+There is no need to discard this work without justification.
+
+Improve and extend the existing implementation wherever possible.
+
+## 3.1 Establish one shared caching architecture
+
+Design a reusable caching layer that can serve:
+
+- Administrator portals.
+- Student portals.
+- Parent portals.
+- Staff and tutor portals.
+- School portals.
+- Shared navigation components.
+- Billing modules.
+- Academic modules.
+- Notifications and account summaries.
+- Other relevant parts of the application.
+
+Avoid allowing every dashboard to invent its own independent cache implementation.
+
+Create a proposed shared cache API.
+
+For example, investigate whether the existing implementation should be extended with capabilities equivalent to:
+
+`getPortalCache()`
+
+`setPortalCache()`
+
+`invalidatePortalCache()`
+
+`invalidatePortalCacheByTag()`
+
+`updatePortalCache()`
+
+`clearUserPortalCache()`
+
+`clearAllPortalCaches()`
+
+`deduplicatePendingRequest()`
+
+These are proposed capabilities, not mandatory function names. Reuse existing conventions where appropriate.
+
+## 3.2 Define a proper cache-key structure
+
+Every cache entry must be isolated by the effective authenticated session.
+
+Investigate the existing scope calculation and ensure it properly considers:
+
+- Firebase authenticated UID.
+- Effective user UID.
+- Effective portal role.
+- School ID.
+- Student document ID.
+- Parent identity where relevant.
+- Active impersonation session.
+- Any other tenant or institutional boundary used by the application.
+
+An administrator impersonating a student must never receive the administrator's personal cached data as though it belonged to the student.
+
+A parent must never receive another parent's records.
+
+A school must never receive another school's cached academic or billing information.
+
+Cache keys must be stable and deterministic.
+
+Do not use unverified local storage values as authorization credentials. Cache isolation is not a replacement for Firebase authentication or Firestore security rules.
+
+## 3.3 Introduce cache freshness policies by data category
+
+Do not assign the same cache duration to every collection.
+
+Build a cache-policy matrix.
+
+Consider the following provisional categories:
+
+| Data category | Proposed cache behaviour |
+|---|---|
+| Public programmes and reference catalogues | Longer cache with controlled invalidation |
+| General website and portal configuration | Longer cache |
+| User profile information | Session-aware cache with refresh after relevant changes |
+| Parent-child relationships | Scoped cache with relationship updates invalidating it |
+| School and tutor assignments | Shorter cache with controlled synchronization |
+| Dashboard summaries | Cached snapshot with targeted invalidation |
+| Academic records and historical results | Cached and paginated |
+| Class schedules | Short-lived cache or selective real-time synchronization |
+| Notifications | Targeted real-time updates |
+| Payment confirmations | Authoritative verification and controlled live updates |
+| Subscription entitlement and access restrictions | Security-sensitive freshness policy |
+| Attendance records | Scoped cache and updates after authorized attendance changes |
+| Unfinished form drafts | Local UI-state preservation without unnecessary Firestore writes |
+
+These durations are starting points, not final decisions.
+
+Determine appropriate TTLs based on actual data-changing behaviour, user expectations, Firestore usage and consistency requirements.
+
+Provide exact recommended TTL values and explain the reason for each value.
+
+## 3.4 Use stale-while-revalidate intelligently
+
+The desired strategy is:
+
+### Fresh cache
+
+If previously loaded data is still fresh:
+
+- Display it immediately.
+- Do not issue another unnecessary Firestore request.
+- Do not display a full-screen loading indicator.
+- Do not clear existing dashboard information.
+
+### Stale cache
+
+If the stored information has exceeded its designated freshness period:
+
+- Display the cached information immediately.
+- Refresh the data in the background when required.
+- Do not unnecessarily block the user from interacting with already available content.
+- Update the interface once fresh information arrives.
+- Preserve relevant user selections and page state.
+
+### Empty cache
+
+If the data has never been loaded:
+
+- Perform the necessary initial request.
+- Display a suitable loading state.
+- Save the successful response into the relevant cache.
+- Avoid repeated requests while the initial operation is still running.
+
+### Failed refresh
+
+If background synchronization fails:
+
+- Preserve the previously loaded information.
+- Do not replace usable cached information with an empty array or default values merely because a refresh failed.
+- Report the error appropriately.
+- Retry according to a controlled retry policy, not an unlimited loop.
+
+## 3.5 Deduplicate simultaneous requests
+
+Investigate duplicate requests occurring when:
+
+- Two components request the same collection.
+- A dashboard and a shared component request the same profile.
+- A parent dashboard and a learning-tracks widget request related programme information.
+- Multiple components mount simultaneously.
+- Several callbacks trigger the same loader.
+- React Strict Mode causes repeated development lifecycle checks.
+
+Introduce request deduplication where appropriate.
+
+If several components request the same cache namespace and scope concurrently, they should be able to share the same pending request instead of independently querying Firestore.
+
+Ensure request deduplication does not mix users, roles, impersonated sessions or school contexts.
+
+Do not remove React Strict Mode simply to hide duplicate development requests. Fix the underlying lifecycle and request-management problems.
+
+---
+
+# PART 4 — BUILD A DELIBERATE REAL-TIME SYNCHRONIZATION STRATEGY
+
+We do not want a portal where everything is permanently stale.
+
+We also do not want every dashboard subscribing to every Firestore collection.
+
+The objective is selective real-time synchronization.
+
+## 4.1 Establish three synchronization categories
+
+### Category A: Cached information
+
+Information that does not need to update instantly.
+
+Examples:
+
+- General programme catalogue.
+- Historical reports.
+- Previously completed assignments.
+- Static resource metadata.
+- General portal configuration.
+- Historical analytics.
+
+Cache these records and refresh according to their freshness policies.
+
+### Category B: Event-driven updates
+
+Information that changes when a specific application event occurs.
+
+Examples:
+
+- An administrator approves a student.
+- A tutor creates an assignment.
+- A parent submits an enrollment request.
+- A payment is verified.
+- A school updates a learner's information.
+- A tutor records attendance.
+- An examination result is released.
+
+When the application successfully performs such an operation, it should update the relevant local state and invalidate or update the affected cache entries.
+
+Avoid refetching every collection in the dashboard after a single record changes.
+
+### Category C: Genuine real-time updates
+
+Information that users should see automatically when another authorized user changes it.
+
+Potential examples:
+
+- Unread notifications.
+- Support-ticket replies.
+- Important programme enrollment status changes.
+- Upcoming class-session status changes where immediate updates matter.
+- Payment-confirmation status when it is important to the active billing screen.
+- Relevant submission and grading notifications.
+
+Use narrowly scoped Firestore listeners.
+
+## 4.2 Audit every existing `onSnapshot()` listener
+
+Inspect the entire application, with particular attention to:
+
+`src/components/portal/PortalLayout.tsx`
+
+The existing code contains several real-time listeners, including listeners related to:
+
+- Student programme enrollments.
+- Support tickets.
+- Prior-learning recognition requests.
+- Assignment submissions.
+- JDI notifications.
+- Active school examinations.
+
+Examine each listener independently.
+
+Document:
+
+1. Why it exists.
+2. Which users need it.
+3. Its exact query.
+4. How many initial documents it can retrieve.
+5. Whether its query is globally scoped or user-scoped.
+6. Whether it downloads unnecessary documents and filters them in the browser.
+7. Whether multiple components subscribe to equivalent data.
+8. Whether the listener survives navigation appropriately.
+9. Whether it cleans itself up correctly.
+10. Whether it should remain real-time or become an ordinary cached query.
+
+Particular attention must be paid to listeners that retrieve global pending records and then filter them on the client.
+
+Where only a badge count is needed, investigate whether a much smaller, properly scoped query or precomputed count can serve the same purpose.
+
+## 4.3 Introduce a subscription ownership strategy
+
+Do not allow different dashboard components to independently create equivalent subscriptions.
+
+Design a central subscription-management approach that:
+
+- Prevents duplicate listeners for the same user and query.
+- Reuses existing subscriptions when appropriate.
+- Updates the relevant cache when a snapshot changes.
+- Cleans up subscriptions when their owning scope changes.
+- Stops subscriptions after logout.
+- Stops subscriptions after an impersonation change.
+- Prevents subscriptions from leaking into another school or account.
+- Limits the number of active subscriptions per session.
+
+A real-time listener must have a clearly defined owner and lifecycle.
+
+Do not keep hidden listeners alive just because a page was previously visited.
+
+## 4.4 Explain the cost and consistency trade-off
+
+Firebase real-time listeners are not free.
+
+Their initial snapshots and subsequent document changes can contribute to billed reads.
+
+A cache cannot magically know that another user's data has changed unless the application receives a change event, checks the server, or performs a later refresh.
+
+Make this limitation explicit.
+
+For every dataset, state which freshness guarantee it receives:
+
+- Immediate event-driven update.
+- Real-time synchronization.
+- Refresh when stale.
+- Manual refresh.
+- Authoritative check before a sensitive operation.
+
+Do not claim that every displayed record is guaranteed to be current while also promising zero server communication.
+
+The goal is to minimize unnecessary reads while maintaining the right freshness guarantee for each feature.
+
+---
+
+# PART 5 — OPTIMIZE THE ADMIN DASHBOARD
+
+File:
+
+`src/pages/admin/AdminDashboard.tsx`
+
+This should be one of the first dashboard optimization targets.
+
+## 5.1 Existing finding to verify
+
+The inspected implementation currently performs a Promise.all containing collection-wide reads for:
+
+- `users`
+- `students`
+- `individualStudents`
+- `schools`
+- `programs`
+- `inquiries`
+- `services`
+- `resources`
+- `schoolResources`
+- `exams`
+- `schoolExams`
+
+It also retrieves:
+
+- Recent activity logs, limited to 100.
+- Pending enrollment requests.
+- Pending student requests.
+- An EdClub settings document.
+
+The application then merges, deduplicates and calculates several metrics in the browser.
+
+Verify that the current repository still contains these patterns.
+
+## 5.2 Replace unnecessary collection-wide retrieval
+
+The Admin Dashboard should not retrieve every student, user, resource, programme or examination merely to display summary statistics.
+
+Design a better solution for:
+
+- Total users.
+- Total students.
+- Total partner schools.
+- Total programmes.
+- Total inquiries.
+- Total resources.
+- Total examinations.
+- Pending enrollment requests.
+- User role distribution.
+- Inquiry distribution.
+- Recent activity.
+
+Consider the appropriate use of:
+
+- Precomputed summary documents.
+- Controlled aggregation.
+- Targeted Firestore queries.
+- Small, bounded activity queries.
+- Server-side summary endpoints.
+- Pagination for detailed records.
+
+Compare the cost and complexity of Firestore aggregation queries with precomputed summary documents.
+
+Do not replace one expensive read pattern with an expensive write pattern.
+
+Where summary documents are appropriate, explain how they will be maintained reliably and how duplicate counter updates or concurrent write contention will be prevented.
+
+## 5.3 Separate dashboard summaries from administrative directories
+
+The dashboard is an overview, not the entire administrative database.
+
+Detailed student, user, resource and examination records should load when the administrator explicitly opens their respective management sections.
+
+The CSV export feature should retrieve its required dataset only when the administrator requests an export.
+
+Do not compromise existing export functionality.
+
+## 5.4 Respect administrator roles
+
+The application supports different administrative capabilities.
+
+The proposed architecture must avoid retrieving all platform datasets for every administrative role.
+
+Review the existing RBAC system.
+
+Design role-specific data retrieval for:
+
+- Super administrators.
+- Academic administrators.
+- Finance administrators.
+- CMS administrators.
+- Other existing administrator roles.
+
+Data a role cannot view should not be unnecessarily fetched simply because the dashboard component contains the associated widget.
+
+Preserve all existing permissions and functionality.
+
+## 5.5 Preserve the analytics interface
+
+Inspect `AdminAnalyticsWidget.tsx` and every component consuming the dashboard datasets.
+
+If existing charts depend on entire user, student, inquiry or examination arrays, design a replacement data contract using appropriate summaries.
+
+Do not silently remove analytics, alter chart meaning, or break report functionality.
+
+---
+
+# PART 6 — OPTIMIZE THE STUDENT DASHBOARD
+
+File:
+
+`src/pages/portal/StudentDashboard.tsx`
+
+## 6.1 Existing finding to verify
+
+The inspected implementation already uses:
+
+`getPortalCache('student_dashboard_snapshot', 'student', 10 * 60 * 1000)`
+
+It restores cached values including:
+
+- Student profile.
+- Programme modules.
+- Examinations.
+- Released grades.
+- Student schedules.
+- Dynamic milestones.
+- Assignments.
+- Curriculum topics.
+- Programme information.
+- Attendance progress.
+- EdClub access.
+- Programme-stage details.
+
+However, after restoring the cached data, the fetching routine continues.
+
+Investigate whether this defeats the intended read-saving behaviour.
+
+## 6.2 Design the corrected loading sequence
+
+The desired behaviour:
+
+First visit:
+
+1. Resolve the authenticated student and effective session.
+2. Retrieve the necessary profile and programme information.
+3. Retrieve only relevant academic records.
+4. Save the results into their appropriate cache namespaces.
+5. Render the complete dashboard.
+
+Subsequent visit:
+
+1. Restore the previously loaded snapshot immediately.
+2. Check its freshness.
+3. Avoid unnecessary Firestore operations while it remains fresh.
+4. Synchronize information that genuinely requires an update.
+5. Preserve the displayed information during synchronization.
+
+Do not simply stop all data fetching after cache hydration.
+
+Define an explicit synchronization policy for every dataset.
+
+## 6.3 Optimize examination retrieval
+
+Examine every examination-related query.
+
+Ensure that students only retrieve examinations relevant to:
+
+- Their assigned school, where applicable.
+- Their current class.
+- Their programme.
+- Their personal examination assignments.
+- Their eligible examination windows.
+
+Examine historical and current examination data separately.
+
+Do not download every examination in the platform.
+
+Where individual examination details are needed, retrieve them on demand.
+
+## 6.4 Optimize schedule retrieval
+
+Do not retrieve the entire `classSchedules` collection for an individual student.
+
+Design appropriately scoped queries.
+
+Use the established student identity, school identity and schedule relationships.
+
+Ensure that legacy identity variations remain supported until a safe data-normalization strategy is approved.
+
+## 6.5 Preserve student dashboard state
+
+Preserve:
+
+- Programme selection.
+- Expanded modules.
+- Academic filters.
+- Selected examinations where safe.
+- Attendance information.
+- Relevant scroll position.
+- Previously loaded dashboard sections.
+
+Do not lose the student's current page state simply because they opened another section.
+
+---
+
+# PART 7 — OPTIMIZE THE PARENT DASHBOARD
+
+File:
+
+`src/pages/portal/ParentDashboard.tsx`
+
+## 7.1 Existing findings to verify
+
+The inspected implementation includes multiple identity-resolution paths for locating children.
+
+It looks at:
+
+- `individualStudents`
+- `students`
+- Parent IDs.
+- Parent UIDs.
+- Parent email addresses.
+- Parent and user documents containing child ID arrays.
+- Enrollment requests.
+
+It also retrieves the entire `classSchedules` collection in one path and loads a programme map.
+
+The implementation invokes `migrateAllFirestoreClasses()` from its dashboard data-fetching routine.
+
+Investigate all these operations carefully.
+
+## 7.2 Establish a canonical parent-child retrieval strategy
+
+Avoid running every identity fallback on every dashboard load.
+
+Design a consistent parent-child relationship lookup.
+
+The solution must continue supporting legitimate legacy records while reducing repeated queries.
+
+Do not break existing parent-child links or enrollment records.
+
+Propose a controlled backward-compatible normalization process where appropriate.
+
+## 7.3 Optimize parent data retrieval
+
+Retrieve only the necessary:
+
+- Child profiles.
+- Programme information.
+- Payment records.
+- Enrollment requests.
+- Class schedules.
+- Assignments.
+- Assessment information.
+- Progress summaries.
+
+Do not retrieve every class schedule simply to filter the records for a parent's children.
+
+Do not retrieve data for children who are not linked to the authenticated parent.
+
+Respect existing subscription-locking and child-level billing permissions.
+
+## 7.4 Preserve parent dashboard state
+
+When a parent returns from another portal section, restore:
+
+- Previously loaded children.
+- Selected child.
+- Expanded child card.
+- Selected programme information.
+- Analytics filters.
+- Payment summary.
+- Schedule information.
+- Search and pagination state.
+
+Where a parent is paying for a particular child or programme, preserve the existing selection rules.
+
+---
+
+# PART 8 — OPTIMIZE THE STAFF AND TUTOR DASHBOARD
+
+File:
+
+`src/pages/portal/StaffDashboard.tsx`
+
+## 8.1 Existing findings to verify
+
+The inspected implementation retrieves data through:
+
+- `fetchAcademicStudentsFallback()`
+- `fetchAcademicSchoolsFallback()`
+- `resolveTutorAssignedContext()`
+- Tutor profile lookups.
+- User profile lookups.
+
+It also retrieves complete collections for:
+
+- `staffGeneralResources`
+- `resources`
+- `schoolResources`
+
+When the class-schedule function does not return usable schedules, it can retrieve the entire `classSchedules` collection.
+
+It also retrieves the entire `attendance` collection before filtering records for assigned students and schools.
+
+Verify these behaviours.
+
+## 8.2 Restrict every query to the tutor's authorized scope
+
+Design efficient retrieval for:
+
+- Assigned learners.
+- Assigned schools.
+- Tutor profile.
+- Teaching schedules.
+- Attendance records.
+- Teaching resources.
+- Private learners.
+- School-based learners.
+
+Do not retrieve every schedule or attendance record in the application and filter in the browser.
+
+Support the existing tutor alias and legacy assignment logic.
+
+Where the current data model makes efficient querying difficult, explain what minimal data normalization or indexing would be needed.
+
+Do not change student-tutor assignment semantics.
+
+## 8.3 Preserve the tutor dashboard
+
+Cache and restore:
+
+- Assigned learners.
+- Assigned schools.
+- Selected school.
+- Private learner filter.
+- Roster category.
+- Class filter.
+- Search term.
+- Upcoming class reminders.
+- Relevant analytics.
+- Attendance summary.
+
+Refreshing attendance or schedules must not unnecessarily reload the entire learner directory.
+
+A tutor opening Assessments and returning to their dashboard should not have to download the same learner roster again if its cache is still valid.
+
+---
+
+# PART 9 — OPTIMIZE THE SCHOOL DASHBOARD
+
+File:
+
+`src/pages/portal/SchoolDashboard.tsx`
+
+Do not overlook the school portal.
+
+Investigate all operations used by:
+
+- School overview.
+- Learner roster.
+- School schedules.
+- Programme information.
+- School resources.
+- Class links.
+- Academic assessments.
+- Billing.
+- Partnership information.
+- Learner statistics.
+
+The school dashboard must be scoped to its authenticated institution.
+
+It must never retrieve other schools' student, financial, attendance or academic data.
+
+Design cached school-specific summaries and scoped detail queries.
+
+Preserve existing school navigation and institutional functionality.
+
+---
+
+# PART 10 — FIX SHARED PORTAL NAVIGATION READS
+
+File:
+
+`src/components/portal/PortalLayout.tsx`
+
+This file deserves special attention because it remains an important shared layer across portal routes.
+
+## 10.1 Investigate the profile-loading effect
+
+The inspected implementation contains a profile hydration effect with dependencies that include:
+
+`[role, location.pathname]`
+
+Within this general lifecycle, profile-related operations can include:
+
+- Getting the school profile.
+- Getting the user profile.
+- Getting the tutor document.
+- Checking coding-studio access.
+
+Investigate the exact current implementation.
+
+Determine whether navigating between different portal pages repeats profile and permission checks unnecessarily.
+
+If so, redesign the identity and profile-loading lifecycle.
+
+User identity should not be repeatedly resolved merely because the route changes.
+
+Profile information should be loaded once for the relevant authenticated session and reused where safe.
+
+Refresh it when the identity, effective user, authorization context or relevant profile information genuinely changes.
+
+Do not simply remove dependencies indiscriminately. Preserve correct React lifecycle behaviour.
+
+## 10.2 Establish shared identity and profile state
+
+Design a reliable shared state for:
+
+- Authenticated UID.
+- Effective UID.
+- Effective role.
+- Student document ID.
+- Parent identity.
+- School ID.
+- Tutor identity.
+- Display name.
+- Profile photograph.
+- Relevant access capabilities.
+
+Make sure the state is updated after profile changes, account changes and administrator impersonation changes.
+
+The shared portal layout should not repeatedly retrieve information already available in its authenticated session state.
+
+## 10.3 Audit navigation-level permission checks
+
+Review entitlement and access checks.
+
+Security-critical access decisions must remain authoritative.
+
+A stale cached entitlement must never be allowed to authorize a privileged operation.
+
+However, avoid retrieving the same entitlement documents repeatedly when the existing provider already has a valid cached result.
+
+Identify which checks can reuse cached state and which must be revalidated with the server.
+
+---
+
+# PART 11 — OPTIMIZE ACADEMIC SYNCHRONIZATION
+
+File:
+
+`src/lib/academicSyncEngine.ts`
+
+This is a high-priority area.
+
+## 11.1 Existing finding to verify
+
+The inspected academic retrieval paths contain broad reads involving:
+
+- `assignments`
+- `assignmentSubmissions`
+- `jdiExams`
+- `schoolExams`
+- `jdiExamAttempts`
+
+Some paths retrieve entire collections and identify the learner's relevant data afterward.
+
+Investigate every such operation, not only the first one discovered.
+
+## 11.2 Introduce scoped academic queries
+
+Design appropriate retrieval for:
+
+- Student-specific assignments.
+- School assignments.
+- Class assignments.
+- Student submissions.
+- Tutor grading queues.
+- Examination assignments.
+- Examination attempts.
+- Released results.
+- Milestones.
+- Assessment history.
+
+Each query should retrieve only records relevant to its authorized user or institution.
+
+Use pagination for historical data.
+
+Load examination details and large assignment content when needed rather than loading everything for every dashboard visit.
+
+## 11.3 Preserve academic relationships
+
+The platform supports multiple types of learners and enrollment arrangements.
+
+Do not break:
+
+- School-based learners.
+- Parent-enrolled learners.
+- Independently registered students.
+- Private tutoring learners.
+- Tutor-school relationships.
+- Parent-child relationships.
+- Existing historical records.
+
+Any proposed change to canonical identifiers or data relationships must include:
+
+1. Current schema analysis.
+2. Compatibility requirements.
+3. Proposed schema.
+4. Backward-compatibility strategy.
+5. Data backfill plan.
+6. Validation and rollback procedures.
+
+Do not silently assume all records use the same ID field.
+
+---
+
+# PART 12 — OPTIMIZE BILLING AND FINANCIAL DATA
+
+Inspect:
+
+- `src/lib/billing.ts`
+- `src/lib/billingFirestoreFallback.ts`
+- `src/lib/financialAnalytics.ts`
+- `src/pages/portal/BillingCenter.tsx`
+- `netlify/functions/billing-data.ts`
+- `netlify/functions/billing-admin.ts`
+- All relevant API billing services.
+
+## 12.1 Separate financial workloads
+
+Design separate retrieval for:
+
+- Parent invoices.
+- Child-specific billing.
+- Payment history.
+- Enrollment billing.
+- Programme subscriptions.
+- School billing.
+- Tutor wallet balances.
+- Tutor withdrawals.
+- Administrative analytics.
+
+Avoid retrieving broad payment collections and filtering them in the browser.
+
+Use authenticated, properly scoped server-side or Firestore queries.
+
+## 12.2 Preserve payment integrity
+
+Do not optimize billing by removing important verification operations.
+
+Preserve:
+
+- Paystack transaction verification.
+- Webhook reconciliation.
+- Idempotency.
+- Payment references.
+- Verified payment status.
+- Enrollment activation.
+- Subscription updates.
+- Financial audit records.
+
+Do not treat a locally cached payment status as proof that a payment was successful.
+
+Financial confirmation must remain authoritative.
+
+A successful write or verification should update the relevant cached billing information without forcing the application to reload every financial dataset.
+
+---
+
+# PART 13 — INVESTIGATE AND REDUCE UNNECESSARY WRITES
+
+This project is not solely about reads.
+
+We frequently experience both Firestore read and write quota exhaustion.
+
+Conduct a separate write-optimization audit.
+
+Inspect every write path, especially background operations triggered by:
+
+- Component mounting.
+- Dashboard initialization.
+- Route navigation.
+- Profile initialization.
+- Session hydration.
+- Notifications.
+- Assessment checks.
+- Class migrations.
+- Attendance synchronization.
+- Audit activity tracking.
+- Repeated data synchronization.
+
+## 13.1 Investigate class migration operations
+
+The inspected application invokes:
+
+`migrateAllFirestoreClasses()`
+
+from more than one dashboard-related lifecycle.
+
+Investigate:
+
+- `src/lib/classMigration.ts`
+- `src/components/portal/PortalLayout.tsx`
+- `src/pages/portal/ParentDashboard.tsx`
+
+Determine whether migration operations can be repeated during ordinary portal navigation.
+
+A database migration should not casually run whenever a user opens a dashboard.
+
+Design an alternative controlled, idempotent migration procedure if necessary.
+
+The migration must not destroy or alter existing class information.
+
+## 13.2 Investigate the global activity tracker
+
+Inspect:
+
+`src/components/ui/AuditActivityTracker.tsx`
+
+Determine whether page navigation, repeated rendering or background lifecycle operations generate unnecessary writes.
+
+Differentiate:
+
+- Security and administrative audit events.
+- Essential business events.
+- Ordinary page-view analytics.
+- Performance telemetry.
+
+Do not discard required audit records.
+
+For non-critical page-view analytics, evaluate deduplication, batching, controlled event aggregation and rate limiting.
+
+## 13.3 Investigate notification-generation writes
+
+Inspect:
+
+`src/contexts/NotificationContext.tsx`
+
+`src/lib/assessmentNotificationHelpers.ts`
+
+Determine whether notifications are repeatedly generated or checked during ordinary page visits.
+
+Assess whether recurring expiry checks or other system-wide notification-generation processes belong in controlled server-side scheduled jobs instead of user-facing dashboard lifecycles.
+
+If changes are proposed, preserve notification reliability and prevent duplicate notifications.
+
+## 13.4 Write-optimization requirements
+
+For every write-heavy process, document:
+
+- Current trigger.
+- Existing frequency.
+- Why the operation is necessary.
+- Whether it can execute more than once.
+- Whether it is idempotent.
+- Whether it can be batched safely.
+- Whether it can be deferred.
+- Whether it belongs on the backend.
+- How duplicate writes will be prevented.
+- How failures will be retried.
+- How correctness will be verified.
+
+Do not batch financial operations in a manner that breaks transaction consistency.
+
+Do not introduce distributed counters or write fan-out without evaluating contention and total write cost.
+
+---
+
+# PART 14 — ESTABLISH A CONSISTENT DATA-ACCESS LAYER
+
+Do not allow dashboards to continue implementing unrelated data-loading strategies independently.
+
+Propose a shared data-access architecture.
+
+Evaluate whether the current application should extend existing service modules or introduce a standardized query service.
+
+Every reusable query should have a clearly defined:
+
+- Dataset.
+- Authenticated scope.
+- Query parameters.
+- Cache namespace.
+- Cache freshness.
+- Invalidation rules.
+- Pagination strategy.
+- Error behaviour.
+- Real-time policy.
+- Authorization requirements.
+
+A proposed service structure may look conceptually like:
+
+`src/lib/data/`
+
+`src/lib/cache/`
+
+`src/contexts/`
+
+However, do not create these folders merely for architectural appearance.
+
+Follow existing repository conventions and recommend the smallest maintainable structure.
+
+The final architecture should make it easy to answer:
+
+1. Where is a particular dataset fetched?
+2. Where is it cached?
+3. What updates it?
+4. What invalidates it?
+5. Which users can access it?
+6. Which components consume it?
+7. Which Firestore calls occur when it is opened?
+
+Avoid duplicate data-fetching logic.
+
+Avoid multiple components maintaining competing copies of the same authoritative record.
+
+---
+
+# PART 15 — SECURITY AND CACHE ISOLATION
+
+Caching must never reduce platform security.
+
+Inspect the complete Firestore security rules.
+
+Pay special attention to:
+
+- `attendance`
+- `notifications`
+- `classSchedules`
+- Student records.
+- Parent-linked records.
+- School records.
+- Tutor assignments.
+- Financial records.
+- Academic submissions.
+- Examination attempts.
+
+Previously inspected rules appeared to have broad authenticated-user access in some areas. Verify the exact current rules and explain the risks.
+
+## 15.1 Security requirements
+
+The design must ensure:
+
+- Authentication is always enforced.
+- Users only retrieve records they are authorized to access.
+- Parent-child access remains restricted to verified relationships.
+- Schools only access their institutional records.
+- Tutors only access authorized learners and schools.
+- Administrators retain their existing role-based privileges.
+- Impersonation is properly isolated.
+- Financial records remain protected.
+- Cached data is not treated as authorization.
+- Serverless functions independently verify the caller's permissions.
+
+Do not trust client-side role values, localStorage, sessionStorage or hidden navigation elements as security controls.
+
+## 15.2 Sensitive cache storage
+
+Evaluate whether sensitive records should use:
+
+- In-memory state.
+- Session storage.
+- Local storage.
+
+Do not assume that a user-specific cache key automatically makes persistent browser storage secure.
+
+Local storage is accessible to JavaScript running on the origin and persists beyond the browser session.
+
+Minimize the persistence of sensitive personal, academic and financial information.
+
+Do not store passwords, authentication tokens, secret credentials or sensitive payment information in the application data cache.
+
+Provide a clear classification of which information is permitted to persist, where and for how long.
+
+## 15.3 Session cleanup
+
+Review:
+
+- Logout.
+- Session expiration.
+- Authentication changes.
+- Role changes.
+- School changes.
+- Impersonation start.
+- Impersonation termination.
+- Cache reset.
+
+The current cache implementation listens for `jaystar:session-scope-changed` and clears its in-memory map. Verify whether persistent entries are also invalidated appropriately.
+
+Inspect the normal logout path in `PortalLayout.tsx` and all other sign-out flows.
+
+Design complete session-specific cache cleanup without unnecessarily deleting unrelated public reference data.
+
+---
+
+# PART 16 — FIRESTORE INDEXES AND QUERY DESIGN
+
+Inspect:
+
+`firestore.indexes.json`
+
+For every proposed optimized query:
+
+1. Identify the actual fields in the relevant schema.
+2. Design the appropriate `where` clauses.
+3. Design ordering.
+4. Define limits.
+5. Define cursor-based pagination.
+6. Determine the necessary composite indexes.
+7. Verify compatibility with existing security rules.
+8. Explain how the query behaves when collections become large.
+
+Do not invent field names.
+
+Do not add indexes blindly.
+
+Every proposed index must correspond to an actual query.
+
+Recommend a clear pagination strategy for all large directories and historical records.
+
+Avoid downloading thousands of records to populate dropdowns, dashboards or selection controls.
+
+Where appropriate, use a small initial list and a searchable, paginated directory.
+
+Also investigate whether a summary document, aggregation query or targeted document lookup is more efficient for each use case.
+
+---
+
+# PART 17 — CREATE A DETAILED DATA-FRESHNESS AND INVALIDATION MATRIX
+
+Create a master table covering the major platform datasets.
+
+At minimum, include:
+
+| Dataset | User roles | Initial retrieval | Cache duration | Real-time requirement | Invalidation event | Storage location |
+|---|---|---|---|---|---|---|
+
+Include:
+
+- Users.
+- Students.
+- Individual students.
+- Parents.
+- Schools.
+- Tutors.
+- Programmes.
+- Programme enrollments.
+- Assignments.
+- Assignment submissions.
+- Examinations.
+- Examination attempts.
+- Results.
+- Resources.
+- Attendance.
+- Class schedules.
+- Payments.
+- Subscriptions.
+- Notifications.
+- Support tickets.
+- Activity logs.
+- Milestones.
+- Dashboard summaries.
+- Other important datasets discovered during the investigation.
+
+For each dataset, explain:
+
+- When it is initially fetched.
+- When it can be reused.
+- When it becomes stale.
+- What constitutes a genuine update.
+- Whether an `onSnapshot` listener is appropriate.
+- Which user actions invalidate it.
+- Which other records depend on it.
+- How it is protected.
+- Whether it should be persisted across browser restarts.
+
+This matrix must be consistent with the proposed shared caching architecture.
+
+---
+
+# PART 18 — IMPLEMENTATION ROADMAP: STEP BY STEP
+
+After completing the technical investigation, develop a phased implementation plan.
+
+Do not combine everything into one large rewrite.
+
+The proposed implementation must be modular, reversible and independently testable.
+
+Use the following sequence as the starting point. Adjust the order where repository dependencies justify it, but explain every change.
+
+## PHASE 0 — Repository verification and baseline measurement
+
+Tasks:
+
+1. Verify repository branch and commit.
+2. Inventory all Firestore reads and writes.
+3. Map all portal routes and components.
+4. Identify the largest retrieval operations.
+5. Identify repeated operations.
+6. Identify all listeners.
+7. Identify background writes.
+8. Inspect existing security rules.
+9. Inspect existing indexes.
+10. Document current caching behaviour.
+11. Capture available baseline Firestore usage statistics.
+12. Establish a measurable baseline for common user journeys.
+
+Deliverables:
+
+- Repository architecture map.
+- Read-operation inventory.
+- Write-operation inventory.
+- Current caching map.
+- Listener map.
+- Security findings.
+- Baseline measurement report.
+
+## PHASE 1 — Shared cache and data-access foundation
+
+Tasks:
+
+1. Improve the existing cache implementation.
+2. Standardize cache namespaces.
+3. Standardize session scope.
+4. Introduce explicit TTL policies.
+5. Introduce targeted invalidation.
+6. Introduce request deduplication.
+7. Handle background refresh.
+8. Establish error handling.
+9. Establish cache versioning.
+10. Implement safe session cleanup.
+11. Establish shared data-access conventions.
+12. Add unit tests for the cache.
+
+Acceptance criteria:
+
+- Different users cannot share cache entries.
+- Impersonation cannot expose another account's cached records.
+- Concurrent identical requests can share one pending operation.
+- Fresh cached data is returned without another Firestore query.
+- Failed background requests do not erase successful cached data.
+- Invalidated information is refreshed appropriately.
+- Cache expiry behaves consistently.
+
+## PHASE 2 — Navigation and page-state preservation
+
+Tasks:
+
+1. Fix unnecessary profile hydration on route navigation.
+2. Establish appropriate shared identity and profile state.
+3. Establish route-specific page-state persistence.
+4. Preserve relevant scroll positions.
+5. Preserve dashboard filters and selections.
+6. Restore cached data immediately when returning to a page.
+7. Prevent unwanted loading-state resets.
+8. Ensure hidden pages do not retain unnecessary listeners.
+9. Verify behaviour on desktop and mobile.
+10. Verify logout and impersonation behaviour.
+
+Acceptance criteria:
+
+A student can open Dashboard, visit Assessments & Work, and return to Dashboard without unnecessarily reloading the previously loaded dashboard data.
+
+A parent can switch between dashboard sections and return to the same previously loaded child information.
+
+A tutor can move between their dashboard, learner directory and other sections without repeatedly retrieving their entire assigned learner list.
+
+## PHASE 3 — Admin Dashboard optimization
+
+Tasks:
+
+1. Remove unnecessary full collection retrieval.
+2. Introduce summary-based metrics.
+3. Separate summaries from full directories.
+4. Load detailed records on demand.
+5. Optimize pending approvals.
+6. Optimize charts.
+7. Preserve CSV exports.
+8. Introduce appropriate pagination.
+9. Implement role-specific data retrieval.
+10. Add regression tests.
+
+## PHASE 4 — Student Dashboard optimization
+
+Tasks:
+
+1. Correct cache-first behaviour.
+2. Eliminate unnecessary repeated profile retrieval.
+3. Optimize examination queries.
+4. Optimize assignments and submissions.
+5. Optimize schedules.
+6. Optimize milestones.
+7. Optimize curriculum data.
+8. Introduce targeted cache updates.
+9. Preserve academic access restrictions.
+10. Add regression tests.
+
+## PHASE 5 — Parent Dashboard optimization
+
+Tasks:
+
+1. Simplify parent-child relationship resolution.
+2. Optimize children retrieval.
+3. Optimize payments.
+4. Optimize enrollment requests.
+5. Optimize schedules.
+6. Optimize assignments.
+7. Optimize assessments.
+8. Optimize progress reporting.
+9. Preserve programme selections.
+10. Add regression tests.
+
+## PHASE 6 — Staff, tutor and school optimization
+
+Tasks:
+
+1. Scope student retrieval.
+2. Scope school retrieval.
+3. Optimize schedule retrieval.
+4. Optimize attendance retrieval.
+5. Optimize resource retrieval.
+6. Optimize roster searches.
+7. Optimize academic analytics.
+8. Preserve assigned-school and assigned-student filtering.
+9. Preserve all authorization checks.
+10. Add role-specific regression tests.
+
+## PHASE 7 — Academic synchronization optimization
+
+Tasks:
+
+1. Redesign assignment retrieval.
+2. Redesign submission retrieval.
+3. Redesign examination retrieval.
+4. Redesign examination-attempt retrieval.
+5. Optimize released-result retrieval.
+6. Optimize milestone queries.
+7. Add pagination.
+8. Add required indexes.
+9. Introduce cache invalidation after relevant academic operations.
+10. Verify all student-registration types.
+
+## PHASE 8 — Billing and financial optimization
+
+Tasks:
+
+1. Separate financial data workloads.
+2. Optimize parent billing retrieval.
+3. Optimize school billing retrieval.
+4. Optimize tutor wallet retrieval.
+5. Optimize administrator financial analytics.
+6. Replace unnecessary client-side filtering.
+7. Preserve payment verification.
+8. Preserve idempotent webhook processing.
+9. Introduce targeted financial-cache invalidation.
+10. Add payment and subscription regression tests.
+
+## PHASE 9 — Real-time synchronization overhaul
+
+Tasks:
+
+1. Inventory all current listeners.
+2. Establish subscription ownership.
+3. Eliminate duplicate subscriptions.
+4. Scope listeners correctly.
+5. Reduce listener result sizes.
+6. Connect snapshot updates to the shared cache.
+7. Ensure cleanup on session changes.
+8. Separate real-time events from ordinary cached data.
+9. Measure listener-related read consumption.
+10. Test concurrent users.
+
+## PHASE 10 — Write optimization and background-process cleanup
+
+Tasks:
+
+1. Review class migrations.
+2. Review notification-generation routines.
+3. Review activity tracking.
+4. Review scheduled assessment checks.
+5. Review dashboard initialization side effects.
+6. Introduce idempotency where required.
+7. Eliminate repeated unnecessary writes.
+8. Batch suitable independent writes.
+9. Preserve financial transaction integrity.
+10. Add write-frequency tests and monitoring.
+
+## PHASE 11 — Security and index verification
+
+Tasks:
+
+1. Review all relevant Firestore rules.
+2. Correct broad collection permissions safely.
+3. Add required indexes.
+4. Verify role-specific access.
+5. Verify parent-child isolation.
+6. Verify school isolation.
+7. Verify tutor access.
+8. Verify impersonation isolation.
+9. Test unauthorized reads and writes.
+10. Ensure backend functions independently validate permissions.
+
+## PHASE 12 — Regression, staging and production rollout
+
+Tasks:
+
+1. Execute unit tests.
+2. Execute Firestore emulator tests.
+3. Execute integration tests.
+4. Execute end-to-end portal navigation tests.
+5. Execute multi-role tests.
+6. Test cache expiry and invalidation.
+7. Test real-time synchronization.
+8. Test simultaneous users.
+9. Measure before-and-after database consumption.
+10. Roll out gradually.
+11. Monitor production.
+12. Maintain rollback capability.
+
+For every phase, provide:
+
+- Exact files affected.
+- Exact functions or components affected.
+- Required changes.
+- Dependencies.
+- Expected read reduction.
+- Expected write reduction.
+- Security considerations.
+- Risks.
+- Regression tests.
+- Completion criteria.
+- Rollback procedure.
+
+---
+
+# PART 19 — CAPACITY PLANNING FOR 50,000–100,000 DAILY ACTIVE USERS
+
+We are designing for substantial future growth.
+
+Do not claim that a successful code optimization automatically guarantees support for 100,000 daily users.
+
+Daily active users are not necessarily concurrent users.
+
+Build a capacity-planning model that distinguishes:
+
+- Daily active users.
+- Peak concurrent users.
+- Sessions per user.
+- Portal visits per session.
+- Dashboard loads per session.
+- Average documents fetched per uncached query.
+- Cache hit rate.
+- Real-time listener count.
+- Average listener update frequency.
+- Writes per business operation.
+- Serverless function invocations.
+- Average response time.
+
+Model realistic user journeys across all portal roles.
+
+Estimate how many reads and writes are required before and after the proposed optimization.
+
+Use actual repository queries and measured production data wherever available.
+
+Where usage data is unavailable, clearly label estimates and assumptions.
+
+Do not invent Firebase quotas or pricing.
+
+Account for the fact that Firestore cache hits, network requests, document reads and listener events are not interchangeable measurements.
+
+Recommend appropriate staging load tests.
+
+Evaluate whether the application can support its intended usage under the current Firebase Spark plan, and clearly identify what architectural improvements can reduce consumption versus what may ultimately require paid infrastructure.
+
+The objective is to avoid unnecessary consumption, not to promise unlimited free usage.
+
+---
+
+# PART 20 — TESTING AND ACCEPTANCE CRITERIA
+
+Create a comprehensive testing matrix.
+
+At minimum, test the following scenarios.
+
+## Scenario A — First dashboard visit
+
+1. User logs in.
+2. Dashboard opens.
+3. Required information loads.
+4. Data is cached.
+5. The dashboard displays all expected content.
+
+Expected outcome: no missing functionality and no unnecessary repeated initial queries.
+
+## Scenario B — Return to a previously visited dashboard
+
+1. User opens Dashboard.
+2. Dashboard data loads.
+3. User opens Assessments & Work.
+4. User returns to Dashboard.
+
+Expected outcome:
+
+- Previously loaded content appears immediately.
+- The loading experience does not restart unnecessarily.
+- Fresh cached data is reused.
+- No unnecessary duplicate Firestore queries occur.
+
+## Scenario C — Multiple navigation operations
+
+1. User opens Dashboard.
+2. Opens Resources.
+3. Opens Assignments.
+4. Opens Billing.
+5. Returns to Dashboard.
+6. Repeats this sequence several times.
+
+Expected outcome: dashboard data and page state are restored consistently without accumulating unnecessary database reads.
+
+## Scenario D — Genuine background update
+
+1. A student opens their dashboard.
+2. Another authorized user changes a relevant record.
+3. The student remains logged in.
+
+Expected outcome: information classified as real-time updates automatically, while information classified as cached follows its documented freshness policy.
+
+## Scenario E — Save operation
+
+1. A user modifies an authorized record.
+2. The save succeeds.
+3. The application updates the relevant cache.
+4. The user navigates away and returns.
+
+Expected outcome: the newly saved information is displayed without forcing an unrelated full dashboard reload.
+
+## Scenario F — Failed synchronization
+
+1. A dashboard has valid cached data.
+2. A refresh attempt fails.
+
+Expected outcome: the last successfully loaded data remains visible, with an appropriate synchronization warning where necessary.
+
+## Scenario G — Account isolation
+
+1. User A loads their dashboard.
+2. User A logs out.
+3. User B signs in using the same browser.
+
+Expected outcome: User B must never see User A's cached records.
+
+Repeat with:
+
+- Parent and parent sessions.
+- Different schools.
+- Different students.
+- Staff and tutors.
+- Administrator impersonation.
+
+## Scenario H — Real-time listener lifecycle
+
+1. A user opens a portal.
+2. Relevant listeners start.
+3. User navigates between routes.
+4. User logs out.
+5. User changes account or impersonation scope.
+
+Expected outcome: no duplicated or orphaned subscriptions and no cross-user data exposure.
+
+## Scenario I — Write reliability
+
+Test:
+
+- Repeated dashboard opening.
+- Repeated enrollment submissions.
+- Class migration execution.
+- Notification generation.
+- Activity logging.
+- Payment verification.
+- Assignment submission.
+- Attendance updates.
+
+Expected outcome: no unintended duplicate business operations or recurring background writes.
+
+## Scenario J — Large-scale datasets
+
+Test the application with appropriately seeded staging data representing large schools, large student populations, historical academic records, many assignments, and substantial payment histories.
+
+Expected outcome: pagination, query scoping and cache policies remain effective when data volumes increase.
+
+---
+
+# PART 21 — REQUIRED PERFORMANCE METRICS
+
+Establish measurements before and after every major implementation phase.
+
+Include:
+
+| Metric | What to measure |
+|---|---|
+| Cold dashboard load | Time for first complete load |
+| Warm dashboard load | Time to restore previously cached data |
+| Navigation return time | Time to restore a previously visited route |
+| Firestore reads | Documents read per user journey |
+| Firestore writes | Writes per user journey |
+| Cache hit ratio | Percentage of eligible requests served from application cache |
+| Duplicate request rate | Identical requests executed redundantly |
+| Active listener count | Number of active real-time subscriptions per session |
+| Listener read consumption | Reads attributable to snapshot listeners |
+| Background refresh frequency | Frequency of refresh operations |
+| API latency | Backend request response time |
+| Error rate | Failed data retrieval and synchronization operations |
+| Cache invalidation accuracy | Whether affected records update without unnecessary invalidation |
+
+Provide a measurement strategy that distinguishes:
+
+- Firestore server reads.
+- Application-cache hits.
+- Firestore SDK cache reads.
+- Listener-originated reads.
+- Serverless-function database reads.
+- Failed requests.
+- Repeated writes.
+
+Do not report a cache hit as a Firestore read reduction unless the actual database request has been avoided.
+
+Set measurable acceptance targets after establishing a trustworthy baseline.
+
+---
+
+# PART 22 — REQUIRED IMPLEMENTATION BLUEPRINT DELIVERABLES
+
+This is the most important output requirement.
+
+I do not want a short summary or a generic performance improvement checklist.
+
+Produce a comprehensive technical implementation document with the following sections.
+
+## Deliverable 1 — Current architecture report
+
+Explain how the application currently loads and stores data.
+
+Include the actual route hierarchy, major dashboard components, data-access services, cache mechanisms, listeners and background processes.
+
+## Deliverable 2 — Complete Firestore read inventory
+
+Create a table showing all significant Firestore read operations discovered.
+
+Include file path, function, collection, trigger, query scope, document limit, current caching and optimization recommendation.
+
+## Deliverable 3 — Complete Firestore write inventory
+
+Document all significant writes and identify duplicate or unnecessary write opportunities.
+
+## Deliverable 4 — Navigation lifecycle analysis
+
+Explain exactly why previously opened dashboard pages lose their React component state.
+
+Specify the solution needed to preserve their data and page state.
+
+## Deliverable 5 — Proposed caching architecture
+
+Provide:
+
+- Overall architecture.
+- Cache API.
+- Cache-key design.
+- TTL policies.
+- Storage classification.
+- Request deduplication.
+- Freshness handling.
+- Cache invalidation.
+- Session cleanup.
+- Error handling.
+
+Include proposed interfaces and representative pseudocode where useful.
+
+## Deliverable 6 — Real-time synchronization architecture
+
+Document every dataset that genuinely requires real-time updates.
+
+For each one, specify:
+
+- Listener owner.
+- Query scope.
+- Cache update mechanism.
+- Listener lifecycle.
+- Expected read implications.
+- Unsubscription rules.
+
+## Deliverable 7 — Portal-by-portal optimization plan
+
+Create separate implementation specifications for:
+
+- Admin.
+- Student.
+- Parent.
+- Staff/tutor.
+- School.
+
+Identify every major component and service that must change.
+
+## Deliverable 8 — Academic and billing optimization plan
+
+Provide separate technical plans for academic synchronization, attendance, examination data, billing, payment verification, subscriptions and financial analytics.
+
+## Deliverable 9 — File-by-file change specification
+
+Produce a table containing:
+
+| Exact file path | Existing problem | Proposed change | Functions/components affected | Dependencies | Test requirement | Priority |
+|---|---|---|---|---|---|---|
+
+Include all affected files discovered during the audit.
+
+Do not invent file paths.
+
+If a new file is required, identify it explicitly as a proposed new file.
+
+## Deliverable 10 — Firestore indexes and security plan
+
+Specify the exact intended index changes and the security rules that need attention.
+
+Do not produce an indiscriminate rules rewrite.
+
+## Deliverable 11 — Step-by-step implementation roadmap
+
+Break the work into small, sequential tasks.
+
+Each task should contain:
+
+1. Task number.
+2. Task name.
+3. Objective.
+4. Reason for doing it.
+5. Files to inspect or modify later.
+6. Exact expected code-level changes.
+7. Dependencies.
+8. Risks.
+9. Testing procedure.
+10. Expected result.
+11. Acceptance criteria.
+12. Rollback procedure.
+
+Be specific enough that a developer or another AI coding agent can implement each task without having to rediscover the architecture.
+
+## Deliverable 12 — Testing strategy
+
+Include unit, integration, emulator, end-to-end, security, concurrency and performance testing.
+
+## Deliverable 13 — Expected performance improvements
+
+Give reasoned estimates only where sufficient information exists.
+
+Separate measured results from projected results.
+
+Identify the most likely sources of reduced Firestore reads and writes.
+
+## Deliverable 14 — Risk register
+
+Document possible risks involving:
+
+- Stale data.
+- Missed real-time updates.
+- Cache leaks.
+- Impersonation.
+- Parent-child relationships.
+- School isolation.
+- Payment integrity.
+- Enrollment activation.
+- Listener duplication.
+- Background migration.
+- Firestore index failures.
+- Offline behaviour.
+- Service-worker interactions.
+- Browser storage limitations.
+
+For every risk, propose a mitigation.
+
+## Deliverable 15 — Final implementation sequence
+
+End with a numbered master execution sequence, including explicit phase-completion gates.
+
+Clearly distinguish:
+
+- Must-fix issues.
+- High-priority optimizations.
+- Medium-priority optimizations.
+- Optional architectural improvements.
+
+---
+
+# PART 23 — STRICT DEVELOPMENT CONSTRAINTS
+
+These requirements are mandatory.
+
+### 1. No Supabase migration yet
+
+Do not introduce Supabase.
+
+Do not migrate any collection.
+
+Do not replace Firebase Authentication.
+
+Do not redesign the database around PostgreSQL at this stage.
+
+### 2. Preserve the current product
+
+Do not redesign dashboards.
+
+Do not remove existing sections.
+
+Do not remove functionality.
+
+Do not change the user experience except where an explicitly approved loading or state-preservation improvement requires it.
+
+### 3. Preserve data relationships
+
+Do not break:
+
+- Parent-child relationships.
+- School-student relationships.
+- Tutor-student assignments.
+- Individual student registration.
+- Programme enrollment.
+- Billing.
+- Paystack verification.
+- Subscription entitlements.
+- Academic records.
+- Existing historical records.
+
+### 4. Preserve security
+
+Never sacrifice authorization to reduce query complexity.
+
+Never use cache data as a substitute for authoritative access verification.
+
+### 5. Avoid speculative dependencies
+
+Before recommending TanStack Query, Zustand, Redux or another library, inspect the existing dependencies.
+
+If the existing stack can support the architecture cleanly, prefer extending it.
+
+If adding a library is justified, explain:
+
+- What it solves.
+- Why the existing implementation is insufficient.
+- Bundle-size implications.
+- Integration cost.
+- Cache ownership implications.
+- Maintenance trade-offs.
+
+Do not add dependencies during this planning stage.
+
+### 6. No blanket real-time subscriptions
+
+Do not subscribe every user to large collections.
+
+Real-time listeners must be justified, scoped, bounded and lifecycle-managed.
+
+### 7. No unnecessary persistent storage
+
+Do not indiscriminately write every dataset into localStorage.
+
+Classify information by sensitivity and persistence requirements.
+
+### 8. No uncontrolled background refresh
+
+Do not introduce constant polling.
+
+Do not refresh all dashboard information on every focus event.
+
+Do not repeatedly fetch information simply to make the interface look current.
+
+### 9. Preserve the existing application architecture
+
+Prefer incremental refactoring over rewriting functioning systems.
+
+### 10. No repository changes yet
+
+This assignment produces an engineering investigation and implementation plan only.
+
+Do not modify, commit, push or deploy any files.
+
+Do not perform data migrations.
+
+Do not alter production Firebase settings.
+
+---
+
+# PART 24 — HOW TO APPROACH THE INVESTIGATION
+
+Work systematically.
+
+Do not rush through the repository and produce a superficial answer.
+
+Use the actual code to trace complete data flows.
+
+When you find a problematic operation, trace:
+
+1. What triggers the component?
+2. What triggers the data-fetching function?
+3. Which services does it call?
+4. Which Firestore collections are accessed?
+5. Which other components retrieve the same data?
+6. Whether a listener already exists.
+7. Whether the returned result is cached.
+8. Whether that cache is actually reused.
+9. What happens when the component unmounts?
+10. What happens when the user returns?
+11. What invalidates the data?
+12. Whether the relevant data can be fetched more efficiently.
+
+Where information is missing, identify the exact file or production metric required.
+
+Do not invent usage statistics.
+
+Do not claim a query is responsible for a particular percentage of Firestore consumption without supporting measurements.
+
+Distinguish three levels of evidence:
+
+- **Confirmed:** Directly identified in repository source code.
+- **Likely:** A credible source-level optimization opportunity that needs runtime measurement.
+- **Unverified:** Requires production usage data or further investigation.
+
+Cite exact source paths and line numbers wherever the environment supports them.
+
+When an earlier finding no longer matches the repository, report the discrepancy and use the current code.
+
+---
+
+# FINAL INSTRUCTION
+
+I want an engineering-grade implementation blueprint for V3 Jaystarbliss Studios.
+
+This is not a request for general advice about caching.
+
+It is not a request for a new application architecture from scratch.
+
+It is not a request to migrate everything to another database.
+
+It is a focused effort to make the existing Firebase-powered application substantially more efficient, particularly in its read/write consumption, route navigation, cache reuse, data synchronization and scalability.
+
+The end result should behave like a mature application:
+
+- A dashboard loads its information when genuinely required.
+- Previously loaded information is restored immediately when users navigate back.
+- Users do not repeatedly download identical records.
+- Background changes are synchronized appropriately.
+- Notifications and genuinely time-sensitive information update automatically.
+- Cache invalidation is precise.
+- Dashboard navigation does not trigger unnecessary profile lookups.
+- Large collections are not downloaded unnecessarily.
+- Users only retrieve information they are authorized to access.
+- Expensive database operations are not repeatedly executed during ordinary component mounting.
+- Financial and academic operations remain reliable.
+- The system remains maintainable as the number of users grows.
+
+**Make the plan extremely comprehensive, technically specific, sequential and implementation-ready.**
+
+Do not omit any portal, shared service, database operation, listener, write process, security consideration or testing requirement discovered during the investigation.
+
+At the end, provide a clear recommended first implementation task and explain why that task must come first.
+
+Again: inspect, analyze, document and plan. Do not modify the project yet.

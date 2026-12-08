@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { 
   Users, BookOpen, Activity, 
   Award, 
@@ -10,6 +10,7 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell
 } from 'recharts';
 import { Bar3DShape, HorizontalBar3DShape } from '../charts/Bar3DShape';
+import { usePortalPageState } from '../../hooks/usePortalPageState';
 
 interface AdminAnalyticsWidgetProps {
   studentsData?: any[];
@@ -46,8 +47,20 @@ export const AdminAnalyticsWidget: React.FC<AdminAnalyticsWidgetProps> = ({
   allowLoginActivityTab = true,
   widgetTitle = 'Super Admin Telemetry & Analytics Matrix',
 }) => {
-  const [timeRange, setTimeRange] = useState<'7d' | '30d' | '90d' | '1y'>('30d');
-  const [activeTab, setActiveTab] = useState<'growth' | 'logins' | 'resources' | 'cbt'>('growth');
+  const [widgetUiState, setWidgetUiState] = usePortalPageState<{
+    timeRange: '7d' | '30d' | '90d' | '1y';
+    activeTab: 'growth' | 'logins' | 'resources' | 'cbt';
+  }>(
+    'admin_analytics_widget_ui',
+    { timeRange: '30d', activeTab: 'growth' },
+    'admin'
+  );
+  const timeRange = widgetUiState.timeRange;
+  const activeTab = !allowLoginActivityTab && widgetUiState.activeTab === 'logins' ? 'growth' : widgetUiState.activeTab;
+  const setTimeRange = (next: '7d' | '30d' | '90d' | '1y') =>
+    setWidgetUiState((prev) => ({ ...prev, timeRange: next }));
+  const setActiveTab = (next: 'growth' | 'logins' | 'resources' | 'cbt') =>
+    setWidgetUiState((prev) => ({ ...prev, activeTab: next }));
 
   const toDate = (value: any): Date | null => {
     if (!value) return null;

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
 import { Award, Building2, BookOpen, Calendar, ChevronDown, ChevronRight, Copy, CreditCard, ExternalLink, Eye, Key, Link2, Loader2, Search, Users, X, ArrowRight, CheckCircle2, AlertCircle, BarChart3, Clock } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -26,6 +26,17 @@ import PortalHeroBanner, {
   PORTAL_BANNER_BTN_PRIMARY,
 } from '../../components/portal/PortalHeroBanner';
 import { Bar3DShape, HorizontalBar3DShape } from '../../components/charts/Bar3DShape';
+import {
+  PORTAL_CACHE_TTL,
+  deduplicatePendingRequest,
+  getPortalCache,
+  invalidatePortalCacheByTag,
+  setPortalCache,
+} from '../../lib/portalDataCache';
+import {
+  usePortalPageState,
+  usePortalScrollRestoration,
+} from '../../hooks/usePortalPageState';
 
 export type SchoolDashboardTab = 'overview' | 'roster' | 'exams' | 'passcodes' | 'resources' | 'links' | 'schedules' | 'partnership';
 export interface SchoolDashboardProps { initialTab?: SchoolDashboardTab; }
@@ -86,16 +97,31 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
   const [school, setSchool] = useState<SchoolRecord | null>(null);
   const [studentCount, setStudentCount] = useState(0);
   const [studentBreakdowns, setStudentBreakdowns] = useState<Array<{ className: string; tracks: string[]; active: boolean }>>([]);
-  const [expandedExamId, setExpandedExamId] = useState<string | null>(null);
+  const [schoolUiState, setSchoolUiState] = usePortalPageState<{
+    expandedExamId: string | null;
+    search: string;
+  }>(
+    'school_dashboard_ui',
+    { expandedExamId: null, search: '' },
+    'school'
+  );
+  const expandedExamId = schoolUiState.expandedExamId;
+  const search = schoolUiState.search;
+  const setExpandedExamId = (val: string | null) =>
+    setSchoolUiState((prev) => ({ ...prev, expandedExamId: val }));
+  const setSearch = (val: string) =>
+    setSchoolUiState((prev) => ({ ...prev, search: val }));
+
   const [passcodes, setPasscodes] = useState<Passcode[]>([]);
   const [classSchedules, setClassSchedules] = useState<ClassSchedule[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [links, setLinks] = useState<SchoolLink[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
   const [reader, setReader] = useState<{ url: string; title: string } | null>(null);
   const [readerLoading, setReaderLoading] = useState(true);
   const [passcodeForm, setPasscodeForm] = useState<Partial<Passcode> | null>(null);
+
+  usePortalScrollRestoration('school_dashboard', 'school');
 
   const resolvedTab = useCallback((): SchoolDashboardTab => {
     if (initialTab) return initialTab === 'passcodes' ? 'overview' : initialTab;
@@ -117,51 +143,93 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
   }, [resolvedTab]);
   const changeTab = (next: SchoolDashboardTab) => { setTab(next); navigate(next === 'overview' ? '/portal/school' : `/portal/school/${next}`); };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (forceRefresh = false) => {
+    type SchoolDashboardSnapshot = {
+      school: SchoolRecord | null;
+      studentCount: number;
+      studentBreakdowns: Array<{ className: string; tracks: string[]; active: boolean }>;
+      classSchedules: ClassSchedule[];
+      exams: Exam[];
+      links: SchoolLink[];
+      passcodes: Passcode[];
+    };
+
+    const cacheNamespace = `school_dashboard_snapshot_${entitlement?.isLocked ? 'locked' : 'open'}`;
+    let hadCachedSnapshot = false;
+
+    if (!forceRefresh) {
+      const cached = getPortalCache<SchoolDashboardSnapshot>(
+        cacheNamespace,
+        'school',
+        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
+        { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
+      );
+      if (cached?.data?.school) {
+        hadCachedSnapshot = true;
+        setSchool(cached.data.school);
+        setStudentCount(cached.data.studentCount || 0);
+        setStudentBreakdowns(cached.data.studentBreakdowns || []);
+        setClassSchedules(cached.data.classSchedules || []);
+        setExams(cached.data.exams || []);
+        setLinks(cached.data.links || []);
+        setPasscodes(cached.data.passcodes || []);
+        setLoading(false);
+        if (cached.isFresh) {
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+    } else {
+      setLoading(true);
+    }
+
     try {
       const effective = getEffectiveAuth();
       if (!auth.currentUser && !effective.isMasquerading) throw new Error('Authentication required.');
 
-      let schoolId = effective.effectiveSchoolId || sessionStorage.getItem('schoolId') || '';
-      let schoolRecordData: SchoolRecord | null = null;
+      const resultSnapshot = await deduplicatePendingRequest<SchoolDashboardSnapshot>(
+        forceRefresh ? `${cacheNamespace}_manual_${Date.now()}` : cacheNamespace,
+        async () => {
+          let schoolId = effective.effectiveSchoolId || sessionStorage.getItem('schoolId') || '';
+          let schoolRecordData: SchoolRecord | null = null;
 
-      // 1. If we have a direct schoolId, check schools collection
-      if (schoolId) {
-        try {
-          const schoolSnap = await getDoc(doc(db, 'schools', schoolId));
-          if (schoolSnap.exists()) {
-            schoolRecordData = { ...(schoolSnap.data() as Omit<SchoolRecord, 'id'>), id: schoolSnap.id };
-          }
-        } catch (e) {
-          console.warn('Direct school lookup error:', e);
-        }
-      }
-
-      // 2. If not found, check by effective UID in users collection
-      if (!schoolRecordData && effective.effectiveUid) {
-        try {
-          const userSnap = await getDoc(doc(db, 'users', effective.effectiveUid));
-          if (userSnap.exists()) {
-            const uData = userSnap.data();
-            const sId = String(uData.schoolId || '').trim();
-            if (sId) {
-              schoolId = sId;
-              const schoolSnap = await getDoc(doc(db, 'schools', sId));
+          // 1. If we have a direct schoolId, check schools collection
+          if (schoolId) {
+            try {
+              const schoolSnap = await getDoc(doc(db, 'schools', schoolId));
               if (schoolSnap.exists()) {
                 schoolRecordData = { ...(schoolSnap.data() as Omit<SchoolRecord, 'id'>), id: schoolSnap.id };
               }
+            } catch (e) {
+              console.warn('Direct school lookup error:', e);
             }
           }
-        } catch (e) {
-          console.warn('User profile school lookup error:', e);
-        }
-      }
 
-      // 3. If still not found, find in schools collection by matching ID, schoolCode, email, contactEmail, adminUid, firebaseUid, userId, or email prefix
-      if (!schoolRecordData) {
-        try {
-          const schoolsSnap = await getDocs(collection(db, 'schools'));
+          // 2. If not found, check by effective UID in users collection
+          if (!schoolRecordData && effective.effectiveUid) {
+            try {
+              const userSnap = await getDoc(doc(db, 'users', effective.effectiveUid));
+              if (userSnap.exists()) {
+                const uData = userSnap.data();
+                const sId = String(uData.schoolId || '').trim();
+                if (sId) {
+                  schoolId = sId;
+                  const schoolSnap = await getDoc(doc(db, 'schools', sId));
+                  if (schoolSnap.exists()) {
+                    schoolRecordData = { ...(schoolSnap.data() as Omit<SchoolRecord, 'id'>), id: schoolSnap.id };
+                  }
+                }
+              }
+            } catch (e) {
+              console.warn('User profile school lookup error:', e);
+            }
+          }
+
+          // 3. Bounded fallback lookup in schools collection if still unresolved
+          if (!schoolRecordData) {
+            try {
+              const schoolsSnap = await getDocs(query(collection(db, 'schools'), limit(80)));
           const emailLower = String(effective.effectiveEmail || auth.currentUser?.email || '').toLowerCase().trim();
           const emailPrefix = emailLower.split('@')[0].replace(/student(s)?|explorer|lily/g, '').trim();
           const found = schoolsSnap.docs.find(d => {
@@ -214,16 +282,24 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
         localStorage.setItem('jaystar_cached_school_id', activeSchoolId);
       }
 
-      // Subscription Lockdown short-circuit: do NOT fetch restricted roster, schedules, exams, links, or passcodes
-      if (entitlement?.isLocked) {
-        setStudentCount(0);
-        setStudentBreakdowns([]);
-        setClassSchedules([]);
-        setExams([]);
-        setLinks([]);
-        setPasscodes([]);
-        return;
-      }
+          // Subscription Lockdown short-circuit: do NOT fetch restricted roster, schedules, exams, links, or passcodes
+          if (entitlement?.isLocked) {
+            const lockedSnap: SchoolDashboardSnapshot = {
+              school: schoolRecordData,
+              studentCount: 0,
+              studentBreakdowns: [],
+              classSchedules: [],
+              exams: [],
+              links: [],
+              passcodes: [],
+            };
+            setPortalCache(cacheNamespace, lockedSnap, {
+              roleHint: 'school',
+              storage: 'session',
+              tags: ['school_dashboard'],
+            });
+            return lockedSnap;
+          }
 
       // Collect all verified school ID aliases and names for this institution
       const validSchoolIds = new Set<string>();
@@ -299,85 +375,113 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
         console.warn('Backend student count fetch notice:', backendErr);
       }
 
-      // Always verify with direct Firestore query across multi-alias matching so count matches SchoolRoster
-      try {
-        const targetIdsList = Array.from(validSchoolIds).filter(Boolean);
-        const queries: Promise<{ collName: string; docs: any[] }>[] = [];
+          // Run multi-alias Firestore fallback only when masquerading or when backend student count returned empty
+          if (effective.isMasquerading || breakdownMap.size === 0) {
+            try {
+              const targetIdsList = Array.from(validSchoolIds).filter(Boolean).slice(0, 6);
+              const queries: Promise<{ collName: string; docs: any[] }>[] = [];
 
-        targetIdsList.forEach(sId => {
-          queries.push(getDocs(query(collection(db, 'individualStudents'), where('schoolId', '==', sId))).then(s => ({ collName: 'individualStudents', docs: s.docs })).catch(() => ({ collName: 'individualStudents', docs: [] })));
-          queries.push(getDocs(query(collection(db, 'students'), where('schoolId', '==', sId))).then(s => ({ collName: 'students', docs: s.docs })).catch(() => ({ collName: 'students', docs: [] })));
-          queries.push(getDocs(query(collection(db, 'users'), where('schoolId', '==', sId))).then(s => ({ collName: 'users', docs: s.docs })).catch(() => ({ collName: 'users', docs: [] })));
-        });
+              targetIdsList.forEach(sId => {
+                queries.push(getDocs(query(collection(db, 'individualStudents'), where('schoolId', '==', sId), limit(300))).then(s => ({ collName: 'individualStudents', docs: s.docs })).catch(() => ({ collName: 'individualStudents', docs: [] })));
+                queries.push(getDocs(query(collection(db, 'students'), where('schoolId', '==', sId), limit(300))).then(s => ({ collName: 'students', docs: s.docs })).catch(() => ({ collName: 'students', docs: [] })));
+                queries.push(getDocs(query(collection(db, 'users'), where('schoolId', '==', sId), limit(300))).then(s => ({ collName: 'users', docs: s.docs })).catch(() => ({ collName: 'users', docs: [] })));
+              });
 
-        const cleanSchoolName = String(schoolRecordData.name || '').trim();
-        if (cleanSchoolName && !['School Portal', 'school-default', 'Partner School Institution'].includes(cleanSchoolName)) {
-          queries.push(getDocs(query(collection(db, 'individualStudents'), where('schoolName', '==', cleanSchoolName))).then(s => ({ collName: 'individualStudents', docs: s.docs })).catch(() => ({ collName: 'individualStudents', docs: [] })));
-          queries.push(getDocs(query(collection(db, 'students'), where('schoolName', '==', cleanSchoolName))).then(s => ({ collName: 'students', docs: s.docs })).catch(() => ({ collName: 'students', docs: [] })));
-          queries.push(getDocs(query(collection(db, 'users'), where('schoolName', '==', cleanSchoolName))).then(s => ({ collName: 'users', docs: s.docs })).catch(() => ({ collName: 'users', docs: [] })));
-        }
+              const cleanSchoolName = String(schoolRecordData.name || '').trim();
+              if (cleanSchoolName && !['School Portal', 'school-default', 'Partner School Institution'].includes(cleanSchoolName)) {
+                queries.push(getDocs(query(collection(db, 'individualStudents'), where('schoolName', '==', cleanSchoolName), limit(300))).then(s => ({ collName: 'individualStudents', docs: s.docs })).catch(() => ({ collName: 'individualStudents', docs: [] })));
+                queries.push(getDocs(query(collection(db, 'students'), where('schoolName', '==', cleanSchoolName), limit(300))).then(s => ({ collName: 'students', docs: s.docs })).catch(() => ({ collName: 'students', docs: [] })));
+                queries.push(getDocs(query(collection(db, 'users'), where('schoolName', '==', cleanSchoolName), limit(300))).then(s => ({ collName: 'users', docs: s.docs })).catch(() => ({ collName: 'users', docs: [] })));
+              }
 
-        const querySnapshots = await Promise.all(queries);
+              const querySnapshots = await Promise.all(queries);
 
-        querySnapshots.forEach(({ collName, docs }) => {
-          docs.forEach((d: any) => {
-            const data = d.data();
-            const role = String(data.role || '').toUpperCase();
-            if (['SCHOOL', 'SCHOOL_ADMIN', 'ADMIN', 'SUPER_ADMIN', 'STAFF', 'TUTOR', 'INSTRUCTOR', 'PARENT'].includes(role)) {
-              return;
+              querySnapshots.forEach(({ collName, docs }) => {
+                docs.forEach((d: any) => {
+                  const data = d.data();
+                  const role = String(data.role || '').toUpperCase();
+                  if (['SCHOOL', 'SCHOOL_ADMIN', 'ADMIN', 'SUPER_ADMIN', 'STAFF', 'TUTOR', 'INSTRUCTOR', 'PARENT'].includes(role)) {
+                    return;
+                  }
+                  if (collName === 'users' && !['STUDENT', 'SCHOLAR', 'CADET', 'INDIVIDUAL_STUDENT'].includes(role) && !data.isStudent) {
+                    return;
+                  }
+                  const sId = String(data.schoolId || data.school_id || data.schoolDocId || '').trim();
+                  const sName = String(data.schoolName || data.school || '').trim().toLowerCase();
+                  const isMatch = (sId && validSchoolIds.has(sId)) || (cleanSchoolName && sName === cleanSchoolName.toLowerCase());
+                  if (!isMatch) return;
+
+                  const canonicalId = String((collName === 'users' && data.studentDocId) ? data.studentDocId : d.id).trim();
+                  recordStudentBreakdown(canonicalId, data);
+                });
+              });
+
+              if (breakdownMap.size > fetchedStudentCount) {
+                fetchedStudentCount = breakdownMap.size;
+              }
+            } catch (fsErr) {
+              console.warn('Firestore fallback student count error:', fsErr);
             }
-            if (collName === 'users' && !['STUDENT', 'SCHOLAR', 'CADET', 'INDIVIDUAL_STUDENT'].includes(role) && !data.isStudent) {
-              return;
-            }
-            const sId = String(data.schoolId || data.school_id || data.schoolDocId || '').trim();
-            const sName = String(data.schoolName || data.school || '').trim().toLowerCase();
-            const isMatch = (sId && validSchoolIds.has(sId)) || (cleanSchoolName && sName === cleanSchoolName.toLowerCase());
-            if (!isMatch) return;
+          }
 
-            const canonicalId = String((collName === 'users' && data.studentDocId) ? data.studentDocId : d.id).trim();
-            recordStudentBreakdown(canonicalId, data);
+          let resolvedSchedules: ClassSchedule[] = [];
+          try {
+            const scheduleResult = await jsonFetch<{ schedules: ClassSchedule[] }>('/.netlify/functions/class-schedules');
+            if (Array.isArray(scheduleResult.schedules) && scheduleResult.schedules.length > 0) {
+              resolvedSchedules = scheduleResult.schedules;
+            } else {
+              throw new Error('Empty from server, try Firestore query');
+            }
+          } catch {
+            const [schedSnap, nameSnap] = await Promise.all([
+              getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', activeSchoolId), limit(120))).catch(() => ({ docs: [] })),
+              schoolRecordData.name ? getDocs(query(collection(db, 'classSchedules'), where('schoolName', '==', schoolRecordData.name), limit(120))).catch(() => ({ docs: [] })) : Promise.resolve({ docs: [] })
+            ]);
+            const schedMap = new Map<string, ClassSchedule>();
+            schedSnap.docs.forEach(d => schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule));
+            nameSnap.docs.forEach(d => {
+              if (!schedMap.has(d.id)) schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule);
+            });
+            resolvedSchedules = Array.from(schedMap.values());
+          }
+
+          const [examSnap, linkSnap, passSnap] = await Promise.all([
+            getDocs(query(collection(db, 'schoolExams'), where('schoolId', '==', activeSchoolId), limit(100))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'schoolLinks'), where('schoolId', '==', activeSchoolId), limit(100))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'schoolPasscodes'), where('schoolId', '==', activeSchoolId), limit(100))).catch(() => ({ docs: [] })),
+          ]);
+
+          const snapshot: SchoolDashboardSnapshot = {
+            school: schoolRecordData,
+            studentCount: fetchedStudentCount,
+            studentBreakdowns: Array.from(breakdownMap.values()),
+            classSchedules: resolvedSchedules,
+            exams: examSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Exam, 'id'>) })),
+            links: linkSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<SchoolLink, 'id'>) })),
+            passcodes: passSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Passcode, 'id'>) })),
+          };
+
+          setPortalCache(cacheNamespace, snapshot, {
+            roleHint: 'school',
+            storage: 'session',
+            tags: ['school_dashboard', 'schedules', 'exams'],
           });
-        });
+          return snapshot;
+        },
+        'school'
+      );
 
-        if (breakdownMap.size > fetchedStudentCount) {
-          fetchedStudentCount = breakdownMap.size;
-        }
-      } catch (fsErr) {
-        console.warn('Firestore fallback student count error:', fsErr);
-      }
-      setStudentBreakdowns(Array.from(breakdownMap.values()));
-
-      try {
-        const scheduleResult = await jsonFetch<{ schedules: ClassSchedule[] }>('/.netlify/functions/class-schedules');
-        if (Array.isArray(scheduleResult.schedules) && scheduleResult.schedules.length > 0) {
-          setClassSchedules(scheduleResult.schedules);
-        } else {
-          throw new Error('Empty from server, try Firestore query');
-        }
-      } catch {
-        const [schedSnap, nameSnap] = await Promise.all([
-          getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', activeSchoolId))).catch(() => ({ docs: [] })),
-          schoolRecordData.name ? getDocs(query(collection(db, 'classSchedules'), where('schoolName', '==', schoolRecordData.name))).catch(() => ({ docs: [] })) : Promise.resolve({ docs: [] })
-        ]);
-        const schedMap = new Map<string, ClassSchedule>();
-        schedSnap.docs.forEach(d => schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule));
-        nameSnap.docs.forEach(d => {
-          if (!schedMap.has(d.id)) schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule);
-        });
-        setClassSchedules(Array.from(schedMap.values()));
-      }
-
-      const [examSnap, linkSnap, passSnap] = await Promise.all([
-        getDocs(query(collection(db, 'schoolExams'), where('schoolId', '==', activeSchoolId))).catch(() => ({ docs: [] })),
-        getDocs(query(collection(db, 'schoolLinks'), where('schoolId', '==', activeSchoolId))).catch(() => ({ docs: [] })),
-        getDocs(query(collection(db, 'schoolPasscodes'), where('schoolId', '==', activeSchoolId))).catch(() => ({ docs: [] })),
-      ]);
-      setStudentCount(fetchedStudentCount);
-      setExams(examSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Exam,'id'>) })));
-      setLinks(linkSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<SchoolLink,'id'>) })));
-      setPasscodes(passSnap.docs.map(d => ({ id: d.id, ...(d.data() as Omit<Passcode,'id'>) })));
+      setSchool(resultSnapshot.school);
+      setStudentCount(resultSnapshot.studentCount);
+      setStudentBreakdowns(resultSnapshot.studentBreakdowns);
+      setClassSchedules(resultSnapshot.classSchedules);
+      setExams(resultSnapshot.exams);
+      setLinks(resultSnapshot.links);
+      setPasscodes(resultSnapshot.passcodes);
     } catch (error) {
-      setSchool(null); setStudentCount(0); setStudentBreakdowns([]); setExams([]); setLinks([]); setPasscodes([]); setClassSchedules([]);
+      if (!hadCachedSnapshot) {
+        setSchool(null); setStudentCount(0); setStudentBreakdowns([]); setExams([]); setLinks([]); setPasscodes([]); setClassSchedules([]);
+      }
       toast.error(error instanceof Error ? error.message : 'Unable to load school operations.');
     } finally { setLoading(false); }
   }, [entitlement?.isLocked]);
@@ -440,11 +544,12 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
       await setDoc(doc(db, 'schoolPasscodes', id), payload, { merge: true });
       const next = { id, ...payload } as Passcode;
       setPasscodes(prev => prev.some(p => p.id === id) ? prev.map(p => p.id === id ? next : p) : [next, ...prev]);
+      invalidatePortalCacheByTag('school_dashboard');
       setPasscodeForm(null); toast.success('Exam passcode saved.');
     } catch (error) { toast.error(error instanceof Error ? error.message : 'Unable to save passcode.'); }
   };
   const togglePasscode = async (passcode: Passcode) => {
-    try { await setDoc(doc(db, 'schoolPasscodes', passcode.id), { isActive: !passcode.isActive, updatedAt: serverTimestamp() }, { merge: true }); setPasscodes(prev => prev.map(p => p.id === passcode.id ? { ...p, isActive: !p.isActive } : p)); toast.success(passcode.isActive ? 'Passcode deactivated.' : 'Passcode activated.'); }
+    try { await setDoc(doc(db, 'schoolPasscodes', passcode.id), { isActive: !passcode.isActive, updatedAt: serverTimestamp() }, { merge: true }); setPasscodes(prev => prev.map(p => p.id === passcode.id ? { ...p, isActive: !p.isActive } : p)); invalidatePortalCacheByTag('school_dashboard'); toast.success(passcode.isActive ? 'Passcode deactivated.' : 'Passcode activated.'); }
     catch (error) { toast.error(error instanceof Error ? error.message : 'Unable to update passcode.'); }
   };
 

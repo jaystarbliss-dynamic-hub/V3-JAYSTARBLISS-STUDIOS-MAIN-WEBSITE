@@ -10,6 +10,9 @@ import {
   setDoc,
   updateDoc,
   serverTimestamp,
+  query,
+  where,
+  limit,
 } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import {
@@ -73,6 +76,17 @@ import { Bar3DShape } from '../../components/charts/Bar3DShape';
 import { uploadImageToCloudinary } from '../../lib/cloudinary';
 import { isValidTutorPhotoUrl } from '../../lib/tutorDirectory';
 import { resolveTeacherCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
+import {
+  PORTAL_CACHE_TTL,
+  deduplicatePendingRequest,
+  getPortalCache,
+  invalidatePortalCache,
+  setPortalCache,
+} from '../../lib/portalDataCache';
+import {
+  usePortalPageState,
+  usePortalScrollRestoration,
+} from '../../hooks/usePortalPageState';
 
 type ScopeMode = 'OVERALL' | 'SCHOOL' | 'PRIVATE';
 
@@ -87,16 +101,49 @@ const StaffDashboard: React.FC = () => {
   const [schedules, setSchedules] = useState<any[]>([]);
   const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
 
-  // Clean structured scope filter (replaces old horizontal-scrolling tab strip)
-  const [scopeMode, setScopeMode] = useState<ScopeMode>('OVERALL');
-  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('');
-  const [selectedPrivateStudentId, setSelectedPrivateStudentId] = useState<string>('ALL_PRIVATE');
+  // Persistent structured scope & roster filters preserved across route navigation
+  const [staffUiState, setStaffUiState] = usePortalPageState<{
+    scopeMode: ScopeMode;
+    selectedSchoolId: string;
+    selectedPrivateStudentId: string;
+    rosterCategory: 'ALL' | 'SCHOOL' | 'PRIVATE';
+    selectedClassFilter: string;
+    rosterSearch: string;
+  }>(
+    isStudentsDirectoryRoute ? 'staff_students_ui' : 'staff_dashboard_ui',
+    {
+      scopeMode: 'OVERALL',
+      selectedSchoolId: '',
+      selectedPrivateStudentId: 'ALL_PRIVATE',
+      rosterCategory: 'ALL',
+      selectedClassFilter: 'ALL',
+      rosterSearch: '',
+    },
+    'staff'
+  );
+  const scopeMode = staffUiState.scopeMode;
+  const selectedSchoolId = staffUiState.selectedSchoolId;
+  const selectedPrivateStudentId = staffUiState.selectedPrivateStudentId;
+  const rosterCategory = staffUiState.rosterCategory;
+  const selectedClassFilter = staffUiState.selectedClassFilter;
+  const rosterSearch = staffUiState.rosterSearch;
 
-  // Directory-specific filters (used on /portal/staff/students)
-  const [rosterCategory, setRosterCategory] = useState<'ALL' | 'SCHOOL' | 'PRIVATE'>('ALL');
-  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
-  const [rosterSearch, setRosterSearch] = useState<string>('');
+  const setScopeMode = (v: ScopeMode) => setStaffUiState((prev) => ({ ...prev, scopeMode: v }));
+  const setSelectedSchoolId = (v: string) => setStaffUiState((prev) => ({ ...prev, selectedSchoolId: v }));
+  const setSelectedPrivateStudentId = (v: string) =>
+    setStaffUiState((prev) => ({ ...prev, selectedPrivateStudentId: v }));
+  const setRosterCategory = (v: 'ALL' | 'SCHOOL' | 'PRIVATE') =>
+    setStaffUiState((prev) => ({ ...prev, rosterCategory: v }));
+  const setSelectedClassFilter = (v: string) =>
+    setStaffUiState((prev) => ({ ...prev, selectedClassFilter: v }));
+  const setRosterSearch = (v: string) => setStaffUiState((prev) => ({ ...prev, rosterSearch: v }));
+
   const [loading, setLoading] = useState(true);
+
+  usePortalScrollRestoration(
+    isStudentsDirectoryRoute ? 'staff_students_route' : 'staff_dashboard_route',
+    'staff'
+  );
 
   // Modals state
   const [showLinkModal, setShowLinkModal] = useState(false);
@@ -121,157 +168,303 @@ const StaffDashboard: React.FC = () => {
   const [uploadingTutorPhoto, setUploadingTutorPhoto] = useState(false);
   const [hasCodingStudioAccess, setHasCodingStudioAccess] = useState(false);
 
-  const fetchStaffData = async () => {
-    setLoading(true);
+  const fetchStaffData = async (forceRefresh = false) => {
+    type StaffDashboardSnapshot = {
+      students: AcademicStudentRecord[];
+      assignedSchools: Array<{ id: string; name: string; code?: string }>;
+      resources: any[];
+      schedules: any[];
+      attendanceRecords: any[];
+      tutorDocExists: boolean;
+      tutorPhotoUrl: string;
+      tutorApprovedForOnboarding: boolean;
+      tutorPublicProfileStatus: string;
+      tutorApprovalFlags: { approvalStatus?: string; verified?: boolean };
+      hasCodingStudioAccess: boolean;
+    };
+
+    const applySnapshot = (snap: StaffDashboardSnapshot) => {
+      setStudents(snap.students || []);
+      setAssignedSchools(snap.assignedSchools || []);
+      if ((snap.assignedSchools || []).length > 0 && !selectedSchoolId) {
+        setSelectedSchoolId(snap.assignedSchools[0].id);
+      }
+      setResources(snap.resources || []);
+      setSchedules(snap.schedules || []);
+      setAttendanceRecords(snap.attendanceRecords || []);
+      setTutorDocExists(Boolean(snap.tutorDocExists));
+      setTutorPhotoUrl(snap.tutorPhotoUrl || '');
+      setTutorApprovedForOnboarding(Boolean(snap.tutorApprovedForOnboarding));
+      setTutorPublicProfileStatus(snap.tutorPublicProfileStatus || 'PENDING_REVIEW');
+      setTutorApprovalFlags(snap.tutorApprovalFlags || {});
+      setHasCodingStudioAccess(Boolean(snap.hasCodingStudioAccess));
+      setTutorPhotoChecked(true);
+    };
+
+    if (!forceRefresh) {
+      const cached = getPortalCache<StaffDashboardSnapshot>(
+        'staff_dashboard_snapshot',
+        'staff',
+        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
+        { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
+      );
+      if (cached?.data) {
+        applySnapshot(cached.data);
+        setLoading(false);
+        if (cached.isFresh) {
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+    } else {
+      invalidatePortalCache('staff_dashboard_snapshot', 'staff');
+      setLoading(true);
+    }
+
     setErrorMsg('');
     try {
       const effective = getEffectiveAuth();
       const currentUser = auth.currentUser;
       if (!currentUser && !effective.isMasquerading) return;
 
-      // 1. Fetch Assigned Students, Assigned Schools, Tutor Profile & Tutor Alias Context concurrently
-      const targetUid = effective.effectiveUid || currentUser?.uid || '';
-      const [loadedStudents, loadedSchools, tutorCtx, tutorDocSnap, userDocSnap] = await Promise.all([
-        fetchAcademicStudentsFallback().catch(() => []),
-        fetchAcademicSchoolsFallback().catch(() => []),
-        resolveTutorAssignedContext().catch(() => null),
-        targetUid ? getDoc(doc(db, 'tutors', targetUid)).catch(() => null) : Promise.resolve(null),
-        targetUid && (!effective.isMasquerading || targetUid !== currentUser?.uid)
-          ? getDoc(doc(db, 'users', targetUid)).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const freshSnapshot = await deduplicatePendingRequest<StaffDashboardSnapshot>(
+        forceRefresh ? `staff_dashboard_manual_${Date.now()}` : 'staff_dashboard_snapshot',
+        async () => {
+          // 1. Fetch Assigned Students, Assigned Schools, Tutor Profile & Tutor Alias Context concurrently
+          const targetUid = effective.effectiveUid || currentUser?.uid || '';
+          const [loadedStudents, loadedSchools, tutorCtx, tutorDocSnap, userDocSnap] = await Promise.all([
+            fetchAcademicStudentsFallback().catch(() => []),
+            fetchAcademicSchoolsFallback().catch(() => []),
+            resolveTutorAssignedContext().catch(() => null),
+            targetUid ? getDoc(doc(db, 'tutors', targetUid)).catch(() => null) : Promise.resolve(null),
+            targetUid && (!effective.isMasquerading || targetUid !== currentUser?.uid)
+              ? getDoc(doc(db, 'users', targetUid)).catch(() => null)
+              : Promise.resolve(null),
+          ]);
 
-      const tData = tutorDocSnap?.exists() ? (tutorDocSnap.data() as any) : null;
-      const uData = userDocSnap?.exists() ? (userDocSnap.data() as any) : null;
-      const candidatePhotos = [
-        tData?.photoURL,
-        tData?.avatarUrl,
-        uData?.photoURL,
-        uData?.avatarUrl,
-        !effective.isMasquerading ? currentUser?.photoURL : '',
-      ];
-      const validPhoto = candidatePhotos.find((candidate) => isValidTutorPhotoUrl(candidate)) || '';
-      const tAppStatus = String(tData?.approvalStatus || '').trim().toLowerCase();
-      const uAppStatus = String(uData?.approvalStatus || '').trim().toLowerCase();
-      const tStatus = String(tData?.status || '').trim().toUpperCase();
-      const isPendingOrRejected =
-        tAppStatus === 'pending' ||
-        tAppStatus === 'rejected' ||
-        uAppStatus === 'pending' ||
-        uAppStatus === 'rejected' ||
-        tStatus === 'PENDING' ||
-        tStatus === 'REJECTED';
-      const isApprovedTutor =
-        !isPendingOrRejected &&
-        (tAppStatus === 'approved' ||
-          tData?.verified === true ||
-          uAppStatus === 'approved' ||
-          tStatus === 'ACTIVE' ||
-          String(uData?.role || '').toLowerCase() === 'staff');
+          const tData = tutorDocSnap?.exists() ? (tutorDocSnap.data() as any) : null;
+          const uData = userDocSnap?.exists() ? (userDocSnap.data() as any) : null;
+          const candidatePhotos = [
+            tData?.photoURL,
+            tData?.avatarUrl,
+            uData?.photoURL,
+            uData?.avatarUrl,
+            !effective.isMasquerading ? currentUser?.photoURL : '',
+          ];
+          const validPhoto = candidatePhotos.find((candidate) => isValidTutorPhotoUrl(candidate)) || '';
+          const tAppStatus = String(tData?.approvalStatus || '').trim().toLowerCase();
+          const uAppStatus = String(uData?.approvalStatus || '').trim().toLowerCase();
+          const tStatus = String(tData?.status || '').trim().toUpperCase();
+          const isPendingOrRejected =
+            tAppStatus === 'pending' ||
+            tAppStatus === 'rejected' ||
+            uAppStatus === 'pending' ||
+            uAppStatus === 'rejected' ||
+            tStatus === 'PENDING' ||
+            tStatus === 'REJECTED';
+          const isApprovedTutor =
+            !isPendingOrRejected &&
+            (tAppStatus === 'approved' ||
+              tData?.verified === true ||
+              uAppStatus === 'approved' ||
+              tStatus === 'ACTIVE' ||
+              String(uData?.role || '').toLowerCase() === 'staff');
 
-      setTutorDocExists(Boolean(tutorDocSnap?.exists()));
-      setTutorPhotoUrl(validPhoto ? String(validPhoto) : '');
-      setTutorApprovedForOnboarding(Boolean(isApprovedTutor && !effective.isMasquerading));
-      setTutorPublicProfileStatus(String(tData?.publicProfileStatus || 'PENDING_REVIEW'));
-      setTutorApprovalFlags({
-        approvalStatus: tData?.approvalStatus,
-        verified: tData?.verified === true,
-      });
-      setHasCodingStudioAccess(
-        resolveTeacherCodingStudioAccess({
-          userDoc: uData,
-          tutorDoc: tData,
-        })
-      );
-      setTutorPhotoChecked(true);
+          const assignedSchoolIdsList = Array.from(new Set(loadedSchools.map((s) => s.id).filter(Boolean)));
+          const assignedStudentIdsList = Array.from(new Set(loadedStudents.map((s) => s.id).filter(Boolean)));
 
-      setStudents(loadedStudents);
-      setAssignedSchools(loadedSchools);
-      if (loadedSchools.length > 0 && !selectedSchoolId) {
-        setSelectedSchoolId(loadedSchools[0].id);
-      }
+          // 2. Fetch Curriculum Resources (bounded & scoped by assigned schools)
+          let uniqueResources: any[] = [];
+          try {
+            const schoolResQueries =
+              assignedSchoolIdsList.length > 0 && !tutorCtx?.isAdmin
+                ? [
+                    getDocs(
+                      query(
+                        collection(db, 'schoolResources'),
+                        where('schoolId', 'in', assignedSchoolIdsList.slice(0, 10)),
+                        limit(100)
+                      )
+                    ).catch(() => ({ docs: [] })),
+                  ]
+                : [getDocs(query(collection(db, 'schoolResources'), limit(100))).catch(() => ({ docs: [] }))];
 
-      // 2. Fetch Curriculum Resources Count
-      try {
-        const [staffResSnap, generalResSnap, schoolResSnap] = await Promise.all([
-          getDocs(collection(db, 'staffGeneralResources')).catch(() => ({ docs: [] })),
-          getDocs(collection(db, 'resources')).catch(() => ({ docs: [] })),
-          getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] })),
-        ]);
-        const combined = [
-          ...staffResSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-          ...generalResSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-          ...schoolResSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
-        ];
-        const unique = Array.from(new Map(combined.map((item) => [item.id, item])).values());
-        setResources(unique);
-      } catch (e) {
-        console.warn('staffGeneralResources error:', e);
-      }
-
-      // 3. Fetch Tutor Class Schedules & Attendance Records
-      try {
-        let loadedSchedules: any[] = [];
-        if (currentUser && !effective.isMasquerading) {
-          const token = await currentUser.getIdToken();
-          const res = await fetch('/.netlify/functions/class-schedules', {
-            headers: { Authorization: `Bearer ${token}` },
-          }).catch(() => null);
-          if (res?.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (Array.isArray(data.schedules)) {
-              loadedSchedules = data.schedules;
-            }
+            const [staffResSnap, generalResSnap, ...schoolResSnaps] = await Promise.all([
+              getDocs(query(collection(db, 'staffGeneralResources'), limit(100))).catch(() => ({ docs: [] })),
+              getDocs(query(collection(db, 'resources'), limit(100))).catch(() => ({ docs: [] })),
+              ...schoolResQueries,
+            ]);
+            const combined = [
+              ...staffResSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+              ...generalResSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+              ...schoolResSnaps.flatMap((snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+            ];
+            uniqueResources = Array.from(new Map(combined.map((item) => [item.id, item])).values());
+          } catch (e) {
+            console.warn('staffGeneralResources error:', e);
           }
-        }
-        if (!loadedSchedules.length) {
-          const schedSnap = await getDocs(collection(db, 'classSchedules')).catch(
-            () => ({ docs: [] } as any)
-          );
-          loadedSchedules = schedSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
-        }
 
-        const aliasIds =
-          tutorCtx?.aliasTutorIds || new Set([effective.effectiveUid || currentUser?.uid || '']);
-        const tutorEmailLower = (tutorCtx?.email || '').toLowerCase();
-        const tutorNameLower = (tutorCtx?.name || '').toLowerCase();
-        const assignedSchoolIdSet = new Set(loadedSchools.map((s) => s.id));
-        const assignedStudentIdSet = new Set(loadedStudents.map((s) => s.id));
+          // 3. Fetch Tutor Class Schedules & Attendance Records (strictly scoped & bounded)
+          let tutorSchedules: any[] = [];
+          let scopedAttendance: any[] = [];
+          try {
+            let loadedSchedules: any[] = [];
+            if (currentUser && !effective.isMasquerading) {
+              const token = await currentUser.getIdToken();
+              const res = await fetch('/.netlify/functions/class-schedules', {
+                headers: { Authorization: `Bearer ${token}` },
+              }).catch(() => null);
+              if (res?.ok) {
+                const data = await res.json().catch(() => ({}));
+                if (Array.isArray(data.schedules)) {
+                  loadedSchedules = data.schedules;
+                }
+              }
+            }
 
-        const tutorSchedules = loadedSchedules.filter((s: any) => {
-          if (tutorCtx?.isAdmin) return true;
-          const sTutorId = String(s.tutorId || '').trim();
-          const sTutorEmail = String(s.tutorEmail || '').trim().toLowerCase();
-          const sTutorName = String(s.tutorName || '').trim().toLowerCase();
-          const sSchoolId = String(s.schoolId || '').trim();
-          const sStudentId = String(s.studentId || '').trim();
-          return (
-            (sTutorId && aliasIds.has(sTutorId)) ||
-            (tutorEmailLower && sTutorEmail === tutorEmailLower) ||
-            (tutorNameLower && sTutorName === tutorNameLower) ||
-            (sSchoolId && assignedSchoolIdSet.has(sSchoolId)) ||
-            (sStudentId && assignedStudentIdSet.has(sStudentId))
-          );
-        });
-        setSchedules(tutorSchedules);
+            const aliasIds =
+              tutorCtx?.aliasTutorIds || new Set([effective.effectiveUid || currentUser?.uid || '']);
+            const aliasIdsList = Array.from(aliasIds).filter(Boolean);
+            const tutorEmailLower = (tutorCtx?.email || '').toLowerCase();
+            const tutorNameLower = (tutorCtx?.name || '').toLowerCase();
+            const assignedSchoolIdSet = new Set(assignedSchoolIdsList);
+            const assignedStudentIdSet = new Set(assignedStudentIdsList);
 
-        // Fetch Attendance Records for assigned students/schools
-        const attSnap = await getDocs(collection(db, 'attendance')).catch(
-          () => ({ docs: [] } as any)
-        );
-        const rawAttendance = attSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
-        const scopedAttendance = rawAttendance.filter((rec: any) => {
-          const recStudentId = String(rec.studentId || '').trim();
-          const recSchoolId = String(rec.schoolId || '').trim();
-          return (
-            (recStudentId && assignedStudentIdSet.has(recStudentId)) ||
-            (recSchoolId && assignedSchoolIdSet.has(recSchoolId))
-          );
-        });
-        setAttendanceRecords(scopedAttendance);
-      } catch (e) {
-        console.warn('Tutor schedules/attendance fetch failed:', e);
-      }
+            if (!loadedSchedules.length) {
+              const schedQueries: Promise<any>[] = [];
+              if (tutorCtx?.isAdmin) {
+                schedQueries.push(
+                  getDocs(query(collection(db, 'classSchedules'), limit(150))).catch(() => ({ docs: [] }))
+                );
+              } else {
+                if (aliasIdsList.length > 0) {
+                  schedQueries.push(
+                    getDocs(
+                      query(collection(db, 'classSchedules'), where('tutorId', 'in', aliasIdsList.slice(0, 10)), limit(120))
+                    ).catch(() => ({ docs: [] }))
+                  );
+                }
+                if (assignedSchoolIdsList.length > 0) {
+                  schedQueries.push(
+                    getDocs(
+                      query(collection(db, 'classSchedules'), where('schoolId', 'in', assignedSchoolIdsList.slice(0, 10)), limit(120))
+                    ).catch(() => ({ docs: [] }))
+                  );
+                }
+                if (assignedStudentIdsList.length > 0) {
+                  schedQueries.push(
+                    getDocs(
+                      query(collection(db, 'classSchedules'), where('studentId', 'in', assignedStudentIdsList.slice(0, 10)), limit(80))
+                    ).catch(() => ({ docs: [] }))
+                  );
+                }
+              }
+              const schedSnaps = await Promise.all(schedQueries);
+              const schedMap = new Map<string, any>();
+              schedSnaps.forEach((snap) => {
+                snap?.docs?.forEach((d: any) => schedMap.set(d.id, { id: d.id, ...d.data() }));
+              });
+              loadedSchedules = Array.from(schedMap.values());
+            }
+
+            tutorSchedules = loadedSchedules.filter((s: any) => {
+              if (tutorCtx?.isAdmin) return true;
+              const sTutorId = String(s.tutorId || '').trim();
+              const sTutorEmail = String(s.tutorEmail || '').trim().toLowerCase();
+              const sTutorName = String(s.tutorName || '').trim().toLowerCase();
+              const sSchoolId = String(s.schoolId || '').trim();
+              const sStudentId = String(s.studentId || '').trim();
+              return (
+                (sTutorId && aliasIds.has(sTutorId)) ||
+                (tutorEmailLower && sTutorEmail === tutorEmailLower) ||
+                (tutorNameLower && sTutorName === tutorNameLower) ||
+                (sSchoolId && assignedSchoolIdSet.has(sSchoolId)) ||
+                (sStudentId && assignedStudentIdSet.has(sStudentId))
+              );
+            });
+
+            // Fetch Attendance Records strictly scoped to assigned schools & private students (eliminates full-collection scan)
+            const attQueries: Promise<any>[] = [];
+            if (assignedSchoolIdsList.length > 0) {
+              for (let i = 0; i < assignedSchoolIdsList.length; i += 10) {
+                attQueries.push(
+                  getDocs(
+                    query(
+                      collection(db, 'attendance'),
+                      where('schoolId', 'in', assignedSchoolIdsList.slice(i, i + 10)),
+                      limit(150)
+                    )
+                  ).catch(() => ({ docs: [] }))
+                );
+              }
+            }
+            const privateStudentIds = loadedStudents
+              .filter((s) => s.assignmentCategory === 'private')
+              .map((s) => s.id)
+              .filter(Boolean);
+            for (let i = 0; i < privateStudentIds.length; i += 10) {
+              attQueries.push(
+                getDocs(
+                  query(
+                    collection(db, 'attendance'),
+                    where('studentId', 'in', privateStudentIds.slice(i, i + 10)),
+                    limit(120)
+                  )
+                ).catch(() => ({ docs: [] }))
+              );
+            }
+            const attSnaps = await Promise.all(attQueries);
+            const attMap = new Map<string, any>();
+            attSnaps.forEach((snap) => {
+              snap?.docs?.forEach((d: any) => {
+                const rec = { id: d.id, ...d.data() };
+                const recStudentId = String(rec.studentId || '').trim();
+                const recSchoolId = String(rec.schoolId || '').trim();
+                if (
+                  (recStudentId && assignedStudentIdSet.has(recStudentId)) ||
+                  (recSchoolId && assignedSchoolIdSet.has(recSchoolId))
+                ) {
+                  attMap.set(d.id, rec);
+                }
+              });
+            });
+            scopedAttendance = Array.from(attMap.values());
+          } catch (e) {
+            console.warn('Tutor schedules/attendance fetch failed:', e);
+          }
+
+          const payload: StaffDashboardSnapshot = {
+            students: loadedStudents,
+            assignedSchools: loadedSchools,
+            resources: uniqueResources,
+            schedules: tutorSchedules,
+            attendanceRecords: scopedAttendance,
+            tutorDocExists: Boolean(tutorDocSnap?.exists()),
+            tutorPhotoUrl: validPhoto ? String(validPhoto) : '',
+            tutorApprovedForOnboarding: Boolean(isApprovedTutor && !effective.isMasquerading),
+            tutorPublicProfileStatus: String(tData?.publicProfileStatus || 'PENDING_REVIEW'),
+            tutorApprovalFlags: {
+              approvalStatus: tData?.approvalStatus,
+              verified: tData?.verified === true,
+            },
+            hasCodingStudioAccess: resolveTeacherCodingStudioAccess({
+              userDoc: uData,
+              tutorDoc: tData,
+            }),
+          };
+
+          setPortalCache('staff_dashboard_snapshot', payload, {
+            roleHint: 'staff',
+            storage: 'session',
+            tags: ['staff_dashboard', 'students', 'schedules'],
+          });
+          return payload;
+        },
+        'staff'
+      );
+
+      applySnapshot(freshSnapshot);
     } catch (err) {
       console.error('Error loading staff dashboard:', err);
       setErrorMsg('Some workspace data could not be loaded. Please try again.');
@@ -367,6 +560,8 @@ const StaffDashboard: React.FC = () => {
           ? 'Your tutor portrait is saved and your public faculty card is now eligible for Find a Tutor.'
           : 'Your tutor portrait has been saved to your faculty profile.'
       );
+      invalidatePortalCache('staff_dashboard_snapshot', 'staff');
+      invalidatePortalCache('portal_layout_profile', 'staff');
       toast.success('Profile photograph saved! Your tutor portal avatar is now updated.');
       window.dispatchEvent(
         new CustomEvent('jaystar-profile-photo-updated', { detail: { photoURL: secureUrl } })

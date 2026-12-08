@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { 
   collection, query, where, orderBy, limit, 
   doc, getDoc, updateDoc, getDocs, Timestamp 
@@ -419,8 +419,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [currentUser, notifications, localReadIds, saveLocalReadState, toast]);
 
+  const lastNotifRefreshRef = useRef<number>(0);
+
   const refreshNotifications = useCallback(async () => {
     if (!currentUser) return;
+    lastNotifRefreshRef.current = Date.now();
     // Refresh only recipient-scoped records. Broad collection reads here would
     // bypass the audience filtering used by the live listeners.
     try {
@@ -512,7 +515,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [currentUser, userRole, schoolId, studentDocId]);
 
-  // Open Drawer and optionally pick a notification — also refresh inbox in background so new alerts appear immediately
+  // Open Drawer and optionally pick a notification — refresh only when inbox data is older than 60s
   const openDrawer = useCallback((notificationId?: string) => {
     setIsDrawerOpen(true);
     if (notificationId) {
@@ -522,7 +525,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         markAsRead(found.id);
       }
     }
-    void refreshNotifications();
+    if (Date.now() - lastNotifRefreshRef.current > 60_000) {
+      void refreshNotifications();
+    }
   }, [notifications, markAsRead, refreshNotifications]);
 
   const closeDrawer = useCallback(() => {

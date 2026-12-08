@@ -26,15 +26,21 @@ import ChangePasswordModal from './ChangePasswordModal';
 import NotificationBell from '../common/NotificationBell';
 import SEO from '../ui/SEO';
 import { getActiveImpersonation } from '../../utils/impersonation';
-import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { resolvePartnerSchoolName } from '../../lib/classes';
 import { useEdgeSwipeDrawer } from '../../hooks/useEdgeSwipeDrawer';
 import {
-  fetchStudentProgrammeEnrollments,
   normalizeProgrammeEnrollmentDoc,
   resolveStudentPortalEligibility,
   shouldUnlockStudentBillingTab,
 } from '../../lib/programmeEnrollments';
+import {
+  PORTAL_CACHE_TTL,
+  buildActiveSessionScopeKey,
+  clearAllPortalCaches,
+  deduplicatePendingRequest,
+  getPortalCache,
+  setPortalCache,
+} from '../../lib/portalDataCache';
 import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificationHelpers';
 import PortalOnboardingTour from './PortalOnboardingTour';
 import type { PortalTourRole } from '../../lib/portalTour';
@@ -216,11 +222,10 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
   useEdgeSwipeDrawer(mobileMenuOpen, setMobileMenuOpen, 768);
 
-  useEffect(() => {
-    void migrateAllFirestoreClasses().catch(() => null);
-  }, []);
+  const activeSessionScope = buildActiveSessionScopeKey(role);
 
   useEffect(() => {
+    let active = true;
     const user = auth.currentUser;
     const activeImp = getActiveImpersonation();
     const isMasquerading = Boolean(activeImp?.isMasquerading);
@@ -261,7 +266,29 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       );
     }
 
-    // Resolve authoritative name and profile avatar from Firestore profile or role document
+    // Hydrate from user-scoped session cache first so route changes never re-hit Firestore
+    const cachedProfile = getPortalCache<{
+      displayName?: string;
+      photoURL?: string | null;
+      staffCodingStudioAccess?: boolean;
+    }>('portal_layout_profile', role, PORTAL_CACHE_TTL.PROFILE_MS);
+
+    if (cachedProfile?.isFresh) {
+      if (cachedProfile.data.displayName) {
+        setDisplayName(cachedProfile.data.displayName);
+      }
+      if (role !== 'student' && cachedProfile.data.photoURL !== undefined) {
+        setPhotoURL(cachedProfile.data.photoURL);
+      }
+      if (role === 'staff' && typeof cachedProfile.data.staffCodingStudioAccess === 'boolean') {
+        setStaffCodingStudioAccess(cachedProfile.data.staffCodingStudioAccess);
+      }
+      return () => {
+        active = false;
+      };
+    }
+
+    // Resolve authoritative name and profile avatar once per session window (deduplicated)
     const targetUid = isMasquerading
       ? activeImp?.targetUser?.uid || activeImp?.targetUser?.id || ''
       : sessionStorage.getItem('userId') || user?.uid || '';
@@ -269,87 +296,112 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       ? activeImp?.targetUser?.schoolId || (role === 'school' ? targetUid : '')
       : sessionStorage.getItem('schoolId') || '';
 
-    if (role === 'school') {
-      const lookupSchoolId = schoolId || targetUid;
-      if (lookupSchoolId) {
-        void getDoc(doc(db, 'schools', lookupSchoolId))
-          .then(snap => {
-            if (snap.exists()) {
+    void deduplicatePendingRequest(
+      'portal_layout_profile',
+      async () => {
+        let resolvedName = '';
+        let resolvedPhoto: string | null = null;
+        let resolvedCodingAccess = false;
+
+        if (role === 'school') {
+          const lookupSchoolId = schoolId || targetUid;
+          if (lookupSchoolId) {
+            const snap = await getDoc(doc(db, 'schools', lookupSchoolId)).catch(() => null);
+            if (snap?.exists()) {
               const sData = snap.data() as any;
-              const resolvedSchool = resolvePartnerSchoolName(
+              resolvedName = resolvePartnerSchoolName(
                 sData.schoolName,
                 sData.name,
                 sData.institutionName,
                 cachedSchoolName
               );
-              if (resolvedSchool) {
-                setDisplayName(resolvedSchool);
-                sessionStorage.setItem('schoolName', resolvedSchool);
-              }
               if (sData.logoUrl || sData.photoURL || sData.avatarUrl) {
-                setPhotoURL(String(sData.logoUrl || sData.photoURL || sData.avatarUrl));
+                resolvedPhoto = String(sData.logoUrl || sData.photoURL || sData.avatarUrl);
               }
             } else if (targetUid && (!isMasquerading || targetUid !== user?.uid)) {
-              return getDoc(doc(db, 'users', targetUid)).then(uSnap => {
-                if (!uSnap.exists()) return;
+              const uSnap = await getDoc(doc(db, 'users', targetUid)).catch(() => null);
+              if (uSnap?.exists()) {
                 const uData = uSnap.data() as any;
-                const resolvedSchool = resolvePartnerSchoolName(
+                resolvedName = resolvePartnerSchoolName(
                   uData.schoolName,
                   uData.institutionName,
                   uData.organizationName,
                   uData.fullName,
                   uData.name
                 );
-                if (resolvedSchool) {
-                  setDisplayName(resolvedSchool);
-                  sessionStorage.setItem('schoolName', resolvedSchool);
-                }
                 if (uData.photoURL || uData.avatarUrl) {
-                  setPhotoURL(String(uData.photoURL || uData.avatarUrl));
+                  resolvedPhoto = String(uData.photoURL || uData.avatarUrl);
                 }
-              });
+              }
             }
-          })
-          .catch(() => undefined);
-      }
-    } else if (targetUid) {
-      if (!isMasquerading || targetUid !== user?.uid) {
-        void getDoc(doc(db, 'users', targetUid))
-          .then(snap => {
-            if (!snap.exists()) return;
-            const data = snap.data() as any;
+          }
+        } else if (targetUid) {
+          const shouldReadUser = !isMasquerading || targetUid !== user?.uid;
+          const [uSnap, tSnap, codingAccess] = await Promise.all([
+            shouldReadUser ? getDoc(doc(db, 'users', targetUid)).catch(() => null) : Promise.resolve(null),
+            role === 'staff' ? getDoc(doc(db, 'tutors', targetUid)).catch(() => null) : Promise.resolve(null),
+            role === 'staff' ? checkCurrentUserCodingStudioAccess(targetUid).catch(() => false) : Promise.resolve(false),
+          ]);
+
+          if (uSnap?.exists()) {
+            const data = uSnap.data() as any;
             const realName = String(data.fullName || data.name || data.displayName || '').trim();
-            if (realName) {
-              setDisplayName(realName);
-              sessionStorage.setItem('userName', realName);
-            }
+            if (realName) resolvedName = realName;
             if (role !== 'student' && (data.photoURL || data.avatarUrl)) {
-              setPhotoURL(data.photoURL || data.avatarUrl);
+              resolvedPhoto = String(data.photoURL || data.avatarUrl);
             }
-          })
-          .catch(() => undefined);
-      }
-      if (role === 'staff') {
-        void checkCurrentUserCodingStudioAccess(targetUid)
-          .then((granted) => setStaffCodingStudioAccess(Boolean(granted)))
-          .catch(() => setStaffCodingStudioAccess(false));
-        void getDoc(doc(db, 'tutors', targetUid))
-          .then(tSnap => {
-            if (!tSnap.exists()) return;
-            const tData = tSnap.data() as any;
-            const realName = String(tData.fullName || tData.name || '').trim();
-            if (realName) {
-              setDisplayName(realName);
-              sessionStorage.setItem('userName', realName);
+          }
+
+          if (role === 'staff') {
+            resolvedCodingAccess = Boolean(codingAccess);
+            if (tSnap?.exists()) {
+              const tData = tSnap.data() as any;
+              const realName = String(tData.fullName || tData.name || '').trim();
+              if (realName) resolvedName = realName;
+              if (tData.photoURL || tData.avatarUrl) {
+                resolvedPhoto = String(tData.photoURL || tData.avatarUrl);
+              }
             }
-            if (tData.photoURL || tData.avatarUrl) {
-              setPhotoURL(String(tData.photoURL || tData.avatarUrl));
-            }
-          })
-          .catch(() => undefined);
-      }
-    }
-  }, [role, location.pathname]);
+          }
+        }
+
+        const profilePayload = {
+          displayName: resolvedName || undefined,
+          photoURL: resolvedPhoto,
+          staffCodingStudioAccess: resolvedCodingAccess,
+        };
+        setPortalCache('portal_layout_profile', profilePayload, {
+          roleHint: role,
+          storage: 'session',
+          tags: ['profile'],
+        });
+        return profilePayload;
+      },
+      role
+    )
+      .then((profile) => {
+        if (!active || !profile) return;
+        if (profile.displayName) {
+          setDisplayName(profile.displayName);
+          if (role === 'school') {
+            sessionStorage.setItem('schoolName', profile.displayName);
+          } else {
+            sessionStorage.setItem('userName', profile.displayName);
+          }
+        }
+        if (role !== 'student' && profile.photoURL) {
+          setPhotoURL(profile.photoURL);
+        }
+        if (role === 'staff') {
+          setStaffCodingStudioAccess(Boolean(profile.staffCodingStudioAccess));
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [role, activeSessionScope]);
 
   useEffect(() => {
     const close = (event: MouseEvent) => {
@@ -378,6 +430,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
   const logout = async () => {
     await signOut(auth).catch(() => undefined);
+    clearAllPortalCaches();
+    window.dispatchEvent(new Event('jaystar:session-scope-changed'));
     sessionStorage.clear();
     navigate('/portal');
   };
@@ -400,13 +454,12 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
     const hydrateStudentState = async () => {
       try {
-        const [studentSnap, indStudentSnap, userSnap, enrollments] = await Promise.all([
+        const [studentSnap, indStudentSnap, userSnap] = await Promise.all([
           studentDocId ? getDoc(doc(db, 'students', studentDocId)).catch(() => null) : Promise.resolve(null),
           studentDocId ? getDoc(doc(db, 'individualStudents', studentDocId)).catch(() => null) : Promise.resolve(null),
           uid && (!isMasqueradingStudent || uid !== auth.currentUser?.uid)
             ? getDoc(doc(db, 'users', uid)).catch(() => null)
             : Promise.resolve(null),
-          uid ? fetchStudentProgrammeEnrollments(uid).catch(() => []) : Promise.resolve([]),
         ]);
 
         if (!active) return;
@@ -508,20 +561,9 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         setStudentBillingUnlocked(
           shouldUnlockStudentBillingTab({
             eligibility,
-            selfFundedEnrollments: enrollments,
+            selfFundedEnrollments: [],
           })
         );
-
-        const awaitingPaymentCount = enrollments.filter(
-          (en) =>
-            en.enrollmentStatus === 'APPROVED_AWAITING_PAYMENT' ||
-            en.enrollmentStatus === 'PARTIALLY_PAID' ||
-            en.enrollmentStatus === 'RENEWAL_DUE'
-        ).length;
-        setSidebarBadgeCounts((prev) => ({
-          ...prev,
-          '/portal/student/payments': awaitingPaymentCount,
-        }));
       } catch {
         // Keep safe defaults
       }
@@ -533,7 +575,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     let unsubEnrollments: (() => void) | undefined;
     if (uid) {
       unsubEnrollments = onSnapshot(
-        query(collection(db, 'programme_enrollments'), where('studentUid', '==', uid)),
+        query(collection(db, 'programme_enrollments'), where('studentUid', '==', uid), limit(40)),
         (snap) => {
           if (!active) return;
           const liveEnrollments = snap.docs.map((d) =>
@@ -572,7 +614,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       active = false;
       unsubEnrollments?.();
     };
-  }, [role, entitlement?.isLocked]);
+  }, [role, activeSessionScope]);
 
   // Live actionable sidebar counters & expired-assessment summary check for Tutor, School Admin, and Parent portals
   useEffect(() => {
@@ -591,11 +633,11 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       '';
     const unsubs: Array<() => void> = [];
 
-    // Support replies waiting for user across all portals
+    // Support replies waiting for user across all portals (bounded)
     const supportPath = `/portal/${role}/support`;
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'supportTickets'), where('userId', '==', uid)),
+        query(collection(db, 'supportTickets'), where('userId', '==', uid), limit(40)),
         (snap) => {
           const unreadReplies = snap.docs.filter((d) => d.data()?.unreadByUser === true).length;
           setSidebarBadgeCounts((prev) => ({ ...prev, [supportPath]: unreadReplies }));
@@ -605,10 +647,10 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     );
 
     if (role === 'staff') {
-      // Pending prior-learning / recognition requests for tutors
+      // Pending prior-learning / recognition requests for tutors (bounded)
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'priorLearningRecognitions'), where('status', '==', 'PENDING')),
+          query(collection(db, 'priorLearningRecognitions'), where('status', '==', 'PENDING'), limit(50)),
           (snap) => {
             setSidebarBadgeCounts((prev) => ({
               ...prev,
@@ -619,10 +661,10 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         )
       );
 
-      // Pending coursework assignment submissions awaiting tutor grading
+      // Pending coursework assignment submissions awaiting tutor grading (bounded)
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'assignmentSubmissions'), where('status', '==', 'submitted'), limit(100)),
+          query(collection(db, 'assignmentSubmissions'), where('status', '==', 'submitted'), limit(60)),
           (snap) => {
             setSidebarBadgeCounts((prev) => ({
               ...prev,
@@ -633,13 +675,14 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         )
       );
 
-      // Unread assessment submission notifications + ungraded attempts for tutor's exams
+      // Unread assessment submission notifications for tutor's exams (bounded)
       unsubs.push(
         onSnapshot(
           query(
             collection(db, 'jdiNotifications'),
             where('recipientUid', '==', uid),
-            where('isRead', '==', false)
+            where('isRead', '==', false),
+            limit(50)
           ),
           (snap) => {
             const examAlertCount = snap.docs.filter((d) => {
@@ -662,7 +705,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           query(
             collection(db, 'jdiNotifications'),
             where('recipientUid', '==', uid),
-            where('isRead', '==', false)
+            where('isRead', '==', false),
+            limit(50)
           ),
           (snap) => {
             const examAlertCount = snap.docs.filter((d) => {
@@ -678,17 +722,34 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         )
       );
 
-      // Also check active school assessments needing attention
-      void getDocs(
-        query(collection(db, 'jdiExams'), where('schoolId', '==', activeSchoolId), where('status', '==', 'active'), limit(30))
-      )
-        .then((snap) => {
-          setSidebarBadgeCounts((prev) => ({
-            ...prev,
-            '/portal/school/exams': snap.size,
-          }));
-        })
-        .catch(() => undefined);
+      // Cached active school assessments badge count (5-min TTL)
+      const cachedSchoolExamsBadge = getPortalCache<number>(
+        'school_active_exams_badge',
+        'school',
+        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS
+      );
+      if (cachedSchoolExamsBadge?.isFresh) {
+        setSidebarBadgeCounts((prev) => ({
+          ...prev,
+          '/portal/school/exams': cachedSchoolExamsBadge.data,
+        }));
+      } else {
+        void getDocs(
+          query(collection(db, 'jdiExams'), where('schoolId', '==', activeSchoolId), where('status', '==', 'active'), limit(30))
+        )
+          .then((snap) => {
+            setPortalCache('school_active_exams_badge', snap.size, {
+              roleHint: 'school',
+              storage: 'session',
+              tags: ['exams'],
+            });
+            setSidebarBadgeCounts((prev) => ({
+              ...prev,
+              '/portal/school/exams': snap.size,
+            }));
+          })
+          .catch(() => undefined);
+      }
 
       void checkAndNotifyExpiredAssessments({ role: 'school', uid, schoolId: activeSchoolId });
     }
@@ -696,7 +757,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [role]);
+  }, [role, activeSessionScope]);
 
   const parentEnrolledStudent = role === 'student' && (
     studentOriginType === 'parent' ||

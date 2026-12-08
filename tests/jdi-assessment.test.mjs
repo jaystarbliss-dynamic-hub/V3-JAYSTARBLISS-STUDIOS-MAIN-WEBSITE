@@ -159,11 +159,24 @@ test("grades short answers case-insensitively and sends essays to manual review"
   assert.equal(result.questionResults[1].manualReview, true);
 });
 
-test("manual grading never auto-awards marks", () => {
-  const result = gradeAnswers({ gradingMode: "manual", questions: [objective()] }, { q1: "a" });
-  assert.equal(result.score, 0);
+test("manual grading pre-scores objective questions with answer keys while keeping manual review pending", () => {
+  const result = gradeAnswers(
+    {
+      gradingMode: "manual",
+      questions: [
+        objective(),
+        { id: "essay1", prompt: "Explain your work", type: "essay", points: 4 },
+      ],
+    },
+    { q1: "a", essay1: "Student explanation" }
+  );
+  assert.equal(result.score, 2);
+  assert.equal(result.maxScore, 6);
   assert.equal(result.autoGraded, false);
-  assert.equal(result.questionResults[0].manualReview, true);
+  assert.equal(result.questionResults[0].manualReview, false);
+  assert.equal(result.questionResults[0].pointsAwarded, 2);
+  assert.equal(result.questionResults[1].manualReview, true);
+  assert.equal(result.questionResults[1].pointsAwarded, 0);
 });
 
 test("school report projections omit answer keys, explanations, and submitted answer text", () => {

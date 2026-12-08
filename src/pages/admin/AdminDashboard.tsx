@@ -11,7 +11,7 @@ import { Link } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
 import { 
   collection, getDocs, query, orderBy, limit,
-  doc, getDoc, setDoc, updateDoc, serverTimestamp, where 
+  doc, getDoc, setDoc, updateDoc, serverTimestamp, where, getCountFromServer 
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -24,6 +24,15 @@ import {
   SUPER_ADMIN_EMAILS,
 } from '../../utils/adminRbac';
 import { getActiveImpersonation } from '../../utils/impersonation';
+import {
+  PORTAL_CACHE_TTL,
+  deduplicatePendingRequest,
+  getPortalCache,
+  invalidatePortalCache,
+  setPortalCache,
+} from '../../lib/portalDataCache';
+import { fetchAllProgramsMap } from '../../lib/programHierarchy';
+import { usePortalScrollRestoration } from '../../hooks/usePortalPageState';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, 
   ResponsiveContainer, PieChart, Pie, Cell, Legend
@@ -49,6 +58,8 @@ const AdminDashboard: React.FC = () => {
     ).toUpperCase();
   });
 
+  usePortalScrollRestoration('admin_dashboard', 'admin');
+
   useEffect(() => {
     const syncRole = async (uid?: string, email?: string | null) => {
       const imp = getActiveImpersonation();
@@ -64,6 +75,7 @@ const AdminDashboard: React.FC = () => {
       ).toUpperCase();
       if (stored && resolveCanonicalAdminScope(stored)) {
         setActiveRole(stored);
+        return;
       }
 
       if (uid) {
@@ -73,6 +85,7 @@ const AdminDashboard: React.FC = () => {
             const dbRole = String(snap.data()?.role || '').trim().toUpperCase();
             if (resolveCanonicalAdminScope(dbRole)) {
               setActiveRole(dbRole);
+              sessionStorage.setItem('userRole', dbRole);
               return;
             }
           }
@@ -132,166 +145,284 @@ const AdminDashboard: React.FC = () => {
   const [copiedEdclub, setCopiedEdclub] = useState(false);
 
   const fetchDashboardData = useCallback(async (isManualRefresh = false) => {
-    if (isManualRefresh) setRefreshing(true);
-    else setLoading(true);
+    const scope = capabilities.scope;
+    const cacheNamespace = `admin_dashboard_snapshot_${scope}`;
+
+    type AdminDashboardSnapshot = {
+      metrics: typeof metrics;
+      usersData: any[];
+      studentsData: any[];
+      inquiriesData: any[];
+      resourcesData: any[];
+      examsData: any[];
+      activityLogsData: any[];
+      pendingEnrollmentList: any[];
+      edclub?: {
+        url?: string;
+        bannerUrl?: string;
+        title?: string;
+        subtitle?: string;
+      };
+    };
+
+    const applySnapshot = (snap: AdminDashboardSnapshot) => {
+      setMetrics(snap.metrics);
+      setUsersData(snap.usersData || []);
+      setStudentsData(snap.studentsData || []);
+      setInquiriesData(snap.inquiriesData || []);
+      setResourcesData(snap.resourcesData || []);
+      setExamsData(snap.examsData || []);
+      setActivityLogsData(snap.activityLogsData || []);
+      setPendingEnrollmentList(snap.pendingEnrollmentList || []);
+      if (snap.edclub) {
+        if (snap.edclub.url) {
+          setEdclubUrl(snap.edclub.url);
+          setEdclubInput(snap.edclub.url);
+        }
+        if (snap.edclub.bannerUrl !== undefined) {
+          setEdclubBannerUrl(snap.edclub.bannerUrl);
+          setEdclubBannerInput(snap.edclub.bannerUrl);
+        }
+        if (snap.edclub.title) setEdclubTitle(snap.edclub.title);
+        if (snap.edclub.subtitle) setEdclubSubtitle(snap.edclub.subtitle);
+      }
+    };
+
+    if (!isManualRefresh) {
+      const cached = getPortalCache<AdminDashboardSnapshot>(
+        cacheNamespace,
+        'admin',
+        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
+        { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
+      );
+      if (cached?.data) {
+        applySnapshot(cached.data);
+        setLoading(false);
+        if (cached.isFresh) {
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+    } else {
+      invalidatePortalCache(cacheNamespace, 'admin');
+      setRefreshing(true);
+    }
 
     try {
-      const [
-        usersSnap, 
-        studentsSnap, 
-        indStudentsSnap,
-        schoolsSnap,
-        programsSnap, 
-        inquiriesSnap, 
-        servicesSnap,
-        resourcesSnap,
-        schoolResourcesSnap,
-        examsSnap,
-        schoolExamsSnap,
-        activitySnap,
-        edclubSnap,
-        pendingEnrollmentsSnap,
-        pendingStudentReqsSnap
-      ] = await Promise.all([
-        getDocs(collection(db, 'users')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'students')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'schools')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'programs')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'inquiries')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'services')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'resources')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'schoolResources')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'exams')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(collection(db, 'schoolExams')).catch(() => ({ size: 0, docs: [] })),
-        getDocs(query(collection(db, 'activityLogs'), orderBy('timestamp', 'desc'), limit(100))).catch(() => ({ size: 0, docs: [] })),
-        getDoc(doc(db, 'settings', 'edclub')).catch(() => null),
-        getDocs(query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'))).catch(() => ({ size: 0, docs: [] })),
-        getDocs(query(collection(db, 'student_requests'), where('status', '==', 'pending'))).catch(() => ({ size: 0, docs: [] }))
-      ]);
+      const needUsers = scope === 'SUPER_ADMIN';
+      const needStudents = scope === 'SUPER_ADMIN' || scope === 'ACADEMIC_ADMIN';
+      const needSchoolsCount = scope === 'SUPER_ADMIN' || scope === 'ACADEMIC_ADMIN' || scope === 'FINANCE_ADMIN';
+      const needPrograms = scope === 'SUPER_ADMIN' || scope === 'ACADEMIC_ADMIN' || scope === 'CMS_ADMIN';
+      const needInquiries = scope === 'SUPER_ADMIN' || scope === 'CMS_ADMIN';
+      const needServices = scope === 'SUPER_ADMIN' || scope === 'CMS_ADMIN';
+      const needResources = scope === 'SUPER_ADMIN' || scope === 'ACADEMIC_ADMIN';
+      const needExams = scope === 'SUPER_ADMIN' || scope === 'ACADEMIC_ADMIN';
+      const needActivityLogs = scope === 'SUPER_ADMIN';
+      const needEdclub = capabilities.canViewEdclubHub;
+      const needPendingEnrollments = capabilities.canViewPendingEnrollments;
 
-      if (edclubSnap && edclubSnap.exists()) {
-        const d = edclubSnap.data();
-        if (d.portalUrl) {
-          const cleanUrl = d.portalUrl === 'https://www.edclub.com' ? 'https://jaystarbliss-studios.edclub.com' : d.portalUrl;
-          setEdclubUrl(cleanUrl);
-          setEdclubInput(cleanUrl);
-        }
-        if (d.bannerUrl) {
-          setEdclubBannerUrl(d.bannerUrl);
-          setEdclubBannerInput(d.bannerUrl);
-        }
-        if (d.title) setEdclubTitle(d.title);
-        if (d.subtitle) setEdclubSubtitle(d.subtitle);
-      }
+      const emptySnap = { size: 0, docs: [] as any[] };
+      const safeCount = (collName: string) =>
+        getCountFromServer(collection(db, collName))
+          .then((res) => res.data().count)
+          .catch(() => -1);
 
-      const usersList = usersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const snapshot = await deduplicatePendingRequest<AdminDashboardSnapshot>(
+        isManualRefresh ? `${cacheNamespace}_manual_${Date.now()}` : cacheNamespace,
+        async () => {
+          const [
+            usersCountExact,
+            schoolsCountExact,
+            servicesCountExact,
+            studentsCountExact,
+            indStudentsCountExact,
+            usersSnap,
+            studentsSnap,
+            indStudentsSnap,
+            programsMap,
+            inquiriesSnap,
+            resourcesSnap,
+            schoolResourcesSnap,
+            examsSnap,
+            schoolExamsSnap,
+            activitySnap,
+            edclubSnap,
+            pendingEnrollmentsSnap,
+            pendingStudentReqsSnap,
+          ] = await Promise.all([
+            needUsers || scope === 'FINANCE_ADMIN' ? safeCount('users') : Promise.resolve(0),
+            needSchoolsCount ? safeCount('schools') : Promise.resolve(0),
+            needServices ? safeCount('services') : Promise.resolve(0),
+            scope === 'FINANCE_ADMIN' ? safeCount('students') : Promise.resolve(0),
+            scope === 'FINANCE_ADMIN' ? safeCount('individualStudents') : Promise.resolve(0),
+            needUsers ? getDocs(query(collection(db, 'users'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needStudents ? getDocs(query(collection(db, 'students'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needStudents ? getDocs(query(collection(db, 'individualStudents'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needPrograms ? fetchAllProgramsMap(isManualRefresh).catch(() => new Map()) : Promise.resolve(new Map()),
+            needInquiries ? getDocs(query(collection(db, 'inquiries'), limit(200))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needResources ? getDocs(query(collection(db, 'resources'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needResources ? getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needExams ? getDocs(query(collection(db, 'exams'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needExams ? getDocs(query(collection(db, 'schoolExams'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needActivityLogs
+              ? getDocs(query(collection(db, 'activityLogs'), orderBy('timestamp', 'desc'), limit(80))).catch(() => emptySnap)
+              : Promise.resolve(emptySnap),
+            needEdclub ? getDoc(doc(db, 'settings', 'edclub')).catch(() => null) : Promise.resolve(null),
+            needPendingEnrollments
+              ? getDocs(query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'), limit(50))).catch(() => emptySnap)
+              : Promise.resolve(emptySnap),
+            needPendingEnrollments
+              ? getDocs(query(collection(db, 'student_requests'), where('status', '==', 'pending'), limit(50))).catch(() => emptySnap)
+              : Promise.resolve(emptySnap),
+          ]);
 
-      // Merge and deduplicate student records across students, individualStudents, and users
-      const studentMap = new Map<string, any>();
-      const uidOrUnameToKey = new Map<string, string>();
-      const registerStudentDoc = (docId: string, data: any) => {
-        if (!data || (!data.fullName && !data.studentName && !data.name && !data.username)) return;
-        const sDocId = String(data.studentDocId || '').trim();
-        const uid = String(data.firebaseUid || data.userId || '').trim();
-        const uname = String(data.username || '').trim().toLowerCase();
-        const nameKey = String(data.fullName || data.studentName || data.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          let edclubState: AdminDashboardSnapshot['edclub'] | undefined;
+          if (edclubSnap && edclubSnap.exists()) {
+            const d = edclubSnap.data();
+            const cleanUrl = d.portalUrl
+              ? d.portalUrl === 'https://www.edclub.com'
+                ? 'https://jaystarbliss-studios.edclub.com'
+                : d.portalUrl
+              : undefined;
+            edclubState = {
+              url: cleanUrl,
+              bannerUrl: d.bannerUrl || '',
+              title: d.title || undefined,
+              subtitle: d.subtitle || undefined,
+            };
+          }
 
-        const existingKey =
-          (studentMap.has(docId) ? docId : '') ||
-          (sDocId && studentMap.has(sDocId) ? sDocId : '') ||
-          (uid && uidOrUnameToKey.get(`uid:${uid}`)) ||
-          (uname && uidOrUnameToKey.get(`uname:${uname}`)) ||
-          (nameKey && uidOrUnameToKey.get(`name:${nameKey}`)) ||
-          '';
+          const usersList = usersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-        const targetKey = existingKey || sDocId || docId;
-        const prev = studentMap.get(targetKey) || { id: targetKey };
-        studentMap.set(targetKey, { ...prev, ...data, id: targetKey });
+          // Merge and deduplicate student records across students, individualStudents, and users
+          const studentMap = new Map<string, any>();
+          const uidOrUnameToKey = new Map<string, string>();
+          const registerStudentDoc = (docId: string, data: any) => {
+            if (!data || (!data.fullName && !data.studentName && !data.name && !data.username)) return;
+            const sDocId = String(data.studentDocId || '').trim();
+            const uid = String(data.firebaseUid || data.userId || '').trim();
+            const uname = String(data.username || '').trim().toLowerCase();
+            const nameKey = String(data.fullName || data.studentName || data.name || '')
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ');
 
-        if (uid) uidOrUnameToKey.set(`uid:${uid}`, targetKey);
-        if (uname) uidOrUnameToKey.set(`uname:${uname}`, targetKey);
-        if (nameKey) uidOrUnameToKey.set(`name:${nameKey}`, targetKey);
-      };
+            const existingKey =
+              (studentMap.has(docId) ? docId : '') ||
+              (sDocId && studentMap.has(sDocId) ? sDocId : '') ||
+              (uid && uidOrUnameToKey.get(`uid:${uid}`)) ||
+              (uname && uidOrUnameToKey.get(`uname:${uname}`)) ||
+              (nameKey && uidOrUnameToKey.get(`name:${nameKey}`)) ||
+              '';
 
-      studentsSnap.docs.forEach(doc => registerStudentDoc(doc.id, doc.data()));
-      indStudentsSnap.docs.forEach(doc => registerStudentDoc(doc.id, doc.data()));
-      usersSnap.docs.forEach(doc => {
-        const data = doc.data();
-        const role = String(data.role || '').toUpperCase();
-        if (role === 'STUDENT' || role === 'CADET' || data.isStudent) {
-          registerStudentDoc(doc.id, { ...data, firebaseUid: doc.id });
-        }
-      });
-      const studentsList = Array.from(studentMap.values());
+            const targetKey = existingKey || sDocId || docId;
+            const prev = studentMap.get(targetKey) || { id: targetKey };
+            studentMap.set(targetKey, { ...prev, ...data, id: targetKey });
 
-      const inquiriesList = inquiriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            if (uid) uidOrUnameToKey.set(`uid:${uid}`, targetKey);
+            if (uname) uidOrUnameToKey.set(`uname:${uname}`, targetKey);
+            if (nameKey) uidOrUnameToKey.set(`name:${nameKey}`, targetKey);
+          };
 
-      const resourceMap = new Map<string, any>();
-      resourcesSnap.docs.forEach(doc => resourceMap.set(doc.id, { id: doc.id, ...doc.data() }));
-      schoolResourcesSnap.docs.forEach(doc => {
-        if (!resourceMap.has(doc.id)) resourceMap.set(doc.id, { id: doc.id, ...doc.data() });
-      });
-      const resourcesList = Array.from(resourceMap.values());
-
-      const examMap = new Map<string, any>();
-      examsSnap.docs.forEach(doc => examMap.set(doc.id, { id: doc.id, ...doc.data() }));
-      schoolExamsSnap.docs.forEach(doc => {
-        if (!examMap.has(doc.id)) examMap.set(doc.id, { id: doc.id, ...doc.data() });
-      });
-      const examsList = Array.from(examMap.values());
-
-      const activityList = activitySnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-
-      // Merge pending enrollment requests
-      const pendingEnrollMap = new Map<string, any>();
-      pendingEnrollmentsSnap.docs.forEach(doc => pendingEnrollMap.set(doc.id, { id: doc.id, ...doc.data(), reqType: 'enrollment' }));
-      pendingStudentReqsSnap.docs.forEach(doc => {
-        if (!pendingEnrollMap.has(doc.id)) {
-          pendingEnrollMap.set(doc.id, { 
-            id: doc.id, 
-            studentName: doc.data().name || doc.data().studentName, 
-            ...doc.data(), 
-            reqType: 'student_request' 
+          studentsSnap.docs.forEach((d) => registerStudentDoc(d.id, d.data()));
+          indStudentsSnap.docs.forEach((d) => registerStudentDoc(d.id, d.data()));
+          usersSnap.docs.forEach((d) => {
+            const data = d.data();
+            const role = String(data.role || '').toUpperCase();
+            if (role === 'STUDENT' || role === 'CADET' || data.isStudent) {
+              registerStudentDoc(d.id, { ...data, firebaseUid: d.id });
+            }
           });
-        }
-      });
-      const pendingList = Array.from(pendingEnrollMap.values());
-      setPendingEnrollmentList(pendingList);
+          const studentsList = Array.from(studentMap.values());
 
-      setMetrics({
-        users: usersSnap.size,
-        students: studentsList.length,
-        schools: schoolsSnap.size,
-        programs: programsSnap.size,
-        inquiries: inquiriesSnap.size,
-        services: servicesSnap.size,
-        resources: resourcesList.length,
-        exams: examsList.length,
-        pendingEnrollments: pendingList.length
-      });
+          const inquiriesList = inquiriesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-      setUsersData(usersList);
-      setStudentsData(studentsList);
-      setInquiriesData(inquiriesList);
-      setResourcesData(resourcesList);
-      setExamsData(examsList);
-      setActivityLogsData(activityList);
+          const resourceMap = new Map<string, any>();
+          resourcesSnap.docs.forEach((d) => resourceMap.set(d.id, { id: d.id, ...d.data() }));
+          schoolResourcesSnap.docs.forEach((d) => {
+            if (!resourceMap.has(d.id)) resourceMap.set(d.id, { id: d.id, ...d.data() });
+          });
+          const resourcesList = Array.from(resourceMap.values());
+
+          const examMap = new Map<string, any>();
+          examsSnap.docs.forEach((d) => examMap.set(d.id, { id: d.id, ...d.data() }));
+          schoolExamsSnap.docs.forEach((d) => {
+            if (!examMap.has(d.id)) examMap.set(d.id, { id: d.id, ...d.data() });
+          });
+          const examsList = Array.from(examMap.values());
+
+          const activityList = activitySnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+          const pendingEnrollMap = new Map<string, any>();
+          pendingEnrollmentsSnap.docs.forEach((d) =>
+            pendingEnrollMap.set(d.id, { id: d.id, ...d.data(), reqType: 'enrollment' })
+          );
+          pendingStudentReqsSnap.docs.forEach((d) => {
+            if (!pendingEnrollMap.has(d.id)) {
+              pendingEnrollMap.set(d.id, {
+                id: d.id,
+                studentName: d.data().name || d.data().studentName,
+                ...d.data(),
+                reqType: 'student_request',
+              });
+            }
+          });
+          const pendingList = Array.from(pendingEnrollMap.values());
+
+          const resolvedStudentCount =
+            scope === 'FINANCE_ADMIN'
+              ? Math.max(0, studentsCountExact) + Math.max(0, indStudentsCountExact)
+              : studentsList.length;
+
+          const resolvedSnapshot: AdminDashboardSnapshot = {
+            metrics: {
+              users: usersCountExact >= 0 ? Math.max(usersCountExact, usersSnap.size) : usersSnap.size,
+              students: resolvedStudentCount,
+              schools: Math.max(0, schoolsCountExact),
+              programs: programsMap.size,
+              inquiries: inquiriesSnap.size,
+              services: Math.max(0, servicesCountExact),
+              resources: resourcesList.length,
+              exams: examsList.length,
+              pendingEnrollments: pendingList.length,
+            },
+            usersData: usersList,
+            studentsData: studentsList,
+            inquiriesData: inquiriesList,
+            resourcesData: resourcesList,
+            examsData: examsList,
+            activityLogsData: activityList,
+            pendingEnrollmentList: pendingList,
+            edclub: edclubState,
+          };
+
+          setPortalCache(cacheNamespace, resolvedSnapshot, {
+            roleHint: 'admin',
+            storage: 'session',
+            tags: ['admin_dashboard', 'students', 'enrollments'],
+          });
+          return resolvedSnapshot;
+        },
+        'admin'
+      );
+
+      applySnapshot(snapshot);
 
       if (isManualRefresh) {
         toast.success('Telemetry and analytics updated successfully.');
       }
     } catch (error) {
-      console.error("Error fetching dashboard telemetry:", error);
+      console.error('Error fetching dashboard telemetry:', error);
       toast.error('Could not refresh some telemetry collections.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [toast]);
+  }, [capabilities.canViewEdclubHub, capabilities.canViewPendingEnrollments, capabilities.scope, toast]);
 
   useEffect(() => {
-    fetchDashboardData();
+    void fetchDashboardData();
   }, [fetchDashboardData]);
 
   const exportToCSV = (data: any[], filename: string) => {
@@ -720,7 +851,7 @@ const AdminDashboard: React.FC = () => {
                             rejectedAt: serverTimestamp()
                           });
                           toast.info(`Request for ${reqStudentName} rejected.`);
-                          void fetchDashboardData();
+                          void fetchDashboardData(true);
                         } catch (err: any) {
                           toast.error('Error rejecting: ' + err.message);
                         }
@@ -1076,7 +1207,7 @@ const AdminDashboard: React.FC = () => {
             setSelectedRequestForApproval(null);
           }}
           onSuccess={() => {
-            void fetchDashboardData();
+            void fetchDashboardData(true);
           }}
         />
       )}

@@ -964,7 +964,24 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
 
   if (action === 'update_school_programs') {
     const schoolId = String(body.schoolId || '');
-    const programs = Array.isArray(body.programs) ? body.programs : [];
+    const rawPrograms = Array.isArray(body.programs) ? body.programs : [];
+    const stripUndefined = (val: any): any => {
+      if (val === undefined) return undefined;
+      if (val === null || typeof val !== 'object') return val;
+      if (val instanceof Date) return val;
+      if (Array.isArray(val)) return val.map(stripUndefined).filter((item) => item !== undefined);
+      const proto = Object.getPrototypeOf(val);
+      if (proto !== Object.prototype && proto !== null) return val;
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) {
+          const cleaned = stripUndefined(v);
+          if (cleaned !== undefined) out[k] = cleaned;
+        }
+      }
+      return out;
+    };
+    const programs = stripUndefined(rawPrograms);
     if (schoolId) {
       await setDoc(doc(db, 'schools', schoolId), {
         programs,

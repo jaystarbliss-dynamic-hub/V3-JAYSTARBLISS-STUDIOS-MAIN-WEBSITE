@@ -31,6 +31,11 @@ import {
 } from './classes';
 import { getEffectiveAuth } from '../utils/impersonation';
 import { fetchAcademicSchoolsFallback, fetchAcademicStudentsFallback } from './academicFallback';
+import {
+  buildActiveSessionScopeKey,
+  deduplicatePendingRequest,
+  invalidatePortalCacheByTag,
+} from './portalDataCache';
 
 const toIso = (val: any): string | null => {
   if (!val) return null;
@@ -195,6 +200,189 @@ let inFlightSchoolDirectoryPromise: Promise<{
   byKey: Map<string, { id: string; name: string; aliases: string[] }>;
 }> | null = null;
 
+const academicSyncMemCache = new Map<string, { data: any; timestamp: number }>();
+
+export function clearAcademicSyncMemoryCache(): void {
+  academicSyncMemCache.clear();
+  cachedSchoolDirectoryMap = null;
+  cachedSchoolDirectoryAt = 0;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('jaystar:session-scope-changed', () => {
+    clearAcademicSyncMemoryCache();
+  });
+}
+
+function chunkStringList(values: string[], size = 10): string[][] {
+  const unique = Array.from(new Set(values.map((v) => norm(v)).filter(Boolean)));
+  const out: string[][] = [];
+  for (let i = 0; i < unique.length; i += size) {
+    out.push(unique.slice(i, i + size));
+  }
+  return out;
+}
+
+async function getCachedSyncDocs<T>(
+  cacheKey: string,
+  ttlMs: number,
+  loader: () => Promise<T>
+): Promise<T> {
+  const scopedKey = `${buildActiveSessionScopeKey()}::${cacheKey}`;
+  const hit = academicSyncMemCache.get(scopedKey);
+  if (hit && Date.now() - hit.timestamp < ttlMs) {
+    return hit.data as T;
+  }
+  return deduplicatePendingRequest(`sync::${scopedKey}`, async () => {
+    const innerHit = academicSyncMemCache.get(scopedKey);
+    if (innerHit && Date.now() - innerHit.timestamp < ttlMs) {
+      return innerHit.data as T;
+    }
+    const data = await loader();
+    academicSyncMemCache.set(scopedKey, { data, timestamp: Date.now() });
+    return data;
+  });
+}
+
+async function queryCollectionByFieldIn(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  colName: string,
+  fieldName: string,
+  values: string[],
+  maxPerChunk = 100
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const chunks = chunkStringList(values, 10);
+  if (chunks.length === 0) return [];
+  const snaps = await Promise.all(
+    allDbs.flatMap((dbInst) =>
+      chunks.map((batch) =>
+        getDocs(query(collection(dbInst, colName), where(fieldName, 'in', batch), limit(maxPerChunk))).catch(
+          () => ({ docs: [] } as any)
+        )
+      )
+    )
+  );
+  const byId = new Map<string, any>();
+  snaps.forEach((snap) => {
+    snap.docs?.forEach((d: any) => {
+      if (!byId.has(d.id)) byId.set(d.id, d);
+    });
+  });
+  return Array.from(byId.values());
+}
+
+async function fetchSharedJdiExams(
+  allDbs: ReturnType<typeof getAllClientDatabases>
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  return getCachedSyncDocs('shared_jdiExams_v1', 60 * 1000, async () => {
+    const snaps = await Promise.all(
+      allDbs.map((dbInst) =>
+        getDocs(query(collection(dbInst, 'jdiExams'), limit(150))).catch(() => ({ docs: [] } as any))
+      )
+    );
+    const byId = new Map<string, any>();
+    snaps.forEach((s) => s.docs?.forEach((d: any) => byId.set(d.id, d)));
+    return Array.from(byId.values());
+  });
+}
+
+async function fetchSharedLegacyExams(
+  allDbs: ReturnType<typeof getAllClientDatabases>
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  return getCachedSyncDocs('shared_legacyExams_v1', 3 * 60 * 1000, async () => {
+    const snaps = await Promise.all(
+      allDbs.map((dbInst) =>
+        getDocs(query(collection(dbInst, 'exams'), limit(80))).catch(() => ({ docs: [] } as any))
+      )
+    );
+    const byId = new Map<string, any>();
+    snaps.forEach((s) => s.docs?.forEach((d: any) => byId.set(d.id, d)));
+    return Array.from(byId.values());
+  });
+}
+
+async function fetchScopedSchoolExams(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  schoolAliases: string[]
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const cleanAliases = Array.from(new Set(schoolAliases.map((s) => norm(s)).filter(Boolean))).sort();
+  if (cleanAliases.length === 0) return [];
+  return getCachedSyncDocs(`scoped_schoolExams_${cleanAliases.join('|')}`, 60 * 1000, async () =>
+    queryCollectionByFieldIn(allDbs, 'schoolExams', 'schoolId', cleanAliases, 80)
+  );
+}
+
+async function fetchScopedAttemptsForLearner(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  learnerIds: string[]
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const cleanIds = Array.from(new Set(learnerIds.map((s) => norm(s)).filter(Boolean))).sort();
+  if (cleanIds.length === 0) return [];
+  return getCachedSyncDocs(`scoped_attempts_${cleanIds.join('|')}`, 60 * 1000, async () => {
+    const [byStudentId, byStudentUid] = await Promise.all([
+      queryCollectionByFieldIn(allDbs, 'jdiExamAttempts', 'studentId', cleanIds, 100),
+      queryCollectionByFieldIn(allDbs, 'jdiExamAttempts', 'studentUid', cleanIds, 100),
+    ]);
+    const byId = new Map<string, any>();
+    [...byStudentId, ...byStudentUid].forEach((d) => byId.set(d.id, d));
+    return Array.from(byId.values());
+  });
+}
+
+async function fetchScopedSubmissionsForLearner(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  learnerIds: string[]
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const cleanIds = Array.from(new Set(learnerIds.map((s) => norm(s)).filter(Boolean))).sort();
+  if (cleanIds.length === 0) return [];
+  return getCachedSyncDocs(`scoped_submissions_${cleanIds.join('|')}`, 60 * 1000, async () => {
+    const [byStudentId, byStudentUid] = await Promise.all([
+      queryCollectionByFieldIn(allDbs, 'assignmentSubmissions', 'studentId', cleanIds, 100),
+      queryCollectionByFieldIn(allDbs, 'assignmentSubmissions', 'studentUid', cleanIds, 100),
+    ]);
+    const byId = new Map<string, any>();
+    [...byStudentId, ...byStudentUid].forEach((d) => byId.set(d.id, d));
+    return Array.from(byId.values());
+  });
+}
+
+async function fetchScopedAssignmentsForLearner(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  learnerIds: string[],
+  schoolAliases: string[]
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const cleanIds = Array.from(new Set(learnerIds.map((s) => norm(s)).filter(Boolean))).sort();
+  const cleanSchools = Array.from(new Set(schoolAliases.map((s) => norm(s)).filter(Boolean))).sort();
+
+  const [individualDocs, schoolDocs] = await Promise.all([
+    cleanIds.length > 0
+      ? getCachedSyncDocs(`scoped_ind_assignments_${cleanIds.join('|')}`, 60 * 1000, () =>
+          queryCollectionByFieldIn(allDbs, 'assignments', 'studentId', cleanIds, 80)
+        )
+      : Promise.resolve([]),
+    cleanSchools.length > 0
+      ? getCachedSyncDocs(`scoped_school_assignments_${cleanSchools.join('|')}`, 60 * 1000, () =>
+          queryCollectionByFieldIn(allDbs, 'assignments', 'schoolId', cleanSchools, 100)
+        )
+      : Promise.resolve([]),
+  ]);
+
+  const byId = new Map<string, any>();
+  [...individualDocs, ...schoolDocs].forEach((d) => byId.set(d.id, d));
+  return Array.from(byId.values());
+}
+
+async function fetchScopedAcademicAssessmentsForLearner(
+  allDbs: ReturnType<typeof getAllClientDatabases>,
+  learnerIds: string[]
+): Promise<Array<{ id: string; data: () => Record<string, any> }>> {
+  const cleanIds = Array.from(new Set(learnerIds.map((s) => norm(s)).filter(Boolean))).sort();
+  if (cleanIds.length === 0) return [];
+  return getCachedSyncDocs(`scoped_acad_assess_${cleanIds.join('|')}`, 60 * 1000, () =>
+    queryCollectionByFieldIn(allDbs, 'academic_assessments', 'studentId', cleanIds, 100)
+  );
+}
+
 /**
  * Loads a school lookup map so schoolId, schoolCode, and schoolName aliases can be resolved.
  * Cached in memory for 5 minutes to prevent redundant full-collection scans on tab switches.
@@ -215,7 +403,7 @@ async function loadSchoolDirectoryMap(): Promise<{
     const allDbs = getAllClientDatabases();
     const snaps = await Promise.all(
       allDbs.map((dbInst) =>
-        getDocs(collection(dbInst, 'schools')).catch(() => ({ docs: [] } as any))
+        getDocs(query(collection(dbInst, 'schools'), limit(300))).catch(() => ({ docs: [] } as any))
       )
     );
 
@@ -849,35 +1037,23 @@ export async function fetchAssignmentsForLearner(
   learner: LinkedLearnerProfile
 ): Promise<UnifiedAssignmentRecord[]> {
   const allDbs = getAllClientDatabases();
+  const schoolAliasesForQuery = learner.isSchoolStudent
+    ? Array.from(new Set([learner.schoolId, ...learner.schoolAliases].map((s) => norm(s)).filter(Boolean)))
+    : [];
 
-  const [assignmentsSnaps, subSnaps, jdiExamsSnaps, schoolExamsSnaps, attemptsSnaps] =
-    await Promise.all([
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'assignments')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'assignmentSubmissions')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'jdiExams')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'schoolExams')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'jdiExamAttempts')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-    ]);
+  const [assignmentDocs, subDocs, jdiExamDocs, schoolExamDocs, attemptDocs] = await Promise.all([
+    fetchScopedAssignmentsForLearner(allDbs, learner.allIds, schoolAliasesForQuery),
+    fetchScopedSubmissionsForLearner(allDbs, learner.allIds),
+    fetchSharedJdiExams(allDbs),
+    fetchScopedSchoolExams(allDbs, schoolAliasesForQuery),
+    fetchScopedAttemptsForLearner(allDbs, learner.allIds),
+  ]);
+
+  const assignmentsSnaps = [{ docs: assignmentDocs }];
+  const subSnaps = [{ docs: subDocs }];
+  const jdiExamsSnaps = [{ docs: jdiExamDocs }];
+  const schoolExamsSnaps = [{ docs: schoolExamDocs }];
+  const attemptsSnaps = [{ docs: attemptDocs }];
 
   const learnerIdSet = new Set(learner.allIds);
 
@@ -1315,23 +1491,55 @@ export async function fetchAssignmentsForTutor(params: {
   const allowedSchoolIds = new Set(schools.map((s: any) => norm(s.id)));
 
   const allDbs = getAllClientDatabases();
-  const [assignmentsSnaps, subSnaps, jdiExamsSnaps] = await Promise.all([
-    Promise.all(
-      allDbs.map((dbInst) =>
-        getDocs(collection(dbInst, 'assignments')).catch(() => ({ docs: [] } as any))
-      )
-    ),
-    Promise.all(
-      allDbs.map((dbInst) =>
-        getDocs(collection(dbInst, 'assignmentSubmissions')).catch(() => ({ docs: [] } as any))
-      )
-    ),
-    Promise.all(
-      allDbs.map((dbInst) =>
-        getDocs(collection(dbInst, 'jdiExams')).catch(() => ({ docs: [] } as any))
-      )
-    ),
+  const assignmentQueryPromises: Promise<Array<{ id: string; data: () => Record<string, any> }>>[] = [];
+
+  if (params.selectedSchoolId && params.selectedSchoolId !== 'all') {
+    assignmentQueryPromises.push(
+      queryCollectionByFieldIn(allDbs, 'assignments', 'schoolId', [params.selectedSchoolId], 120)
+    );
+  } else {
+    if (uid) {
+      assignmentQueryPromises.push(
+        queryCollectionByFieldIn(allDbs, 'assignments', 'tutorId', [uid], 120)
+      );
+    }
+    if (allowedSchoolIds.size > 0) {
+      assignmentQueryPromises.push(
+        queryCollectionByFieldIn(allDbs, 'assignments', 'schoolId', Array.from(allowedSchoolIds), 120)
+      );
+    }
+  }
+  if (params.selectedStudentId && params.selectedStudentId !== 'all') {
+    assignmentQueryPromises.push(
+      queryCollectionByFieldIn(allDbs, 'assignments', 'studentId', [params.selectedStudentId], 80)
+    );
+  }
+
+  const [assignmentDocLists, jdiExamDocs] = await Promise.all([
+    Promise.all(assignmentQueryPromises),
+    fetchSharedJdiExams(allDbs),
   ]);
+
+  const dedupedAssignmentMap = new Map<string, { id: string; data: () => Record<string, any> }>();
+  assignmentDocLists.forEach((list) => list.forEach((d) => dedupedAssignmentMap.set(d.id, d)));
+  const fetchedAssignmentDocs = Array.from(dedupedAssignmentMap.values());
+  const fetchedAssignmentIds = fetchedAssignmentDocs.map((d) => d.id);
+
+  // Scope submissions strictly to the fetched assignments instead of downloading the entire collection
+  const subDocs =
+    fetchedAssignmentIds.length > 0
+      ? await queryCollectionByFieldIn(
+          allDbs,
+          'assignmentSubmissions',
+          'assignmentId',
+          fetchedAssignmentIds,
+          150
+        )
+      : [];
+
+  const assignmentsSnaps = [{ docs: fetchedAssignmentDocs }];
+  const subSnaps = [{ docs: subDocs }];
+  const jdiExamsSnaps = [{ docs: jdiExamDocs }];
 
   const subsByAssignment = new Map<string, Array<Record<string, any>>>();
   subSnaps.forEach((snap) => {
@@ -1994,6 +2202,9 @@ export async function createUnifiedAssignmentOrActivity(input: {
     }
   });
   await Promise.all(notifyPromises);
+  clearAcademicSyncMemoryCache();
+  invalidatePortalCacheByTag('student_dashboard');
+  invalidatePortalCacheByTag('parent_dashboard');
 
   return { id: workId, eligibleStudentsCount: eligibleStudents.length };
 }
@@ -2088,6 +2299,9 @@ export async function submitUnifiedAssignment(params: {
       { merge: true }
     ).catch(() => null);
   }
+  clearAcademicSyncMemoryCache();
+  invalidatePortalCacheByTag('student_dashboard');
+  invalidatePortalCacheByTag('parent_dashboard');
 }
 
 /**
@@ -2164,6 +2378,9 @@ export async function reviewUnifiedAssignment(params: {
       ).catch(() => null);
     }
   }
+  clearAcademicSyncMemoryCache();
+  invalidatePortalCacheByTag('student_dashboard');
+  invalidatePortalCacheByTag('parent_dashboard');
 }
 
 /**
@@ -2175,34 +2392,23 @@ export async function fetchAssessmentsAndQuizzesForLearner(
   learner: LinkedLearnerProfile
 ): Promise<UnifiedAssessmentQuizRecord[]> {
   const allDbs = getAllClientDatabases();
-  const [jdiSnaps, schoolExamsSnaps, legacyExamsSnaps, attemptsSnaps, acadAssessSnaps] =
-    await Promise.all([
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'jdiExams')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'schoolExams')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'exams')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'jdiExamAttempts')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-      Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, 'academic_assessments')).catch(() => ({ docs: [] } as any))
-        )
-      ),
-    ]);
+  const schoolAliasesForQuery = learner.isSchoolStudent
+    ? Array.from(new Set([learner.schoolId, ...learner.schoolAliases].map((s) => norm(s)).filter(Boolean)))
+    : [];
+
+  const [jdiDocs, schoolExamDocs, legacyExamDocs, attemptDocs, acadAssessDocs] = await Promise.all([
+    fetchSharedJdiExams(allDbs),
+    fetchScopedSchoolExams(allDbs, schoolAliasesForQuery),
+    fetchSharedLegacyExams(allDbs),
+    fetchScopedAttemptsForLearner(allDbs, learner.allIds),
+    fetchScopedAcademicAssessmentsForLearner(allDbs, learner.allIds),
+  ]);
+
+  const jdiSnaps = [{ docs: jdiDocs }];
+  const schoolExamsSnaps = [{ docs: schoolExamDocs }];
+  const legacyExamsSnaps = [{ docs: legacyExamDocs }];
+  const attemptsSnaps = [{ docs: attemptDocs }];
+  const acadAssessSnaps = [{ docs: acadAssessDocs }];
 
   const now = Date.now();
   const examDocsMap = new Map<string, Record<string, any>>();

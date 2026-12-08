@@ -16,10 +16,12 @@ import {
   X, Search,
   KeyRound, ArrowLeft,
   CreditCard, Bell, ShieldCheck, Check,
-  Users, Code, ChevronRight, Edit3, Send, UserCheck, AlertTriangle,
-  Calendar, CheckCircle2, History as HistoryIcon, Lock, Unlock
+  Users, Code, ChevronRight, ChevronLeft, Edit3, Send, UserCheck, AlertTriangle,
+  Calendar, CheckCircle2, History as HistoryIcon, Lock, Unlock,
+  RotateCcw, Keyboard, Video, ClipboardCheck, Sliders
 } from 'lucide-react';
 import { formatNaira, billingPost } from '../../lib/billing';
+import { invalidatePortalCacheByTag } from '../../lib/portalDataCache';
 import { CANONICAL_CLASSES, formatNormalizedClassDisplay, normalizeClassName } from '../../lib/classes';
 import {
   ApplyRestrictionModal,
@@ -36,6 +38,38 @@ import {
 import {
   normalizeSchoolProgrammeRecord,
 } from '../../lib/schoolProgrammeEntitlement';
+
+/**
+ * Recursively removes `undefined` properties and array entries before writing to Firestore.
+ * Preserves `null`, primitives, `Date`, and Firestore sentinels (`serverTimestamp`, `Timestamp`, etc.).
+ */
+function sanitizeForFirestore<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => sanitizeForFirestore(item))
+      .filter((item) => item !== undefined) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const cleaned: Record<string, any> = {};
+  for (const [key, val] of Object.entries(value as Record<string, any>)) {
+    if (val !== undefined) {
+      const nextVal = sanitizeForFirestore(val);
+      if (nextVal !== undefined) {
+        cleaned[key] = nextVal;
+      }
+    }
+  }
+  return cleaned as T;
+}
 
 export interface AssignedTutorAllocation {
   tutorId: string;
@@ -238,6 +272,11 @@ const AdminSchools: React.FC = () => {
   const [programsList, setProgramsList] = useState<SchoolProgram[]>([]);
   const [editingProgram, setEditingProgram] = useState<SchoolProgram | null>(null);
   const [isNewProgram, setIsNewProgram] = useState(false);
+  const [programEditorTab, setProgramEditorTab] = useState<'basics' | 'schedule' | 'billing' | 'access'>('basics');
+  const [showAdvancedProgramMeta, setShowAdvancedProgramMeta] = useState(false);
+  const [completionRevertedNotice, setCompletionRevertedNotice] = useState(false);
+  const [declareCompleteTarget, setDeclareCompleteTarget] = useState<SchoolProgram | null>(null);
+  const [declareCompleteDate, setDeclareCompleteDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [staffList, setStaffList] = useState<{ id: string; name: string; email: string; role?: string }[]>([]);
   const [catalogPrograms, setCatalogPrograms] = useState<{ id: string; name: string; description: string; level?: string }[]>([]);
 
@@ -444,12 +483,12 @@ const AdminSchools: React.FC = () => {
       }
 
       // Direct Firestore update on school document
-      await setDoc(doc(db, 'schools', selectedSchool.id), {
+      await setDoc(doc(db, 'schools', selectedSchool.id), sanitizeForFirestore({
         ...profileForm,
         name: profileForm.name.trim(),
         contactEmail: profileForm.contactEmail.trim().toLowerCase(),
         updatedAt: serverTimestamp()
-      }, { merge: true });
+      }), { merge: true });
 
       // Sync to local state
       setSchools(prev => prev.map(s => s.id === selectedSchool.id ? { ...s, ...profileForm } : s));
@@ -508,10 +547,10 @@ const AdminSchools: React.FC = () => {
       };
 
       // 1. Direct Firestore update on school document
-      await setDoc(doc(db, 'schools', selectedSchool.id), {
+      await setDoc(doc(db, 'schools', selectedSchool.id), sanitizeForFirestore({
         billing: updatedBilling,
         updatedAt: serverTimestamp()
-      }, { merge: true });
+      }), { merge: true });
 
       // 2. Sync to linked school administrator user record in Firestore
       try {
@@ -599,23 +638,61 @@ const AdminSchools: React.FC = () => {
     }
   };
 
-  // Declare Programme Completed (Moves from active to historical record)
+  // Open Declare Completed confirmation dialog
   const handleDeclareCompleted = (prog: SchoolProgram) => {
-    const defaultDate = new Date().toISOString().slice(0, 10);
-    const dateInput = window.prompt(`Declare "${prog.name}" as completed.\n\nEnter completion date (YYYY-MM-DD):`, defaultDate);
-    if (!dateInput) return;
-    const updated = programsList.map(p => p.id === prog.id ? {
+    setDeclareCompleteTarget(prog);
+    setDeclareCompleteDate(prog.completedAt || new Date().toISOString().slice(0, 10));
+  };
+
+  // Confirm Declare Completed (Moves from active to historical record)
+  const handleConfirmDeclareCompleted = async () => {
+    if (!declareCompleteTarget) return;
+    const dateInput = declareCompleteDate || new Date().toISOString().slice(0, 10);
+    const targetName = declareCompleteTarget.name;
+    const updated = programsList.map(p => p.id === declareCompleteTarget.id ? {
       ...p,
       status: 'COMPLETED' as const,
       completedAt: dateInput
     } : p);
-    void handleSavePrograms(updated);
-    toast.success(`Programme "${prog.name}" declared completed and moved to historical records.`);
+    setDeclareCompleteTarget(null);
+    await handleSavePrograms(updated, `Programme "${targetName}" declared completed and moved to historical records.`);
+  };
+
+  // Undeclare Completed (Restore a completed/historical programme back to Active)
+  const handleUndeclareCompletedInEditor = async (saveImmediately = false) => {
+    if (!editingProgram) return;
+    const restored: SchoolProgram = {
+      ...editingProgram,
+      status: 'ACTIVE',
+      isHistorical: false,
+      completedAt: '',
+    };
+    delete restored.completedAt;
+
+    if (saveImmediately && !isNewProgram && editingProgram.id) {
+      const updated = programsList.map(p => (p.id === editingProgram.id ? restored : p));
+      await handleSavePrograms(updated, `Completion removed — "${editingProgram.name}" is back in Active Programmes.`);
+      setCompletionRevertedNotice(false);
+      return;
+    }
+
+    setEditingProgram(restored);
+    setCompletionRevertedNotice(true);
+    toast.success('Completion removed. Click "Save Changes" to return this programme to Active Programmes.');
+  };
+
+  // Helper to open the editor cleanly at the first tab
+  const openProgramEditor = (prog: SchoolProgram, isNew: boolean) => {
+    setEditingProgram(prog);
+    setIsNewProgram(isNew);
+    setProgramEditorTab('basics');
+    setCompletionRevertedNotice(false);
+    setShowAdvancedProgramMeta(Boolean(prog.seriesName || prog.nextProgramTitle));
   };
 
   // Open Historical Record Form
   const handleOpenHistoricalRecord = () => {
-    setEditingProgram({
+    openProgramEditor({
       id: `hist-${Date.now()}`,
       name: '',
       description: '',
@@ -625,22 +702,22 @@ const AdminSchools: React.FC = () => {
       isHistorical: true,
       startDate: '',
       endDate: '',
-      completedAt: '2026-06-30',
+      completedAt: new Date().toISOString().slice(0, 10),
       durationMode: 'fixed_dates',
       baseFee: 0,
       assignedTutors: [],
       historicalMilestones: []
-    });
-    setIsNewProgram(true);
+    }, true);
   };
 
   // Save Programs List
-  const handleSavePrograms = async (updatedPrograms: SchoolProgram[]) => {
+  const handleSavePrograms = async (updatedPrograms: SchoolProgram[], successMessage?: string) => {
     if (!selectedSchool) return;
     setSavingAction(true);
     try {
+      const cleanPrograms = sanitizeForFirestore(updatedPrograms);
       await setDoc(doc(db, 'schools', selectedSchool.id), {
-        programs: updatedPrograms,
+        programs: cleanPrograms,
         updatedAt: serverTimestamp()
       }, { merge: true });
 
@@ -648,20 +725,24 @@ const AdminSchools: React.FC = () => {
         await billingPost('billing-admin', {
           action: 'update_school_programs',
           schoolId: selectedSchool.id,
-          programs: updatedPrograms
+          programs: cleanPrograms
         });
       } catch (postErr) {
         console.debug('Background programs sync notice:', postErr);
       }
 
-      setProgramsList(updatedPrograms);
-      setSchools(prev => prev.map(s => s.id === selectedSchool.id ? { ...s, programs: updatedPrograms } : s));
-      toast.success('Programmes list updated.');
+      invalidatePortalCacheByTag('school');
+      invalidatePortalCacheByTag('dashboard');
+
+      setProgramsList(cleanPrograms);
+      setSchools(prev => prev.map(s => s.id === selectedSchool.id ? { ...s, programs: cleanPrograms } : s));
+      toast.success(successMessage || 'Programmes list updated.');
       setEditingProgram(null);
       setIsNewProgram(false);
+      setCompletionRevertedNotice(false);
     } catch (err) {
       console.error('Save programs failed:', err);
-      toast.error('Unable to update programmes.');
+      toast.error(err instanceof Error ? err.message : 'Unable to update programmes.');
     } finally {
       setSavingAction(false);
     }
@@ -671,10 +752,17 @@ const AdminSchools: React.FC = () => {
   const handleProgramSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProgram || !editingProgram.name.trim()) {
-      toast.error('Programme name is required.');
+      setProgramEditorTab('basics');
+      toast.error('Programme title is required.');
+      return;
+    }
+    if (!editingProgram.description?.trim()) {
+      setProgramEditorTab('basics');
+      toast.error('Please enter a brief programme description.');
       return;
     }
 
+    const resolvedProgramId = editingProgram.id?.trim() || `prog-${Date.now()}`;
     const isPermanentlyFree = editingProgram.paymentRequirement === 'FREE';
     const rawCount = cadets.length;
     const adj = Number(editingProgram.studentAdjustment || 0);
@@ -695,6 +783,7 @@ const AdminSchools: React.FC = () => {
         normalizedOffer.endDate ||
         computeComplimentaryOfferEndDate(startDate, durationMonths, 'MONTHS');
       if (!endDate || endDate < startDate) {
+        setProgramEditorTab('billing');
         toast.error('Complimentary offer end date must be on or after the start date.');
         return;
       }
@@ -709,7 +798,7 @@ const AdminSchools: React.FC = () => {
         standardFee: Math.max(standardFee, Number(normalizedOffer.standardFee || 0)),
         complimentaryFee: 0,
         schoolId: selectedSchool?.id || null,
-        programId: editingProgram.id || undefined,
+        programId: resolvedProgramId,
         revokedAt: null,
         revokedByUid: null,
         revokeReason: null,
@@ -720,13 +809,23 @@ const AdminSchools: React.FC = () => {
       normalizedOffer = {
         ...normalizedOffer,
         enabled: false,
+        programId: resolvedProgramId,
+        schoolId: selectedSchool?.id || null,
         updatedAt: new Date().toISOString(),
       };
     }
 
-    const preparedProgram: SchoolProgram = {
+    const isCompletedStatus = editingProgram.status === 'COMPLETED' || editingProgram.status === 'HISTORICAL';
+
+    const preparedProgram: SchoolProgram = sanitizeForFirestore({
       ...editingProgram,
-      id: editingProgram.id || `prog-${Date.now()}`,
+      id: resolvedProgramId,
+      name: editingProgram.name.trim(),
+      description: editingProgram.description.trim(),
+      isHistorical: isCompletedStatus ? Boolean(editingProgram.isHistorical || editingProgram.status === 'HISTORICAL') : false,
+      ...(isCompletedStatus
+        ? { completedAt: editingProgram.completedAt || editingProgram.endDate || new Date().toISOString().slice(0, 10) }
+        : { completedAt: undefined }),
       lifecyclePolicy: editingProgram.lifecyclePolicy === 'ONE_OFF' ? 'ONE_OFF' : 'RENEWABLE',
       renewalMethod:
         editingProgram.lifecyclePolicy === 'ONE_OFF'
@@ -737,7 +836,7 @@ const AdminSchools: React.FC = () => {
       paymentRequirement: isPermanentlyFree ? 'FREE' : 'PAID',
       standardFee,
       complimentaryOffer: normalizedOffer,
-    };
+    });
 
     let updated: SchoolProgram[];
     if (isNewProgram) {
@@ -746,7 +845,12 @@ const AdminSchools: React.FC = () => {
       updated = programsList.map(p => p.id === editingProgram.id ? preparedProgram : p);
     }
 
-    void handleSavePrograms(updated);
+    void handleSavePrograms(
+      updated,
+      isNewProgram
+        ? `Programme "${preparedProgram.name}" deployed successfully.`
+        : `Programme "${preparedProgram.name}" updated successfully.`
+    );
   };
 
   // Revoke Active Complimentary Offer for a School Programme
@@ -769,7 +873,7 @@ const AdminSchools: React.FC = () => {
         reason: reason.trim(),
       });
 
-      const updated = programsList.map(p =>
+      const updated = sanitizeForFirestore(programsList.map(p =>
         p.id === prog.id
           ? {
               ...p,
@@ -783,7 +887,7 @@ const AdminSchools: React.FC = () => {
                 : null,
             }
           : p
-      );
+      ));
 
       if (res?.fallback) {
         await setDoc(
@@ -1609,25 +1713,28 @@ const AdminSchools: React.FC = () => {
           {/* TAB 2: Undergoing Programmes (Lifecycle, Multi-Tutor Deployment, Historical Records) */}
           {activeSchoolTab === 'programs' && (
             <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm">
+              {/* Top Action Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
                 <div>
-                  <h2 className="text-base font-black text-slate-900 dark:text-white">Programmes &amp; Lifecycle Management</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Configure active curriculum tracks, start/end dates, duration modes (fixed vs admin-controlled), faculty assignments, and historical completion records for {selectedSchool.name}.
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                    Programmes &amp; Lifecycle Management
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Manage active curriculum tracks, schedules, tuition billing, module access, and completed cohorts for {selectedSchool.name}.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleOpenHistoricalRecord}
-                    className="min-h-11 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs inline-flex items-center gap-1.5 transition-all shadow-xs"
+                    className="min-h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                   >
-                    <HistoryIcon size={15} className="text-slate-500" /> + Add Historical Record
+                    <HistoryIcon size={14} className="text-slate-500" /> Add Historical Record
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingProgram({
+                      openProgramEditor({
                         id: '',
                         name: '',
                         description: '',
@@ -1657,1079 +1764,1397 @@ const AdminSchools: React.FC = () => {
                         isGeneralProgram: programsList.length === 0,
                         assignedTutors: [],
                         historicalMilestones: []
-                      });
-                      setIsNewProgram(true);
+                      }, true);
                     }}
-                    className="min-h-11 px-4 rounded-xl bg-brand-red hover:bg-red-700 text-white font-black text-xs inline-flex items-center gap-2 shadow-sm transition-all"
+                    className="min-h-10 px-4 rounded-xl bg-brand-red hover:bg-red-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                   >
-                    <Plus size={16} /> Deploy New Programme
+                    <Plus size={15} /> Deploy New Programme
                   </button>
                 </div>
               </div>
 
-              {/* Edit/Add Program Modal / Form */}
-              {editingProgram && (
-                <div className="bg-slate-50 dark:bg-slate-950/60 border-2 border-brand-red/30 rounded-3xl p-6 animate-fadeIn space-y-5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-brand-red text-white">
-                        {editingProgram.isHistorical ? 'Historical Archive Entry' : isNewProgram ? 'New Programme Lifecycle Setup' : 'Edit Programme Lifecycle'}
-                      </span>
-                      <h3 className="text-base font-black text-slate-900 dark:text-white mt-1">
-                        {editingProgram.isHistorical ? 'Add Manually Documented Historical Record' : isNewProgram ? 'Deploy New Programme & Assign Instructors' : 'Edit Programme & Tutor Allocations'}
-                      </h3>
-                      <p className="text-[11px] text-slate-500">Configure duration mode, lifecycle dates, module entitlements, and instructor payment allocations.</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setEditingProgram(null)}
-                      className="min-h-9 min-w-9 rounded-lg text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 flex items-center justify-center"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
+              {/* Clean 4-Section Programme Deploy / Edit Workspace */}
+              {editingProgram && (() => {
+                const editorSteps: Array<{
+                  id: 'basics' | 'schedule' | 'billing' | 'access';
+                  step: string;
+                  label: string;
+                  icon: React.ReactNode;
+                  meta?: string;
+                }> = [
+                  {
+                    id: 'basics',
+                    step: '1',
+                    label: 'Details',
+                    icon: <BookOpen size={14} />,
+                    meta: editingProgram.name.trim() ? 'Ready' : 'Required',
+                  },
+                  {
+                    id: 'schedule',
+                    step: '2',
+                    label: 'Schedule & Lifecycle',
+                    icon: <Calendar size={14} />,
+                    meta: editingProgram.status === 'ACTIVE' ? 'Active' : editingProgram.status.charAt(0) + editingProgram.status.slice(1).toLowerCase(),
+                  },
+                  {
+                    id: 'billing',
+                    step: '3',
+                    label: 'Pricing & Billing',
+                    icon: <CreditCard size={14} />,
+                    meta: editingProgram.paymentRequirement === 'FREE'
+                      ? 'Free'
+                      : editingProgram.billingModel === 'per_head'
+                      ? 'Per Student'
+                      : 'Package',
+                  },
+                  {
+                    id: 'access',
+                    step: '4',
+                    label: 'Modules & Instructors',
+                    icon: <Users size={14} />,
+                    meta: `${editingProgram.assignedTutors?.length || 0} tutor${(editingProgram.assignedTutors?.length || 0) === 1 ? '' : 's'}`,
+                  },
+                ];
 
-                  {/* Preset catalog picker */}
-                  {isNewProgram && catalogPrograms.length > 0 && !editingProgram.isHistorical && (
-                    <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800">
-                      <label className="block text-[11px] font-black uppercase tracking-wider text-slate-500 mb-2">
-                        Quick Select From Technology Catalog:
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        {catalogPrograms.map(cat => (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => {
-                              setEditingProgram(prev => prev ? {
-                                ...prev,
-                                name: cat.name,
-                                description: cat.description,
-                                level: cat.level || 'All Grades'
-                              } : null);
-                            }}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border ${
-                              editingProgram.name === cat.name
-                                ? 'bg-brand-red text-white border-brand-red'
-                                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-red'
-                            }`}
-                          >
-                            {cat.name}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                const currentStepIndex = editorSteps.findIndex((s) => s.id === programEditorTab);
+                const isCurrentlyCompleted =
+                  editingProgram.status === 'COMPLETED' ||
+                  editingProgram.status === 'HISTORICAL' ||
+                  Boolean(editingProgram.isHistorical);
 
-                  <form onSubmit={handleProgramSubmit} className="space-y-5">
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="md:col-span-2">
-                        <label className={labelClass}>Programme Title</label>
-                        <input
-                          required
-                          value={editingProgram.name}
-                          onChange={e => setEditingProgram(p => p ? { ...p, name: e.target.value } : null)}
-                          placeholder="e.g. Digital Literacy & Smart Web Engineering"
-                          className={inputClass}
-                        />
-                      </div>
+                const rawCount = cadets.length;
+                const adj = Number(editingProgram.studentAdjustment || 0);
+                const netCount = Math.max(0, rawCount + adj);
+                const rate = Number(editingProgram.amountPerHead || 0);
+                const computedFeePreview =
+                  editingProgram.paymentRequirement === 'FREE'
+                    ? 0
+                    : editingProgram.billingModel === 'per_head'
+                    ? netCount * rate
+                    : Number(editingProgram.baseFee || 0);
+
+                return (
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm animate-fadeIn">
+                    {/* Workspace Header */}
+                    <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div>
-                        <label className={labelClass}>Target Grade / Cohort</label>
-                        <input
-                          value={editingProgram.level || ''}
-                          onChange={e => setEditingProgram(p => p ? { ...p, level: e.target.value } : null)}
-                          placeholder="e.g. Year 1 - Year 6, JSS 1-3"
-                          className={inputClass}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Programme Lifecycle & Duration Configuration */}
-                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-4">
-                      <h4 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
-                        <Calendar size={14} className="text-brand-red" />
-                        Programme Lifecycle &amp; Duration Mode
-                      </h4>
-
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div>
-                          <label className={labelClass}>Duration Mode</label>
-                          <select
-                            value={editingProgram.durationMode || 'admin_controlled'}
-                            onChange={e => setEditingProgram(p => p ? { ...p, durationMode: e.target.value as any } : null)}
-                            className={inputClass}
-                          >
-                            <option value="admin_controlled">Admin-Controlled (Ends when declared completed)</option>
-                            <option value="fixed_dates">Fixed Start &amp; End Dates</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className={labelClass}>Programme Start Date</label>
-                          <input
-                            type="date"
-                            value={editingProgram.startDate || ''}
-                            onChange={e => setEditingProgram(p => p ? { ...p, startDate: e.target.value } : null)}
-                            className={inputClass}
-                          />
-                        </div>
-
-                        {editingProgram.durationMode === 'fixed_dates' ? (
-                          <div>
-                            <label className={labelClass}>Expected End Date</label>
-                            <input
-                              type="date"
-                              value={editingProgram.endDate || ''}
-                              onChange={e => setEditingProgram(p => p ? { ...p, endDate: e.target.value } : null)}
-                              className={inputClass}
-                            />
-                          </div>
-                        ) : (
-                          <div>
-                            <label className={labelClass}>Lifecycle Status</label>
-                            <select
-                              value={editingProgram.status}
-                              onChange={e => setEditingProgram(p => p ? { ...p, status: e.target.value as any } : null)}
-                              className={inputClass}
-                            >
-                              <option value="ACTIVE">Active (Ongoing)</option>
-                              <option value="UPCOMING">Upcoming / Next Term</option>
-                              <option value="PAUSED">Paused</option>
-                              <option value="COMPLETED">Completed</option>
-                              <option value="HISTORICAL">Historical Record</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                        <div>
-                          <label className={labelClass}>Programme Renewal Lifecycle Policy</label>
-                          <select
-                            value={editingProgram.lifecyclePolicy || 'RENEWABLE'}
-                            onChange={e => {
-                              const nextPolicy = e.target.value as ProgramLifecyclePolicy;
-                              setEditingProgram(p =>
-                                p
-                                  ? {
-                                      ...p,
-                                      lifecyclePolicy: nextPolicy,
-                                      renewalMethod: nextPolicy === 'ONE_OFF' ? 'MANUAL' : p.renewalMethod || 'MANUAL',
-                                    }
-                                  : null
-                              );
-                            }}
-                            className={inputClass}
-                          >
-                            <option value="RENEWABLE">Renewable (Termly / Recurring Cycle)</option>
-                            <option value="ONE_OFF">One-Off Programme (No Auto-Renewal)</option>
-                          </select>
-                        </div>
-                        {(editingProgram.lifecyclePolicy || 'RENEWABLE') === 'RENEWABLE' && (
-                          <div>
-                            <label className={labelClass}>Renewal Collection Method</label>
-                            <select
-                              value={editingProgram.renewalMethod || 'MANUAL'}
-                              onChange={e =>
-                                setEditingProgram(p =>
-                                  p ? { ...p, renewalMethod: e.target.value as ProgramRenewalMethod } : null
-                                )
-                              }
-                              className={inputClass}
-                            >
-                              <option value="MANUAL">Manual Checkout / Bank Remittance</option>
-                              <option value="AUTOMATIC">Automatic (Requires Verified Consent)</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      {(editingProgram.status === 'COMPLETED' || editingProgram.status === 'HISTORICAL' || editingProgram.isHistorical) && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
-                          <div>
-                            <label className={labelClass}>Recorded Completion Date</label>
-                            <input
-                              type="date"
-                              value={editingProgram.completedAt || editingProgram.endDate || ''}
-                              onChange={e => setEditingProgram(p => p ? { ...p, completedAt: e.target.value } : null)}
-                              className={inputClass}
-                            />
-                          </div>
-                          <div>
-                            <label className={labelClass}>Archive / Historical Notes</label>
-                            <input
-                              type="text"
-                              value={editingProgram.notes || ''}
-                              onChange={e => setEditingProgram(p => p ? { ...p, notes: e.target.value } : null)}
-                              placeholder="e.g. Completed with 98% pass rate across 45 scholars"
-                              className={inputClass}
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className={labelClass}>Lab Days &amp; Timetable Schedule</label>
-                        <input
-                          value={editingProgram.schedule || ''}
-                          onChange={e => setEditingProgram(p => p ? { ...p, schedule: e.target.value } : null)}
-                          placeholder="e.g. Tuesdays & Thursdays, 10am - 12pm"
-                          className={inputClass}
-                        />
-                      </div>
-                      <div>
-                        <label className={labelClass}>Default School Programme?</label>
-                        <select
-                          value={editingProgram.isGeneralProgram ? 'yes' : 'no'}
-                          onChange={e => setEditingProgram(p => p ? { ...p, isGeneralProgram: e.target.value === 'yes' } : null)}
-                          className={inputClass}
-                        >
-                          <option value="yes">Yes (General track inherited by default)</option>
-                          <option value="no">No (Specialized stream track)</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* 💳 INDEPENDENT PROGRAMME PRICING & BILLING CONFIGURATION */}
-                    <div className="p-5 rounded-3xl bg-slate-900 text-white border border-slate-800 shadow-md space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-3">
-                        <div>
-                          <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-brand-red text-white">
-                            Programme Billing Engine
+                        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span className="text-brand-red font-bold uppercase tracking-wider">
+                            {editingProgram.isHistorical && isNewProgram
+                              ? 'Historical Archive'
+                              : isNewProgram
+                              ? 'New Deployment'
+                              : 'Editing Programme'}
                           </span>
-                          <h4 className="text-sm font-black text-white mt-1 flex items-center gap-2">
-                            <CreditCard size={15} className="text-brand-red" />
-                            Tuition Pricing &amp; Billing Model
-                          </h4>
-                          <p className="text-[11px] text-slate-400">
-                            Configure whether this specific programme is billed as a Fixed Package or automatically calculated Per-Head based on onboarded school learners.
-                          </p>
+                          <span>•</span>
+                          <span>{selectedSchool.name}</span>
                         </div>
-
-                        {/* Model & Fee Requirement Switchers */}
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEditingProgram(p =>
-                                  p ? { ...p, paymentRequirement: 'PAID' } : null
-                                )
-                              }
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                (editingProgram.paymentRequirement || 'PAID') === 'PAID'
-                                  ? 'bg-emerald-600 text-white shadow-xs'
-                                  : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              Paid Programme
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEditingProgram(p =>
-                                  p
-                                    ? {
-                                        ...p,
-                                        paymentRequirement: 'FREE',
-                                        complimentaryOffer: null,
-                                      }
-                                    : null
-                                )
-                              }
-                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                editingProgram.paymentRequirement === 'FREE'
-                                  ? 'bg-sky-600 text-white shadow-xs'
-                                  : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              Permanently Free
-                            </button>
-                          </div>
-
-                          {editingProgram.paymentRequirement !== 'FREE' && (
-                            <div className="flex items-center p-1 rounded-xl bg-slate-950 border border-slate-800">
-                              <button
-                                type="button"
-                                onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'package' } : null)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                  (editingProgram.billingModel || 'package') === 'package'
-                                    ? 'bg-brand-red text-white shadow-xs'
-                                    : 'text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                Fixed Package Fee
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingProgram(p => p ? { ...p, billingModel: 'per_head' } : null)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                                  editingProgram.billingModel === 'per_head'
-                                    ? 'bg-brand-red text-white shadow-xs'
-                                    : 'text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                Per-Head (Per Student)
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                          {editingProgram.isHistorical && isNewProgram
+                            ? 'Add Historical Programme Record'
+                            : isNewProgram
+                            ? 'Deploy New Programme'
+                            : editingProgram.name || 'Edit Programme'}
+                        </h3>
                       </div>
 
-                      {editingProgram.paymentRequirement === 'FREE' ? (
-                        <div className="p-4 rounded-2xl bg-sky-950/50 border border-sky-700/50 text-xs text-sky-200 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 self-end sm:self-center">
+                        <div className="hidden md:flex items-center gap-4 text-xs text-slate-500 dark:text-slate-400 pr-2 border-r border-slate-200 dark:border-slate-800">
                           <div>
-                            <p className="font-black text-white">Permanently Free School Programme</p>
-                            <p className="text-[11px] text-sky-200/80 mt-0.5">
-                              Standard fee is ₦0. No payable invoices or Paystack checkout charges will be generated for this school track.
-                            </p>
+                            <span className="text-[10px] uppercase tracking-wider block text-slate-400">Tuition</span>
+                            <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                              {editingProgram.paymentRequirement === 'FREE'
+                                ? '₦0 (Free)'
+                                : `₦${computedFeePreview.toLocaleString()}`}
+                            </span>
                           </div>
-                          <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/30 font-black text-[10px] uppercase shrink-0">
-                            ₦0 • FREE
-                          </span>
-                        </div>
-                      ) : (
-                        <>
-                      {/* Package Fee Model Inputs */}
-                      {(editingProgram.billingModel || 'package') === 'package' ? (
-                        <div className="space-y-3 bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
                           <div>
-                            <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                              Fixed Programme Fee (₦ NGN)
-                            </label>
-                            <div className="relative">
-                              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">₦</span>
-                              <input
-                                type="number"
-                                min="0"
-                                step="1000"
-                                value={editingProgram.baseFee || ''}
-                                onChange={e => setEditingProgram(p => p ? { ...p, baseFee: Number(e.target.value) || 0 } : null)}
-                                placeholder="e.g. 180000"
-                                className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-bold font-mono focus:outline-none focus:ring-2 focus:ring-brand-red"
-                              />
-                            </div>
-                            <p className="text-[10px] text-slate-400 mt-1">
-                              Standard lump-sum package tuition charged specifically for this curriculum track.
-                            </p>
+                            <span className="text-[10px] uppercase tracking-wider block text-slate-400">Instructors</span>
+                            <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                              {editingProgram.assignedTutors?.length || 0}
+                            </span>
                           </div>
-                        </div>
-                      ) : (
-                        /* Per-Head Calculation Model Inputs */
-                        <div className="space-y-4 bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
-                              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                Amount Per Head (₦ / Learner)
-                              </label>
-                              <div className="relative">
-                                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">₦</span>
-                                <input
-                                  type="number"
-                                  min="0"
-                                  step="500"
-                                  value={editingProgram.amountPerHead || ''}
-                                  onChange={e => setEditingProgram(p => p ? { ...p, amountPerHead: Number(e.target.value) || 0 } : null)}
-                                  placeholder="e.g. 3500"
-                                  className="w-full pl-8 pr-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-bold font-mono focus:outline-none focus:ring-2 focus:ring-brand-red"
-                                />
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                Target Class Range
-                              </label>
-                              <input
-                                type="text"
-                                value={editingProgram.classRange || ''}
-                                onChange={e => setEditingProgram(p => p ? { ...p, classRange: e.target.value } : null)}
-                                placeholder="e.g. Primary 1 - Primary 6 or All"
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-brand-red"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                Student Count Adjustment (±)
-                              </label>
-                              <input
-                                type="number"
-                                value={editingProgram.studentAdjustment || 0}
-                                onChange={e => setEditingProgram(p => p ? { ...p, studentAdjustment: Number(e.target.value) || 0 } : null)}
-                                placeholder="e.g. -2 for withdrawn students"
-                                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-bold font-mono focus:outline-none focus:ring-2 focus:ring-brand-red"
-                              />
-                            </div>
-                          </div>
-
-                          {/* Live Dynamic Calculation Banner */}
-                          {(() => {
-                            const rawCount = cadets.length;
-                            const adj = Number(editingProgram.studentAdjustment || 0);
-                            const netCount = Math.max(0, rawCount + adj);
-                            const rate = Number(editingProgram.amountPerHead || 0);
-                            const calculatedFee = netCount * rate;
-
-                            return (
-                              <div className="p-3 rounded-xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                                <div>
-                                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                                    Live Automated Fee Computation:
-                                  </span>
-                                  <div className="mt-0.5 text-slate-300 font-mono text-[11px]">
-                                    {rawCount} Enrolled Cadets {adj !== 0 ? `(${adj > 0 ? `+${adj}` : adj} adjustment)` : ''} = <strong className="text-white">{netCount} billable learners</strong> × ₦{rate.toLocaleString()}
-                                  </div>
-                                </div>
-                                <div className="text-right shrink-0">
-                                  <span className="text-[10px] text-emerald-400 uppercase font-black block">Computed Total</span>
-                                  <span className="text-base font-black text-emerald-400 font-mono">
-                                    ₦{calculatedFee.toLocaleString()}
-                                  </span>
-                                </div>
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      )}
-
-                      {/* Billing frequency, mode, due date, terms */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-                        <div>
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                            Billing Frequency / Cycle
-                          </label>
-                          <select
-                            value={editingProgram.billingFrequency || 'termly'}
-                            onChange={e => setEditingProgram(p => p ? { ...p, billingFrequency: e.target.value as any } : null)}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-medium"
-                          >
-                            <option value="termly">Termly (12 Weeks Full Term)</option>
-                            <option value="monthly">Monthly (4 Weeks Cycle)</option>
-                            <option value="per_session">Per Academic Session (Annual)</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                            Default Payment Mode
-                          </label>
-                          <select
-                            value={editingProgram.defaultPaymentMode || 'advance_termly'}
-                            onChange={e => setEditingProgram(p => p ? { ...p, defaultPaymentMode: e.target.value as any } : null)}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-medium"
-                          >
-                            <option value="advance_termly">Advance Termly (Upfront)</option>
-                            <option value="advance_monthly">Advance Monthly (Upfront)</option>
-                            <option value="post_termly">Post Termly (End of Term Invoice)</option>
-                            <option value="post_monthly">Post Monthly (End of Month Invoice)</option>
-                            <option value="bank_transfer">Direct Institutional Remittance</option>
-                            <option value="paystack_card">Online Card / Paystack</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                            Next Billing Due Date
-                          </label>
-                          <input
-                            type="date"
-                            value={editingProgram.nextBillingDueDate || ''}
-                            onChange={e => setEditingProgram(p => p ? { ...p, nextBillingDueDate: e.target.value } : null)}
-                            className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs font-medium"
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                          Programme Billing Terms &amp; Special Notes
-                        </label>
-                        <input
-                          type="text"
-                          value={editingProgram.billingTermsAndNotes || ''}
-                          onChange={e => setEditingProgram(p => p ? { ...p, billingTermsAndNotes: e.target.value } : null)}
-                          placeholder="e.g. Includes physical robotics hardware kit and EdClub typing lab access."
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                        />
-                      </div>
-
-                      {/* TIME-LIMITED COMPLIMENTARY OFFER (PRESERVES STANDARD FEE) */}
-                      <div className="p-4 rounded-2xl bg-slate-950/80 border border-emerald-500/30 space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div>
-                            <h5 className="text-xs font-black text-emerald-300 uppercase tracking-wider">
-                              Time-Limited Complimentary Offer (Africa/Lagos)
-                            </h5>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
-                              Grant temporary free access (e.g. 3 months) while preserving the normal fee above. When the offer ends, standard billing resumes automatically.
-                            </p>
-                          </div>
-                          <label className="inline-flex items-center gap-2 text-xs font-black text-white cursor-pointer shrink-0">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(editingProgram.complimentaryOffer?.enabled)}
-                              onChange={e => {
-                                const enabled = e.target.checked;
-                                const todayLagos = getLagosCalendarDateKey(new Date());
-                                const defaultMonths = 3;
-                                const computedEnd = computeComplimentaryOfferEndDate(todayLagos, defaultMonths, 'MONTHS');
-                                const rawCount = cadets.length;
-                                const adj = Number(editingProgram.studentAdjustment || 0);
-                                const billable = Math.max(0, rawCount + adj);
-                                const preservedFee =
-                                  editingProgram.billingModel === 'per_head'
-                                    ? (billable > 0 ? billable : 1) * Number(editingProgram.amountPerHead || 0)
-                                    : Number(editingProgram.baseFee || 0);
-
-                                setEditingProgram(p =>
-                                  p
-                                    ? {
-                                        ...p,
-                                        complimentaryOffer: enabled
-                                          ? {
-                                              enabled: true,
-                                              offerType: p.complimentaryOffer?.offerType || 'TEMPORARY_COMPLIMENTARY',
-                                              startDate: p.complimentaryOffer?.startDate || todayLagos,
-                                              endDate: p.complimentaryOffer?.endDate || computedEnd,
-                                              durationMonths: p.complimentaryOffer?.durationMonths ?? defaultMonths,
-                                              durationUnit: 'MONTHS',
-                                              standardFee: Math.max(preservedFee, Number(p.complimentaryOffer?.standardFee || 0)),
-                                              complimentaryFee: 0,
-                                              reason: p.complimentaryOffer?.reason || 'Introductory institutional complimentary period',
-                                              schoolId: selectedSchool?.id || null,
-                                              programId: p.id || undefined,
-                                            }
-                                          : p.complimentaryOffer
-                                          ? { ...p.complimentaryOffer, enabled: false }
-                                          : null,
-                                      }
-                                    : null
-                                );
-                              }}
-                              className="rounded text-emerald-500 focus:ring-emerald-500"
-                            />
-                            <span>Enable Free Offer</span>
-                          </label>
-                        </div>
-
-                        {editingProgram.complimentaryOffer?.enabled && (() => {
-                          const offer = editingProgram.complimentaryOffer!;
-                          const rawCount = cadets.length;
-                          const adj = Number(editingProgram.studentAdjustment || 0);
-                          const billable = Math.max(0, rawCount + adj);
-                          const standardFeePreview =
-                            editingProgram.billingModel === 'per_head'
-                              ? (billable > 0 ? billable : 1) * Number(editingProgram.amountPerHead || 0)
-                              : Number(editingProgram.baseFee || 0);
-                          const evalStatus = evaluateComplimentaryOfferStatus(offer, standardFeePreview);
-
-                          return (
-                            <div className="space-y-3 pt-2 border-t border-slate-800">
-                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                                <div>
-                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                    Offer Type
-                                  </label>
-                                  <select
-                                    value={offer.offerType || 'TEMPORARY_COMPLIMENTARY'}
-                                    onChange={e =>
-                                      setEditingProgram(p =>
-                                        p?.complimentaryOffer
-                                          ? {
-                                              ...p,
-                                              complimentaryOffer: {
-                                                ...p.complimentaryOffer,
-                                                offerType: e.target.value as any,
-                                              },
-                                            }
-                                          : p
-                                      )
-                                    }
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                                  >
-                                    <option value="TEMPORARY_COMPLIMENTARY">Temporary Complimentary</option>
-                                    <option value="PROMOTIONAL_TRIAL">Promotional Trial</option>
-                                    <option value="SCHOLARSHIP_GRANT">Scholarship Grant</option>
-                                  </select>
-                                </div>
-
-                                <div>
-                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                    Start Date (Lagos)
-                                  </label>
-                                  <input
-                                    type="date"
-                                    value={offer.startDate || ''}
-                                    onChange={e => {
-                                      const startDate = e.target.value;
-                                      const months = Number(offer.durationMonths || 3);
-                                      const endDate = startDate
-                                        ? computeComplimentaryOfferEndDate(startDate, months, 'MONTHS')
-                                        : offer.endDate;
-                                      setEditingProgram(p =>
-                                        p?.complimentaryOffer
-                                          ? {
-                                              ...p,
-                                              complimentaryOffer: {
-                                                ...p.complimentaryOffer,
-                                                startDate,
-                                                endDate,
-                                              },
-                                            }
-                                          : p
-                                      );
-                                    }}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                                  />
-                                </div>
-
-                                <div>
-                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                    Duration (Months)
-                                  </label>
-                                  <select
-                                    value={offer.durationMonths ?? 3}
-                                    onChange={e => {
-                                      const months = Number(e.target.value) || 3;
-                                      const startDate = offer.startDate || getLagosCalendarDateKey(new Date());
-                                      const endDate = computeComplimentaryOfferEndDate(startDate, months, 'MONTHS');
-                                      setEditingProgram(p =>
-                                        p?.complimentaryOffer
-                                          ? {
-                                              ...p,
-                                              complimentaryOffer: {
-                                                ...p.complimentaryOffer,
-                                                startDate,
-                                                durationMonths: months,
-                                                endDate,
-                                              },
-                                            }
-                                          : p
-                                      );
-                                    }}
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                                  >
-                                    <option value={1}>1 Month</option>
-                                    <option value={2}>2 Months</option>
-                                    <option value={3}>3 Months (1 Term)</option>
-                                    <option value={6}>6 Months</option>
-                                    <option value={12}>12 Months</option>
-                                  </select>
-                                </div>
-
-                                <div>
-                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                    Offer End Date (Lagos)
-                                  </label>
-                                  <input
-                                    type="date"
-                                    value={offer.endDate || ''}
-                                    onChange={e =>
-                                      setEditingProgram(p =>
-                                        p?.complimentaryOffer
-                                          ? {
-                                              ...p,
-                                              complimentaryOffer: {
-                                                ...p.complimentaryOffer,
-                                                endDate: e.target.value,
-                                              },
-                                            }
-                                          : p
-                                      )
-                                    }
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                                  />
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                                <div>
-                                  <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
-                                    Offer Reason / Administrative Approval Note
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={offer.reason || ''}
-                                    onChange={e =>
-                                      setEditingProgram(p =>
-                                        p?.complimentaryOffer
-                                          ? {
-                                              ...p,
-                                              complimentaryOffer: {
-                                                ...p.complimentaryOffer,
-                                                reason: e.target.value,
-                                              },
-                                            }
-                                          : p
-                                      )
-                                    }
-                                    placeholder="e.g. 3-month partnership pilot waiver"
-                                    className="w-full px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-white text-xs"
-                                  />
-                                </div>
-
-                                <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-                                  <div>
-                                    <span className="text-slate-400 block text-[10px] uppercase font-bold">
-                                      Standard Billing Resumes:
-                                    </span>
-                                    <strong className="text-emerald-300 font-mono">
-                                      {evalStatus.resumesStandardBillingOn || offer.endDate || 'After offer ends'} • ₦{standardFeePreview.toLocaleString()}
-                                    </strong>
-                                  </div>
-                                  {!isNewProgram && editingProgram.id && (
-                                    <button
-                                      type="button"
-                                      disabled={savingAction}
-                                      onClick={() => void handleRevokeComplimentaryOffer(editingProgram)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40 text-[10px] font-black uppercase shrink-0"
-                                    >
-                                      Revoke Now
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                      </>
-                      )}
-                    </div>
-
-                    {/* Sessions per week & Session Duration */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-                      <div>
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
-                          Sessions / Week
-                        </label>
-                        <select
-                          value={editingProgram.sessionsPerWeek || 2}
-                          onChange={e => setEditingProgram(p => p ? { ...p, sessionsPerWeek: Number(e.target.value) || 1 } : null)}
-                          className={inputClass}
-                        >
-                          <option value={1}>1 Session / Week</option>
-                          <option value={2}>2 Sessions / Week</option>
-                          <option value={3}>3 Sessions / Week</option>
-                          <option value={4}>4 Sessions / Week</option>
-                          <option value={5}>5 Sessions / Week</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
-                          Session Duration
-                        </label>
-                        <input
-                          value={editingProgram.sessionDuration || '1 hour'}
-                          onChange={e => setEditingProgram(p => p ? { ...p, sessionDuration: e.target.value } : null)}
-                          placeholder="e.g. 45 mins, 1 hour"
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
-                          Series / Track Name
-                        </label>
-                        <input
-                          value={editingProgram.seriesName || ''}
-                          onChange={e => setEditingProgram(p => p ? { ...p, seriesName: e.target.value } : null)}
-                          placeholder="e.g. Primary Coding Track"
-                          className={inputClass}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
-                          Next Stage in Series
-                        </label>
-                        <input
-                          value={editingProgram.nextProgramTitle || ''}
-                          onChange={e => setEditingProgram(p => p ? { ...p, nextProgramTitle: e.target.value } : null)}
-                          placeholder="e.g. Stage 2: Web Dev"
-                          className={inputClass}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Feature Entitlements */}
-                    <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
-                      <label className="text-[11px] font-black uppercase tracking-wider text-slate-500 block">
-                        Entitlements &amp; Module Permissions for this Track
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(editingProgram.hasEdclub)}
-                            onChange={e => setEditingProgram(p => p ? { ...p, hasEdclub: e.target.checked } : null)}
-                            className="rounded text-brand-red focus:ring-brand-red"
-                          />
-                          <span>⌨️ EdClub Typing</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={editingProgram.hasResources !== false}
-                            onChange={e => setEditingProgram(p => p ? { ...p, hasResources: e.target.checked } : null)}
-                            className="rounded text-brand-red focus:ring-brand-red"
-                          />
-                          <span>📚 Resource Library</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={editingProgram.hasAssessments !== false}
-                            onChange={e => setEditingProgram(p => p ? { ...p, hasAssessments: e.target.checked } : null)}
-                            className="rounded text-brand-red focus:ring-brand-red"
-                          />
-                          <span>📝 CBT Exams</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={editingProgram.hasLiveClasses !== false}
-                            onChange={e => setEditingProgram(p => p ? { ...p, hasLiveClasses: e.target.checked } : null)}
-                            className="rounded text-brand-red focus:ring-brand-red"
-                          />
-                          <span>🎥 Live Classes</span>
-                        </label>
-                        <label className="flex items-center gap-2 text-xs font-black cursor-pointer text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-2.5 py-1.5 rounded-lg border border-indigo-500/30">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(editingProgram.hasCodingLab === true)}
-                            onChange={e => setEditingProgram(p => p ? { ...p, hasCodingLab: e.target.checked } : null)}
-                            className="rounded text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span>🧩 Coding Lab</span>
-                        </label>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className={labelClass}>Programme Description &amp; Curriculum Scope</label>
-                      <textarea
-                        rows={3}
-                        required
-                        value={editingProgram.description}
-                        onChange={e => setEditingProgram(p => p ? { ...p, description: e.target.value } : null)}
-                        placeholder="Comprehensive details on curriculum goals, technologies taught, and practical milestones..."
-                        className={inputClass}
-                      />
-                    </div>
-
-                    {/* ASSIGNED TUTORS & MULTI-TUTOR ALLOCATION SECTION */}
-                    <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h4 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-2">
-                            <Users size={14} className="text-brand-red" />
-                            Assigned Instructors &amp; Tutors (Multi-Tutor Assignment)
-                          </h4>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            Assign lead instructors, assistant tutors, and define their payment allocations.
-                          </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => {
-                            const defaultTutor = staffList[0] || { id: `staff-${Date.now()}`, name: '', email: '' };
-                            const newAlloc: AssignedTutorAllocation = {
-                              tutorId: defaultTutor.id,
-                              tutorName: defaultTutor.name,
-                              tutorEmail: defaultTutor.email,
-                              payoutRate: 0,
-                              payoutType: 'per_term',
-                              role: (editingProgram.assignedTutors?.length || 0) === 0 ? 'lead' : 'co_tutor',
-                              notes: ''
-                            };
-                            setEditingProgram(p => p ? {
-                              ...p,
-                              assignedTutors: [...(p.assignedTutors || []), newAlloc]
-                            } : null);
+                            setEditingProgram(null);
+                            setCompletionRevertedNotice(false);
                           }}
-                          className="min-h-8 px-3 rounded-lg bg-red-50 hover:bg-red-100 text-brand-red dark:bg-red-950/40 text-xs font-black inline-flex items-center gap-1.5 transition-all"
+                          className="min-h-9 min-w-9 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
+                          aria-label="Close programme editor"
                         >
-                          <Plus size={13} /> + Add Another Tutor
+                          <X size={16} />
                         </button>
                       </div>
+                    </div>
 
-                      {(!editingProgram.assignedTutors || editingProgram.assignedTutors.length === 0) ? (
-                        <div className="p-4 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-500">
-                          No tutors assigned yet to this program. Click <strong>"+ Add Another Tutor"</strong> above to assign instructors and set their payment rates.
+                    {/* Completed Programme Banner — Always visible when editing a completed/historical programme */}
+                    {!isNewProgram && isCurrentlyCompleted && (
+                      <div className="px-6 py-3.5 bg-amber-50/90 dark:bg-amber-950/30 border-b border-amber-200/80 dark:border-amber-900/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex items-start gap-2.5">
+                          <HistoryIcon size={16} className="text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                          <div className="text-xs">
+                            <p className="font-bold text-amber-950 dark:text-amber-200">
+                              This programme is currently marked as completed
+                              {editingProgram.completedAt
+                                ? ` (${new Date(editingProgram.completedAt).toLocaleDateString('en-NG', { dateStyle: 'medium' })})`
+                                : ''}.
+                            </p>
+                            <p className="text-amber-800/80 dark:text-amber-300/80 mt-0.5">
+                              Declared completed by mistake? Undeclare completion to return this track to Active Programmes.
+                            </p>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {editingProgram.assignedTutors.map((alloc, idx) => (
-                            <div
-                              key={idx}
-                              className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-xl grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => void handleUndeclareCompletedInEditor(false)}
+                            className="min-h-9 px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 hover:bg-amber-100/60 dark:hover:bg-amber-950 text-amber-900 dark:text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <RotateCcw size={13} /> Undeclare Completed
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => void handleUndeclareCompletedInEditor(true)}
+                            className="min-h-9 px-3.5 rounded-lg bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            {savingAction ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                            Restore to Active Now
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Confirmation strip after undeclaring completion in editor */}
+                    {completionRevertedNotice && !isCurrentlyCompleted && (
+                      <div className="px-6 py-3 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200/80 dark:border-emerald-900/50 flex items-center justify-between gap-3 text-xs text-emerald-900 dark:text-emerald-200">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>
+                            <strong>Completion removed.</strong> Status is now <strong>Active</strong> — click <strong>Save Changes</strong> below to move this programme back to Active Programmes.
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 4-Section Step / Tab Bar */}
+                    <div className="px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 overflow-x-auto">
+                      <div className="flex items-center gap-1 min-w-max py-2">
+                        {editorSteps.map((tab) => {
+                          const isActive = programEditorTab === tab.id;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setProgramEditorTab(tab.id)}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                                isActive
+                                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/50 border border-transparent'
+                              }`}
                             >
-                              <div className="md:col-span-4">
-                                <label className="block text-[10px] font-bold text-slate-500 mb-1">Tutor / Instructor</label>
-                                {staffList.length > 0 ? (
-                                  <select
-                                    value={alloc.tutorId}
-                                    onChange={e => {
-                                      const selected = staffList.find(s => s.id === e.target.value);
-                                      const updatedAlloc = [...(editingProgram.assignedTutors || [])];
-                                      updatedAlloc[idx] = {
-                                        ...alloc,
-                                        tutorId: e.target.value,
-                                        tutorName: selected?.name || '',
-                                        tutorEmail: selected?.email || ''
+                              <span
+                                className={`w-5 h-5 rounded-md text-[10px] font-bold inline-flex items-center justify-center tabular-nums ${
+                                  isActive
+                                    ? 'bg-brand-red text-white'
+                                    : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                {tab.step}
+                              </span>
+                              <span>{tab.label}</span>
+                              {tab.meta && (
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium hidden sm:inline">
+                                  · {tab.meta}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleProgramSubmit}>
+                      <div className="p-6 space-y-6">
+                        {/* SECTION 1: DETAILS & TARGET CLASSES */}
+                        {programEditorTab === 'basics' && (
+                          <div className="space-y-5">
+                            {isNewProgram && catalogPrograms.length > 0 && !editingProgram.isHistorical && (
+                              <div className="pb-5 border-b border-slate-100 dark:border-slate-800">
+                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                                  Start from Catalog Template (Optional)
+                                </label>
+                                <div className="flex flex-wrap gap-2">
+                                  {catalogPrograms.map((cat) => {
+                                    const selected = editingProgram.name === cat.name;
+                                    return (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingProgram((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  name: cat.name,
+                                                  description: cat.description,
+                                                  level: cat.level || 'All Grades',
+                                                }
+                                              : null
+                                          );
+                                        }}
+                                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors border ${
+                                          selected
+                                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500'
+                                        }`}
+                                      >
+                                        {cat.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                              <div className="md:col-span-2">
+                                <label className={labelClass}>Programme Title *</label>
+                                <input
+                                  required
+                                  value={editingProgram.name}
+                                  onChange={(e) => setEditingProgram((p) => (p ? { ...p, name: e.target.value } : null))}
+                                  placeholder="e.g. Digital Literacy & Smart Web Engineering"
+                                  className={inputClass}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelClass}>Target Grade / Cohort</label>
+                                <input
+                                  value={editingProgram.level || ''}
+                                  onChange={(e) => setEditingProgram((p) => (p ? { ...p, level: e.target.value } : null))}
+                                  placeholder="e.g. Primary 1 - JSS 3"
+                                  className={inputClass}
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className={labelClass}>Programme Description &amp; Curriculum Scope *</label>
+                              <textarea
+                                rows={3}
+                                required
+                                value={editingProgram.description}
+                                onChange={(e) => setEditingProgram((p) => (p ? { ...p, description: e.target.value } : null))}
+                                placeholder="Outline the curriculum focus, tools taught, and student outcomes..."
+                                className={inputClass}
+                              />
+                            </div>
+
+                            {/* Progressive disclosure for Series & Track Hierarchy */}
+                            <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setShowAdvancedProgramMeta((v) => !v)}
+                                className="text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 transition-colors"
+                              >
+                                <Sliders size={13} />
+                                {showAdvancedProgramMeta ? 'Hide' : 'Show'} Track Series &amp; Default Assignment Options
+                                <ChevronRight
+                                  size={13}
+                                  className={`transition-transform ${showAdvancedProgramMeta ? 'rotate-90' : ''}`}
+                                />
+                              </button>
+
+                              {showAdvancedProgramMeta && (
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+                                  <div>
+                                    <label className={labelClass}>Default School Programme?</label>
+                                    <select
+                                      value={editingProgram.isGeneralProgram ? 'yes' : 'no'}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) =>
+                                          p ? { ...p, isGeneralProgram: e.target.value === 'yes' } : null
+                                        )
+                                      }
+                                      className={inputClass}
+                                    >
+                                      <option value="yes">Yes (General default track)</option>
+                                      <option value="no">No (Specialized stream)</option>
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label className={labelClass}>Series / Track Name</label>
+                                    <input
+                                      value={editingProgram.seriesName || ''}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) => (p ? { ...p, seriesName: e.target.value } : null))
+                                      }
+                                      placeholder="e.g. Primary Coding Track"
+                                      className={inputClass}
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className={labelClass}>Next Stage in Series</label>
+                                    <input
+                                      value={editingProgram.nextProgramTitle || ''}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) => (p ? { ...p, nextProgramTitle: e.target.value } : null))
+                                      }
+                                      placeholder="e.g. Stage 2: Web Dev"
+                                      className={inputClass}
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* SECTION 2: SCHEDULE & LIFECYCLE */}
+                        {programEditorTab === 'schedule' && (
+                          <div className="space-y-6">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className={labelClass}>Lifecycle Status</label>
+                                <select
+                                  value={editingProgram.status}
+                                  onChange={(e) => {
+                                    const nextStatus = e.target.value as SchoolProgram['status'];
+                                    const nextIsCompleted = nextStatus === 'COMPLETED' || nextStatus === 'HISTORICAL';
+                                    setEditingProgram((p) => {
+                                      if (!p) return null;
+                                      const next: SchoolProgram = {
+                                        ...p,
+                                        status: nextStatus,
+                                        isHistorical: nextIsCompleted ? Boolean(p.isHistorical || nextStatus === 'HISTORICAL') : false,
                                       };
-                                      setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
-                                    }}
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-                                  >
-                                    {staffList.map(s => (
-                                      <option key={s.id} value={s.id}>{s.name} ({s.email})</option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  <input
-                                    value={alloc.tutorName}
-                                    onChange={e => {
-                                      const updatedAlloc = [...(editingProgram.assignedTutors || [])];
-                                      updatedAlloc[idx] = { ...alloc, tutorName: e.target.value };
-                                      setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
-                                    }}
-                                    placeholder="Tutor Full Name"
-                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
-                                  />
-                                )}
+                                      if (!nextIsCompleted) {
+                                        delete next.completedAt;
+                                      } else if (!next.completedAt) {
+                                        next.completedAt = new Date().toISOString().slice(0, 10);
+                                      }
+                                      return next;
+                                    });
+                                    if (!nextIsCompleted && isCurrentlyCompleted) {
+                                      setCompletionRevertedNotice(true);
+                                    }
+                                  }}
+                                  className={inputClass}
+                                >
+                                  <option value="ACTIVE">Active (Ongoing)</option>
+                                  <option value="UPCOMING">Upcoming / Next Term</option>
+                                  <option value="PAUSED">Paused</option>
+                                  <option value="COMPLETED">Completed</option>
+                                  <option value="HISTORICAL">Historical Record</option>
+                                </select>
+                                <p className="text-[11px] text-slate-500 mt-1">
+                                  Switch from Completed back to Active anytime to undeclare completion.
+                                </p>
                               </div>
 
-                              <div className="md:col-span-2">
-                                <label className="block text-[10px] font-bold text-slate-500 mb-1">Role</label>
+                              <div>
+                                <label className={labelClass}>Duration Control</label>
                                 <select
-                                  value={alloc.role || 'lead'}
-                                  onChange={e => {
-                                    const updatedAlloc = [...(editingProgram.assignedTutors || [])];
-                                    updatedAlloc[idx] = { ...alloc, role: e.target.value as any };
-                                    setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
-                                  }}
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                                  value={editingProgram.durationMode || 'admin_controlled'}
+                                  onChange={(e) =>
+                                    setEditingProgram((p) => (p ? { ...p, durationMode: e.target.value as any } : null))
+                                  }
+                                  className={inputClass}
                                 >
-                                  <option value="lead">Lead Instructor</option>
-                                  <option value="co_tutor">Co-Tutor / Assistant</option>
-                                  <option value="technical_facilitator">Lab Facilitator</option>
-                                  <option value="assistant">Teaching Assistant</option>
+                                  <option value="admin_controlled">Admin-Controlled (Ends when declared completed)</option>
+                                  <option value="fixed_dates">Fixed Start &amp; End Dates</option>
                                 </select>
                               </div>
+                            </div>
 
-                              <div className="md:col-span-3">
-                                <label className="block text-[10px] font-bold text-slate-500 mb-1">Tutor Payment (₦ NGN)</label>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                              <div>
+                                <label className={labelClass}>Programme Start Date</label>
                                 <input
-                                  type="number"
-                                  min="0"
-                                  step="1000"
-                                  value={alloc.payoutRate}
-                                  onChange={e => {
-                                    const updatedAlloc = [...(editingProgram.assignedTutors || [])];
-                                    updatedAlloc[idx] = { ...alloc, payoutRate: Number(e.target.value) || 0 };
-                                    setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
-                                  }}
-                                  placeholder="e.g. 50000"
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-black text-emerald-600"
+                                  type="date"
+                                  value={editingProgram.startDate || ''}
+                                  onChange={(e) =>
+                                    setEditingProgram((p) => (p ? { ...p, startDate: e.target.value } : null))
+                                  }
+                                  className={inputClass}
                                 />
                               </div>
 
-                              <div className="md:col-span-2">
-                                <label className="block text-[10px] font-bold text-slate-500 mb-1">Payment Type</label>
+                              {editingProgram.durationMode === 'fixed_dates' && (
+                                <div>
+                                  <label className={labelClass}>Expected End Date</label>
+                                  <input
+                                    type="date"
+                                    value={editingProgram.endDate || ''}
+                                    onChange={(e) =>
+                                      setEditingProgram((p) => (p ? { ...p, endDate: e.target.value } : null))
+                                    }
+                                    className={inputClass}
+                                  />
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                              <div>
+                                <label className={labelClass}>Lab Days &amp; Timetable</label>
+                                <input
+                                  value={editingProgram.schedule || ''}
+                                  onChange={(e) =>
+                                    setEditingProgram((p) => (p ? { ...p, schedule: e.target.value } : null))
+                                  }
+                                  placeholder="e.g. Tuesdays & Thursdays, 10am - 12pm"
+                                  className={inputClass}
+                                />
+                              </div>
+
+                              <div>
+                                <label className={labelClass}>Sessions / Week</label>
                                 <select
-                                  value={alloc.payoutType || 'per_term'}
-                                  onChange={e => {
-                                    const updatedAlloc = [...(editingProgram.assignedTutors || [])];
-                                    updatedAlloc[idx] = { ...alloc, payoutType: e.target.value as any };
-                                    setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
-                                  }}
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium"
+                                  value={editingProgram.sessionsPerWeek || 2}
+                                  onChange={(e) =>
+                                    setEditingProgram((p) =>
+                                      p ? { ...p, sessionsPerWeek: Number(e.target.value) || 1 } : null
+                                    )
+                                  }
+                                  className={inputClass}
                                 >
-                                  <option value="per_term">Per Term</option>
-                                  <option value="per_month">Per Month</option>
-                                  <option value="per_student">Per Student</option>
-                                  <option value="fixed_stipend">Fixed Stipend</option>
+                                  <option value={1}>1 Session / Week</option>
+                                  <option value={2}>2 Sessions / Week</option>
+                                  <option value={3}>3 Sessions / Week</option>
+                                  <option value={4}>4 Sessions / Week</option>
+                                  <option value={5}>5 Sessions / Week</option>
                                 </select>
                               </div>
 
-                              <div className="md:col-span-1 flex justify-end">
+                              <div>
+                                <label className={labelClass}>Session Duration</label>
+                                <input
+                                  value={editingProgram.sessionDuration || '1 hour'}
+                                  onChange={(e) =>
+                                    setEditingProgram((p) => (p ? { ...p, sessionDuration: e.target.value } : null))
+                                  }
+                                  placeholder="e.g. 45 mins, 1 hour"
+                                  className={inputClass}
+                                />
+                              </div>
+                            </div>
+
+                            {isCurrentlyCompleted && (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                                <div>
+                                  <label className={labelClass}>Recorded Completion Date</label>
+                                  <input
+                                    type="date"
+                                    value={editingProgram.completedAt || editingProgram.endDate || ''}
+                                    onChange={(e) =>
+                                      setEditingProgram((p) => (p ? { ...p, completedAt: e.target.value } : null))
+                                    }
+                                    className={inputClass}
+                                  />
+                                </div>
+                                <div>
+                                  <label className={labelClass}>Completion / Archive Notes</label>
+                                  <input
+                                    type="text"
+                                    value={editingProgram.notes || ''}
+                                    onChange={(e) =>
+                                      setEditingProgram((p) => (p ? { ...p, notes: e.target.value } : null))
+                                    }
+                                    placeholder="e.g. Completed with 98% pass rate across 45 learners"
+                                    className={inputClass}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* SECTION 3: PRICING & BILLING */}
+                        {programEditorTab === 'billing' && (
+                          <div className="space-y-6">
+                            {/* Step 1: Single Clean 3-Way Fee Model Selector */}
+                            <div>
+                              <label className={labelClass}>How is this programme billed?</label>
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                {[
+                                  {
+                                    key: 'package',
+                                    title: 'Fixed Package',
+                                    desc: 'Single flat fee for the entire track',
+                                    active:
+                                      (editingProgram.paymentRequirement || 'PAID') === 'PAID' &&
+                                      (editingProgram.billingModel || 'package') === 'package',
+                                    onSelect: () =>
+                                      setEditingProgram((p) =>
+                                        p ? { ...p, paymentRequirement: 'PAID', billingModel: 'package' } : null
+                                      ),
+                                  },
+                                  {
+                                    key: 'per_head',
+                                    title: 'Per Student',
+                                    desc: 'Auto-calculated by enrolled learners',
+                                    active:
+                                      (editingProgram.paymentRequirement || 'PAID') === 'PAID' &&
+                                      editingProgram.billingModel === 'per_head',
+                                    onSelect: () =>
+                                      setEditingProgram((p) =>
+                                        p ? { ...p, paymentRequirement: 'PAID', billingModel: 'per_head' } : null
+                                      ),
+                                  },
+                                  {
+                                    key: 'free',
+                                    title: 'Permanently Free',
+                                    desc: '₦0 tuition — no invoices generated',
+                                    active: editingProgram.paymentRequirement === 'FREE',
+                                    onSelect: () =>
+                                      setEditingProgram((p) =>
+                                        p ? { ...p, paymentRequirement: 'FREE', complimentaryOffer: null } : null
+                                      ),
+                                  },
+                                ].map((opt) => (
+                                  <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={opt.onSelect}
+                                    className={`text-left p-3.5 rounded-xl border transition-colors ${
+                                      opt.active
+                                        ? 'border-brand-red bg-red-50/50 dark:bg-red-950/20'
+                                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                        {opt.title}
+                                      </span>
+                                      <span
+                                        className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                                          opt.active
+                                            ? 'border-brand-red bg-brand-red text-white'
+                                            : 'border-slate-300 dark:border-slate-700'
+                                        }`}
+                                      >
+                                        {opt.active && <Check size={10} />}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{opt.desc}</p>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {editingProgram.paymentRequirement === 'FREE' ? (
+                              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-900 dark:text-white">
+                                    Permanently Free Track
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    No tuition invoices or Paystack checkout charges will be generated for this school programme.
+                                  </p>
+                                </div>
+                                <span className="font-mono text-sm font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                                  ₦0
+                                </span>
+                              </div>
+                            ) : (
+                              <>
+                                {/* Fee Inputs */}
+                                {(editingProgram.billingModel || 'package') === 'package' ? (
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                                    <div>
+                                      <label className={labelClass}>Fixed Programme Fee (₦ NGN)</label>
+                                      <div className="relative">
+                                        <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">₦</span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="1000"
+                                          value={editingProgram.baseFee || ''}
+                                          onChange={(e) =>
+                                            setEditingProgram((p) =>
+                                              p ? { ...p, baseFee: Number(e.target.value) || 0 } : null
+                                            )
+                                          }
+                                          placeholder="180000"
+                                          className={`${inputClass} pl-8 font-mono tabular-nums`}
+                                        />
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <label className={labelClass}>Billing Cycle</label>
+                                      <select
+                                        value={editingProgram.billingFrequency || 'termly'}
+                                        onChange={(e) =>
+                                          setEditingProgram((p) =>
+                                            p ? { ...p, billingFrequency: e.target.value as any } : null
+                                          )
+                                        }
+                                        className={inputClass}
+                                      >
+                                        <option value="termly">Termly (12 Weeks)</option>
+                                        <option value="monthly">Monthly (4 Weeks)</option>
+                                        <option value="per_session">Per Academic Session (Annual)</option>
+                                      </select>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                      <div>
+                                        <label className={labelClass}>Amount Per Student (₦)</label>
+                                        <div className="relative">
+                                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-xs">₦</span>
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            step="500"
+                                            value={editingProgram.amountPerHead || ''}
+                                            onChange={(e) =>
+                                              setEditingProgram((p) =>
+                                                p ? { ...p, amountPerHead: Number(e.target.value) || 0 } : null
+                                              )
+                                            }
+                                            placeholder="3500"
+                                            className={`${inputClass} pl-8 font-mono tabular-nums`}
+                                          />
+                                        </div>
+                                      </div>
+
+                                      <div>
+                                        <label className={labelClass}>Target Class Range</label>
+                                        <input
+                                          type="text"
+                                          value={editingProgram.classRange || ''}
+                                          onChange={(e) =>
+                                            setEditingProgram((p) => (p ? { ...p, classRange: e.target.value } : null))
+                                          }
+                                          placeholder="e.g. Primary 1 - Primary 6"
+                                          className={inputClass}
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label className={labelClass}>Student Count Offset (±)</label>
+                                        <input
+                                          type="number"
+                                          value={editingProgram.studentAdjustment || 0}
+                                          onChange={(e) =>
+                                            setEditingProgram((p) =>
+                                              p ? { ...p, studentAdjustment: Number(e.target.value) || 0 } : null
+                                            )
+                                          }
+                                          placeholder="0"
+                                          className={`${inputClass} font-mono tabular-nums`}
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+                                      <span className="text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                                        {rawCount} enrolled {adj !== 0 ? `(${adj > 0 ? `+${adj}` : adj} offset)` : ''} = <strong className="text-slate-900 dark:text-white">{netCount} billable</strong> × ₦{rate.toLocaleString()}
+                                      </span>
+                                      <span className="font-mono font-bold text-sm text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                        Total: ₦{computedFeePreview.toLocaleString()}
+                                      </span>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Payment Schedule & Renewal Policy */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                                  {editingProgram.billingModel === 'per_head' && (
+                                    <div>
+                                      <label className={labelClass}>Billing Cycle</label>
+                                      <select
+                                        value={editingProgram.billingFrequency || 'termly'}
+                                        onChange={(e) =>
+                                          setEditingProgram((p) =>
+                                            p ? { ...p, billingFrequency: e.target.value as any } : null
+                                          )
+                                        }
+                                        className={inputClass}
+                                      >
+                                        <option value="termly">Termly (12 Weeks)</option>
+                                        <option value="monthly">Monthly (4 Weeks)</option>
+                                        <option value="per_session">Per Academic Session (Annual)</option>
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  <div>
+                                    <label className={labelClass}>Default Payment Mode</label>
+                                    <select
+                                      value={editingProgram.defaultPaymentMode || 'advance_termly'}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) =>
+                                          p ? { ...p, defaultPaymentMode: e.target.value as any } : null
+                                        )
+                                      }
+                                      className={inputClass}
+                                    >
+                                      <option value="advance_termly">Advance Termly (Upfront)</option>
+                                      <option value="advance_monthly">Advance Monthly (Upfront)</option>
+                                      <option value="post_termly">Post Termly (End of Term)</option>
+                                      <option value="post_monthly">Post Monthly (End of Month)</option>
+                                      <option value="bank_transfer">Bank Transfer / Remittance</option>
+                                      <option value="paystack_card">Online Card / Paystack</option>
+                                    </select>
+                                  </div>
+
+                                  <div>
+                                    <label className={labelClass}>Next Billing Due Date</label>
+                                    <input
+                                      type="date"
+                                      value={editingProgram.nextBillingDueDate || ''}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) =>
+                                          p ? { ...p, nextBillingDueDate: e.target.value } : null
+                                        )
+                                      }
+                                      className={inputClass}
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className={labelClass}>Renewal Policy</label>
+                                    <select
+                                      value={editingProgram.lifecyclePolicy || 'RENEWABLE'}
+                                      onChange={(e) => {
+                                        const nextPolicy = e.target.value as ProgramLifecyclePolicy;
+                                        setEditingProgram((p) =>
+                                          p
+                                            ? {
+                                                ...p,
+                                                lifecyclePolicy: nextPolicy,
+                                                renewalMethod:
+                                                  nextPolicy === 'ONE_OFF' ? 'MANUAL' : p.renewalMethod || 'MANUAL',
+                                              }
+                                            : null
+                                        );
+                                      }}
+                                      className={inputClass}
+                                    >
+                                      <option value="RENEWABLE">Renewable (Recurring)</option>
+                                      <option value="ONE_OFF">One-Off (No Auto-Renewal)</option>
+                                    </select>
+                                  </div>
+
+                                  {(editingProgram.lifecyclePolicy || 'RENEWABLE') === 'RENEWABLE' && (
+                                    <div>
+                                      <label className={labelClass}>Renewal Collection</label>
+                                      <select
+                                        value={editingProgram.renewalMethod || 'MANUAL'}
+                                        onChange={(e) =>
+                                          setEditingProgram((p) =>
+                                            p ? { ...p, renewalMethod: e.target.value as ProgramRenewalMethod } : null
+                                          )
+                                        }
+                                        className={inputClass}
+                                      >
+                                        <option value="MANUAL">Manual Checkout / Bank Transfer</option>
+                                        <option value="AUTOMATIC">Automatic (Verified Consent)</option>
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  <div className={editingProgram.billingModel === 'per_head' ? 'md:col-span-1' : 'md:col-span-2'}>
+                                    <label className={labelClass}>Billing Notes (Optional)</label>
+                                    <input
+                                      type="text"
+                                      value={editingProgram.billingTermsAndNotes || ''}
+                                      onChange={(e) =>
+                                        setEditingProgram((p) =>
+                                          p ? { ...p, billingTermsAndNotes: e.target.value } : null
+                                        )
+                                      }
+                                      placeholder="e.g. Includes robotics hardware kit and EdClub lab access"
+                                      className={inputClass}
+                                    />
+                                  </div>
+                                </div>
+
+                                {/* Optional Time-Limited Complimentary Offer (Progressive Disclosure) */}
+                                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                    <div>
+                                      <h5 className="text-xs font-bold text-slate-900 dark:text-white">
+                                        Time-Limited Complimentary Offer
+                                      </h5>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        Optionally waive fees for a set period (Africa/Lagos) before standard billing resumes automatically.
+                                      </p>
+                                    </div>
+                                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(editingProgram.complimentaryOffer?.enabled)}
+                                        onChange={(e) => {
+                                          const enabled = e.target.checked;
+                                          const todayLagos = getLagosCalendarDateKey(new Date());
+                                          const defaultMonths = 3;
+                                          const computedEnd = computeComplimentaryOfferEndDate(
+                                            todayLagos,
+                                            defaultMonths,
+                                            'MONTHS'
+                                          );
+                                          const preservedFee =
+                                            editingProgram.billingModel === 'per_head'
+                                              ? (netCount > 0 ? netCount : 1) * rate
+                                              : Number(editingProgram.baseFee || 0);
+
+                                          setEditingProgram((p) =>
+                                            p
+                                              ? {
+                                                  ...p,
+                                                  complimentaryOffer: enabled
+                                                    ? {
+                                                        enabled: true,
+                                                        offerType:
+                                                          p.complimentaryOffer?.offerType || 'TEMPORARY_COMPLIMENTARY',
+                                                        startDate: p.complimentaryOffer?.startDate || todayLagos,
+                                                        endDate: p.complimentaryOffer?.endDate || computedEnd,
+                                                        durationMonths:
+                                                          p.complimentaryOffer?.durationMonths ?? defaultMonths,
+                                                        durationUnit: 'MONTHS',
+                                                        standardFee: Math.max(
+                                                          preservedFee,
+                                                          Number(p.complimentaryOffer?.standardFee || 0)
+                                                        ),
+                                                        complimentaryFee: 0,
+                                                        reason:
+                                                          p.complimentaryOffer?.reason ||
+                                                          'Introductory institutional complimentary period',
+                                                        schoolId: selectedSchool?.id || null,
+                                                        programId: p.id || null,
+                                                      }
+                                                    : p.complimentaryOffer
+                                                    ? { ...p.complimentaryOffer, enabled: false }
+                                                    : null,
+                                                }
+                                              : null
+                                          );
+                                        }}
+                                        className="rounded text-brand-red focus:ring-brand-red"
+                                      />
+                                      <span>Enable complimentary period</span>
+                                    </label>
+                                  </div>
+
+                                  {editingProgram.complimentaryOffer?.enabled && (() => {
+                                    const offer = editingProgram.complimentaryOffer!;
+                                    const standardFeePreview =
+                                      editingProgram.billingModel === 'per_head'
+                                        ? (netCount > 0 ? netCount : 1) * rate
+                                        : Number(editingProgram.baseFee || 0);
+                                    const evalStatus = evaluateComplimentaryOfferStatus(offer, standardFeePreview);
+
+                                    return (
+                                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                                          <div>
+                                            <label className={labelClass}>Offer Type</label>
+                                            <select
+                                              value={offer.offerType || 'TEMPORARY_COMPLIMENTARY'}
+                                              onChange={(e) =>
+                                                setEditingProgram((p) =>
+                                                  p?.complimentaryOffer
+                                                    ? {
+                                                        ...p,
+                                                        complimentaryOffer: {
+                                                          ...p.complimentaryOffer,
+                                                          offerType: e.target.value as any,
+                                                        },
+                                                      }
+                                                    : p
+                                                )
+                                              }
+                                              className={inputClass}
+                                            >
+                                              <option value="TEMPORARY_COMPLIMENTARY">Temporary Complimentary</option>
+                                              <option value="PROMOTIONAL_TRIAL">Promotional Trial</option>
+                                              <option value="SCHOLARSHIP_GRANT">Scholarship Grant</option>
+                                            </select>
+                                          </div>
+
+                                          <div>
+                                            <label className={labelClass}>Start Date</label>
+                                            <input
+                                              type="date"
+                                              value={offer.startDate || ''}
+                                              onChange={(e) => {
+                                                const startDate = e.target.value;
+                                                const months = Number(offer.durationMonths || 3);
+                                                const endDate = startDate
+                                                  ? computeComplimentaryOfferEndDate(startDate, months, 'MONTHS')
+                                                  : offer.endDate;
+                                                setEditingProgram((p) =>
+                                                  p?.complimentaryOffer
+                                                    ? {
+                                                        ...p,
+                                                        complimentaryOffer: {
+                                                          ...p.complimentaryOffer,
+                                                          startDate,
+                                                          endDate,
+                                                        },
+                                                      }
+                                                    : p
+                                                );
+                                              }}
+                                              className={inputClass}
+                                            />
+                                          </div>
+
+                                          <div>
+                                            <label className={labelClass}>Duration</label>
+                                            <select
+                                              value={offer.durationMonths ?? 3}
+                                              onChange={(e) => {
+                                                const months = Number(e.target.value) || 3;
+                                                const startDate = offer.startDate || getLagosCalendarDateKey(new Date());
+                                                const endDate = computeComplimentaryOfferEndDate(
+                                                  startDate,
+                                                  months,
+                                                  'MONTHS'
+                                                );
+                                                setEditingProgram((p) =>
+                                                  p?.complimentaryOffer
+                                                    ? {
+                                                        ...p,
+                                                        complimentaryOffer: {
+                                                          ...p.complimentaryOffer,
+                                                          startDate,
+                                                          durationMonths: months,
+                                                          endDate,
+                                                        },
+                                                      }
+                                                    : p
+                                                );
+                                              }}
+                                              className={inputClass}
+                                            >
+                                              <option value={1}>1 Month</option>
+                                              <option value={2}>2 Months</option>
+                                              <option value={3}>3 Months (1 Term)</option>
+                                              <option value={6}>6 Months</option>
+                                              <option value={12}>12 Months</option>
+                                            </select>
+                                          </div>
+
+                                          <div>
+                                            <label className={labelClass}>End Date</label>
+                                            <input
+                                              type="date"
+                                              value={offer.endDate || ''}
+                                              onChange={(e) =>
+                                                setEditingProgram((p) =>
+                                                  p?.complimentaryOffer
+                                                    ? {
+                                                        ...p,
+                                                        complimentaryOffer: {
+                                                          ...p.complimentaryOffer,
+                                                          endDate: e.target.value,
+                                                        },
+                                                      }
+                                                    : p
+                                                )
+                                              }
+                                              className={inputClass}
+                                            />
+                                          </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+                                          <div>
+                                            <label className={labelClass}>Approval Note</label>
+                                            <input
+                                              type="text"
+                                              value={offer.reason || ''}
+                                              onChange={(e) =>
+                                                setEditingProgram((p) =>
+                                                  p?.complimentaryOffer
+                                                    ? {
+                                                        ...p,
+                                                        complimentaryOffer: {
+                                                          ...p.complimentaryOffer,
+                                                          reason: e.target.value,
+                                                        },
+                                                      }
+                                                    : p
+                                                )
+                                              }
+                                              placeholder="e.g. 3-month partnership pilot waiver"
+                                              className={inputClass}
+                                            />
+                                          </div>
+
+                                          <div className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                            <div>
+                                              <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                                                Standard Billing Resumes
+                                              </span>
+                                              <strong className="font-mono text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                                {evalStatus.resumesStandardBillingOn || offer.endDate || 'After offer'} · ₦{standardFeePreview.toLocaleString()}
+                                              </strong>
+                                            </div>
+                                            {!isNewProgram && editingProgram.id && (
+                                              <button
+                                                type="button"
+                                                disabled={savingAction}
+                                                onClick={() => void handleRevokeComplimentaryOffer(editingProgram)}
+                                                className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold shrink-0"
+                                              >
+                                                Revoke Now
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        {/* SECTION 4: MODULES & INSTRUCTORS */}
+                        {programEditorTab === 'access' && (
+                          <div className="space-y-6">
+                            {/* Portal Modules */}
+                            <div>
+                              <label className={labelClass}>Enabled Learning Modules</label>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                                {[
+                                  {
+                                    key: 'hasEdclub',
+                                    label: 'EdClub Typing',
+                                    icon: <Keyboard size={14} />,
+                                    checked: Boolean(editingProgram.hasEdclub),
+                                    onChange: (checked: boolean) =>
+                                      setEditingProgram((p) => (p ? { ...p, hasEdclub: checked } : null)),
+                                  },
+                                  {
+                                    key: 'hasResources',
+                                    label: 'Resources',
+                                    icon: <BookOpen size={14} />,
+                                    checked: editingProgram.hasResources !== false,
+                                    onChange: (checked: boolean) =>
+                                      setEditingProgram((p) => (p ? { ...p, hasResources: checked } : null)),
+                                  },
+                                  {
+                                    key: 'hasAssessments',
+                                    label: 'CBT Exams',
+                                    icon: <ClipboardCheck size={14} />,
+                                    checked: editingProgram.hasAssessments !== false,
+                                    onChange: (checked: boolean) =>
+                                      setEditingProgram((p) => (p ? { ...p, hasAssessments: checked } : null)),
+                                  },
+                                  {
+                                    key: 'hasLiveClasses',
+                                    label: 'Live Classes',
+                                    icon: <Video size={14} />,
+                                    checked: editingProgram.hasLiveClasses !== false,
+                                    onChange: (checked: boolean) =>
+                                      setEditingProgram((p) => (p ? { ...p, hasLiveClasses: checked } : null)),
+                                  },
+                                  {
+                                    key: 'hasCodingLab',
+                                    label: 'Coding Lab',
+                                    icon: <Code size={14} />,
+                                    checked: Boolean(editingProgram.hasCodingLab === true),
+                                    onChange: (checked: boolean) =>
+                                      setEditingProgram((p) => (p ? { ...p, hasCodingLab: checked } : null)),
+                                  },
+                                ].map((mod) => (
+                                  <label
+                                    key={mod.key}
+                                    className={`flex items-center gap-2.5 p-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                                      mod.checked
+                                        ? 'border-slate-900 dark:border-slate-300 bg-slate-50 dark:bg-slate-800/70 text-slate-900 dark:text-white'
+                                        : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={mod.checked}
+                                      onChange={(e) => mod.onChange(e.target.checked)}
+                                      className="rounded text-brand-red focus:ring-brand-red"
+                                    />
+                                    <span className="text-slate-500 dark:text-slate-400">{mod.icon}</span>
+                                    <span className="truncate">{mod.label}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Assigned Instructors */}
+                            <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                <div>
+                                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                                    Assigned Instructors
+                                  </h4>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    Assign lead or co-tutors and specify their contractual payout rates.
+                                  </p>
+                                </div>
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const updatedAlloc = (editingProgram.assignedTutors || []).filter((_, i) => i !== idx);
-                                    setEditingProgram(p => p ? { ...p, assignedTutors: updatedAlloc } : null);
+                                    const defaultTutor = staffList[0] || { id: `staff-${Date.now()}`, name: '', email: '' };
+                                    const newAlloc: AssignedTutorAllocation = {
+                                      tutorId: defaultTutor.id,
+                                      tutorName: defaultTutor.name,
+                                      tutorEmail: defaultTutor.email,
+                                      payoutRate: 0,
+                                      payoutType: 'per_term',
+                                      role: (editingProgram.assignedTutors?.length || 0) === 0 ? 'lead' : 'co_tutor',
+                                      notes: ''
+                                    };
+                                    setEditingProgram((p) =>
+                                      p
+                                        ? {
+                                            ...p,
+                                            assignedTutors: [...(p.assignedTutors || []), newAlloc],
+                                          }
+                                        : null
+                                    );
                                   }}
-                                  className="min-h-8 min-w-8 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg flex items-center justify-center transition-all"
-                                  title="Remove Tutor"
+                                  className="min-h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors self-start sm:self-auto"
                                 >
-                                  <Trash2 size={14} />
+                                  <Plus size={14} className="text-brand-red" /> Add Instructor
                                 </button>
                               </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
 
-                    <div className="flex justify-end gap-3 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingProgram(null)}
-                        className="min-h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={savingAction}
-                        className="min-h-10 px-5 rounded-xl bg-brand-red text-white text-xs font-black inline-flex items-center gap-2"
-                      >
-                        {savingAction ? <Loader2 className="animate-spin" size={14} /> : <Check size={14} />}
-                        Save Programme Configuration
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
+                              {(!editingProgram.assignedTutors || editingProgram.assignedTutors.length === 0) ? (
+                                <div className="p-6 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-500 dark:text-slate-400">
+                                  No instructors assigned yet. Click <strong>Add Instructor</strong> to assign tutors and set payouts.
+                                </div>
+                              ) : (
+                                <div className="space-y-2.5">
+                                  {editingProgram.assignedTutors.map((alloc, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="p-3.5 bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-xl grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                                    >
+                                      <div className="md:col-span-4">
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                                          Instructor
+                                        </label>
+                                        {staffList.length > 0 ? (
+                                          <select
+                                            value={alloc.tutorId}
+                                            onChange={(e) => {
+                                              const selected = staffList.find((s) => s.id === e.target.value);
+                                              const updatedAlloc = [...(editingProgram.assignedTutors || [])];
+                                              updatedAlloc[idx] = {
+                                                ...alloc,
+                                                tutorId: e.target.value,
+                                                tutorName: selected?.name || '',
+                                                tutorEmail: selected?.email || '',
+                                              };
+                                              setEditingProgram((p) =>
+                                                p ? { ...p, assignedTutors: updatedAlloc } : null
+                                              );
+                                            }}
+                                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white"
+                                          >
+                                            {staffList.map((s) => (
+                                              <option key={s.id} value={s.id}>
+                                                {s.name} ({s.email})
+                                              </option>
+                                            ))}
+                                          </select>
+                                        ) : (
+                                          <input
+                                            value={alloc.tutorName}
+                                            onChange={(e) => {
+                                              const updatedAlloc = [...(editingProgram.assignedTutors || [])];
+                                              updatedAlloc[idx] = { ...alloc, tutorName: e.target.value };
+                                              setEditingProgram((p) =>
+                                                p ? { ...p, assignedTutors: updatedAlloc } : null
+                                              );
+                                            }}
+                                            placeholder="Instructor Full Name"
+                                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white"
+                                          />
+                                        )}
+                                      </div>
+
+                                      <div className="md:col-span-2">
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                                          Role
+                                        </label>
+                                        <select
+                                          value={alloc.role || 'lead'}
+                                          onChange={(e) => {
+                                            const updatedAlloc = [...(editingProgram.assignedTutors || [])];
+                                            updatedAlloc[idx] = { ...alloc, role: e.target.value as any };
+                                            setEditingProgram((p) => (p ? { ...p, assignedTutors: updatedAlloc } : null));
+                                          }}
+                                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white"
+                                        >
+                                          <option value="lead">Lead Instructor</option>
+                                          <option value="co_tutor">Co-Tutor</option>
+                                          <option value="technical_facilitator">Lab Facilitator</option>
+                                          <option value="assistant">Assistant</option>
+                                        </select>
+                                      </div>
+
+                                      <div className="md:col-span-3">
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                                          Payout (₦ NGN)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="1000"
+                                          value={alloc.payoutRate}
+                                          onChange={(e) => {
+                                            const updatedAlloc = [...(editingProgram.assignedTutors || [])];
+                                            updatedAlloc[idx] = { ...alloc, payoutRate: Number(e.target.value) || 0 };
+                                            setEditingProgram((p) => (p ? { ...p, assignedTutors: updatedAlloc } : null));
+                                          }}
+                                          placeholder="50000"
+                                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400"
+                                        />
+                                      </div>
+
+                                      <div className="md:col-span-2">
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                                          Frequency
+                                        </label>
+                                        <select
+                                          value={alloc.payoutType || 'per_term'}
+                                          onChange={(e) => {
+                                            const updatedAlloc = [...(editingProgram.assignedTutors || [])];
+                                            updatedAlloc[idx] = { ...alloc, payoutType: e.target.value as any };
+                                            setEditingProgram((p) => (p ? { ...p, assignedTutors: updatedAlloc } : null));
+                                          }}
+                                          className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white"
+                                        >
+                                          <option value="per_term">Per Term</option>
+                                          <option value="per_month">Per Month</option>
+                                          <option value="per_student">Per Student</option>
+                                          <option value="fixed_stipend">Fixed Stipend</option>
+                                        </select>
+                                      </div>
+
+                                      <div className="md:col-span-1 flex justify-end">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const updatedAlloc = (editingProgram.assignedTutors || []).filter(
+                                              (_, i) => i !== idx
+                                            );
+                                            setEditingProgram((p) => (p ? { ...p, assignedTutors: updatedAlloc } : null));
+                                          }}
+                                          className="min-h-9 min-w-9 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg flex items-center justify-center transition-colors"
+                                          title="Remove Instructor"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Workspace Footer Bar */}
+                      <div className="px-6 py-4 bg-slate-50/70 dark:bg-slate-950/40 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={currentStepIndex <= 0}
+                            onClick={() => {
+                              if (currentStepIndex > 0) {
+                                setProgramEditorTab(editorSteps[currentStepIndex - 1].id);
+                              }
+                            }}
+                            className="min-h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 inline-flex items-center gap-1 transition-colors"
+                          >
+                            <ChevronLeft size={14} /> Previous
+                          </button>
+                          {currentStepIndex < editorSteps.length - 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setProgramEditorTab(editorSteps[currentStepIndex + 1].id)}
+                              className="min-h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1 transition-colors"
+                            >
+                              Next: {editorSteps[currentStepIndex + 1].label} <ChevronRight size={14} />
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingProgram(null);
+                              setCompletionRevertedNotice(false);
+                            }}
+                            className="min-h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold transition-colors"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingAction}
+                            className="min-h-10 px-5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-60"
+                          >
+                            {savingAction ? <Loader2 className="animate-spin" size={14} /> : <Check size={14} />}
+                            {isNewProgram ? 'Deploy Programme' : 'Save Changes'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  </div>
+                );
+              })()}
 
               {/* SECTIONS: ACTIVE PROGRAMMES vs HISTORICAL RECORDS */}
               {(() => {
-                const activeList = programsList.filter(p => p.status !== 'COMPLETED' && p.status !== 'HISTORICAL');
-                const historyList = programsList.filter(p => p.status === 'COMPLETED' || p.status === 'HISTORICAL');
+                const activeList = programsList.filter((p) => p.status !== 'COMPLETED' && p.status !== 'HISTORICAL');
+                const historyList = programsList.filter((p) => p.status === 'COMPLETED' || p.status === 'HISTORICAL');
 
                 return (
                   <div className="space-y-8">
                     {/* 1. ACTIVE PROGRAMMES */}
                     <div className="space-y-4">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
                         <div className="flex items-center gap-2">
-                          <BookOpen size={18} className="text-brand-red" />
-                          <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider">
-                            Current &amp; Active Programmes ({activeList.length})
+                          <BookOpen size={16} className="text-brand-red" />
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                            Active Programmes ({activeList.length})
                           </h3>
                         </div>
-                        <span className="text-xs text-slate-500 font-medium">
-                          Active classroom tracks currently undergoing instruction
+                        <span className="text-xs text-slate-500">
+                          Tracks currently scheduled or active for this institution
                         </span>
                       </div>
 
                       {activeList.length === 0 ? (
-                        <div className="text-center py-12 px-6 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-3xl space-y-2">
-                          <BookOpen size={28} className="mx-auto text-slate-300 dark:text-slate-600" />
-                          <h4 className="font-bold text-xs text-slate-800 dark:text-slate-200">No active programmes currently assigned</h4>
-                          <p className="text-[11px] text-slate-500 max-w-sm mx-auto">
-                            Deploy a technology programme track to begin scheduling live classes for this institution.
+                        <div className="text-center py-12 px-6 bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl space-y-2">
+                          <BookOpen size={24} className="mx-auto text-slate-300 dark:text-slate-600" />
+                          <h4 className="font-semibold text-xs text-slate-800 dark:text-slate-200">
+                            No active programmes assigned
+                          </h4>
+                          <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                            Deploy a programme above to configure curriculum access, tuition billing, and instructor allocations.
                           </p>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {activeList.map(prog => {
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {activeList.map((prog) => {
                             const norm = normalizeSchoolProgrammeRecord(prog, 0, {
                               schoolId: selectedSchool?.id,
                               billableStudentCount:
@@ -2737,196 +3162,189 @@ const AdminSchools: React.FC = () => {
                                   ? Math.max(0, cadets.length + Number(prog.studentAdjustment || 0))
                                   : 0,
                             });
+
+                            const enabledModules = [
+                              prog.hasEdclub ? 'EdClub' : null,
+                              prog.hasResources !== false ? 'Resources' : null,
+                              prog.hasAssessments !== false ? 'CBT Exams' : null,
+                              prog.hasLiveClasses !== false ? 'Live Classes' : null,
+                              prog.hasCodingLab === true ? 'Coding Lab' : null,
+                            ].filter(Boolean);
+
+                            const feeSummary =
+                              norm.paymentRequirement === 'FREE'
+                                ? 'Permanently Free'
+                                : norm.complimentaryEvaluation.isActiveComplimentary
+                                ? `Complimentary until ${norm.complimentaryEvaluation.endDate}`
+                                : `₦${norm.standardFee.toLocaleString()} / ${prog.billingFrequency || 'termly'}`;
+
                             return (
-                            <div
-                              key={prog.id}
-                              className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col justify-between"
-                            >
-                              <div>
-                                <div className="flex items-start justify-between gap-3">
-                                  <div>
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-50 text-brand-red dark:bg-red-950/40">
-                                        {prog.status}
-                                      </span>
-                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                        {norm.lifecyclePolicy === 'ONE_OFF' ? 'One-Off' : 'Renewable'}
-                                      </span>
-                                      {norm.paymentRequirement === 'FREE' ? (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
-                                          Permanently Free
+                              <div
+                                key={prog.id}
+                                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4"
+                              >
+                                <div className="space-y-3">
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                          {prog.status === 'ACTIVE' ? 'Active' : prog.status}
                                         </span>
-                                      ) : norm.complimentaryEvaluation.isActiveComplimentary ? (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300">
-                                          Complimentary until {norm.complimentaryEvaluation.endDate}
+                                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                                        <span className="font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                                          {feeSummary}
                                         </span>
-                                      ) : norm.complimentaryEvaluation.status === 'EXPIRED' ? (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
-                                          Offer Ended • ₦{norm.standardFee.toLocaleString()} Due
-                                        </span>
-                                      ) : null}
-                                      {prog.hasCodingLab === true && (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
-                                          Coding Lab Enabled
-                                        </span>
-                                      )}
-                                      {prog.isGeneralProgram && (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40">
-                                          General School Track
-                                        </span>
-                                      )}
-                                      {prog.durationMode === 'admin_controlled' ? (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40">
-                                          Admin-Controlled Duration
-                                        </span>
-                                      ) : null}
+                                        {prog.isGeneralProgram && (
+                                          <>
+                                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                                            <span className="text-slate-500">Default Track</span>
+                                          </>
+                                        )}
+                                      </div>
+                                      <h4 className="text-base font-bold text-slate-900 dark:text-white mt-1 truncate">
+                                        {prog.name}
+                                      </h4>
                                     </div>
-                                    <h3 className="text-base font-black text-slate-900 dark:text-white mt-2">
-                                      {prog.name}
-                                    </h3>
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingProgram(prog);
-                                        setIsNewProgram(false);
-                                      }}
-                                      className="min-h-8 min-w-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-all"
-                                      title="Edit Programme"
-                                    >
-                                      <Edit3 size={15} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteProgram(prog.id)}
-                                      className="min-h-8 min-w-8 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-all"
-                                      title="Delete Programme"
-                                    >
-                                      <Trash2 size={15} />
-                                    </button>
-                                  </div>
-                                </div>
 
-                                <p className="text-xs text-slate-600 dark:text-slate-400 mt-2.5 leading-relaxed">
-                                  {prog.description}
-                                </p>
-
-                                {/* Lifecycle Date Indicators */}
-                                <div className="mt-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800 text-[11px] flex justify-between items-center">
-                                  <span className="text-slate-500">
-                                    Start: <strong>{prog.startDate ? new Date(prog.startDate).toLocaleDateString('en-NG', { dateStyle: 'medium' }) : 'Ongoing'}</strong>
-                                  </span>
-                                  <span className="text-slate-500">
-                                    End: <strong>{prog.durationMode === 'admin_controlled' ? 'Admin Controlled' : prog.endDate ? new Date(prog.endDate).toLocaleDateString('en-NG', { dateStyle: 'medium' }) : 'Active'}</strong>
-                                  </span>
-                                </div>
-
-                                {/* Render Assigned Tutors */}
-                                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-                                  <div className="flex items-center justify-between mb-1.5">
-                                    <span className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                                      <Users size={12} className="text-brand-red" />
-                                      Assigned Instructors ({prog.assignedTutors?.length || 0}):
-                                    </span>
-                                  </div>
-                                  {(!prog.assignedTutors || prog.assignedTutors.length === 0) ? (
-                                    <p className="text-[11px] text-slate-400 italic">No tutors assigned yet.</p>
-                                  ) : (
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {prog.assignedTutors.map((t, idx) => (
-                                        <div
-                                          key={idx}
-                                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-[10px] flex items-center gap-1.5"
-                                        >
-                                          <span className="font-bold text-slate-900 dark:text-white">{t.tutorName}</span>
-                                          <span className="px-1 py-0.2 rounded text-[8px] font-black uppercase bg-red-100 text-brand-red dark:bg-red-950/60">
-                                            {t.role || 'Tutor'}
-                                          </span>
-                                        </div>
-                                      ))}
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => openProgramEditor(prog, false)}
+                                        className="min-h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                                      >
+                                        <Edit3 size={13} /> Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteProgram(prog.id)}
+                                        className="min-h-8 min-w-8 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors"
+                                        title="Delete Programme"
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
                                     </div>
+                                  </div>
+
+                                  {prog.description && (
+                                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2">
+                                      {prog.description}
+                                    </p>
                                   )}
+
+                                  {/* Structured Metadata Row */}
+                                  <div className="grid grid-cols-3 gap-3 py-3 border-y border-slate-100 dark:border-slate-800 text-[11px]">
+                                    <div>
+                                      <span className="text-slate-400 block">Cohort</span>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                                        {prog.level || 'All Cohorts'}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400 block">Duration</span>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                                        {prog.durationMode === 'fixed_dates' && prog.endDate
+                                          ? `Ends ${new Date(prog.endDate).toLocaleDateString('en-NG', { dateStyle: 'medium' })}`
+                                          : 'Admin Controlled'}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-slate-400 block">Instructors</span>
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                                        {prog.assignedTutors && prog.assignedTutors.length > 0
+                                          ? prog.assignedTutors.map((t) => t.tutorName).join(', ')
+                                          : 'Unassigned'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-3">
+                                  <span className="text-[11px] text-slate-500 truncate">
+                                    {enabledModules.length > 0 ? enabledModules.join(' · ') : 'No modules enabled'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeclareCompleted(prog)}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                                  >
+                                    <CheckCircle2 size={13} className="text-emerald-400" />
+                                    Declare Completed
+                                  </button>
                                 </div>
                               </div>
-
-                              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                                <div className="text-[11px] text-slate-500">
-                                  Cohort: <strong className="text-slate-700 dark:text-slate-300">{prog.level || 'All Cohorts'}</strong>
-                                </div>
-
-                                {/* Section 2 Requirement: Declare Completed button */}
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeclareCompleted(prog)}
-                                  className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition-all shadow-xs"
-                                >
-                                  <CheckCircle2 size={13} className="text-emerald-400" />
-                                  <span>Declare Completed</span>
-                                </button>
-                              </div>
-                            </div>
                             );
                           })}
                         </div>
                       )}
                     </div>
 
-                    {/* 2. PROGRAMME HISTORY & HISTORICAL RECORDS */}
-                    <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-                      <div className="flex items-center justify-between">
+                    {/* 2. PROGRAMME HISTORY & COMPLETED RECORDS */}
+                    <div className="space-y-4 pt-6 border-t border-slate-200/80 dark:border-slate-800">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
                         <div className="flex items-center gap-2">
-                          <HistoryIcon size={18} className="text-slate-400" />
-                          <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                          <HistoryIcon size={16} className="text-slate-400" />
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                             Programme History &amp; Completed Records ({historyList.length})
                           </h3>
                         </div>
-                        <span className="text-xs text-slate-500 font-medium">
-                          Completed and legacy archived programmes (retained permanently)
+                        <span className="text-xs text-slate-500">
+                          Click Edit on any completed record to review or undeclare completion
                         </span>
                       </div>
 
                       {historyList.length === 0 ? (
-                        <div className="text-center py-10 px-6 bg-slate-50/50 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800 rounded-3xl">
-                          <HistoryIcon size={24} className="mx-auto text-slate-300 dark:text-slate-600 mb-1" />
-                          <p className="text-xs font-bold text-slate-700 dark:text-slate-300">No programme history yet.</p>
+                        <div className="text-center py-10 px-6 bg-slate-50/50 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
+                          <HistoryIcon size={22} className="mx-auto text-slate-300 dark:text-slate-600 mb-1" />
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            No completed programmes yet.
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            When an active programme is declared completed or legacy records are entered, they will appear here.
+                            Programmes declared completed or manually archived will appear here.
                           </p>
                         </div>
                       ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {historyList.map(prog => (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {historyList.map((prog) => (
                             <div
                               key={prog.id}
-                              className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-5 shadow-xs flex flex-col justify-between opacity-90"
+                              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-3"
                             >
                               <div>
                                 <div className="flex items-start justify-between gap-3">
-                                  <div>
-                                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
-                                      Completed Record
-                                    </span>
-                                    <h4 className="text-sm font-black text-slate-900 dark:text-white mt-1.5">
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 text-[11px]">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-400">
+                                        <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
+                                        Completed
+                                      </span>
+                                      {prog.completedAt && (
+                                        <>
+                                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                                          <span className="font-mono text-slate-500 tabular-nums">
+                                            {new Date(prog.completedAt).toLocaleDateString('en-NG', { dateStyle: 'medium' })}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                    <h4 className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate">
                                       {prog.name}
                                     </h4>
                                   </div>
-                                  <div className="flex items-center gap-1.5">
+
+                                  <div className="flex items-center gap-1 shrink-0">
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setEditingProgram(prog);
-                                        setIsNewProgram(false);
-                                      }}
-                                      className="min-h-7 min-w-7 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-all"
-                                      title="Edit Record"
+                                      onClick={() => openProgramEditor(prog, false)}
+                                      className="min-h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                      title="Edit or undeclare completion"
                                     >
-                                      <Edit3 size={13} />
+                                      <Edit3 size={13} /> Edit Programme
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => handleDeleteProgram(prog.id)}
-                                      className="min-h-7 min-w-7 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-all"
+                                      className="min-h-8 min-w-8 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center transition-colors"
                                       title="Delete Record"
                                     >
                                       <Trash2 size={13} />
@@ -2935,23 +3353,25 @@ const AdminSchools: React.FC = () => {
                                 </div>
 
                                 {prog.description && (
-                                  <p className="text-[11px] text-slate-500 mt-2 line-clamp-2">
+                                  <p className="text-xs text-slate-500 mt-2 line-clamp-2">
                                     {prog.description}
                                   </p>
                                 )}
 
                                 {prog.notes && (
-                                  <div className="mt-2 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 text-[10px] text-slate-600 dark:text-slate-300">
+                                  <div className="mt-2.5 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/50 text-[11px] text-slate-600 dark:text-slate-300">
                                     <strong>Archive note:</strong> {prog.notes}
                                   </div>
                                 )}
                               </div>
 
-                              <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 flex justify-between items-center">
+                              <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 flex justify-between items-center">
                                 <span>Cohort: {prog.level || 'All Cohorts'}</span>
-                                {prog.completedAt && (
-                                  <span>Completed: {new Date(prog.completedAt).toLocaleDateString('en-NG', { dateStyle: 'medium' })}</span>
-                                )}
+                                <span>
+                                  {prog.assignedTutors?.length
+                                    ? `${prog.assignedTutors.length} instructor${prog.assignedTutors.length === 1 ? '' : 's'}`
+                                    : 'Archived track'}
+                                </span>
                               </div>
                             </div>
                           ))}
@@ -2961,6 +3381,60 @@ const AdminSchools: React.FC = () => {
                   </div>
                 );
               })()}
+
+              {/* Clean In-App Declare Completed Confirmation Modal */}
+              {declareCompleteTarget && (
+                <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+                  <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          Declare Programme Completed
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Move <strong>{declareCompleteTarget.name}</strong> to Programme History. You can undeclare completion later via Edit Programme.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDeclareCompleteTarget(null)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className={labelClass}>Completion Date</label>
+                      <input
+                        type="date"
+                        value={declareCompleteDate}
+                        onChange={(e) => setDeclareCompleteDate(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setDeclareCompleteTarget(null)}
+                        className="min-h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAction}
+                        onClick={() => void handleConfirmDeclareCompleted()}
+                        className="min-h-9 px-4 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        {savingAction ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                        Confirm Completion
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

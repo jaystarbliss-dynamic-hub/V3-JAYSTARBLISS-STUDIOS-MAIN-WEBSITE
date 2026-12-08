@@ -235,7 +235,7 @@ export async function checkAndNotifyExpiredAssessments(params: {
   const throttleKey = `jdi_deadline_summary_chk_${params.role}_${params.uid}`;
   try {
     const lastRun = Number(sessionStorage.getItem(throttleKey) || 0);
-    if (Date.now() - lastRun < 5 * 60 * 1000) return;
+    if (Date.now() - lastRun < 20 * 60 * 1000) return;
     sessionStorage.setItem(throttleKey, String(Date.now()));
   } catch {
     // ignore storage errors

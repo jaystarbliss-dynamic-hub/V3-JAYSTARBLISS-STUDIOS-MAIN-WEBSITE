@@ -54,7 +54,12 @@ import {
   normalizeWorkType,
   resolveCanonicalExamStatus,
 } from '../../lib/classes';
-import { getPortalCache, setPortalCache } from '../../lib/portalDataCache';
+import {
+  PORTAL_CACHE_TTL,
+  getPortalCache,
+  setPortalCache,
+} from '../../lib/portalDataCache';
+import { usePortalScrollRestoration } from '../../hooks/usePortalPageState';
 import { getActiveImpersonation, getEffectiveAuth } from '../../utils/impersonation';
 import {
   doesScheduleMatchStudent,
@@ -290,33 +295,40 @@ export const StudentDashboard: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
 
-  const fetchStudentData = async () => {
-    const cachedSnapshot = getPortalCache<{
-      student: StudentInfo | null;
-      modules: ProgramModule[];
-      exams: ExamItem[];
-      releasedGrades: StudentGradeRecord[];
-      studentSchedules: any[];
-      dynamicMilestones: DynamicMilestone[];
-      studentAssignments: DynamicAssignment[];
-      curriculumTopics: string[];
-      enrolledProgramName: string;
-      attendanceProgressInfo: {
-        percentage: number;
-        attendedSessions: number;
-        expectedSessions: number;
-        source: 'MANUAL_OVERRIDE' | 'AUTO_ATTENDANCE' | 'PRIOR_LEARNING' | 'NONE';
-        completedTopics: string[];
-      };
-      isEdclubAllowed: boolean;
-      programDetails: {
-        hasStages: boolean;
-        stageNumber?: number;
-        stageName?: string;
-        seriesName?: string;
-        nextProgramTitle?: string;
-      };
-    }>('student_dashboard_snapshot', 'student', 10 * 60 * 1000);
+  usePortalScrollRestoration('student_dashboard', 'student');
+
+  const fetchStudentData = async (forceRefresh = false) => {
+    const cachedSnapshot = !forceRefresh
+      ? getPortalCache<{
+          student: StudentInfo | null;
+          modules: ProgramModule[];
+          exams: ExamItem[];
+          releasedGrades: StudentGradeRecord[];
+          studentSchedules: any[];
+          dynamicMilestones: DynamicMilestone[];
+          studentAssignments: DynamicAssignment[];
+          curriculumTopics: string[];
+          enrolledProgramName: string;
+          attendanceProgressInfo: {
+            percentage: number;
+            attendedSessions: number;
+            expectedSessions: number;
+            source: 'MANUAL_OVERRIDE' | 'AUTO_ATTENDANCE' | 'PRIOR_LEARNING' | 'NONE';
+            completedTopics: string[];
+          };
+          isEdclubAllowed: boolean;
+          programDetails: {
+            hasStages: boolean;
+            stageNumber?: number;
+            stageName?: string;
+            seriesName?: string;
+            nextProgramTitle?: string;
+          };
+        }>('student_dashboard_snapshot', 'student', PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS, {
+          allowStale: true,
+          staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS,
+        })
+      : null;
 
     if (cachedSnapshot?.data?.student) {
       const snap = cachedSnapshot.data;
@@ -333,6 +345,10 @@ export const StudentDashboard: React.FC = () => {
       setIsEdclubAllowed(Boolean(snap.isEdclubAllowed));
       if (snap.programDetails) setProgramDetails(snap.programDetails);
       setLoading(false);
+      // Fresh cache hit: restore instantaneously with 0 Firestore reads
+      if (cachedSnapshot.isFresh) {
+        return;
+      }
     } else {
       setLoading(true);
     }
@@ -626,19 +642,19 @@ export const StudentDashboard: React.FC = () => {
         }
       }
 
-      // Query programs collection to determine if program is multi-stage or standalone
+      // Reuse cached programs catalog map (avoids duplicate full-collection download of `programs`)
       let matchedProgramDoc: any = null;
+      let cachedAllProgramsMap = new Map<string, any>();
       const selectedIds: string[] = Array.isArray((studentRecord as any).selectedProgramIds)
         ? (studentRecord as any).selectedProgramIds
         : Array.isArray((studentRecord as any).assignedTrackIds)
         ? (studentRecord as any).assignedTrackIds
         : [];
       try {
-        const progsSnap = await getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any));
-        progsSnap.docs.forEach((d: any) => {
-          const p = d.data();
+        cachedAllProgramsMap = await fetchAllProgramsMap().catch(() => new Map());
+        cachedAllProgramsMap.forEach((p: any, progId: string) => {
           const pTitle = String(p.title || p.name || '').trim().toLowerCase();
-          const isIdMatch = selectedIds.includes(d.id) || (studentRecord as any).programId === d.id;
+          const isIdMatch = selectedIds.includes(progId) || (studentRecord as any).programId === progId;
           const isMatch =
             isIdMatch ||
             assignedProgramsList.some(ap => ap === pTitle || ap.includes(pTitle) || pTitle.includes(ap)) ||
@@ -732,7 +748,9 @@ export const StudentDashboard: React.FC = () => {
           new Set([currentStudentId, currentUid, (studentRecord as any).studentId].filter(Boolean) as string[])
         );
         const [allProgramsMap, progressRecs, priorRecs, attendanceRecs] = await Promise.all([
-          fetchAllProgramsMap().catch(() => new Map()),
+          cachedAllProgramsMap.size > 0
+            ? Promise.resolve(cachedAllProgramsMap)
+            : fetchAllProgramsMap().catch(() => new Map()),
           currentStudentId ? fetchStudentProgressRecords(currentStudentId).catch(() => []) : Promise.resolve([]),
           currentStudentId ? fetchStudentPriorLearningRecognitions(currentStudentId).catch(() => []) : Promise.resolve([]),
           fetchStudentAttendanceRecords(studentIdKeys).catch(() => []),
@@ -945,13 +963,26 @@ export const StudentDashboard: React.FC = () => {
             ]
           : [];
 
+        const scopedSchoolId = String(studentRecord.schoolId || '').trim();
         const [pRes, pLink, rSnap, eSnap, jdiExamsSnap, schoolExamsSnap] = await Promise.all([
           Promise.all(pResQueries),
           Promise.all(pLinkQueries),
           getDocs(query(collection(db, 'resources'), limit(25))).catch(() => ({ docs: [] } as any)),
           getDocs(query(collection(db, 'exams'), limit(50))).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, 'jdiExams')).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, 'schoolExams')).catch(() => ({ docs: [] } as any)),
+          getDocs(
+            query(
+              collection(db, 'jdiExams'),
+              where('status', 'in', ['active', 'published', 'scheduled', 'ongoing', 'ACTIVE', 'PUBLISHED']),
+              limit(80)
+            )
+          ).catch(() =>
+            getDocs(query(collection(db, 'jdiExams'), limit(80))).catch(() => ({ docs: [] } as any))
+          ),
+          scopedSchoolId
+            ? getDocs(
+                query(collection(db, 'schoolExams'), where('schoolId', '==', scopedSchoolId), limit(60))
+              ).catch(() => ({ docs: [] } as any))
+            : Promise.resolve({ docs: [] } as any),
         ]);
 
         personalResourceResults = pRes;
@@ -1181,15 +1212,32 @@ export const StudentDashboard: React.FC = () => {
       });
       setExams(resolvedExamsList);
 
-      // Load released exam/test attempts for analytics grade trends
+      // Load released exam/test attempts scoped strictly to this student (eliminates full-collection scan)
       let resolvedReleasedGrades: StudentGradeRecord[] = [];
       try {
         const allDbs = getAllClientDatabases();
-        const attemptSnaps = await Promise.all(
-          allDbs.map((inst) =>
-            getDocs(collection(inst, 'jdiExamAttempts')).catch(() => ({ docs: [] } as any))
-          )
-        );
+        const aliasBatch = studentIdentityAliases.slice(0, 10);
+        const attemptSnaps =
+          aliasBatch.length > 0
+            ? await Promise.all(
+                allDbs.flatMap((inst) => [
+                  getDocs(
+                    query(
+                      collection(inst, 'jdiExamAttempts'),
+                      where('studentUid', 'in', aliasBatch),
+                      limit(80)
+                    )
+                  ).catch(() => ({ docs: [] } as any)),
+                  getDocs(
+                    query(
+                      collection(inst, 'jdiExamAttempts'),
+                      where('studentId', 'in', aliasBatch),
+                      limit(80)
+                    )
+                  ).catch(() => ({ docs: [] } as any)),
+                ])
+              )
+            : [];
         const gradesMap = new Map<string, StudentGradeRecord>();
         const studentIdentitySet = new Set(studentIdentityAliases);
         attemptSnaps.forEach((snap: any) => {
@@ -1289,8 +1337,38 @@ export const StudentDashboard: React.FC = () => {
         const pId = studentRecord?.parentId;
         const currentProg = resolvedProgramTitle.toLowerCase().trim();
 
-        const [schSnap, netlifySchedules] = await Promise.all([
-          getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
+        const scopedScheduleQueries: Promise<any>[] = [];
+        if (currentStudentId) {
+          scopedScheduleQueries.push(
+            getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentStudentId), limit(60))).catch(
+              () => ({ docs: [] } as any)
+            )
+          );
+        }
+        if (currentUid && currentUid !== currentStudentId) {
+          scopedScheduleQueries.push(
+            getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentUid), limit(60))).catch(
+              () => ({ docs: [] } as any)
+            )
+          );
+        }
+        if (schId) {
+          scopedScheduleQueries.push(
+            getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', schId), limit(80))).catch(
+              () => ({ docs: [] } as any)
+            )
+          );
+        }
+        if (pId) {
+          scopedScheduleQueries.push(
+            getDocs(query(collection(db, 'classSchedules'), where('parentId', '==', String(pId)), limit(60))).catch(
+              () => ({ docs: [] } as any)
+            )
+          );
+        }
+
+        const [scopedScheduleSnaps, netlifySchedules] = await Promise.all([
+          Promise.all(scopedScheduleQueries),
           authUser?.getIdToken().then((token: string | null | undefined) => 
             token ? fetch(`/.netlify/functions/class-schedules?schoolId=${encodeURIComponent(schId)}&studentId=${encodeURIComponent(currentStudentId)}`, {
               headers: { Authorization: `Bearer ${token}` }
@@ -1300,7 +1378,9 @@ export const StudentDashboard: React.FC = () => {
 
         const combinedRaw = [
           ...(Array.isArray(netlifySchedules?.schedules) ? netlifySchedules.schedules : []),
-          ...schSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
+          ...scopedScheduleSnaps.flatMap((snap: any) =>
+            (snap?.docs || []).map((d: any) => ({ id: d.id, ...d.data() }))
+          ),
         ];
 
         const enrollmentCtx = await resolveFullStudentEnrollmentContext(lookupUid || currentStudentId);
@@ -1348,7 +1428,11 @@ export const StudentDashboard: React.FC = () => {
           isEdclubAllowed: edclubAccess,
           programDetails: resolvedProgramDetails,
         },
-        { roleHint: 'student' }
+        {
+          roleHint: 'student',
+          storage: 'session',
+          tags: ['student_dashboard', 'assignments', 'exams', 'schedules'],
+        }
       );
     } catch (error) {
       console.error('Error loading student dashboard:', error);
