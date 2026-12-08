@@ -125,6 +125,9 @@ const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReport
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
 import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
+import { getPortalCache, setPortalCache } from "./lib/portalDataCache";
+import { isMasqueradingActive } from "./utils/impersonation";
+import type { PortalEntitlementResult } from "../api/_lib/subscription-core";
 
 const StudentBillingGate = () => {
   const [decision, setDecision] = useState<"checking" | "allow" | "deny">(() => {
@@ -213,32 +216,106 @@ const StudentCapabilityGuard: React.FC<{
   capability: "assessments" | "codingLabAssessment";
   children: React.ReactNode;
 }> = ({ capability, children }) => {
-  const [status, setStatus] = useState<"checking" | "allow" | "deny">("checking");
+  const ENTITLEMENT_TTL_MS = 12 * 60 * 60 * 1000;
+
+  const evaluateDecision = (
+    entitlement: PortalEntitlementResult | null,
+    isClientFallback = false
+  ): "allow" | "deny" => {
+    if (!entitlement) return "allow";
+    // Allow viewing/interacting with assessments when in historical mode (completed assessments/reports),
+    // and only hard-block when the account is genuinely locked by an authoritative entitlement check.
+    if (entitlement.isLocked && !entitlement.basicHistoricalOnlyMode) {
+      return isClientFallback ? "allow" : "deny";
+    }
+    if (entitlement.basicHistoricalOnlyMode && capability !== "assessments") {
+      return isClientFallback ? "allow" : "deny";
+    }
+    const caps = entitlement.effectiveCapabilities;
+    if (caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)) {
+      const permitted =
+        capability === "assessments"
+          ? caps.hasAssessments
+          : Boolean(caps.hasCodingLab || caps.hasAssessments);
+      if (!permitted && !isClientFallback) {
+        return "deny";
+      }
+    }
+    return "allow";
+  };
+
+  const [status, setStatus] = useState<"checking" | "allow" | "deny">(() => {
+    if (typeof window !== "undefined" && !isMasqueradingActive()) {
+      const cached = getPortalCache<PortalEntitlementResult>(
+        "entitlement",
+        "student",
+        ENTITLEMENT_TTL_MS
+      );
+      if (cached?.data) {
+        return evaluateDecision(cached.data, false);
+      }
+    }
+    return "checking";
+  });
 
   useEffect(() => {
+    if (status !== "checking") return;
     let active = true;
     const verify = async () => {
       try {
+        if (typeof (auth as any).authStateReady === "function") {
+          await (auth as any).authStateReady().catch(() => undefined);
+        }
+        if (!active) return;
+
+        // 1. Reuse the session entitlement already resolved by PortalLayout / SubscriptionEntitlementContext
+        if (!isMasqueradingActive()) {
+          const cached = getPortalCache<PortalEntitlementResult>(
+            "entitlement",
+            "student",
+            ENTITLEMENT_TTL_MS
+          );
+          if (cached?.data) {
+            if (active) setStatus(evaluateDecision(cached.data, false));
+            return;
+          }
+        }
+
+        // 2. Query authoritative server entitlement endpoint (/api/subscription-status)
+        const user = auth.currentUser;
+        if (user && !isMasqueradingActive()) {
+          try {
+            const token = await user.getIdToken();
+            const response = await fetch("/api/subscription-status", {
+              method: "GET",
+              cache: "no-store",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Cache-Control": "no-cache",
+              },
+            });
+            const contentType = response.headers.get("content-type") || "";
+            const payload = contentType.includes("application/json")
+              ? await response.json().catch(() => ({}))
+              : {};
+            if ((response.ok || response.status === 423) && payload?.entitlement) {
+              const resolved = payload.entitlement as PortalEntitlementResult;
+              setPortalCache("entitlement", resolved, {
+                roleHint: "student",
+                sessionOnly: true,
+              });
+              if (active) setStatus(evaluateDecision(resolved, false));
+              return;
+            }
+          } catch {
+            // Fall through to client-side fallback
+          }
+        }
+
+        // 3. Client-side Firestore fallback (soft-allow if Firestore rules restrict parent/school billing reads)
         const entitlement = await evaluatePortalEntitlementFromFirestore("student");
         if (!active) return;
-        if (!entitlement) {
-          setStatus("allow");
-          return;
-        }
-        if (entitlement.isLocked || entitlement.basicHistoricalOnlyMode) {
-          setStatus("deny");
-          return;
-        }
-        const caps = entitlement.effectiveCapabilities;
-        if (caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)) {
-          const permitted =
-            capability === "assessments"
-              ? caps.hasAssessments
-              : Boolean(caps.hasCodingLab || caps.hasAssessments);
-          setStatus(permitted ? "allow" : "deny");
-          return;
-        }
-        setStatus("allow");
+        setStatus(evaluateDecision(entitlement, true));
       } catch {
         if (active) setStatus("allow");
       }
@@ -247,7 +324,7 @@ const StudentCapabilityGuard: React.FC<{
     return () => {
       active = false;
     };
-  }, [capability]);
+  }, [capability, status]);
 
   if (status === "checking") {
     return <BrandLoader />;

@@ -1,4 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   BookOpenCheck,
   Clock3,
@@ -158,6 +159,7 @@ function formatCompletedTimestamp(ms?: number): string {
 }
 
 export default function StudentExaminations() {
+  const navigate = useNavigate();
   const [tab, setTab] = useState<"active" | "upcoming" | "completed">("active");
   const [workTypeTab, setWorkTypeTab] = useState<"ALL" | WorkType>("ALL");
   const [exams, setExams] = useState<ExamCard[]>([]);
@@ -1449,7 +1451,7 @@ export default function StudentExaminations() {
     const isExternal = exam.deliveryMode === "EXTERNAL_LINK";
     const isCodingLab = exam.deliveryMode === "CODING_LAB";
     if (!isExternal && exam.attemptId) {
-      window.location.assign(
+      navigate(
         isCodingLab
           ? `/coding-lab/assessment/${encodeURIComponent(exam.attemptId)}`
           : `/portal/student/exams/${encodeURIComponent(exam.attemptId)}`
@@ -1550,7 +1552,14 @@ export default function StudentExaminations() {
   const unlock = async (examId: string, overridePasscode?: string, isRetake = false) => {
     const targetExam = exams.find((e) => e.id === examId);
     const normalizedType = normalizeWorkType(targetExam?.workType, targetExam);
+    const canBypassPasscodeOnRetake =
+      isRetake &&
+      Boolean(targetExam?.attemptId) &&
+      (targetExam?.limitOneAttempt === false ||
+        Number(targetExam?.maxAttempts || 1) > 1 ||
+        (targetExam?.attemptStatus === "expired" && Boolean(targetExam?.hasEmptyExpiredAttempt)));
     const requiresCode =
+      !canBypassPasscodeOnRetake &&
       (normalizedType === "TEST" || normalizedType === "EXAMINATION") &&
       Boolean(targetExam?.passcode || targetExam?.passcodeHash);
 
@@ -1741,7 +1750,7 @@ export default function StudentExaminations() {
         unlockedExam?.deliveryMode === "CODING_LAB"
           ? `/coding-lab/assessment/${encodeURIComponent(attemptId)}`
           : `/portal/student/exams/${encodeURIComponent(attemptId)}`;
-      window.location.assign(targetUrl);
+      navigate(targetUrl);
     } catch (error) {
       logInternalDiagnostic("StudentExaminations::ValidatePasscode", error);
       setMessage({
@@ -2253,7 +2262,7 @@ export default function StudentExaminations() {
                         <button
                           type="button"
                           onClick={() =>
-                            window.location.assign(
+                            navigate(
                               isCodingLab
                                 ? `/coding-lab/assessment/${encodeURIComponent(exam.attemptId!)}`
                                 : `/portal/student/exams/${encodeURIComponent(exam.attemptId!)}`
@@ -2295,8 +2304,10 @@ export default function StudentExaminations() {
                         <button
                           type="button"
                           onClick={() =>
-                            window.location.assign(
-                              `/portal/student/exams/${encodeURIComponent(exam.attemptId!)}`
+                            navigate(
+                              isCodingLab
+                                ? `/coding-lab/assessment/${encodeURIComponent(exam.attemptId!)}`
+                                : `/portal/student/exams/${encodeURIComponent(exam.attemptId!)}`
                             )
                           }
                           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-[#1E293B] dark:border-slate-600 bg-white dark:bg-slate-800 px-5 py-2.5 text-sm font-bold text-[#1E293B] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"

@@ -52,6 +52,7 @@ import {
   hasRichAssessmentLayout,
   getWorkTypeLabels,
   canPauseAssessmentWorkType,
+  gradeAnswers,
 } from '../../lib/classes';
 import {
   RecipientSelectorModal,
@@ -3142,6 +3143,47 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     targetAttempt.feedback ??
                     targetAttempt.tutorFeedback ??
                     '';
+                  const autoPreview =
+                    questions.length > 0
+                      ? gradeAnswers(
+                          { gradingMode: gradingMode || 'manual', questions },
+                          targetAttempt.answers || {}
+                        )
+                      : null;
+                  const autoByQId = new Map<string, any>();
+                  (autoPreview?.questionResults || []).forEach((ar: any, i: number) => {
+                    autoByQId.set(String(ar?.questionId ?? `q${i + 1}`), ar);
+                  });
+
+                  const effectiveItemScores: Record<string, number> = {};
+                  let liveTotalScore = 0;
+                  questions.forEach((q, idx) => {
+                    const qId = String(q.id || `q${idx + 1}`);
+                    const existingQr = Array.isArray(targetAttempt.questionResults)
+                      ? targetAttempt.questionResults.find((r: any) => String(r.questionId) === qId)
+                      : null;
+                    const autoRes = autoByQId.get(qId);
+                    const alreadyTutorGraded =
+                      Boolean(existingQr?.gradedByTutor) || targetAttempt.status === 'graded';
+                    let resolvedScore = 0;
+                    if (itemScores[q.id] !== undefined) {
+                      resolvedScore = Number(itemScores[q.id]) || 0;
+                    } else if (
+                      !alreadyTutorGraded &&
+                      Boolean(autoRes?.autoScored) &&
+                      (!existingQr || existingQr.manualReview !== false || existingQr.pointsAwarded === undefined)
+                    ) {
+                      resolvedScore = Number(autoRes.pointsAwarded ?? 0) || 0;
+                    } else if (existingQr?.pointsAwarded !== undefined) {
+                      resolvedScore = Number(existingQr.pointsAwarded) || 0;
+                    }
+                    effectiveItemScores[q.id] = resolvedScore;
+                    liveTotalScore += resolvedScore;
+                  });
+                  const displayedTotal =
+                    questions.length > 0 ? Number(liveTotalScore.toFixed(2)) : Number(targetAttempt.score ?? 0);
+                  const displayedPct =
+                    attemptMax > 0 ? Math.min(100, Number(((displayedTotal / attemptMax) * 100).toFixed(2))) : 0;
 
                   return (
                     <div className="space-y-4">
@@ -3160,7 +3202,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                             Total Score:
                           </span>
                           <span className="font-black text-sm sm:text-base text-[#1E293B] dark:text-white tabular-nums">
-                            {targetAttempt.score ?? 0} / {attemptMax} pts ({targetAttempt.percentage ?? 0}%)
+                            {displayedTotal} / {attemptMax} pts ({displayedPct}%)
                           </span>
                         </div>
                       </div>
@@ -3217,16 +3259,27 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                       {/* Question Breakdown and Student Answers */}
                       <div className="space-y-3">
                         {questions.map((q, idx) => {
+                          const qId = String(q.id || `q${idx + 1}`);
                           const rawAns = targetAttempt.answers?.[q.id] ?? targetAttempt.answers?.[String(idx + 1)];
                           const existingQr = Array.isArray(targetAttempt.questionResults)
-                            ? targetAttempt.questionResults.find((r: any) => r.questionId === q.id)
+                            ? targetAttempt.questionResults.find((r: any) => String(r.questionId) === qId)
                             : null;
+                          const autoRes = autoByQId.get(qId);
+                          const isAutoScoredItem =
+                            !existingQr?.gradedByTutor &&
+                            (Boolean(existingQr?.autoScored) ||
+                              (Boolean(autoRes?.autoScored) &&
+                                (!existingQr || existingQr.manualReview !== false)));
+                          const autoIsCorrect =
+                            typeof existingQr?.correct === 'boolean' && !existingQr?.manualReview
+                              ? existingQr.correct
+                              : Boolean(autoRes?.correct);
+                          const needsManual =
+                            !existingQr?.gradedByTutor &&
+                            !isAutoScoredItem &&
+                            String(q.type || '') !== 'learning_resource';
                           const currentScore =
-                            itemScores[q.id] !== undefined
-                              ? itemScores[q.id]
-                              : existingQr?.pointsAwarded !== undefined
-                              ? existingQr.pointsAwarded
-                              : 0;
+                            effectiveItemScores[q.id] !== undefined ? effectiveItemScores[q.id] : 0;
 
                           return (
                             <div
@@ -3234,9 +3287,34 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                               className="p-3.5 sm:p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-xs space-y-2.5"
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <span className="font-bold text-slate-900 dark:text-white break-words">
-                                  {idx + 1}. {q.prompt}
-                                </span>
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isAutoScoredItem && (
+                                      <span
+                                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                                          autoIsCorrect
+                                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                                        }`}
+                                      >
+                                        Auto-scored · {autoIsCorrect ? 'Correct' : 'Incorrect'}
+                                      </span>
+                                    )}
+                                    {needsManual && (
+                                      <span className="rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                        Manual Review Required
+                                      </span>
+                                    )}
+                                    {existingQr?.gradedByTutor && (
+                                      <span className="rounded bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                        Tutor Graded
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="font-bold text-slate-900 dark:text-white break-words block">
+                                    {idx + 1}. {q.prompt}
+                                  </span>
+                                </div>
                                 <div className="flex items-center gap-2 tabular-nums shrink-0">
                                   <span className="font-semibold text-slate-500">Marks:</span>
                                   <input
@@ -3385,7 +3463,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                 setSavingGradeId(targetAttempt.id);
                                 try {
                                   await onSaveManualGrade(targetAttempt, false, {
-                                    itemScores,
+                                    itemScores: effectiveItemScores,
                                     remark: currentRemark,
                                   });
                                   setSaveBannerMessage(`Saved grade for ${targetAttempt.studentName}.`);
@@ -3404,7 +3482,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                 setSavingGradeId(targetAttempt.id);
                                 try {
                                   await onSaveManualGrade(targetAttempt, true, {
-                                    itemScores,
+                                    itemScores: effectiveItemScores,
                                     remark: currentRemark,
                                   });
                                   setSaveBannerMessage(`Saved and released result to ${targetAttempt.studentName}.`);

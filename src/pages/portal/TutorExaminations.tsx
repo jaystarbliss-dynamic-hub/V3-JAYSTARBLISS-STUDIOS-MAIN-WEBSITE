@@ -2859,6 +2859,18 @@ ANSWER KEY
           : {}),
       };
 
+      const autoScoredFallback =
+        activeQuestions.length > 0
+          ? gradeAnswers(
+              { gradingMode: gradingMode || "manual", questions: activeQuestions },
+              attempt.answers || {}
+            )
+          : null;
+      const autoFallbackMap = new Map<string, any>();
+      (autoScoredFallback?.questionResults || []).forEach((ar: any, idx: number) => {
+        autoFallbackMap.set(String(ar?.questionId ?? `q${idx + 1}`), ar);
+      });
+
       const updatedResults =
         activeQuestions.length > 0
           ? activeQuestions.map((q: any, idx: number) => {
@@ -2867,14 +2879,22 @@ ANSWER KEY
                 existingResults.find((r: any) => String(r?.questionId) === qId) ||
                 existingResults[idx] ||
                 {};
+              const autoRes = autoFallbackMap.get(qId);
               const maxPts =
                 q.type === "learning_resource"
                   ? 0
                   : Math.max(0, Number(q.points ?? prevRes.maxPoints ?? defaultPointValue) || 1);
               const overrideVal = perQOverrides[qId] ?? perQOverrides[String(q.id ?? "")];
+              const useAutoFallback =
+                overrideVal === undefined &&
+                !prevRes.gradedByTutor &&
+                Boolean(autoRes?.autoScored) &&
+                (prevRes.manualReview !== false || prevRes.pointsAwarded === undefined);
               const awarded =
                 overrideVal !== undefined && Number.isFinite(Number(overrideVal))
                   ? Math.max(0, Math.min(maxPts, Number(overrideVal)))
+                  : useAutoFallback
+                  ? Math.max(0, Math.min(maxPts, Number(autoRes.pointsAwarded ?? 0) || 0))
                   : Number(prevRes.pointsAwarded ?? manualMarksMap[qId] ?? 0);
               const cleanAwarded = Number(awarded.toFixed(2));
               manualMarksMap[qId] = cleanAwarded;
@@ -2890,6 +2910,7 @@ ANSWER KEY
                 ...sanitizedPrev,
                 questionId: qId,
                 ...(ans !== undefined ? { answer: ans } : {}),
+                ...(maxPts > 0 ? { correct: cleanAwarded >= maxPts } : {}),
                 pointsAwarded: cleanAwarded,
                 maxPoints: maxPts,
                 manualReview: false,

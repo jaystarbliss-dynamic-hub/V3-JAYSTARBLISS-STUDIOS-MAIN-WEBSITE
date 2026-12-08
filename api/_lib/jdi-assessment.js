@@ -1245,6 +1245,7 @@ export function gradeAnswers(exam, answers = {}) {
     const answer = answers?.[question.id];
     let correct = false;
     let manualReview = false;
+    let autoScored = false;
     let pointsAwarded = 0;
 
     if (qType === "learning_resource") {
@@ -1252,27 +1253,47 @@ export function gradeAnswers(exam, answers = {}) {
         questionId: question.id,
         ...(answer === undefined ? {} : { answer }),
         manualReview: false,
+        autoScored: false,
         pointsAwarded: 0,
         maxPoints: 0,
       });
       continue;
     }
 
-    if (exam?.gradingMode === "manual" || MANUAL_DELIVERABLE_TYPES.has(qType)) {
+    if (MANUAL_DELIVERABLE_TYPES.has(qType)) {
       autoGraded = false;
       manualReview = true;
     } else if (OBJECTIVE.has(qType)) {
-      const expected = [...new Set((Array.isArray(question.correctOptionIds) ? question.correctOptionIds : []).map(String))].sort();
-      const actual = [...new Set((Array.isArray(answer) ? answer : [String(answer ?? "")]).map(String).filter(Boolean))].sort();
+      const expected = [
+        ...new Set(
+          (Array.isArray(question.correctOptionIds) ? question.correctOptionIds : [])
+            .map(String)
+            .filter(Boolean)
+        ),
+      ].sort();
+      const actual = [
+        ...new Set((Array.isArray(answer) ? answer : [String(answer ?? "")]).map(String).filter(Boolean)),
+      ].sort();
       if (!expected.length) {
         autoGraded = false;
         manualReview = true;
       } else {
+        autoScored = true;
         correct = expected.length === actual.length && expected.every((value, index) => value === actual[index]);
       }
-    } else if (qType === "short_answer" && Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length) {
+    } else if (qType === "short_answer") {
       const normalize = value => String(value ?? "").trim().toLocaleLowerCase();
-      correct = question.acceptedAnswers.some(value => normalize(value) === normalize(answer));
+      const accepted = Array.isArray(question.acceptedAnswers)
+        ? question.acceptedAnswers.map(normalize).filter(Boolean)
+        : [];
+      if (accepted.length > 0) {
+        autoScored = true;
+        const normalizedAnswer = normalize(answer);
+        correct = Boolean(normalizedAnswer) && accepted.some(value => value === normalizedAnswer);
+      } else {
+        autoGraded = false;
+        manualReview = true;
+      }
     } else {
       autoGraded = false;
       manualReview = true;
@@ -1286,6 +1307,7 @@ export function gradeAnswers(exam, answers = {}) {
       ...(answer === undefined ? {} : { answer }),
       ...(manualReview ? {} : { correct }),
       manualReview,
+      autoScored,
       pointsAwarded,
       maxPoints,
     });

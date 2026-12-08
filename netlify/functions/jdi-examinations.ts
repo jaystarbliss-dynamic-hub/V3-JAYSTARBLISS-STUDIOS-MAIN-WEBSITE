@@ -1118,8 +1118,39 @@ export const handler: Handler = async event => {
         (manuallyOpenedOrReopened || !Number.isFinite(from) || now >= from) &&
         !pastEffectiveDeadline;
 
-      let validCode = !requiresCode;
-      if (requiresCode) {
+      const isRetakeRequest = body.retake === true;
+      const examAllowsRetake =
+        exam.limitOneAttempt === false ||
+        Number(exam.maxAttempts || 1) > 1;
+
+      let priorAuthorizedForRetake = false;
+      if (isRetakeRequest && requiresCode && !passcode && assigned && active) {
+        const candidateLockId = createHash("sha256")
+          .update(examId + ":" + student.id)
+          .digest("hex");
+        const [priorLockSnap, priorLegacySnap, priorAttemptQuery] = await Promise.all([
+          adminDb.collection("jdiAttemptLimits").doc(candidateLockId).get().catch(() => null),
+          adminDb.collection("jdiExamAttempts").doc(candidateLockId).get().catch(() => null),
+          adminDb
+            .collection("jdiExamAttempts")
+            .where("examId", "==", examId)
+            .where("studentUid", "==", c.uid)
+            .limit(1)
+            .get()
+            .catch(() => null),
+        ]);
+        const hasPriorAttempt = Boolean(
+          priorLockSnap?.exists ||
+            priorLegacySnap?.exists ||
+            (priorAttemptQuery && !priorAttemptQuery.empty)
+        );
+        if (hasPriorAttempt && (examAllowsRetake || Boolean(priorLegacySnap?.exists))) {
+          priorAuthorizedForRetake = true;
+        }
+      }
+
+      let validCode = !requiresCode || priorAuthorizedForRetake;
+      if (requiresCode && !priorAuthorizedForRetake) {
         const validHash = typeof exam.passcodeHash === "string" && typeof exam.passcodeSalt === "string";
         const candidateUpper = validHash ? hashCode(exam.passcodeSalt, passcode) : "";
         const candidateExact = validHash ? hashLegacyExact(exam.passcodeSalt, passcode) : "";
@@ -1133,7 +1164,7 @@ export const handler: Handler = async event => {
         validCode = hashMatched || directMatched;
       }
 
-      if (requiresCode) {
+      if (requiresCode && !priorAuthorizedForRetake) {
         const throttleRef = adminDb.collection("jdiPasscodeAttempts").doc(c.uid + "_" + examId);
         const throttleDecision = await adminDb.runTransaction(async tx => {
           const snap = await tx.get(throttleRef);
@@ -1182,7 +1213,6 @@ export const handler: Handler = async event => {
         });
       }
 
-      const isRetakeRequest = body.retake === true;
       const legacyAttemptId = createHash("sha256")
         .update(examId + ":" + student.id)
         .digest("hex");

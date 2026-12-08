@@ -26,6 +26,7 @@ import {
   hasRichAssessmentLayout,
   mergeExamRecordByPrecedence,
   canPauseAssessmentWorkType,
+  generateAttemptOrdering,
   type AssessmentLayout,
 } from "../../lib/classes";
 import {
@@ -306,7 +307,13 @@ export default function StudentExamAttempt() {
 
   // Load Exam Attempt Data (Server + Direct Firestore Fallback)
   const loadAttemptData = async () => {
+    setError("");
+    setNotice("");
+    setBusy(true);
     try {
+      if (typeof (auth as any).authStateReady === "function") {
+        await (auth as any).authStateReady().catch(() => undefined);
+      }
       if (!auth.currentUser) throw new Error("Please sign in again.");
 
       let loadedData: D | null = null;
@@ -1621,70 +1628,114 @@ export default function StudentExamAttempt() {
       const targetExamId = String(data.exam.id || data.attempt.examId || "").trim();
       if (!targetExamId) throw new Error("Assessment ID could not be resolved for retake.");
 
-      const allDbs = getAllClientDatabases();
-      let freshExamData: any = null;
-      for (const dbInst of allDbs) {
-        const snap = await getDoc(doc(dbInst, "jdiExams", targetExamId)).catch(() => null);
-        if (snap?.exists()) {
-          freshExamData = snap.data();
-          break;
+      let createdAttemptId = "";
+      let resolvedDeliveryMode = normalizeDeliveryMode(data.exam.deliveryMode, data.exam);
+
+      // 1. Try server function first so jdiAttemptLimits and activeAttemptId stay synchronized
+      try {
+        if (auth.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch("/.netlify/functions/examination-passcode", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ examId: targetExamId, passcode: "", retake: true }),
+          });
+          if (res.ok) {
+            const payload = await res.json().catch(() => ({}));
+            if (payload?.attemptId) {
+              createdAttemptId = String(payload.attemptId);
+              if (payload.deliveryMode) {
+                resolvedDeliveryMode = normalizeDeliveryMode(payload.deliveryMode, data.exam);
+              }
+            }
+          }
         }
-        const schSnap = await getDoc(doc(dbInst, "schoolExams", targetExamId)).catch(() => null);
-        if (schSnap?.exists()) {
-          freshExamData = schSnap.data();
-          break;
-        }
+      } catch (err) {
+        console.warn("Server retake endpoint note, falling back to direct Firestore attempt creation:", err);
       }
 
-      const sourceExam = freshExamData || data.exam;
-      const examHasTimeLimit =
-        sourceExam.hasTimeLimit !== undefined
-          ? Boolean(sourceExam.hasTimeLimit)
-          : sourceExam.durationMinutes != null && Number(sourceExam.durationMinutes) > 0;
-      const durationMin = examHasTimeLimit
-        ? Math.max(1, Number(sourceExam.durationMinutes || data.exam.durationMinutes) || 30)
-        : 0;
-      const freshDeadlineAt =
-        durationMin > 0
-          ? new Date(Date.now() + durationMin * 60 * 1000).toISOString()
-          : null;
-      const newAttemptId = `att_${Date.now().toString(36)}_${Math.random()
-        .toString(36)
-        .slice(2, 6)}`;
-      const questionsSnapshot = Array.isArray(sourceExam.questions)
-        ? sourceExam.questions
-        : Array.isArray(data.attempt.questionsSnapshot) && data.attempt.questionsSnapshot.length > 0
-        ? data.attempt.questionsSnapshot
-        : data.questions;
+      // 2. Direct Firestore fallback when server function is unavailable
+      if (!createdAttemptId) {
+        const allDbs = getAllClientDatabases();
+        let freshExamData: any = null;
+        for (const dbInst of allDbs) {
+          const snap = await getDoc(doc(dbInst, "jdiExams", targetExamId)).catch(() => null);
+          if (snap?.exists()) {
+            freshExamData = mergeExamRecordByPrecedence(freshExamData, snap.data(), "jdiExams");
+          }
+          const schSnap = await getDoc(doc(dbInst, "schoolExams", targetExamId)).catch(() => null);
+          if (schSnap?.exists()) {
+            freshExamData = mergeExamRecordByPrecedence(freshExamData, schSnap.data(), "schoolExams");
+          }
+        }
 
-      const retakePayload = {
-        id: newAttemptId,
-        examId: targetExamId,
-        examTitle: sourceExam.title || data.exam.title,
-        subject: sourceExam.subject || data.exam.subject,
-        studentUid: auth.currentUser?.uid || data.attempt.studentId,
-        studentId: data.attempt.studentId || auth.currentUser?.uid || "student",
-        studentName: data.attempt.studentName || "Student",
-        className: data.attempt.className || "General",
-        schoolId: data.attempt.schoolId || data.exam.schoolId || null,
-        schoolName: data.attempt.schoolName || data.exam.schoolName || "",
-        maxScore: data.exam.maxScore || data.attempt.maxScore || 100,
-        questionsSnapshot,
-        status: "in_progress",
-        answers: {},
-        startedAt: serverTimestamp(),
-        deadlineAt: freshDeadlineAt,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+        const sourceExam = freshExamData || data.exam;
+        resolvedDeliveryMode = normalizeDeliveryMode(sourceExam.deliveryMode, sourceExam);
+        const examHasTimeLimit =
+          sourceExam.hasTimeLimit !== undefined
+            ? Boolean(sourceExam.hasTimeLimit)
+            : sourceExam.durationMinutes != null && Number(sourceExam.durationMinutes) > 0;
+        const durationMin = examHasTimeLimit
+          ? Math.max(1, Number(sourceExam.durationMinutes || data.exam.durationMinutes) || 30)
+          : 0;
+        const freshDeadlineAt =
+          durationMin > 0
+            ? new Date(Date.now() + durationMin * 60 * 1000).toISOString()
+            : null;
+        const newAttemptId = `att_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 6)}`;
+        const questionsSnapshot =
+          Array.isArray(sourceExam.questions) && sourceExam.questions.length > 0
+            ? sourceExam.questions
+            : Array.isArray(data.attempt.questionsSnapshot) && data.attempt.questionsSnapshot.length > 0
+            ? data.attempt.questionsSnapshot
+            : data.questions;
+        const ordering = generateAttemptOrdering(sourceExam, questionsSnapshot);
+        const computedMax = computeExamMaxScore(sourceExam) || data.exam.maxScore || data.attempt.maxScore || 100;
 
-      await Promise.all(
-        allDbs.map((dbInst) =>
-          setDoc(doc(dbInst, "jdiExamAttempts", newAttemptId), retakePayload).catch(() => undefined)
-        )
-      );
+        const retakePayload = {
+          id: newAttemptId,
+          examId: targetExamId,
+          examTitle: sourceExam.title || data.exam.title,
+          subject: sourceExam.subject || data.exam.subject,
+          deliveryMode: resolvedDeliveryMode,
+          studentUid: auth.currentUser?.uid || data.attempt.studentId,
+          studentId: data.attempt.studentId || auth.currentUser?.uid || "student",
+          studentName: data.attempt.studentName || "Student",
+          className: data.attempt.className || "General",
+          schoolId: data.attempt.schoolId || data.exam.schoolId || null,
+          schoolName: data.attempt.schoolName || data.exam.schoolName || "",
+          maxScore: computedMax,
+          questionsSnapshot,
+          questionOrder: ordering.questionOrder,
+          optionOrderMap: ordering.optionOrderMap,
+          assessmentLayoutSnapshot: ordering.assessmentLayoutSnapshot,
+          questionOrderByGroup: ordering.questionOrderByGroup,
+          status: "in_progress",
+          isPaused: false,
+          answers: {},
+          startedAt: serverTimestamp(),
+          deadlineAt: freshDeadlineAt,
+          allocatedDurationMinutes: durationMin > 0 ? durationMin : null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
 
-      nav(`/portal/student/exams/${encodeURIComponent(newAttemptId)}`);
+        await Promise.all(
+          allDbs.map((dbInst) =>
+            setDoc(doc(dbInst, "jdiExamAttempts", newAttemptId), retakePayload).catch(() => undefined)
+          )
+        );
+
+        createdAttemptId = newAttemptId;
+      }
+
+      const targetUrl =
+        resolvedDeliveryMode === "CODING_LAB"
+          ? `/coding-lab/assessment/${encodeURIComponent(createdAttemptId)}`
+          : `/portal/student/exams/${encodeURIComponent(createdAttemptId)}`;
+      nav(targetUrl);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start retake attempt.");
     } finally {

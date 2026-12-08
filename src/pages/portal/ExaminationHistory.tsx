@@ -280,6 +280,7 @@ type Exam = {
   subject: string;
   status: string;
   workType?: WorkType;
+  gradingMode?: "automatic" | "manual" | string;
   deliveryMode?: "NATIVE" | "EXTERNAL_LINK" | "CODING_LAB";
   externalUrl?: string;
   durationMinutes: number;
@@ -350,6 +351,9 @@ type Attempt = {
     questionId: string;
     answer?: any;
     correct?: boolean;
+    manualReview?: boolean;
+    autoScored?: boolean;
+    gradedByTutor?: boolean;
     pointsAwarded?: number;
     maxPoints?: number;
   }[];
@@ -1641,6 +1645,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
     const resultsList = Array.isArray(attempt.questionResults) ? attempt.questionResults : [];
     const manualList = Array.isArray(attempt.manualMarks) ? attempt.manualMarks : [];
     const resultsMap = new Map<string, any>();
+    const manualMarkKeys = new Set<string>();
 
     resultsList.forEach((r, idx) => {
       const key = String(r?.questionId ?? (r as any)?.criterionId ?? `q${idx + 1}`);
@@ -1648,6 +1653,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
     });
     manualList.forEach((m, idx) => {
       const key = String(m?.questionId ?? `q${idx + 1}`);
+      manualMarkKeys.add(key);
       resultsMap.set(key, {
         ...(resultsMap.get(key) || {}),
         pointsAwarded: m.pointsAwarded,
@@ -1655,29 +1661,56 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       });
     });
 
+    // Compute auto-scores for any question that has answer keys (covers both fresh & legacy manual-mode submissions)
+    const autoPreview =
+      questions.length > 0
+        ? gradeAnswers(
+            { ...(exam || {}), gradingMode: exam?.gradingMode || "manual", questions },
+            attempt.answers || {}
+          )
+        : null;
+    const autoResMap = new Map<string, any>();
+    (autoPreview?.questionResults || []).forEach((ar: any, idx: number) => {
+      autoResMap.set(String(ar?.questionId ?? `q${idx + 1}`), ar);
+    });
+
     let sumMarks = 0;
+    let appliedLegacyAutoFill = false;
     questions.forEach((q, idx) => {
       const qId = String(q.id || `q${idx + 1}`);
-      const r =
-        resultsMap.get(qId) ||
-        resultsList[idx] ||
-        manualList[idx];
-      const numVal =
-        r && Number.isFinite(Number(r.pointsAwarded))
-          ? Math.max(0, Number(r.pointsAwarded))
-          : 0;
+      const r = resultsMap.get(qId) || resultsList[idx] || manualList[idx];
+      const autoRes = autoResMap.get(qId);
+      const alreadyTutorGraded =
+        Boolean(r?.gradedByTutor) || manualMarkKeys.has(qId) || attempt.status === "graded";
+      const shouldUseAutoScore =
+        !alreadyTutorGraded &&
+        Boolean(autoRes?.autoScored) &&
+        (!r || r.manualReview !== false || r.pointsAwarded === undefined);
+
+      let numVal = 0;
+      if (shouldUseAutoScore) {
+        numVal = Math.max(0, Number(autoRes.pointsAwarded ?? 0) || 0);
+        if (numVal > 0 && Number(r?.pointsAwarded ?? 0) !== numVal) {
+          appliedLegacyAutoFill = true;
+        }
+      } else if (r && Number.isFinite(Number(r.pointsAwarded))) {
+        numVal = Math.max(0, Number(r.pointsAwarded));
+      }
       initialMarks[qId] = numVal;
       initialInputs[qId] = String(numVal);
       sumMarks += numVal;
     });
 
     const existingTotal =
-      typeof attempt.score === "number" && Number.isFinite(attempt.score)
+      appliedLegacyAutoFill
+        ? Number(sumMarks.toFixed(2))
+        : typeof attempt.score === "number" && Number.isFinite(attempt.score)
         ? Number(attempt.score.toFixed(2))
         : questions.length > 0
         ? Number(sumMarks.toFixed(2))
         : 0;
     const hasCustomTotal =
+      !appliedLegacyAutoFill &&
       questions.length > 0 &&
       typeof attempt.score === "number" &&
       Math.abs(attempt.score - sumMarks) > 0.01 &&
@@ -5015,13 +5048,36 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        {questions.map((q, idx) => {
+                        {(() => {
+                          const autoReviewPreview = gradeAnswers(
+                            { ...(exam || {}), gradingMode: exam?.gradingMode || "manual", questions },
+                            reviewModalAttempt.answers || {}
+                          );
+                          const autoByQId = new Map<string, any>();
+                          (autoReviewPreview.questionResults || []).forEach((ar: any, i: number) => {
+                            autoByQId.set(String(ar?.questionId ?? `q${i + 1}`), ar);
+                          });
+                          return questions.map((q, idx) => {
                           const qId = String(q.id || `q${idx + 1}`);
                           const existingRes = Array.isArray(reviewModalAttempt.questionResults)
                             ? reviewModalAttempt.questionResults.find(
                                 (r: any) => String(r?.questionId ?? "") === qId
                               ) || reviewModalAttempt.questionResults[idx]
                             : undefined;
+                          const autoRes = autoByQId.get(qId);
+                          const isAutoScoredItem =
+                            !existingRes?.gradedByTutor &&
+                            (Boolean(existingRes?.autoScored) ||
+                              (Boolean(autoRes?.autoScored) &&
+                                (!existingRes || existingRes.manualReview !== false)));
+                          const autoIsCorrect =
+                            typeof existingRes?.correct === "boolean" && !existingRes?.manualReview
+                              ? existingRes.correct
+                              : Boolean(autoRes?.correct);
+                          const needsManual =
+                            !existingRes?.gradedByTutor &&
+                            !isAutoScoredItem &&
+                            String(q.type || "") !== "learning_resource";
                           const rawAns =
                             reviewModalAttempt.answers?.[qId] !== undefined
                               ? reviewModalAttempt.answers[qId]
@@ -5043,13 +5099,34 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                             >
                               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                                 <div className="space-y-1 flex-1 min-w-0">
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <span className="rounded bg-[#1E293B] text-white px-2 py-0.5 text-[11px] font-bold tabular-nums">
                                       Q{idx + 1}
                                     </span>
                                     <span className="text-[11px] font-semibold uppercase text-slate-500">
                                       {String(q.type || "question").replace("_", " ")}
                                     </span>
+                                    {isAutoScoredItem && (
+                                      <span
+                                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                                          autoIsCorrect
+                                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                            : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                                        }`}
+                                      >
+                                        Auto-scored · {autoIsCorrect ? "Correct" : "Incorrect"}
+                                      </span>
+                                    )}
+                                    {needsManual && (
+                                      <span className="rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                        Manual Review Required
+                                      </span>
+                                    )}
+                                    {existingRes?.gradedByTutor && (
+                                      <span className="rounded bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                                        Tutor Graded
+                                      </span>
+                                    )}
                                   </div>
                                   <p className="text-sm font-bold text-slate-900 dark:text-white break-words">
                                     {q.prompt}
@@ -5176,7 +5253,8 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
                               </div>
                             </div>
                           );
-                        })}
+                        });
+                        })()}
                       </div>
                     )}
                   </div>

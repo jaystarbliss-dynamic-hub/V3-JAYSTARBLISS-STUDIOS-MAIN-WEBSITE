@@ -247,51 +247,62 @@ const Portfolio: React.FC = () => {
         const dbs = getAllClientDatabases();
         const byId = new Map<string, ShowcaseProjectItem>();
 
+        const syncProjectsState = () => {
+          if (!mounted) return;
+          const list = Array.from(byId.values()).sort((a, b) => {
+            const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+            const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+            return dateB - dateA;
+          });
+          setProjects(list);
+        };
+
         const fetchPromise = Promise.all(
           dbs.map(async (clientDb) => {
             try {
               const pSnap = await getDocs(query(collection(clientDb, 'portfolio')));
+              let changed = false;
               pSnap.docs.forEach((d) => {
                 if (!byId.has(d.id)) {
                   const item = normalizeShowcaseProject(d.id, d.data(), 'portfolio');
                   if (item.status === 'PUBLISHED') {
                     byId.set(d.id, item);
+                    changed = true;
                   }
                 }
               });
+              if (changed) syncProjectsState();
             } catch {
               // ignore secondary db error
             }
 
             try {
               const kSnap = await getDocs(query(collection(clientDb, 'kidsProjects')));
+              let changed = false;
               kSnap.docs.forEach((d) => {
                 if (!byId.has(d.id)) {
                   const item = normalizeShowcaseProject(d.id, d.data(), 'kidsProjects');
                   if (item.status === 'PUBLISHED') {
                     byId.set(d.id, item);
+                    changed = true;
                   }
                 }
               });
+              if (changed) syncProjectsState();
             } catch {
               // ignore secondary db error
             }
           })
-        );
+        ).then(() => {
+          syncProjectsState();
+        });
 
         const timeoutPromise = new Promise<void>((resolve) => {
           window.setTimeout(resolve, 7500);
         });
 
         await Promise.race([fetchPromise, timeoutPromise]);
-
-        if (!mounted) return;
-        const list = Array.from(byId.values()).sort((a, b) => {
-          const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-          const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-          return dateB - dateA;
-        });
-        setProjects(list);
+        syncProjectsState();
       } catch (err) {
         console.error('Error loading projects showcase:', err);
         if (mounted) setProjects([]);
