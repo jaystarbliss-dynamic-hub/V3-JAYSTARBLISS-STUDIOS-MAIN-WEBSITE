@@ -60,34 +60,11 @@ import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGame
 import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
 import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
 
-import arenaMazeImg from '../assets/images/arena_maze_adventures_1796667022459.jpg';
-import arenaPatternImg from '../assets/images/arena_pattern_planet_1796667023238.jpg';
-import arenaSpaceImg from '../assets/images/arena_space_explorer_1796667023286.jpg';
-import arenaFactoryImg from '../assets/images/arena_robot_factory_1796667025575.jpg';
-import arenaDebugImg from '../assets/images/arena_debugging_arena_1796667026492.jpg';
-import arenaCreatorImg from '../assets/images/arena_creator_universe_1796667027079.jpg';
-
-const ARENA_ILLUSTRATIONS: Record<CodingLabGameTypeId, string> = {
-  maze_adventures: arenaMazeImg,
-  pattern_planet: arenaPatternImg,
-  space_explorer: arenaSpaceImg,
-  robot_factory: arenaFactoryImg,
-  debugging_arena: arenaDebugImg,
-  creator_universe: arenaCreatorImg,
-};
-
-const WORLD_ILLUSTRATIONS: Record<number, string> = {
-  1: arenaMazeImg,
-  2: arenaSpaceImg,
-  3: arenaPatternImg,
-  4: arenaPatternImg,
-  5: arenaMazeImg,
-  6: arenaDebugImg,
-  7: arenaSpaceImg,
-  8: arenaFactoryImg,
-  9: arenaDebugImg,
-  10: arenaCreatorImg,
-};
+import {
+  ARENA_ILLUSTRATIONS,
+  WORLD_ILLUSTRATIONS,
+  arenaMazeImg,
+} from '../lib/codingLabMedia';
 
 const HERO_OPTIONS: Array<{
   id: HeroStyleId;

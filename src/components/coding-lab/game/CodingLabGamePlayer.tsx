@@ -32,7 +32,7 @@ import type {
 import { MazeScene3D, type SceneLiveState } from './MazeScene3D';
 import { BlocklyWorkspacePanel } from './BlocklyWorkspacePanel';
 import { gameAudio } from './proceduralAudio';
-import championsCupImg from '../../../assets/images/champions_trophy_cup_1796671769224.jpg';
+import { championsCupImg } from '../../../lib/codingLabMedia';
 
 const HERO_OPTIONS: Array<{
   id: HeroStyleId;

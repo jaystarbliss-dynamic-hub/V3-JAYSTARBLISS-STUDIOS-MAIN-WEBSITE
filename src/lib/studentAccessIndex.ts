@@ -41,7 +41,8 @@ export async function sha256HexClient(input: string): Promise<string> {
   }
   // Node.js fallback for unit tests / SSR
   try {
-    const nodeCrypto = await import('node:crypto');
+    const nodeCryptoSpecifier = `node:${'crypto'}`;
+    const nodeCrypto = (await import(/* @vite-ignore */ nodeCryptoSpecifier)) as typeof import('node:crypto');
     return nodeCrypto.createHash('sha256').update(normalized).digest('hex');
   } catch {
     return '';
