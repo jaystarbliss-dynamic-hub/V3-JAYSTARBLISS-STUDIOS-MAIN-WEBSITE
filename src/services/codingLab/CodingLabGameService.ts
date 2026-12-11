@@ -11,10 +11,18 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
+  ACTIVE_CURRICULUM_VERSION,
   ALL_BUILTIN_CODING_LAB_LEVELS,
+  calculateEarnedXpForRun,
   CODING_LAB_WORLDS,
   computeProgressionState,
   getBuiltinLevelById,
+  getBuiltinLevelsForChapter,
+  getBuiltinLevelsForWorld,
+  getCurriculumCapacitySummary,
+  getPublishedChaptersForWorld,
+  migrateStudentProgressToActiveCurriculum,
+  resolveChallengeByIdAndVersion,
 } from '../../../api/_lib/coding-lab-game/curriculum';
 import {
   buildDefaultRubricForLevel,
@@ -27,6 +35,9 @@ import type {
   CodingLabLearningPath,
   CodingLabLevelDefinition,
   CompiledProgramAst,
+  CurriculumCapacitySummary,
+  CurriculumPublicationStatus,
+  CurriculumQualityReport,
   ExecutionResult,
   GameAutoGradeResult,
   GameRubricCriterion,
@@ -165,22 +176,34 @@ export async function fetchStudentCodingLabHubData(params: {
           ).catch(() => null),
     ]);
 
-  // Merge built-in 3,000 levels with any admin-imported Firestore levels (without duplicating IDs)
+  // Merge built-in v2 published levels with any admin-imported or status-overridden Firestore levels
   const levelById = new Map<string, CodingLabLevelDefinition>();
   for (const lvl of ALL_BUILTIN_CODING_LAB_LEVELS) {
     levelById.set(lvl.id, lvl);
   }
   if (importedLevelsSnap) {
     for (const d of importedLevelsSnap.docs) {
-      const data = d.data() as CodingLabLevelDefinition;
-      if (data?.id && Array.isArray(data.tiles)) {
-        levelById.set(data.id, { ...data, id: d.id });
+      const data = d.data() as Partial<CodingLabLevelDefinition>;
+      const existing = levelById.get(d.id);
+      if (data.published === false || data.publicationStatus === 'archived') {
+        levelById.delete(d.id);
+        continue;
+      }
+      if (data?.id && Array.isArray(data.tiles) && data.tiles.length > 0) {
+        levelById.set(d.id, { ...(data as CodingLabLevelDefinition), id: d.id });
+      } else if (existing) {
+        levelById.set(d.id, {
+          ...existing,
+          published: data.published ?? existing.published,
+          publicationStatus: data.publicationStatus ?? existing.publicationStatus,
+          version: data.version ?? existing.version,
+        });
       }
     }
   }
-  const levels = Array.from(levelById.values()).sort(
-    (a, b) => a.globalLevelNumber - b.globalLevelNumber
-  );
+  const levels = Array.from(levelById.values())
+    .filter((l) => l.published && l.publicationStatus !== 'archived')
+    .sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
 
   const customChallenges: CodingLabLevelDefinition[] = [];
   if (customChallengesSnap) {
@@ -242,7 +265,7 @@ export async function fetchStudentCodingLabHubData(params: {
     ? (progressSnap.data() as Partial<StudentCodingLabProgressSummary>)
     : null;
 
-  const completedIds = Array.from(
+  const rawCompletedIds = Array.from(
     new Set([
       ...Object.keys(completedMap),
       ...(Array.isArray(savedProgress?.completedLevelIds) ? savedProgress!.completedLevelIds : []),
@@ -252,51 +275,39 @@ export async function fetchStudentCodingLabHubData(params: {
     ])
   );
 
-  // Ensure every completedId has an entry in completedMap
-  for (const cId of completedIds) {
-    if (!completedMap[cId]) {
-      const lvl = levelById.get(cId);
-      completedMap[cId] = {
-        levelId: cId,
-        worldNumber: lvl?.worldNumber || 1,
-        levelNumber: lvl?.levelNumber || 1,
-        completed: true,
-        bestStars: 3,
-        bestBlocks: lvl?.maxBlocks || 5,
-        bestSteps: lvl?.maxSteps || 5,
-        attempts: 1,
-      };
-    }
-  }
-
-  const progression = computeProgressionState(completedIds);
-  const derivedXp = completedIds.reduce((sum, id) => {
-    const lvl = levelById.get(id);
-    return sum + Number(lvl?.xpReward || 100);
-  }, 0);
-
-  const resolvedTotalXp = Math.max(
-    Number(savedProgress?.totalXp || 0),
-    Number(localBackup?.progress?.totalXp || 0),
-    derivedXp
+  const rawLegacyCompletedIds = Array.from(
+    new Set([
+      ...(Array.isArray(savedProgress?.legacyCompletedLevelIds)
+        ? savedProgress!.legacyCompletedLevelIds!
+        : []),
+      ...(Array.isArray(localBackup?.progress?.legacyCompletedLevelIds)
+        ? localBackup!.progress!.legacyCompletedLevelIds!
+        : []),
+    ])
   );
 
-  const progress: StudentCodingLabProgressSummary = {
+  const rawResolvedXp = Math.max(
+    Number(savedProgress?.totalXp || 0),
+    Number(localBackup?.progress?.totalXp || 0)
+  );
+
+  // Safely migrate any legacy v1 cloned IDs without deleting historical records or granting false v2 mastery
+  const migration = migrateStudentProgressToActiveCurriculum({
     studentUid: uid,
-    totalXp: resolvedTotalXp,
-    completedCount: completedIds.length,
-    completedLevelIds: completedIds,
-    masteredConcepts:
-      progression.masteredConcepts.length > 0
-        ? progression.masteredConcepts
-        : Array.isArray(savedProgress?.masteredConcepts)
-          ? savedProgress!.masteredConcepts
-          : [],
-    unlockedWorlds: progression.unlockedWorlds,
-    currentWorldNumber:
-      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] ||
-      Number(savedProgress?.currentWorldNumber) ||
-      1,
+    curriculumVersion: savedProgress?.curriculumVersion || localBackup?.progress?.curriculumVersion,
+    totalXp: rawResolvedXp,
+    completedCount: rawCompletedIds.length,
+    completedLevelIds: rawCompletedIds,
+    legacyCompletedLevelIds: rawLegacyCompletedIds,
+    legacyMigrationReport:
+      savedProgress?.legacyMigrationReport ?? localBackup?.progress?.legacyMigrationReport ?? null,
+    masteredConcepts: Array.isArray(savedProgress?.masteredConcepts)
+      ? savedProgress!.masteredConcepts
+      : [],
+    unlockedWorlds: Array.isArray(savedProgress?.unlockedWorlds)
+      ? savedProgress!.unlockedWorlds
+      : [1],
+    currentWorldNumber: Number(savedProgress?.currentWorldNumber || 1),
     selectedHero:
       (savedProgress?.selectedHero as HeroStyleId) ||
       (localBackup?.progress?.selectedHero as HeroStyleId) ||
@@ -305,14 +316,73 @@ export async function fetchStudentCodingLabHubData(params: {
       ? savedProgress!.activeLearningPathIds
       : [],
     updatedAt: savedProgress?.updatedAt || localBackup?.updatedAt,
+  });
+
+  const completedIds = migration.progress.completedLevelIds;
+
+  // Ensure every active completedId has an entry in completedMap
+  for (const cId of completedIds) {
+    if (!completedMap[cId]) {
+      const lvl = levelById.get(cId);
+      completedMap[cId] = {
+        levelId: cId,
+        curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+        worldNumber: lvl?.worldNumber || 1,
+        chapterNumber: lvl?.chapterNumber || 1,
+        levelNumber: lvl?.levelNumber || 1,
+        completed: true,
+        mastered: true,
+        bestStars: 3,
+        bestBlocks: lvl?.maxBlocks || 5,
+        bestSteps: lvl?.maxSteps || 5,
+        attempts: 1,
+      };
+    }
+  }
+
+  const assignedChallengeIds = learningPaths.flatMap((p) => p.challengeIds || []);
+  const progression = computeProgressionState(completedIds, {
+    completionRecords: completedMap,
+    assignedChallengeIds,
+  });
+
+  const derivedActiveXp = completedIds.reduce((sum, id) => {
+    const lvl = levelById.get(id);
+    return sum + Number(lvl?.xpReward || 60);
+  }, 0);
+
+  const resolvedTotalXp = Math.max(migration.progress.totalXp, derivedActiveXp);
+
+  const progress: StudentCodingLabProgressSummary = {
+    studentUid: uid,
+    curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    totalXp: resolvedTotalXp,
+    completedCount: completedIds.length,
+    masteredCount: progression.masteredCount,
+    completedLevelIds: completedIds,
+    legacyCompletedLevelIds: migration.progress.legacyCompletedLevelIds || [],
+    legacyMigrationReport: migration.progress.legacyMigrationReport ?? null,
+    masteredConcepts: progression.masteredConcepts,
+    conceptProgress: progression.conceptProgress,
+    completedChapterIds: progression.completedChapterIds,
+    highestDifficultyReached: progression.highestDifficultyReached,
+    highestComplexityScore: progression.highestComplexityScore,
+    unlockedWorlds: progression.unlockedWorlds,
+    currentWorldNumber:
+      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] ||
+      Number(savedProgress?.currentWorldNumber) ||
+      1,
+    selectedHero: migration.progress.selectedHero,
+    activeLearningPathIds: migration.progress.activeLearningPathIds,
+    updatedAt: savedProgress?.updatedAt || localBackup?.updatedAt,
   };
 
-  // Persist merged state to local backup and backfill Firestore if local backup had unsynced completions
+  // Persist merged/migrated state to local backup and backfill Firestore when needed
   writeLocalCodingLabBackup(uid, { progress, completedMap });
   const firestoreIdsCount = Array.isArray(savedProgress?.completedLevelIds)
     ? savedProgress!.completedLevelIds.length
     : 0;
-  if (!isGuest && completedIds.length > firestoreIdsCount) {
+  if (!isGuest && (completedIds.length > firestoreIdsCount || migration.migrated)) {
     void setDoc(
       doc(db, 'codingLabProgress', uid),
       {
@@ -404,60 +474,67 @@ async function persistVerifiedRunClientSide(params: {
       ? (levelCompSnap.data() as StudentLevelCompletionRecord)
       : null) || localBackup?.completedMap?.[level.id];
 
-  const prevCompletedIds = new Set<string>([
-    ...(Array.isArray(prevProgress?.completedLevelIds) ? prevProgress!.completedLevelIds : []),
-    ...(Array.isArray(localBackup?.progress?.completedLevelIds)
-      ? localBackup!.progress!.completedLevelIds!
-      : []),
-    ...Object.keys(localBackup?.completedMap || {}),
-  ]);
-
-  const alreadyCompleted = Boolean(prevComp?.completed || prevCompletedIds.has(level.id));
-  if (execution.passed) {
-    prevCompletedIds.add(level.id);
-  }
-
-  const completedLevelIds = Array.from(prevCompletedIds);
-  const progression = computeProgressionState(completedLevelIds);
+  const rawPrevIds = Array.from(
+    new Set([
+      ...(Array.isArray(prevProgress?.completedLevelIds) ? prevProgress!.completedLevelIds : []),
+      ...(Array.isArray(localBackup?.progress?.completedLevelIds)
+        ? localBackup!.progress!.completedLevelIds!
+        : []),
+      ...Object.keys(localBackup?.completedMap || {}),
+    ])
+  );
 
   const baseTotalXp = Math.max(
     Number(prevProgress?.totalXp || 0),
     Number(localBackup?.progress?.totalXp || 0)
   );
-  const xpAwarded = execution.passed
-    ? alreadyCompleted
-      ? Math.round((level.xpReward || 100) * 0.15)
-      : Number(level.xpReward || 100)
-    : 0;
-  const totalXp = baseTotalXp + xpAwarded;
 
-  const updatedProgress: StudentCodingLabProgressSummary = {
+  const migratedPrev = migrateStudentProgressToActiveCurriculum({
     studentUid: uid,
-    totalXp,
-    completedCount: completedLevelIds.length,
-    completedLevelIds,
-    masteredConcepts: progression.masteredConcepts,
-    unlockedWorlds: progression.unlockedWorlds,
-    currentWorldNumber:
-      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
+    curriculumVersion: prevProgress?.curriculumVersion || localBackup?.progress?.curriculumVersion,
+    totalXp: baseTotalXp,
+    completedCount: rawPrevIds.length,
+    completedLevelIds: rawPrevIds,
+    legacyCompletedLevelIds: Array.isArray(prevProgress?.legacyCompletedLevelIds)
+      ? prevProgress!.legacyCompletedLevelIds
+      : localBackup?.progress?.legacyCompletedLevelIds || [],
+    legacyMigrationReport:
+      prevProgress?.legacyMigrationReport ?? localBackup?.progress?.legacyMigrationReport ?? null,
+    masteredConcepts: [],
+    unlockedWorlds: [1],
+    currentWorldNumber: 1,
     selectedHero: heroStyle || (prevProgress?.selectedHero as HeroStyleId) || 'explorer_bot',
     activeLearningPathIds: Array.isArray(prevProgress?.activeLearningPathIds)
       ? prevProgress!.activeLearningPathIds
       : [],
-    updatedAt: nowIso,
-  };
+  }).progress;
 
+  const activeSet = new Set<string>(migratedPrev.completedLevelIds);
+  const alreadyCompleted = Boolean(prevComp?.completed || activeSet.has(level.id));
+  if (execution.passed) {
+    activeSet.add(level.id);
+  }
+
+  const completedLevelIds = Array.from(activeSet);
   const updatedCompMap: Record<string, StudentLevelCompletionRecord> = {
     ...(localBackup?.completedMap || {}),
   };
 
+  // Zero duplicate first-completion XP on replays (matches server policy)
+  const xpAwarded = calculateEarnedXpForRun(level, alreadyCompleted, execution);
+  const totalXp = baseTotalXp + xpAwarded;
+
   if (execution.passed) {
+    const bestStars = Math.max(Number(prevComp?.bestStars || 0), Number(execution.stars || 1));
     const newRecord: StudentLevelCompletionRecord = {
       levelId: level.id,
+      curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
       worldNumber: level.worldNumber || 1,
+      chapterNumber: level.chapterNumber || 1,
       levelNumber: level.levelNumber || 1,
       completed: true,
-      bestStars: Math.max(Number(prevComp?.bestStars || 0), Number(execution.stars || 1)),
+      mastered: bestStars >= 2,
+      bestStars,
       bestBlocks:
         prevComp?.bestBlocks && prevComp.bestBlocks > 0
           ? Math.min(prevComp.bestBlocks, execution.totalBlocks)
@@ -467,11 +544,39 @@ async function persistVerifiedRunClientSide(params: {
           ? Math.min(prevComp.bestSteps, execution.stepsExecuted)
           : execution.stepsExecuted,
       attempts: Number(prevComp?.attempts || 0) + 1,
+      firstCompletionXpAwarded:
+        prevComp?.firstCompletionXpAwarded ?? (alreadyCompleted ? 0 : xpAwarded),
       lastCompletedAt: nowIso,
       lastRunId: runId,
     };
     updatedCompMap[level.id] = newRecord;
   }
+
+  const progression = computeProgressionState(completedLevelIds, {
+    completionRecords: updatedCompMap,
+  });
+
+  const updatedProgress: StudentCodingLabProgressSummary = {
+    studentUid: uid,
+    curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    totalXp,
+    completedCount: completedLevelIds.length,
+    masteredCount: progression.masteredCount,
+    completedLevelIds,
+    legacyCompletedLevelIds: migratedPrev.legacyCompletedLevelIds || [],
+    legacyMigrationReport: migratedPrev.legacyMigrationReport ?? null,
+    masteredConcepts: progression.masteredConcepts,
+    conceptProgress: progression.conceptProgress,
+    completedChapterIds: progression.completedChapterIds,
+    highestDifficultyReached: progression.highestDifficultyReached,
+    highestComplexityScore: progression.highestComplexityScore,
+    unlockedWorlds: progression.unlockedWorlds,
+    currentWorldNumber:
+      progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
+    selectedHero: heroStyle || (prevProgress?.selectedHero as HeroStyleId) || 'explorer_bot',
+    activeLearningPathIds: migratedPrev.activeLearningPathIds,
+    updatedAt: nowIso,
+  };
 
   // Save immediately to localStorage so progress is never lost on refresh or sign-out
   writeLocalCodingLabBackup(uid, {
@@ -677,8 +782,37 @@ export async function saveStudioCustomChallenge(params: {
 
 export async function bulkImportCurriculumLevels(params: {
   levels: CodingLabLevelDefinition[];
-}): Promise<{ importedCount: number; rejected: Array<{ index: number; id: string; errors: string[] }> }> {
+}): Promise<{
+  importedCount: number;
+  accepted: Array<{ id: string; complexityScore: number; difficulty: string; canonicalFingerprint: string }>;
+  rejected: Array<{ id: string; errors: string[] }>;
+  flagged: Array<{ id: string; warnings: string[]; similarToId?: string; similarityScore?: number }>;
+  duplicateIds?: string[];
+  duplicateFingerprints?: string[];
+}> {
   return callCodingLabGameFunction('bulk_import_levels', params);
+}
+
+export async function fetchAdminCurriculumQualityReport(options?: {
+  worldNumber?: number;
+  runFullSolvability?: boolean;
+}): Promise<{
+  capacity: CurriculumCapacitySummary;
+  report: CurriculumQualityReport;
+}> {
+  return callCodingLabGameFunction('get_curriculum_quality_report', options || {});
+}
+
+export async function updateAdminCurriculumLevelStatus(params: {
+  levelId: string;
+  publicationStatus: CurriculumPublicationStatus;
+}): Promise<{
+  levelId: string;
+  publicationStatus: CurriculumPublicationStatus;
+  published: boolean;
+  version: number;
+}> {
+  return callCodingLabGameFunction('update_curriculum_level_status', params);
 }
 
 export async function saveStudioLearningPath(params: {
@@ -1092,7 +1226,9 @@ export async function fetchStudioLearnerSubmissions(params: {
 
       const snapshot: CodingLabLevelDefinition | undefined =
         a.codingLabTask?.challengeSnapshot ||
-        getBuiltinLevelById(String(ev.challengeId || a.codingLabTask?.challengeId || '')) ||
+        resolveChallengeByIdAndVersion(String(ev.challengeId || a.codingLabTask?.challengeId || ''), {
+          allowLegacyHistorical: true,
+        }).level ||
         ALL_BUILTIN_CODING_LAB_LEVELS[0];
 
       if (!snapshot) continue;
@@ -1151,7 +1287,9 @@ export async function fetchStudioLearnerSubmissions(params: {
 
       const snapshot: CodingLabLevelDefinition | undefined =
         sub.challengeSnapshot ||
-        getBuiltinLevelById(String(sub.challengeId || '')) ||
+        resolveChallengeByIdAndVersion(String(sub.challengeId || ''), {
+          allowLegacyHistorical: true,
+        }).level ||
         ALL_BUILTIN_CODING_LAB_LEVELS[0];
 
       if (!snapshot) continue;
@@ -1200,4 +1338,11 @@ export async function fetchStudioLearnerSubmissions(params: {
   );
 }
 
-export { CODING_LAB_WORLDS, ALL_BUILTIN_CODING_LAB_LEVELS };
+export {
+  CODING_LAB_WORLDS,
+  ALL_BUILTIN_CODING_LAB_LEVELS,
+  getCurriculumCapacitySummary,
+  getBuiltinLevelsForWorld,
+  getBuiltinLevelsForChapter,
+  getPublishedChaptersForWorld,
+};

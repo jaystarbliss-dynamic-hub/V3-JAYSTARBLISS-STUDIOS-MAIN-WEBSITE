@@ -2,6 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
 import crypto from 'node:crypto';
 import { createPortalNotification } from '../../api/_lib/email';
+import { notifyBuildBudsSchoolLifecycle } from '../../api/_lib/ecosystem/firestore-adapters';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
 const token = (event: any) => { const value = event.headers?.authorization || event.headers?.Authorization || ''; return value.startsWith('Bearer ') ? value.slice(7) : ''; };
@@ -47,6 +48,20 @@ export const handler: Handler = async (event) => {
       title: 'Your Jaystarbliss Studios school portal is ready',
       message: `Your school account for ${name} has been created. Sign in at ${process.env.PUBLIC_APP_URL || process.env.URL || 'https://jaystarblissstudios.com'}/portal using your administrator email (${email}) and your unique one-time temporary password: ${password}. This temporary password expires in 72 hours and you will be required to set a personal password immediately upon signing in. Your institutional school code ${code} is for exam and institutional operations only and is not your login password.`,
       data: { schoolId: schoolRef.id, schoolCode: code, tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() }
+    });
+    await notifyBuildBudsSchoolLifecycle({
+      eventType: 'school.approved',
+      schoolId: schoolRef.id,
+      rawSchool: {
+        id: schoolRef.id,
+        name,
+        schoolCode: code,
+        address: address || undefined,
+        state: state || undefined,
+        status: 'ACTIVE',
+        onboardingStatus: 'APPROVED',
+        updatedAt: now.toISOString(),
+      },
     });
     return json(200, { success: true, school: { id: schoolRef.id, name, schoolCode: code, status: 'ACTIVE' }, administrator: { uid: authUser.uid, name: contactName, email }, temporaryPassword: password, tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() });
   } catch (error) { console.error('School onboarding error:', error); return json(500, { error: 'Unable to onboard this school right now.' }); }

@@ -6,6 +6,7 @@ import { sendActionableNotificationEmail, createPortalNotification } from '../..
 import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
 import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
 import { buildCanonicalSubscriptionWritePayload } from '../../api/_lib/subscription-service';
+import { notifyBuildBudsSchoolLifecycle } from '../../api/_lib/ecosystem/firestore-adapters';
 
 const getToken = (event: any) => {
   const h = event.headers?.authorization || event.headers?.Authorization || '';
@@ -453,6 +454,22 @@ export const handler: Handler = async (event) => {
       actionText: 'Open School Billing Center',
       actionUrl: passwordSetupLink || 'https://jaystarbliss.com/portal/school/payments',
     }).catch((e) => console.warn('Welcome email send failed:', e));
+
+    await notifyBuildBudsSchoolLifecycle({
+      eventType: 'school.approved',
+      schoolId,
+      rawSchool: {
+        id: schoolId,
+        name: schoolName,
+        schoolCode,
+        address: inquiry.address || '',
+        addressCity: inquiry.addressCity || '',
+        state: inquiry.state || '',
+        status: 'ACTIVE',
+        onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
+        updatedAt: nowIso,
+      },
+    });
 
     return json(200, {
       ok: true,

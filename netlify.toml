@@ -77,6 +77,12 @@
   force = true
 
 [[redirects]]
+  from = "/api/v1/integrations/build-buds/*"
+  to = "/.netlify/functions/ecosystem-build-buds/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/:splat"
   status = 200

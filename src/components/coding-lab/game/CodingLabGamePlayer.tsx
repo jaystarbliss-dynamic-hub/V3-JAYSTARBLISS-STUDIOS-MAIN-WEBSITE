@@ -23,6 +23,7 @@ import {
   compileBlocklyWorkspaceToAst,
   executeCodingLabProgram,
 } from '../../../../api/_lib/coding-lab-game/interpreter';
+import { DIFFICULTY_TIER_META } from '../../../../api/_lib/coding-lab-game/complexity';
 import type {
   CodingLabLevelDefinition,
   CompiledProgramAst,
@@ -560,11 +561,25 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
             </button>
           )}
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-sky-600">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-bold text-sky-600">
               <Compass className="w-3 h-3 shrink-0" />
               <span className="truncate">
-                World {level.worldNumber} · Level {level.levelNumber}
+                World {level.worldNumber}
+                {level.chapterNumber ? ` · Ch ${level.chapterNumber}` : ''} · Level{' '}
+                {level.levelNumber}
               </span>
+              {DIFFICULTY_TIER_META[level.difficulty] && (
+                <span
+                  className="hidden sm:inline-flex items-center px-1.5 py-0.25 rounded-md text-[10px] font-extrabold"
+                  style={{
+                    backgroundColor: DIFFICULTY_TIER_META[level.difficulty].badgeBg,
+                    color: DIFFICULTY_TIER_META[level.difficulty].badgeText,
+                  }}
+                >
+                  {DIFFICULTY_TIER_META[level.difficulty].label}
+                  {typeof level.complexityScore === 'number' ? ` · ${level.complexityScore}` : ''}
+                </span>
+              )}
               {attemptBadge && (
                 <span className="text-slate-400">· {attemptBadge}</span>
               )}

@@ -47,6 +47,7 @@ import type { PortalTourRole } from '../../lib/portalTour';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import { isRouteAllowedForRestrictedIndividualStudent } from '../../lib/individualOnboarding';
 import { checkCurrentUserCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
+import { notifyBuildBudsStudentLogout } from '../../services/ecosystemService';
 import './portal-polish.css';
 
 type NavItem = {
@@ -429,6 +430,9 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   }, [role]);
 
   const logout = async () => {
+    if (role === 'student' && !getActiveImpersonation()?.isMasquerading) {
+      await notifyBuildBudsStudentLogout();
+    }
     await signOut(auth).catch(() => undefined);
     clearAllPortalCaches();
     window.dispatchEvent(new Event('jaystar:session-scope-changed'));

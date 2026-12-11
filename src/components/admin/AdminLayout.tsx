@@ -10,7 +10,8 @@ import {
   Bell, Activity, Search, ChevronsUpDown,
   ExternalLink, CalendarDays, Library, ShieldCheck,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
-  HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2
+  HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
+  Globe, Sparkles
 } from 'lucide-react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
@@ -73,6 +74,8 @@ function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string
   if (clean === '/admin/academic-reporting') return 'Academic Reporting';
   if (clean === '/admin/reference-lookup') return 'Reference Lookup';
   if (clean === '/admin/billing') return 'Billing';
+  if (clean === '/admin/ecosystem/showcase-submissions') return 'Incoming Showcase Submissions';
+  if (clean === '/admin/ecosystem') return 'Jaystarbliss Ecosystem';
   if (clean === '/admin/settings') return 'Settings';
   if (clean === '/admin/support') return 'Support';
 
@@ -135,6 +138,7 @@ const AdminLayout: React.FC = () => {
       "Overview & Operations": true,
       "Website & Pages CMS": true,
       "Portals & Academic Hub": true,
+      "JAYSTARBLISS ECOSYSTEM": true,
       "CBT Assessment": true,
       "System & Management": true,
     };
@@ -155,6 +159,7 @@ const AdminLayout: React.FC = () => {
     inquiries: number;
     tutorSubjects: number;
     supportTickets: number;
+    showcaseSubmissions: number;
   }>({
     tutorApps: 0,
     studentReqs: 0,
@@ -163,6 +168,7 @@ const AdminLayout: React.FC = () => {
     inquiries: 0,
     tutorSubjects: 0,
     supportTickets: 0,
+    showcaseSubmissions: 0,
   });
 
   useEffect(() => {
@@ -230,6 +236,13 @@ const AdminLayout: React.FC = () => {
         () => undefined
       )
     );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'ecosystemShowcaseSubmissions'), where('status', '==', 'pending_review')),
+        (snap) => setPendingCounts((prev) => ({ ...prev, showcaseSubmissions: snap.size })),
+        () => undefined
+      )
+    );
 
     if (auth.currentUser?.uid) {
       void checkAndNotifyExpiredAssessments({
@@ -254,6 +267,7 @@ const AdminLayout: React.FC = () => {
       '/admin/inquiries': pendingCounts.inquiries,
       '/admin/tutor-subjects': pendingCounts.tutorSubjects,
       '/admin/support': pendingCounts.supportTickets,
+      '/admin/ecosystem/showcase-submissions': pendingCounts.showcaseSubmissions,
       '/admin/notifications': unreadNotificationCount,
     };
   }, [pendingCounts, unreadNotificationCount]);
@@ -421,6 +435,13 @@ const AdminLayout: React.FC = () => {
       ]
     },
     {
+      sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+      items: [
+        { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
+        { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review, approve & publish Build Buds student projects to Showcase" },
+      ]
+    },
+    {
       sectionTitle: "CBT Assessment",
       items: [
         { name: "Assessments", href: "/admin/examinations", icon: FileText, desc: "Create, schedule, secure and manage assessments" },
@@ -465,6 +486,13 @@ const AdminLayout: React.FC = () => {
             { name: "Affiliated Schools", href: "/admin/schools", icon: School, desc: "Partner school portals & exams" },
             { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring school classes & attendance history" },
             { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "General downloads, links & tests" },
+          ]
+        },
+        {
+          sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+          items: [
+            { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
+            { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review Build Buds student projects submitted for Showcase" },
           ]
         },
         {
@@ -523,6 +551,13 @@ const AdminLayout: React.FC = () => {
           { name: "Portfolio Showcase", href: "/admin/portfolio", icon: FolderOpen, desc: "Client deliverables & case studies" },
           { name: "Kids Zone Builds", href: "/admin/kids-projects", icon: Gamepad2, desc: "Scholars gaming & app showcase" },
           { name: "News Corner & Blog", href: "/admin/blog", icon: FileText, desc: "Articles, announcements & press" },
+        ]
+      },
+      {
+        sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+        items: [
+          { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & live community overview" },
+          { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review, approve & publish Build Buds student projects to Showcase" },
         ]
       },
       {

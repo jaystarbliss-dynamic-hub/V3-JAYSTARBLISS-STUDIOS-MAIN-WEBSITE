@@ -2,6 +2,7 @@ import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
 import { getUserRecord, normaliseRole } from "../../api/_lib/billing";
+import { notifyBuildBudsSchoolLifecycle } from "../../api/_lib/ecosystem/firestore-adapters";
 
 const tokenFromEvent = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -147,6 +148,19 @@ export const handler: Handler = async (event) => {
       };
 
       await newSchoolRef.set(schoolRecord);
+      await notifyBuildBudsSchoolLifecycle({
+        eventType: "school.approved",
+        schoolId: newSchoolId,
+        rawSchool: {
+          id: newSchoolId,
+          name,
+          schoolCode: generatedCode,
+          state: schoolRecord.state,
+          address: schoolRecord.address,
+          status: "ACTIVE",
+          updatedAt: new Date().toISOString(),
+        },
+      });
       return response(201, { created: true, schoolId: newSchoolId, school: schoolRecord });
     }
 
@@ -184,6 +198,20 @@ export const handler: Handler = async (event) => {
       updates.updatedBy = decoded.uid;
 
       await schoolRef.set(updates, { merge: true });
+
+      const nextStatus = String(updates.status || "").trim().toUpperCase();
+      const lifecycleEvent =
+        nextStatus === "SUSPENDED" || nextStatus === "DISABLED"
+          ? "school.suspended"
+          : nextStatus === "DE_AFFILIATED" || nextStatus === "INACTIVE" || nextStatus === "TERMINATED"
+          ? "school.deaffiliated"
+          : nextStatus === "ACTIVE"
+          ? "school.reactivated"
+          : "school.updated";
+      await notifyBuildBudsSchoolLifecycle({
+        eventType: lifecycleEvent,
+        schoolId,
+      });
 
       return response(200, { updated: true, schoolId });
     }
@@ -247,6 +275,17 @@ export const handler: Handler = async (event) => {
         deletedAt: FieldValue.serverTimestamp(),
         deletedCounts,
         deletedAuthUsers
+      });
+
+      await notifyBuildBudsSchoolLifecycle({
+        eventType: "school.deaffiliated",
+        schoolId,
+        rawSchool: {
+          id: schoolId,
+          name: schoolName,
+          status: "DE_AFFILIATED",
+          updatedAt: new Date().toISOString(),
+        },
       });
 
       return response(200, {

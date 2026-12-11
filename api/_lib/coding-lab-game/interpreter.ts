@@ -1149,7 +1149,7 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
   const warnings: string[] = [];
 
   if (!level || typeof level !== 'object') {
-    return { valid: false, solvable: false, shortestSteps: null, errors: ['Missing level definition.'], warnings };
+    return { valid: false, solvable: false, shortestSteps: null, errors: ['Missing level definition.'], warnings, metrics: null };
   }
   if (!level.title?.trim()) errors.push('Challenge title is required.');
   if (level.gridWidth < 3 || level.gridWidth > 16 || level.gridHeight < 3 || level.gridHeight > 16) {
@@ -1162,6 +1162,12 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
   }
   if (!Array.isArray(level.allowedBlocks) || level.allowedBlocks.length === 0) {
     errors.push('At least one allowed programming block must be selected.');
+  } else {
+    for (const blk of level.allowedBlocks) {
+      if (!SUPPORTED_BLOCK_TYPES.has(blk)) {
+        errors.push(`Unsupported Blockly block "${String(blk)}" in allowedBlocks.`);
+      }
+    }
   }
   if (level.maxBlocks < 1 || level.maxBlocks > 120) {
     errors.push('Maximum block count must be between 1 and 120.');
@@ -1188,16 +1194,49 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
     }
   }
 
-  if (errors.length > 0) {
-    return { valid: false, solvable: false, shortestSteps: null, errors, warnings };
+  const objects = Array.isArray(level.objects) ? level.objects : [];
+  for (const obj of objects) {
+    const t = tileAt(level, obj.x, obj.y);
+    if (t === 'out_of_bounds' || t === 'void' || t === 'wall') {
+      errors.push(`Object "${obj.id}" (${obj.type}) sits on an invalid tile (${t}) at (${obj.x},${obj.y}).`);
+    }
   }
 
-  // BFS solvability over (x, y, dir, collectedMask, switchOn)
-  const requiredItems = level.objects.filter(
+  if (errors.length > 0) {
+    return { valid: false, solvable: false, shortestSteps: null, errors, warnings, metrics: null };
+  }
+
+  // Compute grid topology metrics (walkable tiles, junctions, dead ends)
+  let walkableTileCount = 0;
+  let junctionCount = 0;
+  let deadEndCount = 0;
+  const isTopoWalkable = (tx: number, ty: number) => {
+    const t = tileAt(level, tx, ty);
+    return t === 'path' || t === 'goal' || t === 'bridge';
+  };
+  for (let gy = 0; gy < level.gridHeight; gy += 1) {
+    for (let gx = 0; gx < level.gridWidth; gx += 1) {
+      if (!isTopoWalkable(gx, gy)) continue;
+      walkableTileCount += 1;
+      let deg = 0;
+      if (isTopoWalkable(gx + 1, gy)) deg += 1;
+      if (isTopoWalkable(gx - 1, gy)) deg += 1;
+      if (isTopoWalkable(gx, gy + 1)) deg += 1;
+      if (isTopoWalkable(gx, gy - 1)) deg += 1;
+      if (deg >= 3) junctionCount += 1;
+      const isEndpoint =
+        (gx === level.start.x && gy === level.start.y) ||
+        (gx === level.goal.x && gy === level.goal.y);
+      if (deg === 1 && !isEndpoint) deadEndCount += 1;
+    }
+  }
+
+  // BFS solvability over (x, y, dir, collectedMask, switchMask) with color-matched door checking
+  const requiredItems = objects.filter(
     (o) => (o.type === 'gem' || o.type === 'battery' || o.type === 'key') && o.required !== false
   );
-  const keys = level.objects.filter((o) => o.type === 'key');
-  const trackedCollectibles = Array.from(new Set([...requiredItems, ...keys]));
+  const keys = objects.filter((o) => o.type === 'key');
+  const trackedCollectibles = Array.from(new Set([...requiredItems, ...keys])).slice(0, 20);
   const itemIdxByCoord = new Map<string, number>();
   trackedCollectibles.forEach((o, i) => itemIdxByCoord.set(`${o.x},${o.y}`, i));
 
@@ -1205,14 +1244,27 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
     const idx = trackedCollectibles.indexOf(item);
     return idx >= 0 ? mask | (1 << idx) : mask;
   }, 0);
-  const keyMask = keys.reduce((mask, item) => {
-    const idx = trackedCollectibles.indexOf(item);
-    return idx >= 0 ? mask | (1 << idx) : mask;
-  }, 0);
 
-  const doorsByCoord = new Map(level.objects.filter((o) => o.type === 'door').map((o) => [`${o.x},${o.y}`, o]));
-  const cratesByCoord = new Set(level.objects.filter((o) => o.type === 'crate').map((o) => `${o.x},${o.y}`));
-  const switchesByCoord = new Set(level.objects.filter((o) => o.type === 'switch').map((o) => `${o.x},${o.y}`));
+  const keyMasksByColor = new Map<string, number>();
+  let anyKeyMask = 0;
+  for (const k of keys) {
+    const idx = trackedCollectibles.indexOf(k);
+    if (idx < 0) continue;
+    const bit = 1 << idx;
+    anyKeyMask |= bit;
+    const col = k.color || 'gold';
+    keyMasksByColor.set(col, (keyMasksByColor.get(col) || 0) | bit);
+  }
+
+  const doorsByCoord = new Map(objects.filter((o) => o.type === 'door').map((o) => [`${o.x},${o.y}`, o]));
+  const cratesByCoord = new Set(objects.filter((o) => o.type === 'crate').map((o) => `${o.x},${o.y}`));
+  const switches = objects.filter((o) => o.type === 'switch').slice(0, 8);
+  const switchIdxByCoord = new Map<string, number>();
+  switches.forEach((sw, i) => switchIdxByCoord.set(`${sw.x},${sw.y}`, i));
+
+  const hasBridgeTile = level.tiles.some((row) => row.includes('bridge'));
+  const explicitSwitchRequired = level.allowedBlocks.includes('activate_switch');
+  const explicitCollectRequired = level.allowedBlocks.includes('collect_item');
 
   const canMoveForward =
     level.allowedBlocks.includes('move_forward') || level.allowedBlocks.includes('move_steps');
@@ -1220,15 +1272,28 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
   const canTurnRight = level.allowedBlocks.includes('turn_right');
   const canJump = level.allowedBlocks.includes('jump');
 
-  const isPassable = (tx: number, ty: number, cMask: number, swOn: number): boolean => {
+  if (hasBridgeTile && switches.length === 0) {
+    errors.push('Level contains bridge tiles but no switch to activate them.');
+    return { valid: false, solvable: false, shortestSteps: null, errors, warnings, metrics: null };
+  }
+
+  const isPassable = (tx: number, ty: number, cMask: number, swMask: number): boolean => {
     const t = tileAt(level, tx, ty);
     if (t === 'out_of_bounds' || t === 'void' || t === 'wall' || t === 'water' || t === 'hazard') {
       return false;
     }
-    if (t === 'bridge' && swOn === 0) return false;
+    if (t === 'bridge' && swMask === 0) return false;
     const coord = `${tx},${ty}`;
     if (cratesByCoord.has(coord)) return false;
-    if (doorsByCoord.has(coord) && (cMask & keyMask) === 0) return false;
+    const door = doorsByCoord.get(coord);
+    if (door) {
+      if (door.color) {
+        const neededMask = keyMasksByColor.get(door.color) || 0;
+        if ((cMask & neededMask) === 0) return false;
+      } else if ((cMask & anyKeyMask) === 0) {
+        return false;
+      }
+    }
     return true;
   };
 
@@ -1237,51 +1302,73 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
     y: number;
     dir: CardinalDirection;
     cMask: number;
-    swOn: number;
+    swMask: number;
     steps: number;
+    turns: number;
   }
 
   const startCoord = `${level.start.x},${level.start.y}`;
   const initCMask = itemIdxByCoord.has(startCoord) ? 1 << itemIdxByCoord.get(startCoord)! : 0;
-  const initSw = switchesByCoord.has(startCoord) ? 1 : 0;
+  const initSw = switchIdxByCoord.has(startCoord) ? 1 << switchIdxByCoord.get(startCoord)! : 0;
 
   const queue: SearchState[] = [
-    { x: level.start.x, y: level.start.y, dir: level.start.dir, cMask: initCMask, swOn: initSw, steps: 0 },
+    { x: level.start.x, y: level.start.y, dir: level.start.dir, cMask: initCMask, swMask: initSw, steps: 0, turns: 0 },
   ];
   const visited = new Set<string>([`${level.start.x},${level.start.y},${level.start.dir},${initCMask},${initSw}`]);
 
   let shortestSteps: number | null = null;
-  let explored = 0;
+  let optimalTurns = 0;
+  let head = 0;
+  const maxNodes = 26000;
 
-  while (queue.length > 0 && explored < 18000) {
-    const cur = queue.shift()!;
-    explored += 1;
+  while (head < queue.length && head < maxNodes) {
+    const cur = queue[head++];
 
     if (cur.x === level.goal.x && cur.y === level.goal.y && (cur.cMask & requiredMask) === requiredMask) {
       shortestSteps = cur.steps;
+      optimalTurns = cur.turns;
       break;
     }
 
     if (cur.steps >= level.maxSteps) continue;
 
-    const enqueue = (nx: number, ny: number, ndir: CardinalDirection, ncMask: number, nSw: number, cost = 1) => {
+    const enqueue = (
+      nx: number,
+      ny: number,
+      ndir: CardinalDirection,
+      ncMask: number,
+      nSw: number,
+      cost = 1,
+      turnDelta = 0
+    ) => {
       const nextSteps = cur.steps + cost;
       if (nextSteps > level.maxSteps) return;
       const key = `${nx},${ny},${ndir},${ncMask},${nSw}`;
       if (visited.has(key)) return;
       visited.add(key);
-      queue.push({ x: nx, y: ny, dir: ndir, cMask: ncMask, swOn: nSw, steps: nextSteps });
+      queue.push({
+        x: nx,
+        y: ny,
+        dir: ndir,
+        cMask: ncMask,
+        swMask: nSw,
+        steps: nextSteps,
+        turns: cur.turns + turnDelta,
+      });
     };
 
     if (canMoveForward) {
       const { dx, dy } = DIR_DELTAS[cur.dir];
       const nx = cur.x + dx;
       const ny = cur.y + dy;
-      if (isPassable(nx, ny, cur.cMask, cur.swOn)) {
+      if (isPassable(nx, ny, cur.cMask, cur.swMask)) {
         const coord = `${nx},${ny}`;
+        const hasNewItem = itemIdxByCoord.has(coord) && (cur.cMask & (1 << itemIdxByCoord.get(coord)!)) === 0;
+        const hasNewSwitch = switchIdxByCoord.has(coord) && (cur.swMask & (1 << switchIdxByCoord.get(coord)!)) === 0;
         const ncMask = itemIdxByCoord.has(coord) ? cur.cMask | (1 << itemIdxByCoord.get(coord)!) : cur.cMask;
-        const nSw = switchesByCoord.has(coord) ? 1 : cur.swOn;
-        enqueue(nx, ny, cur.dir, ncMask, nSw, 1);
+        const nSw = switchIdxByCoord.has(coord) ? cur.swMask | (1 << switchIdxByCoord.get(coord)!) : cur.swMask;
+        const extraCost = (hasNewItem && explicitCollectRequired ? 1 : 0) + (hasNewSwitch && explicitSwitchRequired ? 1 : 0);
+        enqueue(nx, ny, cur.dir, ncMask, nSw, 1 + extraCost, 0);
       }
     }
 
@@ -1291,34 +1378,65 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
       const midDoor = doorsByCoord.has(`${cur.x + dx},${cur.y + dy}`);
       const lx = cur.x + dx * 2;
       const ly = cur.y + dy * 2;
-      if (midTile !== 'wall' && !midDoor && isPassable(lx, ly, cur.cMask, cur.swOn)) {
+      if (midTile !== 'wall' && !midDoor && isPassable(lx, ly, cur.cMask, cur.swMask)) {
         const coord = `${lx},${ly}`;
+        const hasNewItem = itemIdxByCoord.has(coord) && (cur.cMask & (1 << itemIdxByCoord.get(coord)!)) === 0;
+        const hasNewSwitch = switchIdxByCoord.has(coord) && (cur.swMask & (1 << switchIdxByCoord.get(coord)!)) === 0;
         const ncMask = itemIdxByCoord.has(coord) ? cur.cMask | (1 << itemIdxByCoord.get(coord)!) : cur.cMask;
-        const nSw = switchesByCoord.has(coord) ? 1 : cur.swOn;
-        enqueue(lx, ly, cur.dir, ncMask, nSw, 1);
+        const nSw = switchIdxByCoord.has(coord) ? cur.swMask | (1 << switchIdxByCoord.get(coord)!) : cur.swMask;
+        const extraCost = (hasNewItem && explicitCollectRequired ? 1 : 0) + (hasNewSwitch && explicitSwitchRequired ? 1 : 0);
+        enqueue(lx, ly, cur.dir, ncMask, nSw, 1 + extraCost, 0);
       }
     }
 
     if (canTurnLeft) {
-      enqueue(cur.x, cur.y, turnDirectionLeft(cur.dir), cur.cMask, cur.swOn, 1);
+      enqueue(cur.x, cur.y, turnDirectionLeft(cur.dir), cur.cMask, cur.swMask, 1, 1);
     }
     if (canTurnRight) {
-      enqueue(cur.x, cur.y, turnDirectionRight(cur.dir), cur.cMask, cur.swOn, 1);
+      enqueue(cur.x, cur.y, turnDirectionRight(cur.dir), cur.cMask, cur.swMask, 1, 1);
+    }
+  }
+
+  let referenceSolutionPassed: boolean | undefined;
+  if (level.referenceSolutionAst) {
+    const refExec = executeCodingLabProgram(level, level.referenceSolutionAst);
+    referenceSolutionPassed = refExec.passed;
+    if (!refExec.passed) {
+      errors.push(
+        `Reference solution failed deterministic execution (${refExec.failureCode}: ${refExec.feedbackMessage}).`
+      );
+    } else if (shortestSteps === null) {
+      // Reference program proved solvability even when state space exceeded BFS cap
+      shortestSteps = refExec.stepsExecuted;
     }
   }
 
   if (shortestSteps === null) {
     errors.push(
-      'This challenge is not solvable within the configured maxSteps and allowed blocks (check blocked paths, missing keys, or unactivated bridges).'
+      'This challenge is not solvable within the configured maxSteps and allowed blocks (check blocked paths, missing color-matched keys, or unactivated bridges).'
     );
-    return { valid: false, solvable: false, shortestSteps: null, errors, warnings };
+    return { valid: false, solvable: false, shortestSteps: null, errors, warnings, metrics: null, referenceSolutionPassed };
   }
 
-  if (level.maxSteps < shortestSteps + 2) {
+  if (level.maxSteps < shortestSteps + 1) {
     warnings.push(
       `Tight step limit: shortest path is ${shortestSteps} steps and maxSteps is ${level.maxSteps}.`
     );
   }
 
-  return { valid: true, solvable: true, shortestSteps, errors, warnings };
+  return {
+    valid: errors.length === 0,
+    solvable: true,
+    shortestSteps,
+    errors,
+    warnings,
+    metrics: {
+      shortestSteps,
+      turnsOnOptimalPath: optimalTurns,
+      junctionCount,
+      deadEndCount,
+      walkableTileCount,
+    },
+    referenceSolutionPassed,
+  };
 }

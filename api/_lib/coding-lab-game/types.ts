@@ -84,7 +84,15 @@ export type CodingLabBlockType =
   | 'define_function'
   | 'call_function';
 
-export type DifficultyTier = 'beginner' | 'explorer' | 'builder' | 'challenger' | 'master';
+export type DifficultyTier =
+  | 'beginner'
+  | 'explorer'
+  | 'builder'
+  | 'challenger'
+  | 'advanced'
+  | 'expert'
+  | 'master'
+  | 'legendary';
 
 export type AgeBandId = 'early_6_8' | 'primary_9_11' | 'junior_12_14' | 'senior_15_18';
 
@@ -93,9 +101,133 @@ export type StageType =
   | 'guided_practice'
   | 'independent'
   | 'reinforcement'
+  | 'applied'
+  | 'combined'
+  | 'optimisation'
   | 'advanced'
   | 'mastery'
   | 'special_mission';
+
+export type CurriculumPublicationStatus =
+  | 'draft'
+  | 'generated'
+  | 'validation_pending'
+  | 'validation_failed'
+  | 'validated'
+  | 'approved'
+  | 'published'
+  | 'archived';
+
+export type AuthoringMethod =
+  | 'handcrafted'
+  | 'procedural_archetype'
+  | 'hybrid'
+  | 'custom_tutor'
+  | 'admin_import';
+
+export type ChallengeArchetypeId =
+  | 'straight_corridor'
+  | 'l_bend_corner'
+  | 's_curve_detour'
+  | 'multi_turn_maze'
+  | 'ordered_gem_harvest'
+  | 'decoy_branch_route'
+  | 'compact_step_optimizer'
+  | 'cardinal_orientation_turn'
+  | 'hazard_jump_gauntlet'
+  | 'key_door_detour'
+  | 'twin_color_vault'
+  | 'ravine_leap_collector'
+  | 'multi_gate_expedition'
+  | 'counted_corridor_loop'
+  | 'repeated_staircase_loop'
+  | 'hurdle_jump_loop'
+  | 'until_goal_runner'
+  | 'perimeter_loop_patrol'
+  | 'loop_block_optimizer'
+  | 'nested_square_circuit'
+  | 'nested_stair_cluster'
+  | 'zigzag_relay_pattern'
+  | 'terraced_jump_pattern'
+  | 'multi_bay_collector'
+  | 'asymmetric_pattern_hybrid'
+  | 'switch_bridge_crossing'
+  | 'conditional_corner_turn'
+  | 'multi_switch_lagoon'
+  | 'left_right_junction_sense'
+  | 'blocked_detour_sensor'
+  | 'logic_gate_circuit'
+  | 'ifelse_wall_follower'
+  | 'object_sensor_harvester'
+  | 'branching_corridor_navigator'
+  | 'dual_sensor_safari'
+  | 'autonomous_u_bend_patrol'
+  | 'adaptive_obstacle_loop'
+  | 'counter_bridge_sprint'
+  | 'growing_spiral_counter'
+  | 'shrinking_corridor_counter'
+  | 'counter_step_accumulator'
+  | 'variable_collector_relay'
+  | 'dynamic_counter_labyrinth'
+  | 'reusable_segment_function'
+  | 'stair_subroutine_loop'
+  | 'delivery_bay_procedure'
+  | 'hazard_clear_subroutine'
+  | 'sensor_function_module'
+  | 'modular_factory_pipeline'
+  | 'debug_wrong_turn'
+  | 'debug_off_by_one_loop'
+  | 'debug_precondition_order'
+  | 'debug_swapped_conditional'
+  | 'debug_counter_drift'
+  | 'debug_multi_fault_trace'
+  | 'capstone_switch_key_vault'
+  | 'capstone_loop_jump_relay'
+  | 'capstone_autonomous_harvester'
+  | 'capstone_counter_function_grid'
+  | 'capstone_debug_mastery'
+  | 'capstone_grand_algorithm'
+  | 'handcrafted_custom';
+
+export interface ChallengeComplexityDimensions {
+  spatial: number;
+  logical: number;
+  algorithmic: number;
+  objective: number;
+  constraints: number;
+  debugging: number;
+  independence: number;
+}
+
+export interface ChallengeComplexityProfile {
+  score: number;
+  tier: DifficultyTier;
+  dimensions: ChallengeComplexityDimensions;
+  optimalSteps: number;
+  turnsOnOptimalPath: number;
+  junctionCount: number;
+  deadEndCount: number;
+  walkableTileCount: number;
+  conceptCount: number;
+  mechanicCount: number;
+  reasoningSummary: string;
+}
+
+export interface CurriculumChapterDefinition {
+  id: string;
+  worldNumber: number;
+  chapterNumber: number;
+  title: string;
+  summary: string;
+  learningObjective: string;
+  conceptsIntroduced: string[];
+  conceptsReinforced: string[];
+  archetypes: ChallengeArchetypeId[];
+  slotStart: number;
+  slotEnd: number;
+  targetDifficultyRange: [number, number];
+  publishedInRelease: boolean;
+}
 
 export interface CodingLabWorldDefinition {
   id: string;
@@ -132,22 +264,33 @@ export interface CodingLabGameRegistryEntry {
 export interface CodingLabLevelDefinition {
   schemaVersion: 'game-v2';
   id: string;
+  /** Explicit curriculum release version (e.g. 'v2.0-progressive' or 'game-v2-legacy-v1'). */
+  curriculumVersion?: string;
   worldId: string;
   worldNumber: number;
+  chapterId?: string;
+  chapterNumber?: number;
+  chapterTitle?: string;
   levelNumber: number;
   /** Global slot index 1..3000 across the 10-world curriculum architecture. */
   globalLevelNumber: number;
   stageGroup: string;
   stageType: StageType;
   masteryGroup: string;
+  archetype?: ChallengeArchetypeId;
   gameType: CodingLabGameTypeId;
   title: string;
   objective: string;
   difficulty: DifficultyTier;
+  /** Calibrated 0–100 multi-dimensional complexity score. */
+  complexityScore?: number;
+  complexity?: ChallengeComplexityProfile;
   ageBands: AgeBandId[];
   gradeBands: string[];
   learningObjective: string;
   concepts: string[];
+  conceptsTaught?: string[];
+  conceptsAssessed?: string[];
   theme: WorldThemeId;
   defaultHero: HeroStyleId;
   gridWidth: number;
@@ -165,11 +308,22 @@ export interface CodingLabLevelDefinition {
   maxSteps: number;
   /** Optional pre-loaded Blockly workspace JSON (e.g. for Debugging Arena levels). */
   starterWorkspace?: Record<string, unknown> | null;
+  /** Optional deterministic reference program AST used by the automated QA validator. */
+  referenceSolutionAst?: CompiledProgramAst | null;
+  /** Number of intentional faults planted in starterWorkspace for debugging levels. */
+  debuggingFaultCount?: number;
   hints: string[];
   xpReward: number;
   prerequisites: string[];
   masteryRequired: boolean;
+  isOptional?: boolean;
   published: boolean;
+  publicationStatus?: CurriculumPublicationStatus;
+  authoringMethod?: AuthoringMethod;
+  /** Deterministic content fingerprint excluding title, ID, XP, and chapter label. */
+  canonicalFingerprint?: string;
+  /** Legacy IDs whose gameplay content is strictly equivalent to this retained challenge. */
+  legacyEquivalentIds?: string[];
   version: number;
   /** Author metadata for tutor-created custom challenges. */
   isCustom?: boolean;
@@ -336,6 +490,7 @@ export interface CodingLabGameAssessmentConfig {
   challengeId: string;
   challengeTitle: string;
   challengeVersion: number;
+  curriculumVersion?: string;
   /** Immutable snapshot frozen when the assessment is published/saved. */
   challengeSnapshot: CodingLabLevelDefinition;
   learningPathId?: string | null;
@@ -352,6 +507,7 @@ export interface CodingLabAssignmentTaskConfig {
   challengeId?: string;
   challengeTitle?: string;
   challengeVersion?: number;
+  curriculumVersion?: string;
   challengeSnapshot?: CodingLabLevelDefinition | null;
   learningPathId?: string | null;
   learningPathTitle?: string | null;
@@ -364,6 +520,7 @@ export interface CodingLabGameEvidence {
   runId: string;
   challengeId: string;
   challengeVersion: number;
+  curriculumVersion?: string;
   passed: boolean;
   stars: number;
   stepsExecuted: number;
@@ -396,20 +553,121 @@ export interface CodingLabLearningPath {
   updatedAt?: string;
 }
 
+export interface TopologyMetrics {
+  shortestSteps: number;
+  turnsOnOptimalPath: number;
+  junctionCount: number;
+  deadEndCount: number;
+  walkableTileCount: number;
+}
+
 export interface SolvabilityReport {
   valid: boolean;
   solvable: boolean;
   shortestSteps: number | null;
   errors: string[];
   warnings: string[];
+  metrics?: TopologyMetrics | null;
+  referenceSolutionPassed?: boolean;
+}
+
+export interface SimilarityFlag {
+  levelAId: string;
+  levelBId: string;
+  similarityScore: number;
+  reasons: string[];
+  adjacent: boolean;
+}
+
+export interface CurriculumCapacitySummary {
+  curriculumVersion: string;
+  totalCapacity: number;
+  worldCount: number;
+  levelsPerWorldCapacity: number;
+  authoredHandcraftedCount: number;
+  generatedCount: number;
+  draftUnvalidatedCount: number;
+  validatedCount: number;
+  approvedCount: number;
+  publishedPlayableCount: number;
+  archivedCount: number;
+  remainingCapacity: number;
+  perWorld: Array<{
+    worldNumber: number;
+    worldName: string;
+    capacity: number;
+    handcraftedCount: number;
+    generatedCount: number;
+    validatedCount: number;
+    publishedCount: number;
+    remainingCapacity: number;
+    chapterCount: number;
+    avgComplexityScore: number;
+    minComplexityScore: number;
+    maxComplexityScore: number;
+    distinctArchetypes: number;
+  }>;
+}
+
+export interface CurriculumQualityReport {
+  curriculumVersion: string;
+  generatedAt: string;
+  capacity: CurriculumCapacitySummary;
+  duplicateFingerprints: Array<{ fingerprint: string; levelIds: string[] }>;
+  similarityThreshold: number;
+  flaggedSimilarPairs: SimilarityFlag[];
+  invalidChallenges: Array<{ id: string; errors: string[] }>;
+  unsolvableChallenges: string[];
+  progressionWarnings: string[];
+  tierDistribution: Record<DifficultyTier, number>;
+  passedAllQualityGates: boolean;
+}
+
+export interface ConceptMasteryProgress {
+  concept: string;
+  introduced: boolean;
+  demonstratedCount: number;
+  distinctArchetypes: string[];
+  distinctLayouts: number;
+  mastered: boolean;
+}
+
+export interface RecommendedNextMission {
+  levelId: string;
+  worldNumber: number;
+  chapterNumber: number;
+  levelNumber: number;
+  title: string;
+  reason: string;
+  category: 'assigned_path' | 'continue_chapter' | 'mastery_gate' | 'new_world' | 'enrichment';
+}
+
+export interface LegacyProgressMigrationReport {
+  migratedAt: string;
+  sourceCurriculumVersion: string;
+  targetCurriculumVersion: string;
+  totalLegacyCompletedCount: number;
+  retainedHandcraftedIds: string[];
+  archivedLegacyClonedIds: string[];
+  preservedTotalXp: number;
+  notes: string[];
 }
 
 export interface StudentCodingLabProgressSummary {
   studentUid: string;
+  curriculumVersion?: string;
   totalXp: number;
   completedCount: number;
+  masteredCount?: number;
   completedLevelIds: string[];
+  /** Preserved historical completions from legacy game-v2-legacy-v1 cloned slots (never deleted). */
+  legacyCompletedLevelIds?: string[];
+  legacyMigrationReport?: LegacyProgressMigrationReport | null;
   masteredConcepts: string[];
+  conceptProgress?: ConceptMasteryProgress[];
+  completedChapterIds?: string[];
+  highestDifficultyReached?: DifficultyTier;
+  highestComplexityScore?: number;
   unlockedWorlds: number[];
   currentWorldNumber: number;
   selectedHero: HeroStyleId;
@@ -419,13 +677,17 @@ export interface StudentCodingLabProgressSummary {
 
 export interface StudentLevelCompletionRecord {
   levelId: string;
+  curriculumVersion?: string;
   worldNumber: number;
+  chapterNumber?: number;
   levelNumber: number;
   completed: boolean;
+  mastered?: boolean;
   bestStars: number;
   bestBlocks: number;
   bestSteps: number;
   attempts: number;
+  firstCompletionXpAwarded?: number;
   lastRunId?: string;
   lastCompletedAt?: string;
 }

@@ -1,0 +1,1703 @@
+# MASTER CORRECTIVE IMPLEMENTATION PROMPT
+## JAYSTARBLISS STUDIOS — CODING LAB 3,000-LEVEL CURRICULUM REDESIGN
+
+**Repository:**  
+https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE
+
+**Branch:** `main`
+
+**Project:** Jaystarbliss Studios — V3 Main Website
+
+**Feature:** 3D Blockly Coding Lab (game-v2)
+
+---
+
+# 1. THE OBJECTIVE
+
+I need you to conduct a major corrective improvement of the existing Jaystarbliss Studios 3D Coding Lab curriculum.
+
+The current implementation has a 3,000-level architecture, but its level-generation approach is fundamentally inadequate.
+
+The system currently creates 3,000 level records from approximately 48 handcrafted challenge definitions. The remaining levels are produced by repeatedly copying existing challenges and changing metadata such as:
+
+- Level IDs.
+- Titles.
+- Chapter names.
+- Difficulty labels.
+- XP rewards.
+- Prerequisite IDs.
+- Stage types.
+
+The actual game content is largely inherited from the original challenge.
+
+This produces thousands of records without thousands of genuinely different educational experiences.
+
+**This must be corrected.**
+
+I want a genuinely progressive, engaging, challenging and educationally sound 3D programming curriculum.
+
+The learner should start with extremely simple programming tasks and progressively develop into someone capable of solving difficult, multi-layered algorithmic problems.
+
+The experience should grow from:
+
+**Easy → Beginner → Developing → Intermediate → Advanced → Expert → Master → Legendary → Extreme.**
+
+The eventual challenges should be so demanding that even an experienced learner has to think carefully, experiment, debug, optimise and develop a proper solution.
+
+I want learners to feel that they are genuinely becoming better programmers as they advance.
+
+A learner who completes Level 1 should not feel that Level 2 is simply the same challenge with a different name. A learner who reaches Level 500 should not be solving variations of the first few puzzles indefinitely.
+
+Every stage of progression must introduce meaningful new learning experiences.
+
+## The most important instruction
+
+**DO NOT try to satisfy the 3,000-level requirement by creating 3,000 IDs, titles or metadata variations of a small number of existing puzzles.**
+
+The 3,000 target refers to 3,000 genuinely differentiated, validated programming challenges.
+
+You may use intelligent procedural generation and reusable challenge-design systems, but the resulting challenges must be meaningfully different in their actual gameplay, problem-solving requirements and educational objectives.
+
+A different title, map colour, XP amount, grid position or difficulty label alone does not constitute a new challenge.
+
+---
+
+# 2. FIRST: AUDIT THE EXISTING IMPLEMENTATION
+
+Do not begin by replacing files blindly.
+
+First inspect the current repository and understand exactly how the current game-v2 curriculum works.
+
+The audit must include these files.
+
+## Curriculum and level generation
+
+- `api/_lib/coding-lab-game/curriculum.ts`
+- `api/_lib/coding-lab-game/types.ts`
+- `api/_lib/coding-lab-game/interpreter.ts`
+
+## Backend gameplay and verification
+
+- `netlify/functions/coding-lab-game.ts`
+- `netlify/functions/coding-lab-assessment.ts`
+- `netlify/functions/coding-lab-media.ts`
+
+## Frontend gameplay
+
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- `src/components/coding-lab/game/CodingLabGamePlayer.tsx`
+- `src/components/coding-lab/game/MazeScene3D.tsx`
+- `src/components/coding-lab/game/BlocklyWorkspacePanel.tsx`
+- `src/components/coding-lab/game/CodingLandBackdrop.tsx`
+- `src/components/coding-lab/game/proceduralAudio.ts`
+
+## Coding Studio
+
+- `src/pages/portal/CodingLabStudioPage.tsx`
+- `src/services/codingLab/CodingLabGameService.ts`
+
+## Configuration and tests
+
+- `src/config/codingLabConfig.ts`
+- `tests/coding-lab-game-v2.test.mjs`
+- `tests/coding-lab.test.mjs`
+- `firestore.rules`
+
+Inspect all other files that depend on these systems.
+
+## Existing problems that must be addressed
+
+The previous implementation has several specific weaknesses.
+
+### A. Clone-based level generation
+
+The current function:
+
+`synthesizeFull3000LevelCurriculum()`
+
+reuses a small number of seed challenges using a modulo-based selection mechanism.
+
+It then spreads each original level into a new object and changes selected metadata.
+
+This is not an acceptable curriculum-generation method.
+
+Replace this approach.
+
+### B. Misleading playable-level claims
+
+The current 3,000 generated records inherit the published status of their original seeds.
+
+The UI therefore treats them as available playable content.
+
+The current curriculum header also describes the remaining slots as upcoming, while the generator creates and exposes them as playable objects.
+
+Correct the inconsistency.
+
+The platform must distinguish between:
+
+- Curriculum capacity.
+- Authored challenges.
+- Generated but unvalidated drafts.
+- Validated challenges.
+- Published playable challenges.
+- Archived challenges.
+
+Only genuinely validated and approved challenges may be represented as published playable content.
+
+### C. Artificial difficulty progression
+
+The current generator increases difficulty through a metadata calculation.
+
+It does not necessarily make the underlying challenge more demanding.
+
+Replace this with a genuine difficulty-calibration system.
+
+### D. Repetitive titles and stage classifications
+
+The existing approach uses recurring suffixes and repetitive stage classifications.
+
+Do not use title generation as a substitute for actual challenge authoring.
+
+### E. Misleading progression and percentage calculations
+
+The current playground measures progress against the entire generated curriculum.
+
+Make sure student progress represents meaningful curriculum progression rather than the number of duplicated records.
+
+### F. Weak curriculum tests
+
+The existing tests verify that:
+
+- Ten worlds exist.
+- There are 3,000 unique IDs.
+- Each world contains 300 records.
+- All handcrafted levels and selected generated samples are solvable.
+
+Those tests do not prove that 3,000 distinct challenges exist or that difficulty genuinely increases.
+
+Introduce substantially stronger curriculum-quality tests.
+
+---
+
+# 3. PRESERVE THE EXISTING 3D CODING ENGINE
+
+This is not a request to rebuild the Coding Lab.
+
+The existing technical foundation is valuable and should be preserved.
+
+In particular, retain and improve:
+
+- The Blockly visual programming workspace.
+- The Three.js / React Three Fiber 3D environment.
+- The existing game renderer.
+- The deterministic Blockly-to-AST compiler.
+- The controlled execution interpreter.
+- The server-side gameplay verification.
+- The automatic grading and rubric engine.
+- The BFS challenge solvability validator.
+- Student XP and progress services.
+- The existing assignment and assessment integration.
+- Tutor-created custom challenges.
+- Tutor-created learning paths.
+- Student gameplay history.
+- Hero selection and preferences.
+- Existing appearance and sound preferences.
+- The legacy Scratch archive and historical review functionality.
+
+The existing gameplay architecture should remain the common environment through which learners experience the improved curriculum.
+
+Do not replace Blockly with text-based programming.
+
+Do not introduce HTML, CSS, JavaScript or Python code-writing requirements into the student experience.
+
+Students should continue learning programming concepts using the visual Blockly interface.
+
+Do not introduce a separate programming engine simply to create new curriculum worlds.
+
+Use the existing game-v2 interpreter and renderer.
+
+You may extend the interpreter and level schema when genuinely required, but preserve backward compatibility.
+
+---
+
+# 4. THE NEW 3,000-LEVEL CURRICULUM ARCHITECTURE
+
+Retain the broad ten-world structure.
+
+The ten worlds are a sensible educational foundation.
+
+Each world should contain 300 levels, producing a total target capacity of 3,000 challenges.
+
+However, the content inside each world must be redesigned.
+
+## World 1 — Command Centre
+
+**Theme:** First programming instructions and computational thinking.
+
+The learner should gradually understand:
+
+- What programming instructions mean.
+- Execution order.
+- Sequencing.
+- Movement.
+- Direction.
+- Basic turns.
+- Simple routes.
+- Position and orientation.
+- Basic problem decomposition.
+- Efficient instruction ordering.
+
+Progression examples:
+
+1. Move the robot forward.
+2. Move through a different corridor.
+3. Turn at a corner.
+4. Navigate an L-shaped path.
+5. Reach a destination after avoiding a simple obstacle.
+6. Collect one object before reaching the goal.
+7. Collect objects in a particular order.
+8. Navigate a longer route with several turns.
+9. Solve a route without unnecessary movement.
+10. Complete a route under a strict block limit.
+
+Later levels should introduce increasingly complex spatial problems, several objectives, misleading routes, tighter block constraints and multi-stage navigation.
+
+The 300 levels must not simply repeat these ten scenarios.
+
+## World 2 — Navigation World
+
+**Theme:** Spatial reasoning, navigation and state-dependent movement.
+
+Teach:
+
+- Cardinal directions.
+- Orientation changes.
+- Multi-turn paths.
+- Jumping.
+- Hazards.
+- Keys.
+- Locked doors.
+- Dependencies between actions.
+- Route planning.
+- Multi-objective navigation.
+- Efficient pathfinding.
+
+Later challenges should involve interconnected routes, multiple keys, dependent gates, hazards, alternative solutions and increasingly complicated navigation decisions.
+
+## World 3 — Loop Kingdom
+
+**Theme:** Repetition and algorithmic efficiency.
+
+Teach:
+
+- Why repetition exists.
+- Repeated instructions.
+- Counted loops.
+- Loop bodies.
+- Loop boundaries.
+- Repeat-until conditions.
+- Repeated movement patterns.
+- Pattern decomposition.
+- Loop optimisation.
+- Nested repetition foundations.
+
+Progression should move from simple one-block loops to complex loop structures.
+
+The learner must eventually recognise patterns independently rather than simply being instructed which loop to use.
+
+## World 4 — Pattern Planet
+
+**Theme:** Nested loops, patterns and abstraction.
+
+Teach:
+
+- Repeating geometric patterns.
+- Nested loops.
+- Pattern recognition.
+- Pattern decomposition.
+- Repeated structures with different dimensions.
+- Multi-layer loops.
+- Symmetry.
+- Irregular patterns.
+- Efficient algorithm construction.
+
+Later challenges should require students to reason about several nested structures and combine loops with earlier navigation skills.
+
+## World 5 — Logic Island
+
+**Theme:** Conditions and logical decisions.
+
+Teach:
+
+- If-statements.
+- Boolean reasoning.
+- Path sensing.
+- Path-ahead decisions.
+- Path-left and path-right decisions.
+- Switches.
+- Environmental state changes.
+- Logical dependencies.
+- Conditional execution.
+- Multiple decision conditions.
+
+The learner should gradually move from simple conditional actions to multi-condition problems.
+
+## World 6 — Sensor Safari
+
+**Theme:** Autonomous behaviour and branching logic.
+
+Teach:
+
+- If/else.
+- Obstacle detection.
+- Sensor-driven navigation.
+- Object detection.
+- Conditional collection.
+- Decision trees.
+- Branching behaviour.
+- Repeated sensor checks.
+- Autonomous navigation.
+- Adaptive programming.
+
+Later challenges should involve environments that require the program to respond intelligently to different conditions.
+
+## World 7 — Variable City
+
+**Theme:** Variables, counters and dynamic programming logic.
+
+Teach:
+
+- What a variable represents.
+- Assigning values.
+- Changing values.
+- Increasing and decreasing counters.
+- Counter-controlled loops.
+- Dynamic repetition.
+- Accumulation.
+- State tracking.
+- Multi-variable reasoning.
+- Variable-dependent decisions.
+
+Later challenges should require learners to manipulate several variables and use them to control the behaviour of an algorithm.
+
+Do not restrict the challenges to simply increasing or decreasing one counter.
+
+## World 8 — Function Factory
+
+**Theme:** Functions, abstraction and reusable programming structures.
+
+Teach:
+
+- Defining functions.
+- Calling functions.
+- Reusing code.
+- Reducing duplication.
+- Structuring programs.
+- Functions containing loops.
+- Functions containing conditions.
+- Nested function calls where supported.
+- Modular algorithms.
+- Clean abstractions.
+
+The challenges should increasingly require learners to identify reusable patterns and design their own modular solutions.
+
+## World 9 — Debugging District
+
+**Theme:** Program analysis, fault identification and optimisation.
+
+Teach:
+
+- Detecting incorrect instructions.
+- Tracing execution.
+- Fixing incorrect turns.
+- Fixing loop boundaries.
+- Correcting variable errors.
+- Identifying faulty conditions.
+- Repairing function logic.
+- Detecting ordering errors.
+- Eliminating unnecessary instructions.
+- Optimising inefficient programs.
+
+Do not make every debugging challenge a simple block replacement.
+
+Introduce different fault types, multiple interacting bugs, misleading execution traces and programs that appear to work on one path but fail on another.
+
+Some advanced challenges should contain more than one fault that must be identified and corrected.
+
+## World 10 — Creator Universe
+
+**Theme:** Advanced computational thinking and capstone missions.
+
+This should be the ultimate world.
+
+It must combine everything learners have studied.
+
+Examples of challenge requirements:
+
+- Multiple switches.
+- Multiple keys.
+- Several doors.
+- Complex environmental states.
+- Multi-stage objectives.
+- Variables controlling movement.
+- Nested loops.
+- Multiple conditions.
+- Functions.
+- Sensor-driven decisions.
+- Object collection.
+- Algorithm optimisation.
+- Program debugging.
+
+The final missions should require the learner to design a complete solution using several concepts at once.
+
+These must be genuinely advanced challenges, not easier puzzles with a Master label.
+
+---
+
+# 5. DESIGN A REAL PROGRESSION MODEL INSIDE EVERY WORLD
+
+Do not use a simple repeating formula such as:
+
+- Every tenth level is a special mission.
+- Every thirtieth level is mastery.
+- Every chapter uses the same three stage types.
+
+Instead, create meaningful educational sequences.
+
+Each world should contain carefully designed chapters, and each chapter should introduce a new aspect of the world's programming concept.
+
+An example structure for a chapter:
+
+| Progress stage | Purpose |
+|---|---|
+| Introduction | Introduce a new concept |
+| Guided practice | Help learners understand how to apply it |
+| Independent practice | Require independent problem solving |
+| Applied challenges | Apply the concept to different situations |
+| Combined challenges | Combine new and previously learned concepts |
+| Optimisation | Improve efficiency and solution quality |
+| Mastery | Demonstrate independent understanding |
+| Advanced mission | Solve a demanding unfamiliar problem |
+
+This is a flexible pedagogical structure, not a rigid sequence that must be repeated identically 100 times.
+
+Each chapter must have its own learning objectives and challenge designs.
+
+Across the entire curriculum, the student should encounter a wide variety of problems.
+
+A level should not exist merely to fill a numbered position.
+
+---
+
+# 6. IMPLEMENT A MULTI-DIMENSIONAL DIFFICULTY ENGINE
+
+This is one of the most important changes.
+
+Difficulty must be based on the actual challenge, not an arbitrary label.
+
+Introduce a structured difficulty model.
+
+At minimum, evaluate the following dimensions:
+
+### A. Spatial complexity
+
+- Grid size.
+- Path length.
+- Number of turns.
+- Number of junctions.
+- Alternative paths.
+- Dead ends.
+- Distance between important objects.
+- Number of relevant spatial decisions.
+
+### B. Logical complexity
+
+- Number of conditions.
+- Number of branches.
+- Boolean combinations.
+- Number of dependent decisions.
+- Depth of conditional nesting.
+- State-dependent decisions.
+
+### C. Algorithmic complexity
+
+- Number of required instructions.
+- Loop count.
+- Loop nesting depth.
+- Number of loop iterations.
+- Variable usage.
+- Function usage.
+- Function complexity.
+- Program structure.
+- Algorithmic dependencies.
+
+### D. Objective complexity
+
+- Number of required objectives.
+- Number of collectibles.
+- Required objective order.
+- Keys and locks.
+- Switch dependencies.
+- Environmental state changes.
+- Multiple stages of completion.
+
+### E. Execution constraints
+
+- Maximum allowed blocks.
+- Maximum execution steps.
+- Maximum number of operations.
+- Efficiency requirements.
+- Resource limitations.
+- Restrictions on unnecessary instructions.
+
+### F. Debugging complexity
+
+- Number of planted faults.
+- Type of error.
+- Number of interacting errors.
+- Difficulty of identifying the fault.
+- Whether the bug is visible through direct inspection or requires execution tracing.
+
+### G. Independence and reasoning
+
+- Amount of guidance.
+- Number of available hints.
+- Whether the required blocks are explicitly prescribed.
+- Whether the learner must discover the algorithm independently.
+- Whether multiple approaches are acceptable.
+- Whether the learner must optimise their solution.
+
+Use these dimensions to derive a challenge complexity score.
+
+A possible initial tier model is:
+
+| Tier | Suggested complexity | Learner experience |
+|---|---:|---|
+| Beginner | 0–15 | Very simple |
+| Explorer | 16–30 | Basic application |
+| Builder | 31–45 | Developing skills |
+| Challenger | 46–60 | Intermediate problem solving |
+| Advanced | 61–72 | Complex reasoning |
+| Expert | 73–84 | Difficult programming challenges |
+| Master | 85–94 | Advanced integrated challenges |
+| Legendary | 95–100 | Extreme capstone challenges |
+
+These score ranges are proposed starting points, not arbitrary final truth.
+
+Calibrate them against actual challenges and observed solution complexity.
+
+Do not give a challenge a higher score merely because it has a bigger map or more objects.
+
+The quality and complexity of the reasoning required must matter.
+
+A large maze with a simple straight-line solution should not automatically be considered harder than a compact puzzle requiring several interacting conditions.
+
+## Progressive difficulty
+
+A chapter must demonstrate an overall increase in complexity.
+
+Some reinforcement and revision challenges may be easier than the immediately preceding challenge, but they must introduce a different context or reinforce a specific skill.
+
+Avoid sudden unexplained jumps from a beginner task to an expert challenge.
+
+Introduce prerequisite concepts before relying on them.
+
+A learner should earn access to advanced material by demonstrating genuine understanding, not simply by completing a large number of repeated puzzles.
+
+---
+
+# 7. REPLACE THE CLONE-BASED GENERATOR
+
+The existing `synthesizeFull3000LevelCurriculum()` implementation must no longer be responsible for generating the active playable curriculum.
+
+Do not simply modify its difficulty formula.
+
+Replace its underlying approach.
+
+## 7.1 Use distinct challenge archetypes
+
+Design a library of genuinely different challenge archetypes.
+
+Examples include:
+
+- Straight navigation.
+- Corner navigation.
+- Multi-route navigation.
+- Obstacle avoidance.
+- Key-and-door dependency.
+- Switch-and-bridge activation.
+- Timed or step-constrained movement, where supported by the engine.
+- Crystal collection.
+- Multi-objective delivery.
+- Counted repetition.
+- Pattern repetition.
+- Nested-loop construction.
+- Loop optimisation.
+- Conditional path selection.
+- If/else obstacle response.
+- Sensor-based decision making.
+- Counter-controlled movement.
+- Multi-variable state tracking.
+- Function construction.
+- Modular execution.
+- Debugging and fault repair.
+- Multi-system capstones.
+
+Expand this library with additional archetypes as needed.
+
+Each archetype must produce challenges with genuinely different problem structures.
+
+Do not produce 100 instances of one archetype by changing only the map dimensions.
+
+## 7.2 Use intelligent procedural generation
+
+Procedural generation is welcome, provided it produces genuine learning variety.
+
+For example, a challenge generator can vary:
+
+- Maze topology.
+- Starting position.
+- Starting direction.
+- Goal placement.
+- Required objects.
+- Object dependencies.
+- Obstacle placement.
+- Loop patterns.
+- Sensor decisions.
+- Required Blockly blocks.
+- Execution constraints.
+- Number and type of objectives.
+- Valid solution strategies.
+
+However, variations must be educationally meaningful.
+
+A new challenge should require a learner to think differently or apply the knowledge in a genuinely different situation.
+
+Do not blindly spread an existing seed object and override its ID or title.
+
+Build independent challenge definitions from validated design parameters.
+
+Use deterministic generation so that the same curriculum version produces the same level definitions and IDs.
+
+## 7.3 Every generated challenge needs its own definition
+
+Every level must have:
+
+- Unique stable ID.
+- Curriculum version.
+- World and chapter.
+- Title.
+- Objective.
+- Learning objective.
+- Concepts being taught.
+- Concepts being assessed.
+- Difficulty tier.
+- Numeric difficulty score or structured complexity metadata.
+- Game mode.
+- Grid or environment definition.
+- Starting position.
+- Goal.
+- Objects and environmental mechanics.
+- Allowed Blockly blocks.
+- Required Blockly blocks, where applicable.
+- Block limits.
+- Execution limits.
+- Prerequisites.
+- Hint sequence.
+- XP reward.
+- Completion criteria.
+- Version.
+- Published status.
+- Generation or authoring metadata.
+
+Ensure that the challenge's data actually reflects its learning objective.
+
+Do not claim to teach nested loops if the solution can be completed without any meaningful nested repetition.
+
+Do not claim to teach conditionals if the condition is not required to complete or optimise the challenge.
+
+Do not claim a function challenge if the function is not meaningfully used.
+
+---
+
+# 8. INTRODUCE A CURRICULUM QUALITY AND DUPLICATION VALIDATOR
+
+This is mandatory.
+
+We must never again end up with 3,000 records that are actually a few dozen challenges repeated.
+
+Before a challenge can be published, it must pass several checks.
+
+## 8.1 Structural uniqueness
+
+Create canonical fingerprints based on the actual challenge content, including:
+
+- Grid or environment.
+- Starting location and orientation.
+- Goal.
+- Object types and locations.
+- Environmental mechanics.
+- Allowed blocks.
+- Required blocks.
+- Learning objective.
+- Objective.
+- Challenge constraints.
+- Relevant solution requirements.
+
+Do not include the title, ID, XP or chapter label in the uniqueness calculation.
+
+Two levels with different IDs but identical gameplay definitions must be detected.
+
+## 8.2 Semantic similarity
+
+Exact fingerprint matching alone is not sufficient.
+
+Two challenges may have slightly different maps but still teach and require exactly the same solution strategy.
+
+Introduce additional similarity checks to identify:
+
+- Repeated objectives.
+- Repeated learning objectives.
+- Repeated required block combinations.
+- Repeated solution patterns.
+- Repeated mechanic combinations.
+- Near-identical maps.
+- Repeated challenge structures.
+- Adjacent levels that do not introduce meaningful new reasoning.
+
+Create a configurable similarity threshold.
+
+High-similarity challenges must be flagged for review rather than automatically accepted as distinct.
+
+A challenge may legitimately revisit an old concept, but its purpose should be reinforcement, transfer or integration—not disguised duplication.
+
+## 8.3 Curriculum-level validation
+
+Validate more than one challenge at a time.
+
+Review the curriculum sequence to ensure:
+
+- New concepts are introduced before being tested in advanced combinations.
+- Learning objectives progress.
+- Adjacent levels are meaningfully differentiated.
+- Chapters have a coherent educational purpose.
+- Difficulty generally increases.
+- Earlier concepts reappear in new and more complex situations.
+- World boundaries represent genuine increases in programming ability.
+
+Generate a curriculum quality report.
+
+## 8.4 Solvability validation
+
+Retain and extend the existing BFS solvability system.
+
+Every published challenge must pass:
+
+- Structural validation.
+- Allowed-block validation.
+- Grid validation.
+- Objective validation.
+- Solvability verification.
+- Execution-limit validation.
+- Completion-condition validation.
+
+Where multiple solutions are allowed, the level should not accidentally reject valid alternative solutions.
+
+Where particular Blockly concepts must be demonstrated, verify that the correct blocks are genuinely executed rather than merely present in the workspace.
+
+## 8.5 Do not publish unvalidated levels
+
+A level can be:
+
+- Draft.
+- Generated.
+- Validation pending.
+- Validation failed.
+- Validated.
+- Approved.
+- Published.
+- Archived.
+
+Only approved, validated levels should be playable in the student-facing curriculum.
+
+The UI must communicate the actual number of available playable levels accurately.
+
+---
+
+# 9. THE 3,000-LEVEL TARGET: DO IT PROPERLY
+
+I still want the 3,000-level vision.
+
+Do not reduce the curriculum to 48 levels and declare the project complete.
+
+The current 48 handcrafted levels should become the foundation for the improved curriculum, not the limit of its ambition.
+
+However, do not fabricate completion.
+
+Implement a proper production pipeline that can build the 3,000 distinct challenges.
+
+### Target structure
+
+- 10 worlds.
+- 300 levels per world.
+- 3,000 total curriculum positions.
+
+Every position must eventually contain a meaningful, validated challenge.
+
+You may author challenges directly and use deterministic procedural generators to produce additional variations.
+
+The generation process must produce independently validated content, not copies of a small seed set.
+
+### Staged publishing
+
+If some challenges are not yet ready, keep them unpublished.
+
+Do not expose placeholder content as playable curriculum.
+
+The system must distinguish:
+
+- Total curriculum capacity: 3,000.
+- Authored and generated challenges.
+- Validated challenges.
+- Published playable challenges.
+- Remaining challenges.
+
+The admin and tutor interfaces should be able to see these numbers accurately.
+
+The student should only see genuine available challenges.
+
+Do not manufacture 3,000 playable challenges merely to satisfy a count test.
+
+If full production of all 3,000 is not technically achievable in the available implementation session, complete the generation architecture, implement a substantial validated content set, and report exactly how many distinct challenges are genuinely ready.
+
+Do not claim that all 3,000 are complete unless they actually are.
+
+---
+
+# 10. MAKE THE GAMEPLAY EXPERIENCE MORE VARIED
+
+The current curriculum relies heavily on maze navigation.
+
+Maze navigation remains important, but the experience should gradually diversify.
+
+Use the existing 3D environment and visual Blockly programming interface to create different kinds of programming problems.
+
+Examples:
+
+### A. Navigation missions
+
+The learner guides a robot through complex environments.
+
+### B. Automation missions
+
+The learner designs a reusable sequence that performs repeated tasks.
+
+### C. Resource collection missions
+
+The learner manages several collection objectives and dependencies.
+
+### D. Pattern missions
+
+The learner identifies structures and uses loops to reproduce them.
+
+### E. Autonomous systems
+
+The learner creates programs that respond to their environment through sensors and conditions.
+
+### F. Variable-driven missions
+
+The learner controls movement, resource use or mission states through variables and counters.
+
+### G. Function-building missions
+
+The learner creates reusable procedures to manage increasingly complicated systems.
+
+### H. Debugging missions
+
+The learner analyses and fixes pre-written programs.
+
+### I. Optimisation missions
+
+The learner must produce a more efficient program while still meeting every objective.
+
+### J. Capstone missions
+
+The learner combines multiple programming concepts into one complete solution.
+
+Do not force every mission into the same visual pattern.
+
+Use the existing game types where appropriate:
+
+- `maze_adventures`
+- `pattern_planet`
+- `space_explorer`
+- `robot_factory`
+- `debugging_arena`
+- `creator_universe`
+
+Extend the game type registry only when a genuinely different experience requires it.
+
+Ensure the 3D experience remains visually polished, responsive and consistent with Coding Lab's existing design language.
+
+---
+
+# 11. MAKE MASTERY MEAN SOMETHING
+
+Currently, the system can reward repeated generated levels as if each represented a distinct accomplishment.
+
+Correct this.
+
+Progress should track actual learning.
+
+The learner's progress model should distinguish:
+
+- Levels attempted.
+- Levels completed.
+- Levels mastered.
+- Concepts introduced.
+- Concepts demonstrated.
+- Concepts mastered.
+- Worlds unlocked.
+- Curriculum chapters completed.
+- XP earned.
+- Best solution efficiency.
+- Challenge difficulty reached.
+
+A learner should not master a concept merely by completing two nearly identical generated levels.
+
+Concept mastery should be supported by evidence across meaningfully different challenges.
+
+For example, mastering loops should involve different applications of loops, not completing two copies of the same corridor.
+
+Use a concept-mastery framework that considers:
+
+- Different challenge archetypes.
+- Different environment layouts.
+- Different application contexts.
+- Required concept execution.
+- Successful completion.
+- Appropriate solution quality.
+
+Do not unnecessarily make every challenge compulsory. Some can be optional practice or enrichment.
+
+However, core progression must require genuine mastery of the essential concepts.
+
+## XP redesign
+
+XP should reflect challenge quality and meaningful progress.
+
+It should consider:
+
+- Actual difficulty.
+- Number of concepts applied.
+- Problem-solving requirements.
+- Execution efficiency.
+- Successful completion.
+- Mastery milestones.
+
+Do not increase XP merely because a challenge has a larger level number or appears in a later chapter.
+
+Do not allow repeating an already completed level to award unlimited new first-completion XP.
+
+Preserve the existing best-result and attempt-tracking behaviour.
+
+---
+
+# 12. REDESIGN THE PROGRESSION AND UNLOCKING LOGIC
+
+Inspect the existing progression system in:
+
+- `computeProgressionState()`
+- `CodingLabPlaygroundPage.tsx`
+- `CodingLabGameService.ts`
+- `netlify/functions/coding-lab-game.ts`
+
+Ensure that the new curriculum uses one coherent source of truth.
+
+### Sequential progression
+
+Completing a challenge should unlock the appropriate next challenge.
+
+However, progression must also respect prerequisites and concept mastery.
+
+### World unlocking
+
+A learner should not unlock an advanced world simply because they have completed a certain number of repeated or easy challenges.
+
+World unlocking should depend on genuine mastery requirements.
+
+### Optional challenges
+
+Some advanced or exploratory challenges may be optional.
+
+A student should be able to explore suitable enrichment content without bypassing required prerequisites.
+
+### Recommended next mission
+
+The Continue Playing section should recommend the next genuinely appropriate challenge.
+
+Do not blindly recommend the next record in a generated array.
+
+Use:
+
+- Current progress.
+- Completed prerequisites.
+- World progression.
+- Concept mastery.
+- Challenge availability.
+- Learning-path assignments.
+- Any applicable age-band recommendations.
+
+The system should make it clear why the next challenge is recommended.
+
+---
+
+# 13. AGE-APPROPRIATE BUT SKILL-BASED PROGRESSION
+
+The existing age bands should remain supported.
+
+The current structure includes:
+
+- Early learners: approximately 6–8.
+- Primary learners: approximately 9–11.
+- Junior learners: approximately 12–14.
+- Senior learners: approximately 15–18.
+
+However, age must not be treated as the same thing as programming ability.
+
+A bright younger learner should be able to advance when they demonstrate mastery.
+
+An older beginner should not automatically be thrown into advanced challenges.
+
+Use age to guide presentation, instructional language and recommended starting points.
+
+Use demonstrated skill to guide advancement.
+
+For younger learners:
+
+- Keep instructions simple.
+- Use visual demonstrations.
+- Introduce concepts gradually.
+- Avoid unnecessarily long text.
+- Provide helpful hints.
+
+For older learners:
+
+- Gradually reduce guidance.
+- Increase independent problem solving.
+- Introduce more demanding logic.
+- Increase algorithmic complexity.
+- Introduce advanced optimisation and debugging.
+
+Do not create separate repetitive copies of every challenge solely to fill different age bands.
+
+Where the same challenge can serve several age groups, adapt its explanation, hints and presentation without changing its core learning requirements dishonestly.
+
+---
+
+# 14. IMPROVE THE STUDENT-FACING CURRICULUM MAP
+
+The existing level map must continue to work, but it should communicate the real curriculum structure.
+
+A student should be able to see:
+
+- The ten worlds.
+- Each world's chapters.
+- Available missions.
+- Locked missions.
+- Completed missions.
+- Mastered missions.
+- Difficulty tiers.
+- Progress within each chapter.
+- Progress within each world.
+- Total meaningful curriculum progress.
+
+Make the curriculum feel like a journey.
+
+Do not make students scroll through a visually monotonous collection of 300 nearly identical cards.
+
+Use chapter grouping and appropriate pagination.
+
+Show challenge details, learning objectives and difficulty information where useful.
+
+The Continue Playing area should point to a meaningful next mission.
+
+Do not display a level count that includes unpublished or invalid challenges.
+
+Ensure desktop, laptop, tablet and mobile layouts remain responsive.
+
+Preserve the existing Coding Lab appearance preferences and 3D presentation.
+
+---
+
+# 15. IMPROVE CODING LAB STUDIO FOR CURRICULUM MANAGEMENT
+
+The existing Coding Lab Studio provides useful functionality.
+
+Retain its:
+
+- Challenge library.
+- Visual challenge builder.
+- Challenge preview.
+- Challenge assignment.
+- Learning-path builder.
+- Student submissions.
+- 3D replay and review.
+- Bulk importer.
+
+However, extend it to support curriculum quality management.
+
+## New curriculum management capabilities
+
+Administrators should be able to view:
+
+- World.
+- Chapter.
+- Level.
+- Challenge title.
+- Learning objective.
+- Difficulty tier.
+- Complexity score.
+- Concepts taught.
+- Challenge archetype.
+- Validation status.
+- Publication status.
+- Authoring method.
+
+Allow administrators to:
+
+- Preview a challenge.
+- Run its solution validator.
+- Inspect its complexity assessment.
+- Compare it with similar challenges.
+- Publish an approved challenge.
+- Unpublish a challenge.
+- Archive a challenge.
+- Replace or revise a challenge using versioning.
+- View curriculum quality reports.
+- Inspect the number of validated and published challenges.
+
+Tutors should retain the existing ability to create their own custom challenges and assign them to their learners, subject to the current authorisation model.
+
+Do not allow ordinary tutors to change the global platform curriculum or publish platform-wide challenges without the necessary administrative permission.
+
+## Bulk importer
+
+Improve the existing bulk import workflow.
+
+It must validate:
+
+- Valid schema.
+- Unique IDs.
+- Curriculum version.
+- Valid world and chapter.
+- Valid prerequisites.
+- Valid allowed Blockly blocks.
+- Required blocks.
+- Structural integrity.
+- Solvability.
+- Difficulty metadata.
+- Duplicate content.
+- Similarity warnings.
+- Learning-objective quality.
+
+A bulk import should return a detailed report with accepted, rejected and flagged challenges.
+
+Do not silently import invalid or duplicate challenges.
+
+---
+
+# 16. VERSIONING AND EXISTING STUDENT PROGRESS — EXTREMELY IMPORTANT
+
+The existing Coding Lab is already in use.
+
+There may be students with:
+
+- Completed levels.
+- XP.
+- Saved progress.
+- Challenge attempts.
+- Learning paths.
+- Assignments.
+- Assessment submissions.
+- Historical game runs.
+- Tutor-created challenges.
+- Existing completion records.
+
+Do not destroy this data.
+
+The existing generated levels use IDs such as:
+
+`w1-l1`, `w1-l2`, `w2-l1`, and so on.
+
+The current progress system stores completed level IDs, while assessment and assignment workflows can store immutable challenge snapshots.
+
+Replacing level definitions without a migration strategy could incorrectly associate old completions with new challenges.
+
+## Required versioning approach
+
+Introduce explicit curriculum versioning.
+
+For example:
+
+- Legacy curriculum: existing game-v2 generated curriculum.
+- New active curriculum: a versioned, properly differentiated curriculum release.
+
+The exact new version identifier should be chosen consistently in the codebase.
+
+Do not reuse an existing legacy level ID for a completely different challenge.
+
+Preserve the original 48 handcrafted challenge definitions where their content remains valid.
+
+For the new curriculum:
+
+- Maintain stable IDs.
+- Version individual challenges.
+- Version curriculum releases.
+- Store the appropriate challenge snapshots in official assignments and assessments.
+- Keep legacy challenge resolution for historical work where required.
+
+The old generated 3,000-level collection must no longer appear as the active new curriculum.
+
+However, historical attempts and saved assessment snapshots must remain reviewable.
+
+## Progress migration
+
+Introduce a safe migration strategy.
+
+Existing completion records must not be deleted.
+
+Distinguish:
+
+- Historical completion under the old generated curriculum.
+- Completion of retained handcrafted challenges.
+- New curriculum completion.
+- New concept mastery.
+
+Do not automatically count every repeated old challenge as completion of a different new challenge.
+
+Do not erase a learner's achievements either.
+
+Keep historical records accessible and clearly identified as legacy curriculum history.
+
+If exact completion mapping is possible, map only challenges whose actual learning requirements and content remain equivalent.
+
+Where an old generated challenge is only a metadata variation of a seed, do not treat that as evidence that a new distinct challenge has been mastered.
+
+The student should be able to transition to the new curriculum without losing their legitimate learning records.
+
+Provide a migration report describing how previous records are handled.
+
+## Assignment and assessment compatibility
+
+Do not change existing immutable assessment snapshots.
+
+Historical assignments must continue to load their original challenge versions.
+
+New assignments and assessments must use the correct active curriculum version.
+
+The server must resolve the correct authoritative challenge based on its version and ID.
+
+Do not allow the client to substitute a different challenge definition when submitting work for an official assessment.
+
+---
+
+# 17. BACKEND, SECURITY AND PERFORMANCE
+
+Preserve the existing Netlify Functions and Firebase Admin SDK architecture.
+
+Do not introduce Cloud Functions or a separate backend framework.
+
+All official gameplay verification must remain server-authoritative.
+
+The server must continue to:
+
+- Verify Firebase authentication.
+- Reject inactive accounts.
+- Verify relevant Coding Lab entitlements.
+- Resolve authoritative challenge definitions.
+- Compile Blockly data safely.
+- Execute the deterministic interpreter.
+- Validate completion.
+- Award legitimate XP.
+- Record progress.
+- Protect against duplicate completion rewards.
+- Store trusted execution results.
+
+Do not trust client-supplied:
+
+- Pass/fail status.
+- XP.
+- Stars.
+- Difficulty.
+- Curriculum completion status.
+- Challenge definitions.
+- Official assessment scores.
+
+The same challenge definition must be used consistently by the browser and server.
+
+Add caching or precomputed curriculum indexes where necessary so that a 3,000-challenge library does not result in unnecessary expensive reads or repeated computational work.
+
+Do not load a huge amount of challenge content into the browser when the student only needs a particular world or chapter.
+
+The full published curriculum should be accessible through a reliable and efficient architecture.
+
+Keep server-side solvability validation for custom challenge publishing and imported curriculum content.
+
+Do not remove interpreter execution limits or recursion protection to accommodate difficult levels.
+
+A hard challenge should be difficult because of its reasoning requirements, not because it causes an infinite loop or overwhelms the browser.
+
+---
+
+# 18. AUTOMATED TESTING — THE NEW STANDARD
+
+The existing test suite must be strengthened.
+
+Start with:
+
+`tests/coding-lab-game-v2.test.mjs`
+
+Replace any tests that equate unique IDs with unique challenges.
+
+## A. Curriculum completeness tests
+
+Verify:
+
+1. Exactly ten worlds exist in the intended curriculum release.
+2. Each world has the intended 300 curriculum positions.
+3. The curriculum target is 3,000 challenges.
+4. All published challenge IDs are unique.
+5. All published challenges have valid definitions.
+6. Every published challenge belongs to a valid world and chapter.
+7. Every published challenge has a meaningful learning objective.
+8. Every published challenge has valid prerequisite references.
+9. Unpublished placeholders are not exposed as playable levels.
+10. Curriculum counts accurately distinguish capacity from published content.
+
+## B. Uniqueness tests
+
+Verify:
+
+1. No two published challenges have identical canonical gameplay fingerprints.
+2. Generated challenge IDs do not disguise duplicate content.
+3. Identical maps with identical mechanics and identical objectives are detected.
+4. Near-duplicate challenges are flagged.
+5. Repeated concepts appear in meaningfully different contexts.
+6. Adjacent levels demonstrate genuine learning progression.
+7. The same seed challenge cannot simply be copied hundreds of times.
+
+Create tests that detect the exact failure mode in the current generator.
+
+## C. Difficulty tests
+
+Verify:
+
+1. Beginner levels have appropriate complexity.
+2. Intermediate levels introduce additional reasoning.
+3. Advanced levels contain genuinely demanding requirements.
+4. Master-level challenges require integrated skills.
+5. Legendary challenges are extremely difficult but solvable.
+6. Difficulty scores reflect actual challenge properties.
+7. Difficulty does not increase merely because the level number increases.
+8. Difficulty labels and complexity assessments remain consistent.
+9. Advanced challenges have appropriate prerequisites.
+10. Major increases in difficulty are justified by the learning sequence.
+
+## D. Solvability tests
+
+Run the existing deterministic solver on every authored or generated challenge proposed for publication.
+
+Do not rely only on a few sampled levels.
+
+Verify that:
+
+- Every published challenge is solvable.
+- Invalid object states are rejected.
+- Missing required mechanics are detected.
+- Block restrictions are enforced.
+- Execution limits are respected.
+- Correct alternative solutions can pass where intended.
+
+Where full-curriculum validation is expensive, implement an automated batch pipeline that validates the complete release before publication.
+
+## E. Mastery tests
+
+Verify that:
+
+- Repeated identical puzzles cannot artificially increase concept mastery.
+- Mastery requires evidence across distinct applications.
+- Required concept blocks are genuinely executed.
+- XP is not awarded repeatedly as first-completion XP.
+- Advanced worlds respect their mastery prerequisites.
+
+## F. Progression tests
+
+Verify that:
+
+- The correct next level is recommended.
+- Locked levels cannot be accessed improperly.
+- Prerequisites are respected.
+- Optional challenges behave correctly.
+- World progression is accurate.
+- Published-level counts are correct.
+- Progress percentages use the correct active curriculum denominator.
+
+## G. Legacy regression tests
+
+Verify that:
+
+- Previous student progress remains available.
+- Old game attempts remain reviewable.
+- Existing assignments remain functional.
+- Existing assessment snapshots remain intact.
+- Tutor-created challenges continue working.
+- Existing official game submissions continue working.
+- Scratch historical review remains available.
+- Existing Coding Lab access restrictions remain effective.
+
+---
+
+# 19. IMPLEMENTATION PHASES
+
+Do not rush directly into editing the largest file.
+
+Carry out the work in the following phases.
+
+## Phase 1 — Full audit and corrective architecture
+
+Inspect all existing dependencies.
+
+Document:
+
+- Current curriculum data.
+- Current generator.
+- Current progression calculations.
+- Existing challenge schemas.
+- Existing student progress.
+- Existing legacy IDs.
+- Assessment and assignment snapshots.
+- Server-side resolution.
+- UI navigation and level selection.
+
+Identify all places that assume there are exactly 3,000 published playable levels.
+
+Design the new architecture before changing the data model.
+
+## Phase 2 — Curriculum engine redesign
+
+Replace the clone-based generation method.
+
+Create:
+
+- Versioned curriculum manifests.
+- Challenge archetype registry.
+- Distinct challenge generators.
+- Challenge complexity engine.
+- Uniqueness validator.
+- Curriculum progression validator.
+- Publication pipeline.
+
+The new curriculum should not depend on copying the previous seed levels.
+
+## Phase 3 — World and chapter redesign
+
+Preserve the ten worlds.
+
+Create a coherent chapter plan for each world.
+
+Define the learning objective, skill progression and challenge types for each chapter.
+
+Ensure the curriculum progresses from foundational concepts to advanced combinations.
+
+## Phase 4 — Challenge production
+
+Expand the existing handcrafted content.
+
+Use independent challenge authoring and validated procedural generation.
+
+Retain good existing challenges.
+
+Create meaningfully differentiated challenges with appropriate difficulty.
+
+Build the 3,000-level target without cloning.
+
+Keep unfinished challenges unpublished.
+
+## Phase 5 — Progress and mastery redesign
+
+Update the progression and XP calculations.
+
+Ensure the system rewards demonstrated learning.
+
+Avoid duplicate completion rewards and artificial concept mastery.
+
+## Phase 6 — Student-facing experience
+
+Update:
+
+- Level map.
+- World view.
+- Chapter view.
+- Difficulty display.
+- Continue Playing.
+- Progress percentage.
+- Locked and completed states.
+- Mission detail information.
+
+Make the actual curriculum easier to navigate and more rewarding.
+
+## Phase 7 — Coding Studio improvements
+
+Add curriculum quality inspection, validation, publishing and reporting.
+
+Preserve tutor challenge creation and assignments.
+
+## Phase 8 — Migration and compatibility
+
+Introduce safe curriculum versioning.
+
+Preserve legacy student records and official assignment or assessment snapshots.
+
+Do not reuse old challenge identities for unrelated new challenges.
+
+## Phase 9 — Full testing
+
+Run the entire Coding Lab test suite and relevant application regression tests.
+
+Validate every new published challenge.
+
+Resolve failures before considering the work complete.
+
+---
+
+# 20. STRICT NON-NEGOTIABLE REQUIREMENTS
+
+1. Do not use the old clone-based seed generator to create the new active curriculum.
+2. Do not count unique IDs as proof of unique challenge content.
+3. Do not generate repetitive challenges merely to fill 3,000 slots.
+4. Do not assign higher difficulty labels without increasing actual reasoning requirements.
+5. Do not increase XP merely because a level appears later in the curriculum.
+6. Do not allow a student to master a programming concept through repeated identical puzzles.
+7. Do not publish invalid or unsolvable challenges.
+8. Do not expose unpublished placeholders as playable content.
+9. Do not discard the existing 48 handcrafted challenges without reviewing them.
+10. Do not rebuild the Coding Lab engine from scratch.
+11. Do not remove Blockly or replace it with text-based programming.
+12. Do not break the existing Three.js 3D renderer.
+13. Do not weaken server-side verification or interpreter safety.
+14. Do not break assignments or assessments.
+15. Do not delete historical student progress.
+16. Do not silently reuse legacy level IDs for unrelated content.
+17. Do not break tutor-created challenges or learning paths.
+18. Do not disable existing Scratch historical review.
+19. Do not make the game unnecessarily repetitive across different worlds.
+20. Do not sacrifice educational quality simply to satisfy a numerical target.
+
+**The purpose of 3,000 levels is to provide a long, meaningful learning journey—not to produce a large number on the dashboard.**
+
+---
+
+# 21. DEFINITION OF DONE
+
+I will consider this work successful only when:
+
+- The ten-world curriculum is coherent.
+- The clone-based generator has been removed from active curriculum generation.
+- The new curriculum has a genuine difficulty model.
+- Challenge content is materially differentiated.
+- Different levels introduce different problem-solving requirements.
+- Learners develop from simple sequencing to complex programming logic.
+- New challenges gradually combine previously learned concepts.
+- The final world contains genuinely advanced capstone challenges.
+- The 3,000-level architecture is supported by a proper authoring and validation pipeline.
+- Only validated challenges are published.
+- Progress, XP and concept mastery measure actual learning.
+- The student-facing curriculum accurately communicates available content.
+- Existing game engine functionality remains intact.
+- Existing assignments and assessments remain functional.
+- Historical student progress remains safe.
+- Coding Lab Studio supports the improved curriculum management workflow.
+- The required automated tests pass.
+
+# 22. FINAL TECHNICAL REPORT
+
+When implementation is complete, provide a detailed report covering:
+
+### A. Problems found
+
+Explain precisely why the old curriculum was repetitive and how the clone-based generator worked.
+
+### B. New curriculum architecture
+
+Explain how the ten worlds, chapters, challenge archetypes and generation system are organised.
+
+### C. Challenge variety
+
+Report the number of genuinely distinct authored and generated challenges in each world.
+
+Do not report unique IDs as distinct challenges without demonstrating content differentiation.
+
+### D. Difficulty model
+
+Explain the complexity dimensions, tier calculation and how difficulty increases.
+
+### E. Quality assurance
+
+Report:
+
+- Duplicate fingerprints detected.
+- Near-duplicates flagged.
+- Invalid challenges.
+- Unsolvable challenges.
+- Approved challenges.
+- Published challenges.
+
+### F. Student progression
+
+Explain how XP, mastery, world unlocking and recommended missions work.
+
+### G. Legacy compatibility
+
+Explain exactly how old student progress, assignments, assessments and historical gameplay are preserved.
+
+### H. Files changed
+
+List the significant frontend, backend, curriculum, data-model and test files.
+
+### I. Tests executed
+
+Report the actual tests run and their results.
+
+Do not claim a test passed if it was not executed.
+
+### J. Remaining work
+
+Clearly report any challenges not yet authored or validated, any deployment requirements, migrations, configuration changes or outstanding limitations.
+
+Report the real number of completed playable challenges.
+
+---
+
+# FINAL INSTRUCTION
+
+I want you to approach this as a serious educational curriculum redesign, not a cosmetic software update.
+
+Think like a combination of:
+
+- An experienced programming educator.
+- A curriculum designer.
+- A game-level designer.
+- A Blockly programming specialist.
+- A software architect.
+- A quality assurance engineer.
+
+The result should feel like a well-designed programming game in which a learner can start with no coding experience and progress to solving complex algorithmic challenges.
+
+The difficulty should rise naturally, the problems should become more interesting, and the learner should continually encounter fresh situations that require them to apply what they have learned.
+
+**I want genuine progression, genuine variety and genuine mastery.**
+
+Preserve the existing Coding Lab engineering that is already working. Correct the curriculum system thoroughly and integrate the new design into the existing application.
+
+Do not automatically commit, push to GitHub, merge or deploy the changes. Complete the work in the repository and provide the implementation report for review first.

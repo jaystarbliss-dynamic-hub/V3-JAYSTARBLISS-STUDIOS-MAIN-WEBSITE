@@ -15,8 +15,15 @@ import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
 import {
-  ALL_BUILTIN_CODING_LAB_LEVELS,
+  ACTIVE_CURRICULUM_VERSION,
+  calculateEarnedXpForRun,
+  computeCanonicalGameplayFingerprint,
   computeProgressionState,
+  evaluateChallengeComplexity,
+  getCurriculumCapacitySummary,
+  getCurriculumQualityReport,
+  migrateStudentProgressToActiveCurriculum,
+  resolveChallengeByIdAndVersion,
   validateBulkLevelsImport,
 } from '../../api/_lib/coding-lab-game/curriculum';
 import {
@@ -29,7 +36,9 @@ import {
 import type {
   CodingLabLearningPath,
   CodingLabLevelDefinition,
+  CurriculumPublicationStatus,
   HeroStyleId,
+  StudentCodingLabProgressSummary,
 } from '../../api/_lib/coding-lab-game/types';
 import { isPlatformAdminRole, isTutorRole } from '../../api/_lib/jdi-assessment.js';
 import { resolveEntitlementForUser } from '../../api/_lib/subscription-service';
@@ -120,22 +129,53 @@ async function verifyStudentCodingLabEntitlement(params: {
 
 async function resolveAuthoritativeLevel(
   levelId: string,
-  challengeId?: string
+  challengeId?: string,
+  options?: { allowLegacyHistorical?: boolean; allowUnpublished?: boolean }
 ): Promise<CodingLabLevelDefinition | null> {
-  const builtin = ALL_BUILTIN_CODING_LAB_LEVELS.find((l) => l.id === levelId);
-  if (builtin) return builtin;
-
   const lookupId = challengeId || levelId;
-  if (!lookupId) return null;
+  const resolvedBuiltin = resolveChallengeByIdAndVersion(levelId, {
+    allowLegacyHistorical: Boolean(options?.allowLegacyHistorical),
+  });
 
-  const [lvlSnap, chalSnap] = await Promise.all([
-    adminDb.collection('codingLabLevels').doc(lookupId).get().catch(() => null),
-    adminDb.collection('codingLabChallenges').doc(lookupId).get().catch(() => null),
-  ]);
+  const [lvlSnap, chalSnap] = lookupId
+    ? await Promise.all([
+        adminDb.collection('codingLabLevels').doc(lookupId).get().catch(() => null),
+        adminDb.collection('codingLabChallenges').doc(lookupId).get().catch(() => null),
+      ])
+    : [null, null];
 
   if (lvlSnap?.exists) {
-    return { ...(lvlSnap.data() as CodingLabLevelDefinition), id: lvlSnap.id };
+    const override = { ...(lvlSnap.data() as CodingLabLevelDefinition), id: lvlSnap.id };
+    if (
+      !options?.allowUnpublished &&
+      (override.published === false || override.publicationStatus === 'archived')
+    ) {
+      return null;
+    }
+    if (Array.isArray(override.tiles) && override.tiles.length > 0) {
+      return override;
+    }
+    if (resolvedBuiltin.level) {
+      return {
+        ...resolvedBuiltin.level,
+        published: override.published ?? resolvedBuiltin.level.published,
+        publicationStatus: override.publicationStatus ?? resolvedBuiltin.level.publicationStatus,
+        version: override.version ?? resolvedBuiltin.level.version,
+      };
+    }
   }
+
+  if (resolvedBuiltin.level) {
+    if (
+      !options?.allowUnpublished &&
+      resolvedBuiltin.source === 'active_v2' &&
+      (!resolvedBuiltin.level.published || resolvedBuiltin.level.publicationStatus === 'archived')
+    ) {
+      return null;
+    }
+    return resolvedBuiltin.level;
+  }
+
   if (chalSnap?.exists) {
     return { ...(chalSnap.data() as CodingLabLevelDefinition), id: chalSnap.id, isCustom: true };
   }
@@ -211,9 +251,12 @@ export const handler: Handler = async (event) => {
       return json(400, { ok: false, error: 'levelId is required.' });
     }
 
-    const level = await resolveAuthoritativeLevel(levelId, challengeId);
+    const level = await resolveAuthoritativeLevel(levelId, challengeId, {
+      allowLegacyHistorical: false,
+      allowUnpublished: false,
+    });
     if (!level) {
-      return json(404, { ok: false, error: 'Authoritative level definition not found.' });
+      return json(404, { ok: false, error: 'Authoritative published level definition not found.' });
     }
 
     const rawSource =
@@ -227,6 +270,7 @@ export const handler: Handler = async (event) => {
     const hashPayload = JSON.stringify({
       uid,
       levelId: level.id,
+      curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
       version: level.version || 1,
       main: compiledAst.main,
       functions: compiledAst.functions,
@@ -244,19 +288,48 @@ export const handler: Handler = async (event) => {
 
     await adminDb.runTransaction(async (tx) => {
       const [progSnap, compSnap] = await Promise.all([tx.get(progressRef), tx.get(completedRef)]);
-      const prevProg = progSnap.exists ? (progSnap.data() as Record<string, any>) : {};
+      const rawPrevProg = progSnap.exists ? (progSnap.data() as Record<string, any>) : {};
       const prevComp = compSnap.exists ? (compSnap.data() as Record<string, any>) : null;
-      const alreadyCompleted = Boolean(prevComp?.completed);
 
-      const prevCompletedIds: string[] = Array.isArray(prevProg.completedLevelIds)
-        ? prevProg.completedLevelIds
-        : [];
+      // Non-destructively migrate any legacy v1 cloned IDs before computing active v2 progression
+      const migrationResult = migrateStudentProgressToActiveCurriculum({
+        studentUid: uid,
+        curriculumVersion: rawPrevProg.curriculumVersion,
+        totalXp: Number(rawPrevProg.totalXp || 0),
+        completedCount: Array.isArray(rawPrevProg.completedLevelIds)
+          ? rawPrevProg.completedLevelIds.length
+          : 0,
+        completedLevelIds: Array.isArray(rawPrevProg.completedLevelIds)
+          ? rawPrevProg.completedLevelIds
+          : [],
+        legacyCompletedLevelIds: Array.isArray(rawPrevProg.legacyCompletedLevelIds)
+          ? rawPrevProg.legacyCompletedLevelIds
+          : [],
+        legacyMigrationReport: rawPrevProg.legacyMigrationReport ?? null,
+        masteredConcepts: Array.isArray(rawPrevProg.masteredConcepts)
+          ? rawPrevProg.masteredConcepts
+          : [],
+        unlockedWorlds: Array.isArray(rawPrevProg.unlockedWorlds)
+          ? rawPrevProg.unlockedWorlds
+          : [1],
+        currentWorldNumber: Number(rawPrevProg.currentWorldNumber || 1),
+        selectedHero: (rawPrevProg.selectedHero as HeroStyleId) || heroStyle,
+        activeLearningPathIds: Array.isArray(rawPrevProg.activeLearningPathIds)
+          ? rawPrevProg.activeLearningPathIds
+          : [],
+      } as StudentCodingLabProgressSummary);
+
+      const prevProg = migrationResult.progress;
+      const alreadyCompleted = Boolean(
+        prevComp?.completed || prevProg.completedLevelIds.includes(level.id)
+      );
+
       const nextCompletedIds = execution.passed
-        ? Array.from(new Set([...prevCompletedIds, level.id]))
-        : prevCompletedIds;
+        ? Array.from(new Set([...prevProg.completedLevelIds, level.id]))
+        : prevProg.completedLevelIds;
 
       const progression = computeProgressionState(nextCompletedIds);
-      xpAwarded = execution.passed && !alreadyCompleted ? Number(level.xpReward || 50) : 0;
+      xpAwarded = calculateEarnedXpForRun(level, alreadyCompleted, execution);
       const nextTotalXp = Number(prevProg.totalXp || 0) + xpAwarded;
 
       tx.set(runRef, {
@@ -264,9 +337,11 @@ export const handler: Handler = async (event) => {
         studentUid: uid,
         studentName: caller.name,
         schoolId: caller.schoolId || null,
+        curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
         levelId: level.id,
         challengeId: challengeId || level.id,
         worldNumber: level.worldNumber,
+        chapterNumber: level.chapterNumber ?? 1,
         levelNumber: level.levelNumber,
         heroStyle,
         passed: execution.passed,
@@ -281,14 +356,18 @@ export const handler: Handler = async (event) => {
       });
 
       if (execution.passed) {
+        const bestStars = Math.max(Number(prevComp?.bestStars || 0), execution.stars);
         tx.set(
           completedRef,
           {
             levelId: level.id,
+            curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
             worldNumber: level.worldNumber,
+            chapterNumber: level.chapterNumber ?? 1,
             levelNumber: level.levelNumber,
             completed: true,
-            bestStars: Math.max(Number(prevComp?.bestStars || 0), execution.stars),
+            mastered: bestStars >= 2,
+            bestStars,
             bestBlocks:
               prevComp?.bestBlocks && prevComp.bestBlocks > 0
                 ? Math.min(Number(prevComp.bestBlocks), execution.totalBlocks)
@@ -298,6 +377,8 @@ export const handler: Handler = async (event) => {
                 ? Math.min(Number(prevComp.bestSteps), execution.stepsExecuted)
                 : execution.stepsExecuted,
             attempts: Number(prevComp?.attempts || 0) + 1,
+            firstCompletionXpAwarded:
+              prevComp?.firstCompletionXpAwarded ?? (alreadyCompleted ? 0 : xpAwarded),
             lastRunId: runRef.id,
             lastCompletedAt: new Date().toISOString(),
             updatedAt: FieldValue.serverTimestamp(),
@@ -310,24 +391,30 @@ export const handler: Handler = async (event) => {
         studentUid: uid,
         studentName: caller.name,
         schoolId: caller.schoolId || null,
+        curriculumVersion: ACTIVE_CURRICULUM_VERSION,
         totalXp: nextTotalXp,
         completedCount: nextCompletedIds.length,
+        masteredCount: progression.masteredCount,
         completedLevelIds: nextCompletedIds,
+        legacyCompletedLevelIds: prevProg.legacyCompletedLevelIds || [],
+        legacyMigrationReport: prevProg.legacyMigrationReport ?? null,
         masteredConcepts: progression.masteredConcepts,
+        conceptProgress: progression.conceptProgress,
+        completedChapterIds: progression.completedChapterIds,
+        highestDifficultyReached: progression.highestDifficultyReached,
+        highestComplexityScore: progression.highestComplexityScore,
         unlockedWorlds: progression.unlockedWorlds,
         currentWorldNumber:
           progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
         selectedHero: heroStyle,
-        activeLearningPathIds: Array.isArray(prevProg.activeLearningPathIds)
-          ? prevProg.activeLearningPathIds
-          : [],
+        activeLearningPathIds: prevProg.activeLearningPathIds || [],
         updatedAt: new Date().toISOString(),
       };
 
       tx.set(
         progressRef,
         {
-          ...updatedProgress,
+          ...stripUndefined(updatedProgress),
           updatedAtServer: FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -436,7 +523,7 @@ export const handler: Handler = async (event) => {
   }
 
   // =========================================================================
-  // 4. ADMIN BULK IMPORT LEVELS (3,000-LEVEL PIPELINE)
+  // 4. ADMIN BULK IMPORT LEVELS (STRICT SOLVABILITY + ANTI-CLONE VALIDATOR)
   // =========================================================================
   if (action === 'bulk_import_levels') {
     if (!isPlatformAdminRole(caller.role)) {
@@ -448,29 +535,43 @@ export const handler: Handler = async (event) => {
     }
 
     const report = validateBulkLevelsImport(levels);
-    const validLevels = levels.filter((_lvl, idx) => report.reports[idx]?.valid);
-    const rejectedReports = report.reports.filter((r) => !r.valid);
+    const validEntries = levels
+      .map((lvl, idx) => ({ lvl, rep: report.reports[idx] }))
+      .filter((entry) => entry.rep?.valid);
 
-    if (validLevels.length === 0) {
+    if (validEntries.length === 0) {
       return json(400, {
         ok: false,
-        error: 'No valid solvable levels found in import batch.',
-        rejected: rejectedReports,
+        error: 'No valid, unique, solvable levels found in import batch.',
+        accepted: report.accepted,
+        rejected: report.rejected,
+        flagged: report.flagged,
+        duplicateIds: report.duplicateIds,
+        duplicateFingerprints: report.duplicateFingerprints,
       });
     }
 
     const batch = adminDb.batch();
-    for (const lvl of validLevels) {
+    for (const { lvl, rep } of validEntries) {
       const ref = adminDb.collection('codingLabLevels').doc(lvl.id);
+      const complexity = evaluateChallengeComplexity(lvl);
+      const isPublished = lvl.published !== false && !rep.flagged;
       batch.set(
         ref,
-        {
+        stripUndefined({
           ...lvl,
           schemaVersion: 'game-v2',
-          published: lvl.published !== false,
+          curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+          complexityScore: complexity.score,
+          difficulty: complexity.tier,
+          canonicalFingerprint: rep.canonicalFingerprint,
+          publicationStatus: isPublished ? 'published' : 'validated',
+          authoringMethod: 'admin_import',
+          published: isPublished,
           importedByUid: uid,
+          importedByName: caller.name,
           updatedAt: FieldValue.serverTimestamp(),
-        },
+        }),
         { merge: true }
       );
     }
@@ -478,8 +579,104 @@ export const handler: Handler = async (event) => {
 
     return json(200, {
       ok: true,
-      importedCount: validLevels.length,
-      rejected: rejectedReports,
+      importedCount: validEntries.length,
+      accepted: report.accepted,
+      rejected: report.rejected,
+      flagged: report.flagged,
+      duplicateIds: report.duplicateIds,
+      duplicateFingerprints: report.duplicateFingerprints,
+    });
+  }
+
+  // =========================================================================
+  // 4B. ADMIN CURRICULUM QUALITY REPORT & CAPACITY METRICS
+  // =========================================================================
+  if (action === 'get_curriculum_quality_report') {
+    if (!isPlatformAdminRole(caller.role)) {
+      return json(403, { ok: false, error: 'Only platform administrators can inspect curriculum QA reports.' });
+    }
+    const worldNumRaw = Number(body.worldNumber || 0);
+    const worldNumber =
+      Number.isInteger(worldNumRaw) && worldNumRaw >= 1 && worldNumRaw <= 10
+        ? worldNumRaw
+        : undefined;
+    const report = getCurriculumQualityReport({
+      worldNumber,
+      runFullSolvability: body.runFullSolvability !== false,
+    });
+    const capacity = getCurriculumCapacitySummary();
+    return json(200, { ok: true, capacity, report });
+  }
+
+  // =========================================================================
+  // 4C. ADMIN PUBLISH / UNPUBLISH / ARCHIVE CURRICULUM LEVEL
+  // =========================================================================
+  if (action === 'update_curriculum_level_status') {
+    if (!isPlatformAdminRole(caller.role)) {
+      return json(403, { ok: false, error: 'Only platform administrators can update global curriculum status.' });
+    }
+    const levelId = String(body.levelId || '').trim();
+    const targetStatus = String(body.publicationStatus || '').trim() as CurriculumPublicationStatus;
+    const ALLOWED_STATUSES = new Set<CurriculumPublicationStatus>([
+      'draft',
+      'validated',
+      'approved',
+      'published',
+      'archived',
+    ]);
+    if (!levelId || !ALLOWED_STATUSES.has(targetStatus)) {
+      return json(400, { ok: false, error: 'Valid levelId and publicationStatus are required.' });
+    }
+
+    const level = await resolveAuthoritativeLevel(levelId, undefined, {
+      allowLegacyHistorical: false,
+      allowUnpublished: true,
+    });
+    if (!level) {
+      return json(404, { ok: false, error: `Curriculum level "${levelId}" was not found.` });
+    }
+
+    if (targetStatus === 'published' || targetStatus === 'approved') {
+      const check = validateChallengeDefinition(level);
+      if (!check.valid || !check.solvable) {
+        return json(400, {
+          ok: false,
+          error: `Cannot publish "${levelId}" — failed validation: ${check.errors.join(' ')}`,
+          validation: check,
+        });
+      }
+    }
+
+    const docRef = adminDb.collection('codingLabLevels').doc(levelId);
+    const prevSnap = await docRef.get().catch(() => null);
+    const prevVersion = prevSnap?.exists
+      ? Number(prevSnap.data()?.version || level.version || 2)
+      : Number(level.version || 2);
+    const nextVersion = prevVersion + 1;
+    const isPublished = targetStatus === 'published';
+
+    await docRef.set(
+      {
+        id: levelId,
+        curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+        published: isPublished,
+        publicationStatus: targetStatus,
+        canonicalFingerprint:
+          level.canonicalFingerprint || computeCanonicalGameplayFingerprint(level),
+        version: nextVersion,
+        updatedByUid: uid,
+        updatedByName: caller.name,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    return json(200, {
+      ok: true,
+      levelId,
+      publicationStatus: targetStatus,
+      published: isPublished,
+      version: nextVersion,
     });
   }
 
@@ -565,7 +762,10 @@ export const handler: Handler = async (event) => {
     const taskCfg = assignment.codingLabTask || {};
     const authoritativeLevel: CodingLabLevelDefinition | null =
       taskCfg.challengeSnapshot ||
-      (await resolveAuthoritativeLevel(taskCfg.challengeId || challengeId));
+      (await resolveAuthoritativeLevel(taskCfg.challengeId || challengeId, undefined, {
+        allowLegacyHistorical: true,
+        allowUnpublished: true,
+      }));
 
     if (!authoritativeLevel) {
       return json(400, { ok: false, error: 'No Coding Lab challenge is attached to this assignment.' });

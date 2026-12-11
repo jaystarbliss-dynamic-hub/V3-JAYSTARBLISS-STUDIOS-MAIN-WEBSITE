@@ -646,6 +646,111 @@
         "createdAt": { "type": "string" }
       },
       "required": ["studentId", "newStageId", "actionType", "tutorId", "actorRole", "createdAt"]
+    },
+    "EcosystemIntegration": {
+      "title": "EcosystemIntegration",
+      "description": "Server-maintained integration state and sync health metadata for connected Jaystarbliss ecosystem apps (e.g. Build Buds).",
+      "type": "object",
+      "properties": {
+        "integrationId": { "type": "string" },
+        "appName": { "type": "string" },
+        "baseUrl": { "type": "string" },
+        "lastSyncAttemptAt": { "type": "string" },
+        "lastSuccessfulSyncAt": { "type": "string" },
+        "lastSyncError": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["integrationId", "appName"]
+    },
+    "EcosystemSsoCode": {
+      "title": "EcosystemSsoCode",
+      "description": "Server-only short-lived single-use hashed SSO authorization codes bound to app, redirect URI, state, and nonce.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string" },
+        "clientId": { "type": "string" },
+        "redirectUri": { "type": "string" },
+        "state": { "type": "string" },
+        "nonce": { "type": "string" },
+        "jaystarblissUid": { "type": "string" },
+        "canonicalStudentId": { "type": "string" },
+        "consumed": { "type": "boolean" },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["codeHash", "clientId", "redirectUri", "jaystarblissUid", "canonicalStudentId", "consumed", "expiresAt"]
+    },
+    "EcosystemIdentityLink": {
+      "title": "EcosystemIdentityLink",
+      "description": "Server-maintained mapping between canonical Jaystarbliss student IDs and connected ecosystem app user IDs.",
+      "type": "object",
+      "properties": {
+        "jaystarblissStudentId": { "type": "string" },
+        "jaystarblissUid": { "type": "string" },
+        "pseudonymousId": { "type": "string" },
+        "buildBudsUid": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "privateHubEligible": { "type": "boolean" },
+        "entitlementStatus": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["jaystarblissStudentId", "jaystarblissUid", "verificationStatus", "privateHubEligible"]
+    },
+    "EcosystemSyncEvent": {
+      "title": "EcosystemSyncEvent",
+      "description": "Idempotent outbound webhook and synchronization delivery ledger with retry tracking.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "targetApp": { "type": "string" },
+        "eventType": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "status": { "type": "string" },
+        "attempts": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["eventId", "idempotencyKey", "targetApp", "eventType", "status"]
+    },
+    "EcosystemShowcaseSubmission": {
+      "title": "EcosystemShowcaseSubmission",
+      "description": "Incoming Build Buds student project submission queued for Jaystarbliss editorial review, approval, and separate Showcase publication.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sourceApp": { "type": "string" },
+        "sourceProjectId": { "type": "string" },
+        "sourceProjectUrl": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending_review", "under_review", "changes_requested", "approved", "published", "rejected"] },
+        "publishedPortfolioId": { "type": "string" },
+        "submittedAt": { "type": "string" }
+      },
+      "required": ["id", "sourceApp", "sourceProjectId", "title", "status"]
+    },
+    "EcosystemMediaUpload": {
+      "title": "EcosystemMediaUpload",
+      "description": "Server-generated Cloudinary signed upload ownership tracking record.",
+      "type": "object",
+      "properties": {
+        "ownershipTrackingId": { "type": "string" },
+        "scope": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "folder": { "type": "string" },
+        "publicId": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["ownershipTrackingId", "scope", "ownerId", "folder", "publicId"]
+    },
+    "EcosystemNonce": {
+      "title": "EcosystemNonce",
+      "description": "Server-only replay protection nonce registry for signed ecosystem API requests.",
+      "type": "object",
+      "properties": {
+        "nonceHash": { "type": "string" },
+        "expiresAt": { "type": "string" }
+      },
+      "required": ["nonceHash", "expiresAt"]
     }
   },
   "firestore": {
@@ -880,6 +985,34 @@
     "studentProgressionHistory/{historyId}": {
       "schema": { "$ref": "#/entities/StudentProgressionHistory" },
       "description": "Immutable tutor and admin academic stage progression audit log isolated from financial billing fields."
+    },
+    "ecosystemIntegrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/EcosystemIntegration" },
+      "description": "Connected ecosystem application status and sync metadata (admin read, server-only write)."
+    },
+    "ecosystemSsoCodes/{codeHash}": {
+      "schema": { "$ref": "#/entities/EcosystemSsoCode" },
+      "description": "Server-only single-use hashed SSO authorization codes with 60-second expiry."
+    },
+    "ecosystemIdentityLinks/{studentId}": {
+      "schema": { "$ref": "#/entities/EcosystemIdentityLink" },
+      "description": "Canonical student identity mapping across Jaystarbliss Studios and Build Buds."
+    },
+    "ecosystemSyncEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/EcosystemSyncEvent" },
+      "description": "Idempotent outbound webhook and school/student synchronization ledger."
+    },
+    "ecosystemShowcaseSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/EcosystemShowcaseSubmission" },
+      "description": "Incoming Build Buds Showcase review submissions before separate publication into portfolio."
+    },
+    "ecosystemMediaUploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/EcosystemMediaUpload" },
+      "description": "Ownership tracking records for server-signed Cloudinary media uploads."
+    },
+    "ecosystemNonces/{nonceHash}": {
+      "schema": { "$ref": "#/entities/EcosystemNonce" },
+      "description": "Server-only replay protection nonces for signed ecosystem API requests."
     }
   }
 }

@@ -273,15 +273,13 @@ const AdminSettings: React.FC = () => {
         cacheCleared: true
       });
 
-      // Save Cloudinary configuration specifically
+      // Save public Cloudinary configuration (API secret is managed strictly server-side via environment variables)
       const cloudinaryRef = doc(db, 'settings', 'cloudinary');
       await setDoc(
         cloudinaryRef,
         {
           cloudName: settings.cloudinaryCloudName || 'jaystarbliss',
           uploadPreset: settings.cloudinaryUploadPreset || 'jaystarbliss_cms',
-          apiKey: settings.cloudinaryApiKey || '',
-          apiSecret: settings.cloudinaryApiSecret || '',
           updatedAt: serverTimestamp()
         },
         { merge: true }
@@ -289,7 +287,6 @@ const AdminSettings: React.FC = () => {
 
       localStorage.setItem('cloudinary_cloud_name', settings.cloudinaryCloudName);
       localStorage.setItem('cloudinary_upload_preset', settings.cloudinaryUploadPreset);
-      if (settings.cloudinaryApiKey) localStorage.setItem('cloudinary_api_key', settings.cloudinaryApiKey);
 
       setHasUnsavedChanges(false);
       setMessage({ type: 'success', text: 'All platform settings saved successfully.' });

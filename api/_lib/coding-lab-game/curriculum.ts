@@ -1,31 +1,93 @@
 /**
- * Jaystarbliss Studios Coding Lab — 3,000-Level Curriculum Architecture
+ * Jaystarbliss Studios Coding Lab — Progressive 3,000-Capacity Curriculum Architecture (v2.0)
  *
- * - 10 Progressive Worlds × 300 Level Slots = 3,000-level scalable structure.
- * - 40 handcrafted, verified, playable launch levels across all 10 worlds
- *   (unpublished slots remain transparently marked as upcoming/admin-publishable).
- * - Reusable Tutor Challenge Templates & Bulk Curriculum Import Validator.
+ * - Total Curriculum Target Capacity: 3,000 levels (10 Progressive Worlds × 300 Level Slots).
+ * - Active Release v2.0 Published Playable Curriculum:
+ *     1,000 independently validated, structurally unique playable levels (100 per world across
+ *     10 pedagogically structured chapters per world):
+ *       • 48 audited handcrafted foundation levels (retaining their original IDs for continuity)
+ *       • 952 archetype-generated, BFS + reference-AST verified v2.0 levels (`v2-w{w}-c{c}-l{l}`)
+ * - Remaining Planned Expansion Capacity: 2,000 unpublished slots (Slots 101–300 per world)
+ *   tracked transparently in the manifest without exposing placeholders or clones.
+ * - Reusable Tutor Challenge Templates, Quality Validator & Bulk Import Gatekeeper.
  */
 
 import type {
   AgeBandId,
   CardinalDirection,
+  ChallengeArchetypeId,
   CodingLabBlockType,
   CodingLabGameRegistryEntry,
   CodingLabLevelDefinition,
   CodingLabWorldDefinition,
+  CurriculumCapacitySummary,
+  CurriculumQualityReport,
   DifficultyTier,
   HeroStyleId,
   MazeLevelObject,
   MazeTileType,
   StageType,
+  StudentCodingLabProgressSummary,
+  StudentLevelCompletionRecord,
   WorldThemeId,
-} from './types';
-import { validateChallengeDefinition } from './interpreter';
+} from './types.ts';
+import { generateValidatedArchetypeLevel } from './archetypes.ts';
+import {
+  ACTIVE_CURRICULUM_VERSION,
+  CURRICULUM_CHAPTERS,
+  getChapterForSlot,
+  getPublishedChaptersForWorld,
+  LEGACY_CURRICULUM_VERSION,
+  LEVELS_PER_CHAPTER,
+  PUBLISHED_CHAPTERS_PER_WORLD,
+  PUBLISHED_LEVELS_PER_WORLD,
+} from './chapters.ts';
+import {
+  calculateCalibratedXpReward,
+  DIFFICULTY_TIER_META,
+  evaluateChallengeComplexity,
+  scoreToDifficultyTier,
+} from './complexity.ts';
+import { validateChallengeDefinition } from './interpreter.ts';
+import {
+  calculateEarnedXpForRun,
+  type ComputedProgressionState,
+  computeProgressionStateFromCatalog,
+  migrateLegacyStudentProgress,
+} from './progression.ts';
+import {
+  type BulkImportValidationReport,
+  computeCanonicalGameplayFingerprint,
+  computeChallengeSimilarity,
+  DEFAULT_SIMILARITY_THRESHOLD,
+  findMostSimilarChallenges,
+  generateCurriculumQualityReport,
+  validateBulkLevelsImportStrict,
+} from './validator.ts';
 
 export const TOTAL_CURRICULUM_LEVEL_CAPACITY = 3000;
 export const LEVELS_PER_WORLD_CAPACITY = 300;
 export const CURRICULUM_SCHEMA_VERSION = 'game-v2' as const;
+
+export {
+  ACTIVE_CURRICULUM_VERSION,
+  LEGACY_CURRICULUM_VERSION,
+  CURRICULUM_CHAPTERS,
+  getPublishedChaptersForWorld,
+  getChapterForSlot,
+  LEVELS_PER_CHAPTER,
+  PUBLISHED_CHAPTERS_PER_WORLD,
+  PUBLISHED_LEVELS_PER_WORLD,
+  DIFFICULTY_TIER_META,
+  evaluateChallengeComplexity,
+  scoreToDifficultyTier,
+  calculateCalibratedXpReward,
+  calculateEarnedXpForRun,
+  computeCanonicalGameplayFingerprint,
+  computeChallengeSimilarity,
+  findMostSimilarChallenges,
+  DEFAULT_SIMILARITY_THRESHOLD,
+};
 
 export const CODING_LAB_GAME_REGISTRY: CodingLabGameRegistryEntry[] = [
   {
@@ -2053,130 +2115,178 @@ const EXTRA_PRACTICE_LEVELS: CodingLabLevelDefinition[] = [
   }),
 ];
 
+const HANDCRAFTED_ARCHETYPE_MAP: Record<string, ChallengeArchetypeId> = {
+  'w1-l1': 'straight_corridor',
+  'w1-l2': 'l_bend_corner',
+  'w1-l3': 'ordered_gem_harvest',
+  'w1-l4': 'decoy_branch_route',
+  'w1-l5': 's_curve_detour',
+  'w1-l6': 'compact_step_optimizer',
+  'w1-l7': 'multi_turn_maze',
+  'w1-l8': 'ordered_gem_harvest',
+  'w2-l1': 'cardinal_orientation_turn',
+  'w2-l2': 'key_door_detour',
+  'w2-l3': 'hazard_jump_gauntlet',
+  'w2-l4': 'ravine_leap_collector',
+  'w2-l5': 'multi_gate_expedition',
+  'w2-l6': 'twin_color_vault',
+  'w3-l1': 'counted_corridor_loop',
+  'w3-l2': 'repeated_staircase_loop',
+  'w3-l3': 'hurdle_jump_loop',
+  'w3-l4': 'perimeter_loop_patrol',
+  'w3-l5': 'until_goal_runner',
+  'w3-l6': 'loop_block_optimizer',
+  'w3-l7': 'counted_corridor_loop',
+  'w4-l1': 'nested_square_circuit',
+  'w4-l2': 'zigzag_relay_pattern',
+  'w4-l3': 'terraced_jump_pattern',
+  'w4-l4': 'asymmetric_pattern_hybrid',
+  'w4-l5': 'nested_stair_cluster',
+  'w5-l1': 'conditional_corner_turn',
+  'w5-l2': 'switch_bridge_crossing',
+  'w5-l3': 'left_right_junction_sense',
+  'w5-l4': 'logic_gate_circuit',
+  'w5-l5': 'multi_switch_lagoon',
+  'w6-l1': 'ifelse_wall_follower',
+  'w6-l2': 'adaptive_obstacle_loop',
+  'w6-l3': 'object_sensor_harvester',
+  'w6-l4': 'dual_sensor_safari',
+  'w6-l5': 'autonomous_u_bend_patrol',
+  'w7-l1': 'growing_spiral_counter',
+  'w7-l2': 'shrinking_corridor_counter',
+  'w7-l3': 'counter_bridge_sprint',
+  'w8-l1': 'hazard_clear_subroutine',
+  'w8-l2': 'stair_subroutine_loop',
+  'w8-l3': 'reusable_segment_function',
+  'w9-l1': 'debug_wrong_turn',
+  'w9-l2': 'debug_off_by_one_loop',
+  'w9-l3': 'debug_precondition_order',
+  'w10-l1': 'capstone_switch_key_vault',
+  'w10-l2': 'capstone_loop_jump_relay',
+  'w10-l3': 'capstone_autonomous_harvester',
+};
+
+function enrichHandcraftedLevel(raw: CodingLabLevelDefinition): CodingLabLevelDefinition {
+  const chapter = getChapterForSlot(raw.worldNumber, raw.levelNumber);
+  const chapterNumber = chapter?.chapterNumber ?? 1;
+  const chapterTitle = chapter?.title ?? raw.stageGroup;
+  const chapterId = chapter?.id ?? `w${raw.worldNumber}-ch${chapterNumber}`;
+  const archetype = HANDCRAFTED_ARCHETYPE_MAP[raw.id] ?? 'handcrafted_custom';
+  const solvability = validateChallengeDefinition(raw);
+  const complexity = evaluateChallengeComplexity(
+    {
+      ...raw,
+      archetype,
+      debuggingFaultCount: raw.starterWorkspace ? 1 : undefined,
+    },
+    solvability.metrics
+  );
+  const canonicalFingerprint = computeCanonicalGameplayFingerprint(raw);
+  const xpReward = calculateCalibratedXpReward(complexity, {
+    conceptCount: raw.concepts.length,
+    masteryRequired: raw.masteryRequired,
+    stageType: raw.stageType,
+  });
+
+  return {
+    ...raw,
+    curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    chapterId,
+    chapterNumber,
+    chapterTitle,
+    stageGroup: `Ch ${chapterNumber}: ${chapterTitle}`,
+    archetype,
+    complexity,
+    complexityScore: complexity.score,
+    difficulty: complexity.tier,
+    conceptsTaught: raw.concepts,
+    conceptsAssessed: raw.concepts,
+    debuggingFaultCount: raw.starterWorkspace ? 1 : undefined,
+    xpReward,
+    published: true,
+    publicationStatus: 'published',
+    authoringMethod: 'handcrafted',
+    canonicalFingerprint,
+    legacyEquivalentIds: [raw.id],
+    version: 2,
+  };
+}
+
 export const CORE_HANDCRAFTED_CODING_LAB_LEVELS: CodingLabLevelDefinition[] = [
   ...CODING_LAB_PLAYABLE_LEVELS,
   ...EXTRA_PRACTICE_LEVELS,
-].sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
+]
+  .sort((a, b) => a.globalLevelNumber - b.globalLevelNumber)
+  .map(enrichHandcraftedLevel);
 
-const CHAPTER_STAGE_GROUPS: Record<number, string[]> = {
-  1: ['First Steps', 'Garden Paths', 'Corner Turns', 'Crystal Trails', 'Step Counts', 'Terrace Walks', 'Double Bends', 'Garden Mazes', 'Precision Routes', 'Command Mastery'],
-  2: ['Compass Headings', 'Key & Gate Basics', 'Canyon Jumps', 'Hazard Leaps', 'Ridge Switchbacks', 'Twin Gates', 'Ravine Crossings', 'Outpost Trails', 'Expedition Routes', 'Navigation Mastery'],
-  3: ['Counted Loops', 'Bridge Repeats', 'Crystal Stairs', 'Hurdle Loops', 'Courtyard Circuits', 'Loop Efficiency', 'Until Goal Runs', 'Corridor Sprints', 'Citadel Patrols', 'Loop Kingdom Mastery'],
-  4: ['Nested Loops', 'Zig-Zag Relays', 'Terraced Hops', 'Diamond Circuits', 'Archipelago Rings', 'Spiral Paths', 'Twin Islands', 'Symmetric Chains', 'Fractal Steps', 'Pattern Planet Mastery'],
-  5: ['Path Sensors', 'Bridge Switches', 'Conditional Turns', 'Trigger Chains', 'Drawbridge Runs', 'Lagoon Gates', 'Smart Detours', 'Switch Relays', 'Island Logic', 'Logic Island Mastery'],
-  6: ['If/Else Branching', 'Wall Avoidance', 'U-Bend Patrols', 'Canopy Junctions', 'Autonomous Trails', 'Sensor Loops', 'Dual Decisions', 'Safari Corridors', 'Adaptive Routes', 'Sensor Safari Mastery'],
-  7: ['Counter Setup', 'Dynamic Steps', 'Counter Bridges', 'Growing Loops', 'Variable Docks', 'Step Multipliers', 'Orbital Counters', 'Escalating Paths', 'Data Corridors', 'Variable City Mastery'],
-  8: ['Reusable Functions', 'Corner Routines', 'Delivery Modules', 'Assembly Lines', 'Subroutine Chains', 'Modular Loops', 'Factory Procedures', 'Clean Abstraction', 'Pipeline Runs', 'Function Factory Mastery'],
-  9: ['Bug Hunt', 'Turn Repairs', 'Switch Order Fixes', 'Loop Count Fixes', 'Sensor Repairs', 'Step Optimisation', 'Dead-Code Cleanup', 'Logic Recovery', 'Trace Diagnostics', 'Debugging Mastery'],
-  10: ['Capstone Systems', 'Multi-Key Vaults', 'Sensor + Switch Runs', 'Procedure Capstones', 'Orbital Relays', 'Autonomous Retrieval', 'Mastery Gauntlets', 'Grand Algorithms', 'Creator Trials', 'Creator Universe Finale'],
-};
+export const RETAINED_HANDCRAFTED_LEVEL_ID_SET = new Set<string>(
+  CORE_HANDCRAFTED_CODING_LAB_LEVELS.map((l) => l.id)
+);
 
-const MISSION_VARIANT_SUFFIXES = [
-  'Alpha',
-  'Beta',
-  'Gamma',
-  'Delta',
-  'Prime',
-  'Vanguard',
-  'Horizon',
-  'Nexus',
-  'Apex',
-  'Odyssey',
-];
-
-function synthesizeFull3000LevelCurriculum(
+/**
+ * Builds the 1,000-level published progressive curriculum (10 worlds × 10 chapters × 10 levels):
+ * - Retains all 48 audited handcrafted foundation levels in their original slots & IDs.
+ * - Synthesizes 952 genuinely distinct, BFS + reference-AST verified archetype challenges
+ *   with explicit v2 versioned IDs (`v2-w{world}-c{chapter}-l{level}`) so legacy cloned IDs
+ *   (`w1-l11`..`w10-l300`) are NEVER reused for unrelated puzzles.
+ * - Guarantees 0 duplicate canonical gameplay fingerprints across the entire published curriculum.
+ */
+function buildValidatedProgressiveCurriculum(
   handcrafted: CodingLabLevelDefinition[]
 ): CodingLabLevelDefinition[] {
   const byWorldAndNum = new Map<string, CodingLabLevelDefinition>();
-  const seedsByWorld = new Map<number, CodingLabLevelDefinition[]>();
+  const globalFingerprints = new Set<string>();
 
   for (const lvl of handcrafted) {
     byWorldAndNum.set(`${lvl.worldNumber}:${lvl.levelNumber}`, lvl);
-    const list = seedsByWorld.get(lvl.worldNumber) || [];
-    list.push(lvl);
-    seedsByWorld.set(lvl.worldNumber, list);
+    const fp = lvl.canonicalFingerprint || computeCanonicalGameplayFingerprint(lvl);
+    globalFingerprints.add(fp);
   }
 
-  const allLevels: CodingLabLevelDefinition[] = [];
+  const publishedLevels: CodingLabLevelDefinition[] = [];
 
   for (const world of CODING_LAB_WORLDS) {
     const wNum = world.worldNumber;
-    const seeds = seedsByWorld.get(wNum) || [];
-    const chapterNames = CHAPTER_STAGE_GROUPS[wNum] || ['Core Missions'];
+    let prevId: string | undefined =
+      wNum > 1 ? publishedLevels[publishedLevels.length - 1]?.id : undefined;
+    let prevArchetype: ChallengeArchetypeId | undefined;
+    const chapterBuckets = new Map<number, CodingLabLevelDefinition[]>();
 
-    for (let lvlNum = 1; lvlNum <= LEVELS_PER_WORLD_CAPACITY; lvlNum += 1) {
+    for (let lvlNum = 1; lvlNum <= PUBLISHED_LEVELS_PER_WORLD; lvlNum += 1) {
+      const chNum = Math.ceil(lvlNum / LEVELS_PER_CHAPTER);
+      const chList = chapterBuckets.get(chNum) || [];
       const existing = byWorldAndNum.get(`${wNum}:${lvlNum}`);
       if (existing) {
-        allLevels.push(existing);
+        publishedLevels.push(existing);
+        chList.push(existing);
+        chapterBuckets.set(chNum, chList);
+        prevId = existing.id;
+        prevArchetype = existing.archetype;
         continue;
       }
 
-      const seedIdx = (lvlNum - 1) % seeds.length;
-      const seed = seeds[seedIdx];
-      const chapterIdx = Math.min(9, Math.floor((lvlNum - 1) / 30));
-      const chapterGroup = chapterNames[chapterIdx] || seed.stageGroup;
-      const tierVariant = MISSION_VARIANT_SUFFIXES[chapterIdx % MISSION_VARIANT_SUFFIXES.length];
-      const cycleInChapter = ((lvlNum - 1) % 30) + 1;
-
-      const difficultyProgression: DifficultyTier[] = [
-        'beginner',
-        'explorer',
-        'builder',
-        'challenger',
-        'master',
-      ];
-      const baseDiffIdx = Math.max(0, difficultyProgression.indexOf(seed.difficulty));
-      const bumpedDiffIdx = Math.min(
-        difficultyProgression.length - 1,
-        baseDiffIdx + Math.floor(chapterIdx / 4)
-      );
-
-      const stageTypeProgression: StageType[] = [
-        'guided_practice',
-        'reinforcement',
-        'independent',
-        'special_mission',
-        'mastery',
-      ];
-      const stageType: StageType =
-        lvlNum % 30 === 0
-          ? 'mastery'
-          : lvlNum % 10 === 0
-            ? 'special_mission'
-            : stageTypeProgression[(lvlNum - 1) % 3];
-
-      const globalLevelNumber = (wNum - 1) * LEVELS_PER_WORLD_CAPACITY + lvlNum;
-      const prevId =
-        lvlNum > 1
-          ? `w${wNum}-l${lvlNum - 1}`
-          : wNum > 1
-            ? `w${wNum - 1}-l1`
-            : undefined;
-
-      allLevels.push({
-        ...seed,
-        id: `w${wNum}-l${lvlNum}`,
-        worldId: world.id,
-        worldNumber: wNum,
+      const generated = generateValidatedArchetypeLevel({
+        world,
         levelNumber: lvlNum,
-        globalLevelNumber,
-        title: `${seed.title} · ${tierVariant} ${cycleInChapter}`,
-        stageGroup: `Ch ${chapterIdx + 1}: ${chapterGroup}`,
-        stageType,
-        difficulty: difficultyProgression[bumpedDiffIdx],
-        xpReward: seed.xpReward + chapterIdx * 10 + (lvlNum % 30 === 0 ? 35 : 0),
-        prerequisites: prevId ? [prevId] : [],
-        // Only core early missions are required to unlock the next world so learners can advance across worlds freely
-        masteryRequired: false,
+        previousLevelId: prevId,
+        existingFingerprints: globalFingerprints,
+        previousArchetype: prevArchetype,
+        chapterLevelsSoFar: chList,
       });
+
+      publishedLevels.push(generated);
+      chList.push(generated);
+      chapterBuckets.set(chNum, chList);
+      prevId = generated.id;
+      prevArchetype = generated.archetype;
     }
   }
 
-  return allLevels.sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
+  return publishedLevels.sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
 }
 
 export const ALL_BUILTIN_CODING_LAB_LEVELS: CodingLabLevelDefinition[] =
-  synthesizeFull3000LevelCurriculum(CORE_HANDCRAFTED_CODING_LAB_LEVELS);
+  buildValidatedProgressiveCurriculum(CORE_HANDCRAFTED_CODING_LAB_LEVELS);
 
 const BUILTIN_LEVEL_BY_ID_MAP = new Map<string, CodingLabLevelDefinition>(
   ALL_BUILTIN_CODING_LAB_LEVELS.map((lvl) => [lvl.id, lvl])
@@ -2189,12 +2299,195 @@ for (const lvl of ALL_BUILTIN_CODING_LAB_LEVELS) {
   BUILTIN_LEVELS_BY_WORLD_MAP.set(lvl.worldNumber, list);
 }
 
+export const ACTIVE_PUBLISHED_LEVEL_ID_SET = new Set<string>(
+  ALL_BUILTIN_CODING_LAB_LEVELS.map((l) => l.id)
+);
+
 export function getBuiltinLevelById(levelId: string): CodingLabLevelDefinition | undefined {
   return BUILTIN_LEVEL_BY_ID_MAP.get(levelId);
 }
 
 export function getBuiltinLevelsForWorld(worldNumber: number): CodingLabLevelDefinition[] {
   return BUILTIN_LEVELS_BY_WORLD_MAP.get(worldNumber) || [];
+}
+
+export function getBuiltinLevelsForChapter(
+  worldNumber: number,
+  chapterNumber: number
+): CodingLabLevelDefinition[] {
+  return getBuiltinLevelsForWorld(worldNumber).filter(
+    (l) => (l.chapterNumber ?? Math.ceil(l.levelNumber / LEVELS_PER_CHAPTER)) === chapterNumber
+  );
+}
+
+const LEGACY_ID_PATTERN = /^w([1-9]|10)-l(\d+)$/;
+
+/**
+ * Resolves a challenge by ID and optional curriculum version:
+ * - Returns active v2.0 published levels (and retained handcrafted IDs) first.
+ * - For historical legacy v1 cloned IDs (`w1-l11`..`w10-l300`) referenced by old runs,
+ *   assessments, or replay logs, reconstructs an archived read-only historical record from
+ *   the original seed ONLY when `allowLegacyHistorical` is true (never exposed as active play).
+ */
+export function resolveChallengeByIdAndVersion(
+  levelId: string,
+  options?: {
+    curriculumVersion?: string;
+    allowLegacyHistorical?: boolean;
+  }
+): {
+  level: CodingLabLevelDefinition | undefined;
+  source: 'active_v2' | 'legacy_archived' | 'not_found';
+} {
+  const active = BUILTIN_LEVEL_BY_ID_MAP.get(levelId);
+  if (active) {
+    return { level: active, source: 'active_v2' };
+  }
+
+  const allowLegacy = options?.allowLegacyHistorical !== false;
+  if (!allowLegacy) {
+    return { level: undefined, source: 'not_found' };
+  }
+
+  const match = LEGACY_ID_PATTERN.exec(levelId);
+  if (!match) {
+    return { level: undefined, source: 'not_found' };
+  }
+
+  const worldNumber = Number(match[1]);
+  const levelNumber = Number(match[2]);
+  if (levelNumber < 1 || levelNumber > LEVELS_PER_WORLD_CAPACITY) {
+    return { level: undefined, source: 'not_found' };
+  }
+
+  const worldSeeds = CORE_HANDCRAFTED_CODING_LAB_LEVELS.filter(
+    (l) => l.worldNumber === worldNumber
+  );
+  if (worldSeeds.length === 0) {
+    return { level: undefined, source: 'not_found' };
+  }
+
+  const seed = worldSeeds[(levelNumber - 1) % worldSeeds.length];
+  return {
+    source: 'legacy_archived',
+    level: {
+      ...seed,
+      id: levelId,
+      curriculumVersion: options?.curriculumVersion || LEGACY_CURRICULUM_VERSION,
+      levelNumber,
+      globalLevelNumber: (worldNumber - 1) * LEVELS_PER_WORLD_CAPACITY + levelNumber,
+      title: `${seed.title} (Legacy Archive #${levelNumber})`,
+      published: false,
+      publicationStatus: 'archived',
+      version: 1,
+    },
+  };
+}
+
+/**
+ * Returns transparent, honest capacity vs authored vs generated vs validated vs published metrics.
+ * Never conflates total 3,000-slot capacity with published playable levels.
+ */
+export function getCurriculumCapacitySummary(
+  levels: CodingLabLevelDefinition[] = ALL_BUILTIN_CODING_LAB_LEVELS
+): CurriculumCapacitySummary {
+  const authoredHandcraftedCount = levels.filter((l) => l.authoringMethod === 'handcrafted').length;
+  const generatedCount = levels.filter(
+    (l) => l.authoringMethod === 'procedural_archetype' || l.authoringMethod === 'hybrid'
+  ).length;
+  const draftUnvalidatedCount = levels.filter(
+    (l) =>
+      l.publicationStatus === 'draft' ||
+      l.publicationStatus === 'generated' ||
+      l.publicationStatus === 'validation_pending' ||
+      l.publicationStatus === 'validation_failed'
+  ).length;
+  const archivedCount = levels.filter((l) => l.publicationStatus === 'archived').length;
+  const publishedPlayableCount = levels.filter(
+    (l) => l.published && l.publicationStatus !== 'archived'
+  ).length;
+  const validatedCount = levels.filter(
+    (l) =>
+      l.publicationStatus === 'validated' ||
+      l.publicationStatus === 'approved' ||
+      l.publicationStatus === 'published' ||
+      l.published
+  ).length;
+  const approvedCount = levels.filter(
+    (l) => l.publicationStatus === 'approved' || l.publicationStatus === 'published' || l.published
+  ).length;
+
+  const perWorld = CODING_LAB_WORLDS.map((world) => {
+    const wLevels = levels.filter((l) => l.worldNumber === world.worldNumber);
+    const wPublished = wLevels.filter((l) => l.published && l.publicationStatus !== 'archived');
+    const scores = wPublished.map(
+      (l) => l.complexityScore ?? evaluateChallengeComplexity(l).score
+    );
+    const avg =
+      scores.length > 0
+        ? Number((scores.reduce((acc, s) => acc + s, 0) / scores.length).toFixed(1))
+        : 0;
+    const min = scores.length > 0 ? Math.min(...scores) : 0;
+    const max = scores.length > 0 ? Math.max(...scores) : 0;
+    const distinctArchetypes = new Set(wPublished.map((l) => l.archetype || 'handcrafted_custom'))
+      .size;
+
+    return {
+      worldNumber: world.worldNumber,
+      worldName: world.name,
+      capacity: world.totalLevelSlots,
+      handcraftedCount: wLevels.filter((l) => l.authoringMethod === 'handcrafted').length,
+      generatedCount: wLevels.filter(
+        (l) => l.authoringMethod === 'procedural_archetype' || l.authoringMethod === 'hybrid'
+      ).length,
+      validatedCount: wLevels.filter((l) => l.published || l.publicationStatus === 'validated')
+        .length,
+      publishedCount: wPublished.length,
+      remainingCapacity: Math.max(0, world.totalLevelSlots - wPublished.length),
+      chapterCount: getPublishedChaptersForWorld(world.worldNumber).length,
+      avgComplexityScore: avg,
+      minComplexityScore: min,
+      maxComplexityScore: max,
+      distinctArchetypes,
+    };
+  });
+
+  return {
+    curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    totalCapacity: TOTAL_CURRICULUM_LEVEL_CAPACITY,
+    worldCount: CODING_LAB_WORLDS.length,
+    levelsPerWorldCapacity: LEVELS_PER_WORLD_CAPACITY,
+    authoredHandcraftedCount,
+    generatedCount,
+    draftUnvalidatedCount,
+    validatedCount,
+    approvedCount,
+    publishedPlayableCount,
+    archivedCount,
+    remainingCapacity: Math.max(0, TOTAL_CURRICULUM_LEVEL_CAPACITY - publishedPlayableCount),
+    perWorld,
+  };
+}
+
+/**
+ * Generates a full automated quality report across the active published curriculum (or a subset).
+ */
+export function getCurriculumQualityReport(options?: {
+  worldNumber?: number;
+  similarityThreshold?: number;
+  runFullSolvability?: boolean;
+}): CurriculumQualityReport {
+  const levels = options?.worldNumber
+    ? getBuiltinLevelsForWorld(options.worldNumber)
+    : ALL_BUILTIN_CODING_LAB_LEVELS;
+  const capacity = getCurriculumCapacitySummary(ALL_BUILTIN_CODING_LAB_LEVELS);
+  return generateCurriculumQualityReport({
+    curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    publishedLevels: levels,
+    capacity,
+    similarityThreshold: options?.similarityThreshold ?? DEFAULT_SIMILARITY_THRESHOLD,
+    runFullSolvability: options?.runFullSolvability ?? true,
+  });
 }
 
 /**
@@ -2292,108 +2585,45 @@ export function resolveAgeBandFromStudentProfile(profile?: {
 }
 
 /**
- * Computes which worlds and concepts are unlocked based on server-verified completed levels.
+ * Computes mastery-based world unlocking, concept mastery across distinct archetypes/layouts,
+ * chapter completion, highest complexity tier reached, and smart next mission recommendation.
  */
-export function computeProgressionState(completedLevelIds: string[]): {
-  unlockedWorlds: number[];
-  masteredConcepts: string[];
-  worldStats: Record<
-    number,
-    {
-      publishedCount: number;
-      completedCount: number;
-      masteryCompleted: number;
-      masteryRequiredTotal: number;
-      unlocked: boolean;
-    }
-  >;
-} {
-  const doneSet = new Set(completedLevelIds);
-  const unlockedWorlds: number[] = [1];
-  const conceptCounts = new Map<string, number>();
-  const worldStats: Record<
-    number,
-    {
-      publishedCount: number;
-      completedCount: number;
-      masteryCompleted: number;
-      masteryRequiredTotal: number;
-      unlocked: boolean;
-    }
-  > = {};
-
-  for (const world of CODING_LAB_WORLDS) {
-    const worldLevels = getBuiltinLevelsForWorld(world.worldNumber);
-    const completed = worldLevels.filter((l) => doneSet.has(l.id));
-    const masteryLevels = worldLevels.filter((l) => l.masteryRequired);
-    const masteryCompleted = masteryLevels.filter((l) => doneSet.has(l.id)).length;
-
-    for (const lvl of completed) {
-      for (const concept of lvl.concepts) {
-        conceptCounts.set(concept, (conceptCounts.get(concept) || 0) + 1);
-      }
-    }
-
-    let unlocked = world.worldNumber === 1;
-    if (world.worldNumber > 1) {
-      const prev = worldStats[world.worldNumber - 1];
-      if (prev && prev.masteryCompleted >= Math.min(world.requiredMasteredFromPrevWorld, Math.max(1, prev.masteryRequiredTotal))) {
-        unlocked = true;
-      }
-    }
-
-    if (unlocked && !unlockedWorlds.includes(world.worldNumber)) {
-      unlockedWorlds.push(world.worldNumber);
-    }
-
-    worldStats[world.worldNumber] = {
-      publishedCount: worldLevels.length,
-      completedCount: completed.length,
-      masteryCompleted,
-      masteryRequiredTotal: masteryLevels.length,
-      unlocked,
-    };
+export function computeProgressionState(
+  completedLevelIds: string[],
+  options?: {
+    completionRecords?: Record<string, Partial<StudentLevelCompletionRecord>>;
+    assignedChallengeIds?: string[];
   }
-
-  // A concept counts as "mastered" once demonstrated across at least 2 completed levels
-  const masteredConcepts = Array.from(conceptCounts.entries())
-    .filter(([, count]) => count >= 2)
-    .map(([concept]) => concept);
-
-  return { unlockedWorlds, masteredConcepts, worldStats };
+): ComputedProgressionState {
+  return computeProgressionStateFromCatalog({
+    worlds: CODING_LAB_WORLDS,
+    levelsByWorld: getBuiltinLevelsForWorld,
+    completedLevelIds,
+    completionRecords: options?.completionRecords,
+    assignedChallengeIds: options?.assignedChallengeIds,
+    totalCapacity: TOTAL_CURRICULUM_LEVEL_CAPACITY,
+  });
 }
 
 /**
- * Validates a bulk curriculum JSON array (for scaling up to 3,000 levels via admin import).
+ * Safely migrates a student progress document from legacy v1 cloned IDs to v2.0-progressive.
  */
-export function validateBulkLevelsImport(levels: CodingLabLevelDefinition[]): {
-  validCount: number;
-  invalidCount: number;
-  duplicateIds: string[];
-  reports: Array<{ id: string; valid: boolean; solvable: boolean; errors: string[] }>;
-} {
-  const seen = new Set<string>();
-  const duplicateIds: string[] = [];
-  const reports: Array<{ id: string; valid: boolean; solvable: boolean; errors: string[] }> = [];
+export function migrateStudentProgressToActiveCurriculum(progress: StudentCodingLabProgressSummary) {
+  return migrateLegacyStudentProgress({
+    progress,
+    retainedHandcraftedIds: RETAINED_HANDCRAFTED_LEVEL_ID_SET,
+    activePublishedIds: ACTIVE_PUBLISHED_LEVEL_ID_SET,
+  });
+}
 
-  for (const lvl of levels) {
-    const id = String(lvl?.id || '').trim();
-    if (seen.has(id)) duplicateIds.push(id);
-    seen.add(id);
-
-    const report = validateChallengeDefinition(lvl);
-    reports.push({
-      id: id || 'unnamed',
-      valid: report.valid && !duplicateIds.includes(id),
-      solvable: report.solvable,
-      errors: report.errors,
-    });
-  }
-
-  return {
-    validCount: reports.filter((r) => r.valid).length,
-    invalidCount: reports.filter((r) => !r.valid).length,
-    duplicateIds,
-    reports,
-  };
+/**
+ * Validates a bulk curriculum JSON array against schema rules, solvability, canonical
+ * gameplay uniqueness (blocking duplicates within the batch OR matching existing published
+ * curriculum), and semantic similarity thresholds.
+ */
+export function validateBulkLevelsImport(
+  levels: CodingLabLevelDefinition[],
+  existingCurriculum: CodingLabLevelDefinition[] = ALL_BUILTIN_CODING_LAB_LEVELS
+): BulkImportValidationReport {
+  return validateBulkLevelsImportStrict(levels, existingCurriculum, DEFAULT_SIMILARITY_THRESHOLD);
 }

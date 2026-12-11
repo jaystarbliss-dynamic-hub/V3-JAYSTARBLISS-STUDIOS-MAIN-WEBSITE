@@ -123,6 +123,8 @@ const StudentEdgeClub = lazy(() => import("./pages/portal/StudentEdgeClub"));
 const AdminSupportCenter = lazy(() => import("./pages/admin/AdminSupportCenter"));
 const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReportingCenter"));
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
+const AdminEcosystem = lazy(() => import("./pages/admin/AdminEcosystem"));
+const AdminShowcaseSubmissions = lazy(() => import("./pages/admin/AdminShowcaseSubmissions"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
 import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
 import { getPortalCache, setPortalCache } from "./lib/portalDataCache";
@@ -573,6 +575,8 @@ function AnimatedRoutes() {
           <Route path="resources" element={<AdminResources />} />
           <Route path="notifications" element={<AdminNotifications />} />
           <Route path="activity" element={<AdminActivityLogs />} />
+          <Route path="ecosystem" element={<AdminEcosystem />} />
+          <Route path="ecosystem/showcase-submissions" element={<AdminShowcaseSubmissions />} />
           <Route path="support" element={<AdminSupportCenter />} />
           <Route path="settings" element={<AdminSettings />} />
         </Route>

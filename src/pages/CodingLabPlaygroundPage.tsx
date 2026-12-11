@@ -40,8 +40,11 @@ import {
   CODING_LAB_GAME_REGISTRY,
   CODING_LAB_WORLDS,
   computeProgressionState,
+  getCurriculumCapacitySummary,
+  getPublishedChaptersForWorld,
   resolveAgeBandFromStudentProfile,
 } from '../../api/_lib/coding-lab-game/curriculum';
+import { DIFFICULTY_TIER_META } from '../../api/_lib/coding-lab-game/complexity';
 import type {
   CodingLabGameTypeId,
   CodingLabLearningPath,
@@ -665,6 +668,22 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return unlockedIds;
   }, [allLevels, completedSet, unlockedWorldSet]);
 
+  const capacitySummary = useMemo(
+    () => getCurriculumCapacitySummary(allLevels),
+    [allLevels]
+  );
+
+  const progressionState = useMemo(
+    () =>
+      computeProgressionState(hubData?.progress?.completedLevelIds || [], {
+        completionRecords: hubData?.completedMap,
+        assignedChallengeIds: (hubData?.assignedTasks || [])
+          .map((t) => t.challengeId)
+          .filter((id): id is string => Boolean(id)),
+      }),
+    [hubData]
+  );
+
   const totalStarsEarned = useMemo(() => {
     const map = hubData?.completedMap || {};
     return Object.values(map).reduce((sum, rec) => sum + Number(rec?.bestStars || 0), 0);
@@ -676,8 +695,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
       ? Math.round(((hubData?.progress?.completedCount || 0) / allLevels.length) * 100)
       : 0;
 
-  // Next recommended level for the Continue Playing spotlight (strictly sequential)
+  // Next recommended level for the Continue Playing spotlight using smart progression engine
   const nextRecommendedLevel = useMemo(() => {
+    const recId = progressionState.recommendedNextMission?.levelId;
+    if (recId) {
+      const match = allLevels.find((l) => l.id === recId);
+      if (match) return match;
+    }
     return (
       allLevels.find(
         (l) => !completedSet.has(l.id) && sequentiallyUnlockedLevelIds.has(l.id)
@@ -685,7 +709,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
       allLevels.find((l) => !completedSet.has(l.id)) ||
       allLevels[0]
     );
-  }, [allLevels, completedSet, sequentiallyUnlockedLevelIds]);
+  }, [allLevels, completedSet, sequentiallyUnlockedLevelIds, progressionState]);
+
+  const recommendedReason =
+    progressionState.recommendedNextMission?.reason ||
+    'Continue your structured coding progression.';
 
   const featuredArena = useMemo(() => {
     const type = nextRecommendedLevel?.gameType || 'maze_adventures';
@@ -693,6 +721,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
       CODING_LAB_GAME_REGISTRY.find((g) => g.id === type) || CODING_LAB_GAME_REGISTRY[0]
     );
   }, [nextRecommendedLevel]);
+
+  const worldChapters = useMemo(
+    () => (selectedArenaFilter ? [] : getPublishedChaptersForWorld(selectedWorldNumber)),
+    [selectedArenaFilter, selectedWorldNumber]
+  );
 
   const visibleLevelsForMap = useMemo(() => {
     if (selectedArenaFilter) {
@@ -705,13 +738,28 @@ const CodingLabPlaygroundPage: React.FC = () => {
       .sort((a, b) => a.levelNumber - b.levelNumber);
   }, [allLevels, selectedArenaFilter, selectedWorldNumber]);
 
-  const CHAPTER_SIZE = 30;
-  const totalChaptersForMap = Math.max(1, Math.ceil(visibleLevelsForMap.length / CHAPTER_SIZE));
+  const CHAPTER_SIZE = selectedArenaFilter ? 20 : 10;
+  const totalChaptersForMap = useMemo(() => {
+    if (!selectedArenaFilter && worldChapters.length > 0) return worldChapters.length;
+    return Math.max(1, Math.ceil(visibleLevelsForMap.length / CHAPTER_SIZE));
+  }, [selectedArenaFilter, worldChapters, visibleLevelsForMap.length, CHAPTER_SIZE]);
+
   const safeChapterPage = Math.min(selectedChapterPage, totalChaptersForMap - 1);
+  const activeChapterMeta =
+    !selectedArenaFilter && worldChapters.length > 0
+      ? worldChapters[safeChapterPage] || worldChapters[0]
+      : null;
+
   const paginatedLevelsForMap = useMemo(() => {
+    if (activeChapterMeta) {
+      const byChapter = visibleLevelsForMap.filter(
+        (l) => l.chapterNumber === activeChapterMeta.chapterNumber
+      );
+      if (byChapter.length > 0) return byChapter;
+    }
     const startIdx = safeChapterPage * CHAPTER_SIZE;
     return visibleLevelsForMap.slice(startIdx, startIdx + CHAPTER_SIZE);
-  }, [visibleLevelsForMap, safeChapterPage]);
+  }, [visibleLevelsForMap, activeChapterMeta, safeChapterPage, CHAPTER_SIZE]);
 
   const handleSelectHero = (hero: HeroStyleId) => {
     setSelectedHero(hero);
@@ -964,7 +1012,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
           }}
           nextLevelLabel={
             isGuestTrial && nextLvl && nextLvl.globalLevelNumber > GUEST_TRIAL_LEVEL_LIMIT
-              ? 'Sign In for Full 3,000 Levels'
+              ? `Sign In for All ${capacitySummary.publishedPlayableCount.toLocaleString()} Levels`
               : nextLvl
                 ? `Next: ${nextLvl.title}`
                 : 'Back to Levels'
@@ -1161,10 +1209,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
               </h1>
               <p className="text-sm sm:text-base text-slate-600 font-medium">
                 {isGuestTrial
-                  ? `Play the first ${GUEST_TRIAL_LEVEL_LIMIT} interactive 3D coding levels for free (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} completed). Sign in to the Portal anytime to unlock all 3,000 levels.`
+                  ? `Play the first ${GUEST_TRIAL_LEVEL_LIMIT} interactive 3D coding levels for free (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} completed). Sign in to unlock all ${capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels across 10 worlds.`
                   : isStaffOrAdmin
-                    ? 'You are viewing the live student Coding Lab experience (3,000 playable levels across 10 worlds). Play any challenge directly.'
-                    : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · Pick a coding world and start building your next adventure.`}
+                    ? `You are viewing the live student Coding Lab (${capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels published across 10 worlds · ${capacitySummary.totalCapacity.toLocaleString()}-level curriculum roadmap).`
+                    : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · ${capacitySummary.publishedPlayableCount.toLocaleString()} verified 3D missions across 10 progressive coding worlds.`}
               </p>
             </div>
 
@@ -1201,14 +1249,33 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     className="w-full h-full object-cover"
                   />
                 </div>
-                <div className="space-y-1">
-                  <div className="text-xs font-bold text-sky-600">
-                    Up Next · World {nextRecommendedLevel?.worldNumber || 1}, Level{' '}
-                    {nextRecommendedLevel?.levelNumber || 1}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-sky-600">
+                    <span>
+                      Up Next · World {nextRecommendedLevel?.worldNumber || 1}
+                      {nextRecommendedLevel?.chapterNumber
+                        ? `, Ch ${nextRecommendedLevel.chapterNumber}`
+                        : ''}
+                      , Level {nextRecommendedLevel?.levelNumber || 1}
+                    </span>
+                    {nextRecommendedLevel && DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty] && (
+                      <span
+                        className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold"
+                        style={{
+                          backgroundColor:
+                            DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].badgeBg,
+                          color: DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].badgeText,
+                        }}
+                      >
+                        {DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].label}
+                      </span>
+                    )}
                   </div>
-                  <h2 className="text-xl font-extrabold text-slate-900">{featuredArena.title}</h2>
-                  <p className="text-sm text-slate-600 leading-relaxed">
-                    {nextRecommendedLevel?.title || featuredArena.tagline}
+                  <h2 className="text-xl font-extrabold text-slate-900">
+                    {nextRecommendedLevel?.title || featuredArena.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    {recommendedReason}
                   </p>
                 </div>
               </div>
@@ -1264,12 +1331,23 @@ const CodingLabPlaygroundPage: React.FC = () => {
             {/* Right: Soft Rounded Progress Rings + Companion Selector */}
             <div className="lg:col-span-7 rounded-3xl bg-white border border-sky-100 shadow-sm p-6 flex flex-col justify-between gap-6">
               <div className="space-y-5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="text-base font-extrabold text-slate-900">Your Coding Journey</h2>
                   <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                    {hubData?.progress?.masteredConcepts?.length || 0} coding skills practiced
+                    {progressionState.masteredConcepts.length} concepts mastered ·{' '}
+                    {progressionState.completedChapterIds.length}/100 chapters cleared
                   </span>
                 </div>
+                {(hubData?.progress?.legacyCompletedLevelIds?.length || 0) > 0 && (
+                  <div className="rounded-2xl bg-sky-50/80 border border-sky-100 px-3.5 py-2.5 text-xs text-sky-900 flex items-center justify-between gap-2">
+                    <span>
+                      <strong>Legacy History Preserved:</strong>{' '}
+                      {hubData?.progress?.legacyCompletedLevelIds?.length} previous v1 completions
+                      and all earned XP are safely archived while you explore the upgraded v2
+                      chapters.
+                    </span>
+                  </div>
+                )}
 
                 {/* EdClub-inspired Clean Circular Progress Rings */}
                 <div className="grid grid-cols-3 gap-4 py-2">
@@ -1523,7 +1601,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 All 10 Coding Worlds
               </h2>
               <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                {allLevels.length} live playable levels · 3,000-level curriculum path
+                {capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels
+                (100 per world) · {capacitySummary.totalCapacity.toLocaleString()}-level roadmap
               </span>
             </div>
 
@@ -1589,8 +1668,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           />
                         </div>
                         <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                          {worldDone}/{worldLevels.length} cleared · Slots {w.levelSlotStart}–
-                          {w.levelSlotEnd}
+                          {worldDone}/{worldLevels.length} verified levels cleared · 10 chapters ·
+                          300-slot world roadmap
                         </span>
                       </div>
                     </div>
@@ -1848,16 +1927,104 @@ const CodingLabPlaygroundPage: React.FC = () => {
           ) : (
             /* EdClub-Style 5-Column Numbered Level Grid floating over Animated Coding Land */
             <section className="space-y-5">
-              {/* Compact Chapter Range Dropdown + Interactive Movable Slider */}
-              {totalChaptersForMap > 1 && (
+              {/* World -> Chapter Progression Selector (10 Pedagogical Chapters per World) */}
+              {!selectedArenaFilter && worldChapters.length > 0 && (
+                <div className="rounded-3xl bg-white/95 border border-sky-100 shadow-xs p-4 sm:p-5 space-y-4">
+                  {/* Compact 10-Chapter Pill Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-1.5">
+                    {worldChapters.map((ch, idx) => {
+                      const chLevels = visibleLevelsForMap.filter(
+                        (l) => l.chapterNumber === ch.chapterNumber
+                      );
+                      const chDone = chLevels.filter((l) => completedSet.has(l.id)).length;
+                      const isActive = idx === safeChapterPage;
+                      const isComplete = chLevels.length > 0 && chDone >= chLevels.length;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => setSelectedChapterPage(idx)}
+                          className={`px-2.5 py-2 rounded-2xl border text-left transition-all cursor-pointer ${
+                            isActive
+                              ? 'bg-sky-600 border-sky-600 text-white shadow-xs'
+                              : isComplete
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+                                : 'bg-sky-50/50 border-sky-100 text-slate-700 hover:bg-sky-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-extrabold">
+                            <span>Ch {ch.chapterNumber}</span>
+                            {isComplete && (
+                              <Check
+                                className={`w-3 h-3 ${isActive ? 'text-white' : 'text-emerald-600'}`}
+                              />
+                            )}
+                          </div>
+                          <div
+                            className={`text-[10px] font-bold tabular-nums mt-0.5 ${
+                              isActive ? 'text-sky-100' : 'text-slate-500'
+                            }`}
+                          >
+                            {chDone}/{chLevels.length || 10}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Chapter Objective & Progress Bar */}
+                  {activeChapterMeta && (
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold">
+                          <span style={{ color: mapAccentHex }}>
+                            Chapter {activeChapterMeta.chapterNumber} of {worldChapters.length}
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className="text-slate-900">{activeChapterMeta.title}</span>
+                          <span className="text-slate-400 font-semibold tabular-nums">
+                            (Levels {activeChapterMeta.slotStart}–{activeChapterMeta.slotEnd})
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {activeChapterMeta.learningObjective}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={safeChapterPage <= 0}
+                          onClick={() => setSelectedChapterPage((p) => Math.max(0, p - 1))}
+                          className="px-3 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 disabled:opacity-40 text-sky-700 text-xs font-extrabold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Prev Ch
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safeChapterPage >= totalChaptersForMap - 1}
+                          onClick={() =>
+                            setSelectedChapterPage((p) => Math.min(totalChaptersForMap - 1, p + 1))
+                          }
+                          className="px-3 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 disabled:opacity-40 text-sky-700 text-xs font-extrabold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Next Ch
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Page Selector for Arena-Filtered Level Map */}
+              {selectedArenaFilter && totalChaptersForMap > 1 && (
                 <div className="rounded-3xl bg-white/95 border border-sky-100 shadow-xs px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="text-xs font-extrabold text-slate-800 whitespace-nowrap">
-                      Chapter {safeChapterPage + 1} of {totalChaptersForMap}
+                      Page {safeChapterPage + 1} of {totalChaptersForMap}
                     </span>
                     <div className="relative">
                       <select
-                        aria-label="Select level chapter range"
+                        aria-label="Select level range"
                         value={safeChapterPage}
                         onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
                         className="appearance-none rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 pl-3.5 pr-8 py-1.5 text-xs font-extrabold text-sky-800 cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-sky-400"
@@ -1870,7 +2037,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           );
                           return (
                             <option key={chIdx} value={chIdx}>
-                              Levels {startL}–{endL} (Chapter {chIdx + 1})
+                              Levels {startL}–{endL}
                             </option>
                           );
                         })}
@@ -1878,11 +2045,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       <ChevronDown className="w-3.5 h-3.5 text-sky-700 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
                     </div>
                     <span className="text-[11px] font-semibold text-slate-500">
-                      {visibleLevelsForMap.length} Playable Levels
+                      {visibleLevelsForMap.length} Verified Playable Levels
                     </span>
                   </div>
 
-                  {/* Interactive Movable Chapter Slider + Prev/Next controls */}
                   <div className="flex items-center gap-2.5 flex-1 max-w-md">
                     <button
                       type="button"
@@ -1892,28 +2058,16 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     >
                       Prev
                     </button>
-                    <div className="flex-1 flex flex-col gap-1">
-                      <input
-                        type="range"
-                        aria-label="Slide across level chapters"
-                        min={0}
-                        max={totalChaptersForMap - 1}
-                        step={1}
-                        value={safeChapterPage}
-                        onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
-                        className="w-full h-2 rounded-lg appearance-none bg-sky-100 accent-sky-600 cursor-pointer"
-                      />
-                      <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 tabular-nums px-0.5">
-                        <span>1–{Math.min(CHAPTER_SIZE, visibleLevelsForMap.length)}</span>
-                        <span className="text-sky-700">
-                          Viewing {safeChapterPage * CHAPTER_SIZE + 1}–
-                          {Math.min((safeChapterPage + 1) * CHAPTER_SIZE, visibleLevelsForMap.length)}
-                        </span>
-                        <span>
-                          {(totalChaptersForMap - 1) * CHAPTER_SIZE + 1}–{visibleLevelsForMap.length}
-                        </span>
-                      </div>
-                    </div>
+                    <input
+                      type="range"
+                      aria-label="Slide across level pages"
+                      min={0}
+                      max={totalChaptersForMap - 1}
+                      step={1}
+                      value={safeChapterPage}
+                      onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
+                      className="w-full h-2 rounded-lg appearance-none bg-sky-100 accent-sky-600 cursor-pointer"
+                    />
                     <button
                       type="button"
                       disabled={safeChapterPage >= totalChaptersForMap - 1}
@@ -1929,8 +2083,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
               )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                {paginatedLevelsForMap.map((lvl, idxInPage) => {
-                  const mapIndex = safeChapterPage * CHAPTER_SIZE + idxInPage;
+                {paginatedLevelsForMap.map((lvl) => {
+                  const mapIndex = visibleLevelsForMap.findIndex((item) => item.id === lvl.id);
                   const prevInMap = mapIndex > 0 ? visibleLevelsForMap[mapIndex - 1] : null;
                   const rec = hubData?.completedMap?.[lvl.id];
                   const isDone = Boolean(rec?.completed || completedSet.has(lvl.id));
@@ -1946,6 +2100,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   const worldMeta =
                     CODING_LAB_WORLDS.find((w) => w.worldNumber === lvl.worldNumber) ||
                     currentWorldMeta;
+                  const tierMeta = DIFFICULTY_TIER_META[lvl.difficulty];
 
                   return (
                     <button
@@ -1962,7 +2117,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setActivePath(null);
                         setActiveLevel(lvl);
                       }}
-                      className={`group relative rounded-2xl bg-white border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[172px] ${
+                      className={`group relative rounded-2xl bg-white border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[188px] ${
                         isUnlocked
                           ? 'border-sky-100 shadow-sm hover:shadow-md hover:-translate-y-1 cursor-pointer'
                           : isGuestBeyondTrial
@@ -1970,7 +2125,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             : 'border-slate-200/80 bg-white/75 opacity-75 cursor-not-allowed'
                       }`}
                     >
-                      {/* Colored Top Accent Strip (exact EdClub blue/world top edge) */}
+                      {/* Colored Top Accent Strip */}
                       <div
                         className="h-1.5 w-full"
                         style={{
@@ -1978,34 +2133,47 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         }}
                       />
 
-                      {/* Top Row: Bold Level Number + Lock if locked */}
-                      <div className="flex items-center justify-between px-3.5 pt-2.5">
+                      {/* Top Row: Bold Level Number + Calibrated Difficulty Tier / Lock */}
+                      <div className="flex items-center justify-between gap-1 px-3 pt-2.5">
                         <span className="text-lg font-black text-slate-800 tabular-nums leading-none">
                           {selectedArenaFilter ? lvl.globalLevelNumber : lvl.levelNumber}
                         </span>
-                        {!isUnlocked && <Lock className="w-4 h-4 text-slate-400" />}
+                        <div className="flex items-center gap-1">
+                          {tierMeta && (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none"
+                              style={{
+                                backgroundColor: tierMeta.badgeBg,
+                                color: tierMeta.badgeText,
+                              }}
+                              title={`Complexity Score: ${lvl.complexityScore ?? '-'}/100`}
+                            >
+                              {tierMeta.label}
+                            </span>
+                          )}
+                          {!isUnlocked && <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                        </div>
                       </div>
 
                       {/* Center: Clean Playful Mission Icon + Stars / Checkmark */}
-                      <div className="flex flex-col items-center justify-center px-3 py-2 gap-1.5">
+                      <div className="flex flex-col items-center justify-center px-3 py-1.5 gap-1.5">
                         <div
-                          className="w-12 h-12 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
+                          className="w-11 h-11 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
                           style={{
                             backgroundColor: isUnlocked ? `${worldMeta.accentHex}1A` : '#F1F5F9',
                             color: isUnlocked ? worldMeta.accentHex : '#94A3B8',
                           }}
                         >
-                          {renderMissionTypeIcon(lvl, 'w-6 h-6')}
+                          {renderMissionTypeIcon(lvl, 'w-5 h-5')}
                         </div>
 
-                        {/* Stars or Green Completed Checkmark (mirroring EdClub Screenshot 2!) */}
                         {isDone ? (
-                          <div className="flex items-center justify-center gap-1 -mt-1">
+                          <div className="flex items-center justify-center gap-1 -mt-0.5">
                             <div className="flex items-center gap-0.5">
                               {[1, 2, 3].map((n) => (
                                 <Star
                                   key={n}
-                                  className={`w-4 h-4 ${
+                                  className={`w-3.5 h-3.5 ${
                                     n <= bestStars
                                       ? 'text-amber-400 fill-amber-400 drop-shadow-xs'
                                       : 'text-slate-200 fill-slate-100'
@@ -2014,14 +2182,14 @@ const CodingLabPlaygroundPage: React.FC = () => {
                               ))}
                             </div>
                             <span
-                              className="ml-0.5 w-5 h-5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center shadow-xs"
-                              title="Completed"
+                              className="ml-0.5 w-4.5 h-4.5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center shadow-xs"
+                              title={rec?.mastered ? 'Mastered' : 'Completed'}
                             >
-                              <Check className="w-3 h-3 stroke-[3]" />
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
                             </span>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-0.5 h-5">
+                          <div className="flex items-center gap-0.5 h-4">
                             {[1, 2, 3].map((n) => (
                               <Star key={n} className="w-3.5 h-3.5 text-slate-200" />
                             ))}
@@ -2029,10 +2197,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Bottom Centered Level Title */}
-                      <div className="px-3 pb-3 pt-1 text-center">
-                        <div className="text-xs font-bold text-slate-700 truncate">
-                          {lvl.title}
+                      {/* Bottom Centered Level Title + Primary Concept & Mastery Cue */}
+                      <div className="px-3 pb-3 pt-0.5 text-center space-y-0.5">
+                        <div className="text-xs font-bold text-slate-800 truncate">{lvl.title}</div>
+                        <div className="text-[10px] font-semibold text-slate-500 truncate">
+                          {lvl.masteryRequired ? '★ Mastery · ' : ''}
+                          {lvl.concepts?.[0] || lvl.stageGroup}
                         </div>
                       </div>
                     </button>
@@ -2044,10 +2214,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-white/85 border border-sky-100 text-xs text-slate-600">
                 <span>
                   Showing <strong className="text-slate-900">{visibleLevelsForMap.length}</strong>{' '}
-                  playable levels ready right now
+                  verified playable levels
                   {!selectedArenaFilter
-                    ? ` in World ${currentWorldMeta.worldNumber} (curriculum slots ${currentWorldMeta.levelSlotStart}–${currentWorldMeta.levelSlotEnd}).`
-                    : '.'}
+                    ? ` across 10 chapters in World ${currentWorldMeta.worldNumber} (${Math.max(0, currentWorldMeta.totalLevelSlots - visibleLevelsForMap.length)} planned expansion slots reserved for future releases).`
+                    : ` in ${activeArenaMeta?.title || 'this arena'}.`}
                 </span>
                 {isStaffOrAdmin && hasCodingStudioAccess && (
                   <button
@@ -2120,10 +2290,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 20-Level Free Trial Limit Reached
               </span>
               <h3 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-                Sign In to Unlock All 3,000 Levels
+                Sign In to Unlock All {capacitySummary.publishedPlayableCount.toLocaleString()} Playable Levels
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                You have explored the public 20-level Coding Game trial! Sign in to your Jaystarbliss Studios Portal account to continue playing all 3,000 levels across 10 worlds, save your cloud progress, and earn official coding badges.
+                You have explored the public 20-level Coding Game trial! Sign in to your Jaystarbliss Studios Portal account to continue playing all {capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels across 10 worlds, save your cloud progress, and earn official coding badges.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">

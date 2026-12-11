@@ -217,7 +217,24 @@ export const handler: Handler = async event => {
       const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email);
       const nowIso = new Date().toISOString();
 
-      const mergedPrograms = incomingPrograms.map((rawProg: any, idx: number) => {
+      const stripUndefinedDeep = (val: any): any => {
+        if (val === undefined) return undefined;
+        if (val === null || typeof val !== "object") return val;
+        if (val instanceof Date) return val;
+        if (Array.isArray(val)) return val.map(stripUndefinedDeep).filter((item) => item !== undefined);
+        const proto = Object.getPrototypeOf(val);
+        if (proto !== Object.prototype && proto !== null) return val;
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(val)) {
+          if (v !== undefined) {
+            const next = stripUndefinedDeep(v);
+            if (next !== undefined) out[k] = next;
+          }
+        }
+        return out;
+      };
+
+      const mergedPrograms = stripUndefinedDeep(incomingPrograms.map((rawProg: any, idx: number) => {
         const progId = String(rawProg?.id || rawProg?.programId || `prog-${Date.now()}-${idx}`).trim();
         const prev = existingById.get(progId);
         const preservedFinancial = prev
@@ -232,10 +249,14 @@ export const handler: Handler = async event => {
             }
           : {};
 
-        return {
+        const nextStatus = String(rawProg?.status || "ACTIVE").trim().toUpperCase();
+        const isCompletedOrHistorical = nextStatus === "COMPLETED" || nextStatus === "HISTORICAL";
+        const mergedItem: Record<string, any> = {
           ...preservedFinancial,
           ...rawProg,
           id: progId,
+          status: nextStatus,
+          isHistorical: isCompletedOrHistorical ? Boolean(rawProg?.isHistorical || nextStatus === "HISTORICAL") : false,
           lifecyclePolicy: rawProg?.lifecyclePolicy === "ONE_OFF" ? "ONE_OFF" : "RENEWABLE",
           renewalMethod:
             rawProg?.lifecyclePolicy === "ONE_OFF"
@@ -246,7 +267,11 @@ export const handler: Handler = async event => {
           paymentRequirement: String(rawProg?.paymentRequirement || "").toUpperCase() === "FREE" ? "FREE" : "PAID",
           subscriptionId: buildSchoolProgrammeSubscriptionId(schoolId, progId),
         };
-      });
+        if (!isCompletedOrHistorical) {
+          delete mergedItem.completedAt;
+        }
+        return mergedItem;
+      }));
 
       await schoolRef.set(
         {
@@ -263,9 +288,16 @@ export const handler: Handler = async event => {
         const subRef = adminDb.collection("billingSubscriptions").doc(norm.subscriptionId);
         const subSnap = await subRef.get().catch(() => null);
         const existingSub = subSnap && subSnap.exists ? subSnap.data() || {} : null;
+        const progIsReopened = norm.status !== "COMPLETED" && norm.status !== "HISTORICAL";
+        const shouldResetCompletedSubStatus =
+          progIsReopened && String(existingSub?.status || "").toUpperCase() === "COMPLETED";
+        const defaultSubStatus =
+          norm.paymentRequirement === "FREE" || norm.complimentaryEvaluation.isActiveComplimentary
+            ? "EXEMPT"
+            : "ACTIVE";
 
         await subRef.set(
-          {
+          stripUndefinedDeep({
             id: norm.subscriptionId,
             accountType: "SCHOOL",
             accountId: schoolId,
@@ -290,11 +322,12 @@ export const handler: Handler = async event => {
             complimentaryOffer: norm.complimentaryOffer,
             billingCycle: norm.billingFrequency,
             currency: "NGN",
-            ...(existingSub?.status ? {} : { status: norm.paymentRequirement === "FREE" || norm.complimentaryEvaluation.isActiveComplimentary ? "EXEMPT" : "ACTIVE" }),
+            ...(progIsReopened ? { completedAt: null } : {}),
+            ...(!existingSub?.status || shouldResetCompletedSubStatus ? { status: defaultSubStatus } : {}),
             updatedAt: nowIso,
             updatedBy: decoded.uid,
             updatedByName: actorName,
-          },
+          }),
           { merge: true }
         );
       }

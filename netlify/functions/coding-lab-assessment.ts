@@ -31,7 +31,10 @@ import {
   compileBlocklyWorkspaceToAst,
   gradeCodingLabGameRun,
 } from '../../api/_lib/coding-lab-game/interpreter';
-import { ALL_BUILTIN_CODING_LAB_LEVELS } from '../../api/_lib/coding-lab-game/curriculum';
+import {
+  ALL_BUILTIN_CODING_LAB_LEVELS,
+  resolveChallengeByIdAndVersion,
+} from '../../api/_lib/coding-lab-game/curriculum';
 import type { CodingLabLevelDefinition, HeroStyleId } from '../../api/_lib/coding-lab-game/types';
 import { resolveEntitlementForUser } from '../../api/_lib/subscription-service';
 
@@ -515,7 +518,10 @@ export const handler: Handler = async (event) => {
     const gameConfig = (exam.codingLabGameConfig || {}) as Record<string, any>;
     const challengeSnapshot: CodingLabLevelDefinition =
       gameConfig.challengeSnapshot ||
-      ALL_BUILTIN_CODING_LAB_LEVELS.find((l) => l.id === gameConfig.challengeId) ||
+      resolveChallengeByIdAndVersion(String(gameConfig.challengeId || ''), {
+        curriculumVersion: gameConfig.curriculumVersion,
+        allowLegacyHistorical: true,
+      }).level ||
       ALL_BUILTIN_CODING_LAB_LEVELS[0];
 
     const maxScore = Math.max(1, Number(exam.maxScore || initialAttempt.maxScore || 20));

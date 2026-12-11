@@ -15,6 +15,7 @@ import {
   Lock,
   Radio,
   Send,
+  Sparkles,
   Upload,
   UserCheck,
   X,
@@ -85,6 +86,7 @@ import {
   Cell,
   Tooltip as RechartsTooltip,
 } from 'recharts';
+import { launchBuildBudsStudentSso } from '../../services/ecosystemService';
 
 interface StudentInfo {
   id?: string;
@@ -292,6 +294,7 @@ export const StudentDashboard: React.FC = () => {
   const [submissionGoogleUrl, setSubmissionGoogleUrl] = useState('');
   const [submissionNotes, setSubmissionNotes] = useState('');
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
+  const [launchingBuildBuds, setLaunchingBuildBuds] = useState(false);
 
   const [loading, setLoading] = useState(true);
 
@@ -1688,6 +1691,17 @@ export const StudentDashboard: React.FC = () => {
     }
   };
 
+  const handleLaunchBuildBudsSso = async () => {
+    setLaunchingBuildBuds(true);
+    try {
+      const handoff = await launchBuildBudsStudentSso();
+      window.location.assign(handoff.redirectUrl);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to launch Build Buds right now. Please try again.');
+      setLaunchingBuildBuds(false);
+    }
+  };
+
   const schoolDisplayName = student?.schoolName || student?.school || sessionStorage.getItem('studentSchoolName');
 
   const hasProgrammeCapabilities = Boolean(
@@ -1799,6 +1813,48 @@ export const StudentDashboard: React.FC = () => {
               )
             }
           />
+
+          {/* Jaystarbliss Ecosystem — Build Buds Single Sign-On Launch Card */}
+          {!getActiveImpersonation()?.isMasquerading && !inHistoricalMode && (
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#1E293B] text-white flex items-center justify-center shrink-0">
+                  <Sparkles size={18} aria-hidden="true" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
+                      Build Buds Student Community
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase">
+                      Jaystarbliss Verified SSO
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Sign in seamlessly with your existing Jaystarbliss Studios student account—no extra password needed—to share projects and access the Private Hub.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={launchingBuildBuds}
+                onClick={() => void handleLaunchBuildBudsSso()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {launchingBuildBuds ? (
+                  <>
+                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+                    <span>Connecting...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Open Build Buds</span>
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </>
+                )}
+              </button>
+            </div>
+          )}
 
           {inHistoricalMode && (
             <div className="rounded-xl bg-[#14284B]/[0.06] dark:bg-[#111827] border border-[#14284B]/20 dark:border-slate-700 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

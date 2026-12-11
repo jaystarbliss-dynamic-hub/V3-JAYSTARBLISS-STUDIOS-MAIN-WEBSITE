@@ -1,5 +1,9 @@
 import type { Handler } from "@netlify/functions";
 import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import {
+  notifyBuildBudsSchoolLifecycle,
+  notifyBuildBudsStudentEntitlementChange,
+} from "../../api/_lib/ecosystem/firestore-adapters";
 
 const ADMIN_ROLES = new Set(["super_admin", "content_admin", "education_admin", "services_admin"]);
 const STATUS_VALUES = new Set(["ACTIVE", "SUSPENDED", "BANNED", "DISABLED"]);
@@ -91,6 +95,24 @@ export const handler: Handler = async (event) => {
       nextStatus: status,
       createdAt: now,
     });
+
+    if (targetRole === "student" || targetRole === "individual_student") {
+      const canonicalStudentId = String(
+        targetProfile.studentDocId || targetProfile.individualStudentId || userId
+      ).trim();
+      await notifyBuildBudsStudentEntitlementChange({
+        eventType: disabled ? "student.entitlement.revoked" : "student.entitlement.restored",
+        jaystarblissStudentId: canonicalStudentId,
+        jaystarblissUid: userId,
+        reason: `Account status changed from ${previousStatus} to ${status}`,
+      });
+    } else if (targetRole === "school" || targetRole === "school_admin") {
+      const targetSchoolId = String(targetProfile.schoolId || userId).trim();
+      await notifyBuildBudsSchoolLifecycle({
+        eventType: disabled ? "school.suspended" : "school.reactivated",
+        schoolId: targetSchoolId,
+      });
+    }
 
     return json(200, {
       success: true,

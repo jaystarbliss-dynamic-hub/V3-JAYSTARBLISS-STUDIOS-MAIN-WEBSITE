@@ -99,6 +99,7 @@ const ACADEMIC_ADMIN_ALLOWED_PATHS = [
   '/admin/examinations',
   '/admin/assessments',
   '/admin/examination-history',
+  '/admin/ecosystem',
   '/admin/notifications',
 ];
 
@@ -120,6 +121,7 @@ const CMS_ADMIN_ALLOWED_PATHS = [
   '/admin/portfolio',
   '/admin/kids-projects',
   '/admin/blog',
+  '/admin/ecosystem',
   '/admin/notifications',
 ];
 
