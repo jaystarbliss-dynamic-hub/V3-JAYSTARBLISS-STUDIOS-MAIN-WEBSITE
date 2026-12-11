@@ -1,6 +1,8 @@
 name: Firestore Rules Tests
 
 on:
+  push:
+    branches: [main, "fix/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -25,8 +27,10 @@ jobs:
           node-version: 22
           cache: npm
       - name: Install application dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
+      - name: Run static Firestore rules & index assertions
+        run: npm run test:rules-static
       - name: Install emulator test tools
         run: npm install --no-save --package-lock=false @firebase/rules-unit-testing firebase-tools
-      - name: Run Firestore rules tests
+      - name: Run Firestore rules emulator tests
         run: npx firebase emulators:exec --only firestore --project demo-jaystarbliss-lms-rules "node --test tests/firestore.rules.test.mjs"

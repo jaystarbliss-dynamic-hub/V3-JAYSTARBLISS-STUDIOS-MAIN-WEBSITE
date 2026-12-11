@@ -2,7 +2,7 @@ name: Quality Gate
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
   pull_request:
     branches: [main]
 
@@ -24,8 +24,20 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Lint
         run: npm run lint
+      - name: Class schedules & Lagos engine tests
+        run: npm run test:schedules
+      - name: Build Buds V1.1 ecosystem contract tests
+        run: npm run test:ecosystem
+      - name: Firestore rules & composite index static assertions
+        run: npm run test:rules-static
       - name: Assessment domain tests
-        run: node --test tests/jdi-assessment.test.mjs
+        run: npm run test:assessment
+      - name: Portal login compatibility tests
+        run: npm run test:portal-login
+      - name: Admin roles & deletion tests
+        run: npm run test:admin
+      - name: Friendly errors tests
+        run: npm run test:friendly-errors
       - name: Serverless function typecheck
         run: npm run typecheck:functions
       - name: Production build

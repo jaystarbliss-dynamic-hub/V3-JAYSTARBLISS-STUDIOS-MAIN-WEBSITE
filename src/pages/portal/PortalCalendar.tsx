@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { ScheduleTimelineSkeleton } from '../../components/ui/Skeleton';
 import { auth, db } from '../../lib/firebase';
-import { collection, getDoc, getDocs, doc, query, where } from 'firebase/firestore';
+import { collection, getDoc, getDocs, doc, limit, query, where } from 'firebase/firestore';
 import SEO from '../../components/ui/SEO';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import StaffClassSchedulesManager from '../../components/portal/StaffClassSchedulesManager';
@@ -30,9 +30,12 @@ import UnifiedMonthlyCalendar, {
 } from '../../components/portal/UnifiedMonthlyCalendar';
 import {
   type StudentEnrollmentContext,
+  addDaysToDateKey,
   calculateDurationMinutes,
   doesScheduleMatchStudent,
+  formatDateKeyFriendly,
   getLagosNowParts,
+  getMondayDateKey,
   normalizeScheduleWithAuthoritativeStatus,
   resolveFullStudentEnrollmentContext,
   resolveOccurrenceMeetingLink,
@@ -98,32 +101,24 @@ interface LinkedParentChild {
 
 const norm = (v: unknown) => String(v || '').trim().toLowerCase();
 
-const mondayKey = (date: Date) => {
-  const d = new Date(date);
-  const day = d.getDay();
-  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
-  d.setHours(0, 0, 0, 0);
-  return d.toISOString().slice(0, 10);
-};
+const mondayKey = (dateKey: string) => getMondayDateKey(dateKey);
 
-const formatDay = (date: string) =>
-  new Date(`${date}T12:00:00`).toLocaleDateString('en-NG', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'short',
-  });
+const formatDay = (dateKey: string) => formatDateKeyFriendly(dateKey);
 
 const formatWeek = (key: string) => {
-  const start = new Date(`${key}T12:00:00`);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 6);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return key;
+  const endKey = addDaysToDateKey(key, 6);
+  const start = new Date(`${key}T12:00:00Z`);
+  const end = new Date(`${endKey}T12:00:00Z`);
   return `${start.toLocaleDateString('en-NG', {
     day: 'numeric',
     month: 'short',
+    timeZone: 'Africa/Lagos',
   })} – ${end.toLocaleDateString('en-NG', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Africa/Lagos',
   })}`;
 };
 
@@ -150,7 +145,9 @@ const PortalCalendar: React.FC = () => {
   ).toUpperCase();
 
   const isTutorRole = ['STAFF', 'TUTOR', 'INSTRUCTOR', 'FACULTY'].includes(rawRole);
-  const isStudentRole = rawRole === 'STUDENT' || (!rawRole && Boolean(sessionStorage.getItem('studentDocId')));
+  const isStudentRole =
+    ['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT'].includes(rawRole) ||
+    (!rawRole && Boolean(sessionStorage.getItem('studentDocId')));
   const isParentRole = rawRole === 'PARENT';
   const isSchoolRole = ['SCHOOL', 'SCHOOL_ADMIN'].includes(rawRole);
 
@@ -187,29 +184,29 @@ const PortalCalendar: React.FC = () => {
             ''
         );
 
-        const [schedSnap, apiRows] = await Promise.all([
-          getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
-          user
-            ? user
-                .getIdToken()
-                .then((token) =>
-                  fetch('/.netlify/functions/class-schedules', {
-                    headers: { Authorization: `Bearer ${token}` },
-                  })
-                    .then((r) => (r.ok ? r.json() : { schedules: [] }))
-                    .then((p) => (Array.isArray(p.schedules) ? p.schedules : []))
-                    .catch(() => [])
-                )
-                .catch(() => [])
-            : Promise.resolve([]),
-        ]);
+        let apiOk = false;
+        let apiRows: Schedule[] = [];
+        if (user) {
+          try {
+            const token = await user.getIdToken();
+            const res = await fetch('/.netlify/functions/class-schedules', {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (res.ok) {
+              const p = await res.json();
+              if (Array.isArray(p?.schedules)) {
+                apiRows = p.schedules;
+                apiOk = true;
+              }
+            }
+          } catch {
+            // Fall through to strictly scoped offline fallback
+          }
+        }
 
         const mergedMap = new Map<string, Schedule>();
         apiRows.forEach((r: Schedule) => {
           if (r && r.id) mergedMap.set(r.id, r);
-        });
-        schedSnap.docs.forEach((d: any) => {
-          mergedMap.set(d.id, { id: d.id, ...d.data() } as Schedule);
         });
 
         let rows = Array.from(mergedMap.values()).filter((r) => Boolean(r.date));
@@ -217,6 +214,31 @@ const PortalCalendar: React.FC = () => {
         if (isStudentRole) {
           const resolvedCtx = await resolveFullStudentEnrollmentContext(uid);
           if (!cancelled) setStudentCtx(resolvedCtx);
+          if (!apiOk) {
+            const scopedQueries: Promise<any>[] = [];
+            const studentIds = Array.from(resolvedCtx.ids).filter(Boolean).slice(0, 10);
+            if (studentIds.length > 0) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('studentId', 'in', studentIds), limit(80))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            if (resolvedCtx.schoolId) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', resolvedCtx.schoolId), limit(100))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            const parentIds = Array.from(resolvedCtx.parentIds).filter(Boolean).slice(0, 10);
+            if (parentIds.length > 0) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('parentId', 'in', parentIds), limit(60))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            const snaps = await Promise.all(scopedQueries);
+            snaps.forEach((snap: any) =>
+              (snap?.docs || []).forEach((d: any) => mergedMap.set(d.id, { id: d.id, ...d.data() } as Schedule))
+            );
+            rows = Array.from(mergedMap.values()).filter((r) => Boolean(r.date));
+          }
           rows = rows.filter((s) => doesScheduleMatchStudent(s, resolvedCtx));
         } else if (isParentRole) {
           const childrenMap = new Map<string, LinkedParentChild>();
@@ -328,6 +350,36 @@ const PortalCalendar: React.FC = () => {
           const resolvedChildren = Array.from(childrenMap.values());
           if (!cancelled) setLinkedChildren(resolvedChildren);
 
+          if (!apiOk) {
+            const scopedQueries: Promise<any>[] = [];
+            if (uid) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('parentId', '==', uid), limit(60))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            const childIds = Array.from(
+              new Set(resolvedChildren.flatMap((c) => Array.from(c.context.ids)).filter(Boolean))
+            );
+            for (let i = 0; i < childIds.length; i += 10) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('studentId', 'in', childIds.slice(i, i + 10)), limit(80))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            const schoolIds = Array.from(
+              new Set(resolvedChildren.map((c) => c.context.schoolId).filter(Boolean))
+            );
+            for (let i = 0; i < schoolIds.length; i += 10) {
+              scopedQueries.push(
+                getDocs(query(collection(db, 'classSchedules'), where('schoolId', 'in', schoolIds.slice(i, i + 10)), limit(100))).catch(() => ({ docs: [] } as any))
+              );
+            }
+            const snaps = await Promise.all(scopedQueries);
+            snaps.forEach((snap: any) =>
+              (snap?.docs || []).forEach((d: any) => mergedMap.set(d.id, { id: d.id, ...d.data() } as Schedule))
+            );
+            rows = Array.from(mergedMap.values()).filter((r) => Boolean(r.date));
+          }
+
           rows = rows
             .map((s) => {
               const matchedChildren = resolvedChildren.filter((child) =>
@@ -358,6 +410,13 @@ const PortalCalendar: React.FC = () => {
           const cachedSchoolName = norm(
             sessionStorage.getItem('schoolName') || sessionStorage.getItem('institutionName') || ''
           );
+          if (!apiOk && cachedSchoolId) {
+            const snap = await getDocs(
+              query(collection(db, 'classSchedules'), where('schoolId', '==', cachedSchoolId), limit(120))
+            ).catch(() => ({ docs: [] } as any));
+            snap.docs.forEach((d: any) => mergedMap.set(d.id, { id: d.id, ...d.data() } as Schedule));
+            rows = Array.from(mergedMap.values()).filter((r) => Boolean(r.date));
+          }
           rows = rows.filter((s) => {
             const sId = String(s.schoolId || '').trim();
             const sName = norm(s.schoolName);
@@ -480,7 +539,7 @@ const PortalCalendar: React.FC = () => {
       new Set(
         listSchedules
           .filter((s) => Boolean(s.date))
-          .map((s) => mondayKey(new Date(`${s.date}T12:00:00`)))
+          .map((s) => mondayKey(String(s.date).slice(0, 10)))
       )
     );
     setOpenWeeks(Object.fromEntries(weekKeys.map((w, i) => [w, i < 2])));
@@ -488,7 +547,7 @@ const PortalCalendar: React.FC = () => {
     const dayMap: Record<string, boolean> = {};
     listSchedules.forEach((s) => {
       if (!s.date) return;
-      const wKey = mondayKey(new Date(`${s.date}T12:00:00`));
+      const wKey = mondayKey(String(s.date).slice(0, 10));
       dayMap[s.date] = wKey === firstWeekKey;
     });
     setOpenDays(dayMap);
@@ -498,7 +557,7 @@ const PortalCalendar: React.FC = () => {
     const map = new Map<string, Map<string, Schedule[]>>();
     listSchedules.forEach((s: Schedule) => {
       if (!s.date) return;
-      const w = mondayKey(new Date(`${s.date}T12:00:00`));
+      const w = mondayKey(String(s.date).slice(0, 10));
       if (!map.has(w)) map.set(w, new Map());
       const days = map.get(w)!;
       const date = s.date;

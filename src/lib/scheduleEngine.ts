@@ -13,9 +13,18 @@ import { auth, db } from './firebase';
 import { isStudentClassMatch } from '../utils/classMatching';
 import { CANONICAL_CLASSES, normalizeClassList, normalizeClassName } from './classes';
 import {
+  addDaysToDateKey,
   buildMonthlyCalendarGrid,
+  classifyAuthoritativeSchedule,
+  formatDateKeyFriendly,
+  getLagosDayOfWeek,
   getLagosNowParts,
+  getMondayDateKey,
   isHistoricalOccurrence,
+  isValidDateKey,
+  isValidScheduleStatus,
+  isValidTime24,
+  normalizeScheduleForViewer,
   parseTimeToMinutes,
   planAutomaticCompletionReconciliation,
   planOccurrenceLinkUpdates,
@@ -28,10 +37,13 @@ import {
   type MeetingLinkSource,
   type MeetingLinkUpdateScope,
   type MonthlyCalendarGrid,
+  type NormalizedScheduleRecord,
   type ResolvedScheduleStatusInfo,
+  type ScheduleClassification,
   type ScheduleDeleteScope,
   type ScheduleEditScope,
   type ScheduleOccurrenceLinkView,
+  type ScheduleViewerScope,
 } from '../../api/_lib/schedule-link-planner';
 import { getLagosDateKey } from '../../api/_lib/subscription-core';
 
@@ -65,12 +77,12 @@ export function validateMeetingLink(rawUrl?: string | null): MeetingLinkValidati
 
   try {
     const parsed = new URL(withProtocol);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'https:') {
       return {
         valid: false,
         normalizedUrl: trimmed,
         platform: 'Virtual Classroom',
-        error: 'Meeting link must use http:// or https://.',
+        error: 'Meeting links must use https:// for learner security.',
       };
     }
     const host = parsed.hostname.toLowerCase();
@@ -1206,8 +1218,17 @@ export function formatTimeRange12h(startTime?: string | null, endTime?: string |
 
 export {
   CANONICAL_CLASSES,
+  addDaysToDateKey,
   normalizeClassList,
   normalizeClassName,
+  classifyAuthoritativeSchedule,
+  formatDateKeyFriendly,
+  getLagosDayOfWeek,
+  getMondayDateKey,
+  isValidDateKey,
+  isValidScheduleStatus,
+  isValidTime24,
+  normalizeScheduleForViewer,
   resolveOccurrenceMeetingLink,
   resolveAuthoritativeScheduleStatus,
   planAutomaticCompletionReconciliation,
@@ -1223,9 +1244,12 @@ export {
   type MeetingLinkSource,
   type MeetingLinkUpdateScope,
   type MonthlyCalendarGrid,
+  type NormalizedScheduleRecord,
   type ResolvedScheduleStatusInfo,
+  type ScheduleClassification,
   type ScheduleDeleteScope,
   type ScheduleEditScope,
+  type ScheduleViewerScope,
 };
 
 

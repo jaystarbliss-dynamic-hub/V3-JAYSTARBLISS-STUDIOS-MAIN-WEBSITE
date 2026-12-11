@@ -212,6 +212,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
           Location: handoff.location,
           "Cache-Control": "no-store, no-cache, must-revalidate",
           "X-Content-Type-Options": "nosniff",
+          "X-Ecosystem-Api-Version": ECOSYSTEM_API_VERSION,
           "X-Ecosystem-Contract-Version": ECOSYSTEM_CONTRACT_VERSION,
         },
         body: "",

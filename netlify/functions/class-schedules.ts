@@ -5,28 +5,48 @@ import { getLagosDateKey } from '../../api/_lib/subscription-core';
 import {
   type MeetingLinkUpdateScope,
   type ScheduleDeleteScope,
+  buildRescheduleReplacementPayload,
+  getLagosDayOfWeek,
   getLagosNowParts,
+  isValidDateKey,
+  isValidTime24,
+  parseTimeToMinutes,
   planAutomaticCompletionReconciliation,
   planOccurrenceLinkUpdates,
   planScheduleDeletion,
   resolveAuthoritativeScheduleStatus,
   validateMeetingLinkUrl,
+  validateStatusTransitionRequest,
 } from '../../api/_lib/schedule-link-planner';
+import {
+  canTutorAccessScheduleRecord,
+  classifyScheduleApiError,
+  filterAndNormalizeSchedulesForViewer,
+  generateWeeklyDateKey,
+  isUserAccountDisabled,
+  normStr,
+  resolveScheduleViewerRole,
+  type ParentChildIdentity,
+  type SchoolAuthScope,
+  type StudentMatchIdentity,
+  type TutorAuthScope,
+  type TutorMatchIdentity,
+} from '../../api/_lib/class-schedules-core';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-  body: JSON.stringify(body)
+  body: JSON.stringify(body),
 });
 
-const classes = ['Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5', 'Year 6', 'JSS 1', 'JSS 2', 'JSS 3', 'SS1', 'SS2', 'SS3'];
-const statuses = ['SCHEDULED', 'ONGOING', 'COMPLETED', 'ATTENDED', 'ABSENT', 'CANCELLED', 'RESCHEDULED', 'NOT_COMPLETED'];
-const adminRoles = ['ADMIN', 'SUPER_ADMIN', 'EDUCATION_ADMIN', 'CMS_ADMIN'];
-const tutorRoles = ['TUTOR', 'STAFF', 'INSTRUCTOR', 'FACULTY'];
+const classes = [
+  'Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5', 'Year 6',
+  'JSS 1', 'JSS 2', 'JSS 3', 'SS1', 'SS2', 'SS3',
+];
 
 const tokenFrom = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || '';
-  return header.startsWith('Bearer ') ? header.slice(7) : '';
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 };
 
 const requireUser = async (event: any) => {
@@ -34,93 +54,242 @@ const requireUser = async (event: any) => {
   if (!token) throw new Error('AUTH_REQUIRED');
   const decoded = await adminAuth.verifyIdToken(token);
   const snap = await adminDb.collection('users').doc(decoded.uid).get();
-  return { decoded, user: snap.exists ? (snap.data() || {}) : {}, uid: decoded.uid };
+  const user = snap.exists ? (snap.data() || {}) : {};
+  if (isUserAccountDisabled(user)) {
+    throw new Error('ACCOUNT_DISABLED');
+  }
+  return { decoded, user, uid: decoded.uid };
 };
-
-const isAdmin = (role: any) => adminRoles.includes(String(role || '').toUpperCase());
-const isTutor = (role: any) => tutorRoles.includes(String(role || '').toUpperCase());
 
 const normalizeClasses = (body: any) => {
-  const raw = Array.isArray(body.classLevels) ? body.classLevels : body.classLevel ? [body.classLevel] : [];
-  return Array.from(new Set(raw.map((v: any) => String(v).trim()).filter((v: string) => classes.includes(v))));
+  const raw = Array.isArray(body.classLevels)
+    ? body.classLevels
+    : body.classLevel
+      ? [body.classLevel]
+      : [];
+  return Array.from(
+    new Set(raw.map((v: any) => String(v).trim()).filter((v: string) => classes.includes(v)))
+  );
 };
 
-const dateFor = (startDate: string, index: number) => {
-  const d = new Date(`${startDate}T00:00:00`);
-  d.setDate(d.getDate() + index * 7);
-  return d.toISOString().slice(0, 10);
+const chunkValues = <T,>(items: T[], size = 10): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
 };
 
-const normalize = (value: any) => String(value || '').trim().toLowerCase();
+const collectDocsIntoMap = async (
+  queries: Array<Promise<FirebaseFirestore.QuerySnapshot | null>>
+): Promise<Array<Record<string, any>>> => {
+  const map = new Map<string, Record<string, any>>();
+  const snaps = await Promise.all(queries);
+  for (const snap of snaps) {
+    if (!snap || snap.empty) continue;
+    for (const d of snap.docs) {
+      if (!map.has(d.id)) {
+        map.set(d.id, { id: d.id, ...d.data() });
+      }
+    }
+  }
+  return Array.from(map.values());
+};
 
-const resolveTutorIdentity = async (uid: string, user: any) => {
+const resolveTutorIdentity = async (uid: string, decoded: any, user: any): Promise<TutorMatchIdentity> => {
   const ids = new Set<string>([uid]);
   const names = new Set<string>();
   const emails = new Set<string>();
 
-  [user.name, user.fullName, user.displayName].forEach(v => { if (v) names.add(normalize(v)); });
-  if (user.email) emails.add(normalize(user.email));
-  ['tutorId', 'staffId', 'facultyId', 'firebaseUid'].forEach(key => { if (user[key]) ids.add(String(user[key])); });
+  [user.name, user.fullName, user.displayName].forEach((v) => {
+    if (v) names.add(normStr(v));
+  });
+  [user.email, decoded?.email].forEach((v) => {
+    if (v) emails.add(normStr(v));
+  });
+  ['tutorId', 'staffId', 'facultyId', 'firebaseUid'].forEach((key) => {
+    if (user[key]) ids.add(String(user[key]));
+  });
 
-  const email = normalize(user.email);
+  const email = normStr(user.email || decoded?.email);
   if (email) {
-    const tutorSnap = await adminDb.collection('tutors').where('email', '==', user.email).limit(3).get().catch(() => null);
-    tutorSnap?.docs.forEach(d => {
+    const tutorSnap = await adminDb
+      .collection('tutors')
+      .where('email', '==', user.email || decoded?.email)
+      .limit(3)
+      .get()
+      .catch(() => null);
+    tutorSnap?.docs.forEach((d) => {
       ids.add(d.id);
       const data = d.data() || {};
-      [data.tutorId, data.staffId, data.firebaseUid, data.uid].forEach(v => { if (v) ids.add(String(v)); });
-      [data.name, data.fullName, data.displayName].forEach(v => { if (v) names.add(normalize(v)); });
-      if (data.email) emails.add(normalize(data.email));
+      [data.tutorId, data.staffId, data.firebaseUid, data.uid].forEach((v) => {
+        if (v) ids.add(String(v));
+      });
+      [data.name, data.fullName, data.displayName].forEach((v) => {
+        if (v) names.add(normStr(v));
+      });
+      if (data.email) emails.add(normStr(data.email));
     });
   }
 
   return { ids, names, emails };
 };
 
-const canTutorAccessRecord = (record: any, identity: { ids: Set<string>; names: Set<string>; emails: Set<string> }) => {
-  if (record.tutorId && identity.ids.has(String(record.tutorId))) return true;
-  if (record.createdByUid && identity.ids.has(String(record.createdByUid))) return true;
-  if (record.createdBy && identity.ids.has(String(record.createdBy))) return true;
-  if (record.tutorName && identity.names.has(normalize(record.tutorName))) return true;
-  if (record.tutorEmail && identity.emails.has(normalize(record.tutorEmail))) return true;
-  return false;
-};
-
-const resolveTutorScope = async (uid: string, user: any, _identity: { ids: Set<string>; names: Set<string>; emails: Set<string> }) => {
+const resolveTutorScope = async (
+  uid: string,
+  user: any,
+  identity: TutorMatchIdentity
+): Promise<TutorAuthScope> => {
   const schoolIds = new Set<string>();
   const studentIds = new Set<string>();
-  const add = (set: Set<string>, values: any[]) => values.filter(Boolean).forEach(v => set.add(String(v)));
+  const add = (set: Set<string>, values: any[]) =>
+    values.filter(Boolean).forEach((v) => set.add(String(v).trim()));
 
-  add(schoolIds, [user.schoolId, ...(Array.isArray(user.schoolIds) ? user.schoolIds : []), ...(Array.isArray(user.assignedSchoolIds) ? user.assignedSchoolIds : [])]);
-  add(studentIds, [user.studentId, ...(Array.isArray(user.assignedStudentIds) ? user.assignedStudentIds : [])]);
+  add(schoolIds, [
+    user.schoolId,
+    ...(Array.isArray(user.schoolIds) ? user.schoolIds : []),
+    ...(Array.isArray(user.assignedSchoolIds) ? user.assignedSchoolIds : []),
+  ]);
+  add(studentIds, [
+    user.studentId,
+    ...(Array.isArray(user.assignedStudentIds) ? user.assignedStudentIds : []),
+  ]);
 
   const assignmentFields = ['tutorId', 'staffId', 'assignedTutorId', 'assignedStaffId', 'instructorId'];
+  const idBatches = chunkValues(Array.from(identity.ids).filter(Boolean), 10);
+  const studentQueries: Array<Promise<any>> = [];
   for (const field of assignmentFields) {
-    for (const collectionName of ['students', 'individualStudents']) {
-      const snap = await adminDb.collection(collectionName).where(field, '==', uid).limit(500).get().catch(() => null);
-      snap?.docs.forEach(d => {
-        const data = d.data() || {};
-        studentIds.add(d.id);
-        if (data.schoolId) schoolIds.add(String(data.schoolId));
-      });
+    for (const batch of idBatches) {
+      studentQueries.push(
+        adminDb.collection('students').where(field, 'in', batch).limit(300).get().catch(() => null)
+      );
+      studentQueries.push(
+        adminDb.collection('individualStudents').where(field, 'in', batch).limit(300).get().catch(() => null)
+      );
     }
   }
+  const studentSnaps = await Promise.all(studentQueries);
+  studentSnaps.forEach((snap) => {
+    snap?.docs?.forEach((d: any) => {
+      const data = d.data() || {};
+      studentIds.add(d.id);
+      if (data.schoolId) schoolIds.add(String(data.schoolId).trim());
+    });
+  });
 
   const schoolsSnap = await adminDb.collection('schools').limit(500).get().catch(() => null);
-  schoolsSnap?.docs.forEach(d => {
+  schoolsSnap?.docs.forEach((d) => {
     const data = d.data() || {};
-    const direct = assignmentFields.some(field => String(data[field] || '') === uid);
-    const assigned = [data.assignedTutors, data.tutors].some(list => Array.isArray(list) && list.some((t: any) => {
-      if (typeof t === 'string') return t === uid;
-      return String(t?.id || t?.uid || t?.tutorId || t?.staffId || '') === uid || normalize(t?.email) === normalize(user.email);
-    }));
+    const direct = assignmentFields.some((field) => identity.ids.has(String(data[field] || '').trim()));
+    const assigned = [data.assignedTutors, data.tutors].some(
+      (list) =>
+        Array.isArray(list) &&
+        list.some((t: any) => {
+          if (typeof t === 'string') return identity.ids.has(t.trim()) || identity.names.has(normStr(t));
+          const tid = String(t?.id || t?.uid || t?.tutorId || t?.staffId || '').trim();
+          return (
+            (tid && identity.ids.has(tid)) ||
+            identity.emails.has(normStr(t?.email)) ||
+            identity.names.has(normStr(t?.name || t?.tutorName))
+          );
+        })
+    );
     if (direct || assigned) schoolIds.add(d.id);
   });
+
+  // Also check tutor_subjects / staff collections for explicit school assignments
+  for (const tid of Array.from(identity.ids).slice(0, 3)) {
+    const [tDoc, sDoc] = await Promise.all([
+      adminDb.collection('tutors').doc(tid).get().catch(() => null),
+      adminDb.collection('staff').doc(tid).get().catch(() => null),
+    ]);
+    for (const docSnap of [tDoc, sDoc]) {
+      if (!docSnap?.exists) continue;
+      const d = docSnap.data() || {};
+      add(schoolIds, [
+        d.schoolId,
+        ...(Array.isArray(d.schoolIds) ? d.schoolIds : []),
+        ...(Array.isArray(d.assignedSchoolIds) ? d.assignedSchoolIds : []),
+      ]);
+      add(studentIds, [
+        d.studentId,
+        ...(Array.isArray(d.assignedStudentIds) ? d.assignedStudentIds : []),
+      ]);
+    }
+  }
 
   return { schoolIds, studentIds };
 };
 
-const resolveStudentIdentity = async (uid: string, decoded: any, user: any) => {
+const resolveVerifiedSchoolScope = async (
+  uid: string,
+  decoded: any,
+  user: any
+): Promise<SchoolAuthScope> => {
+  const schoolIds = new Set<string>();
+  const schoolNames = new Set<string>();
+
+  const candidateSchoolIds = [
+    user.schoolId,
+    user.school_id,
+    user.schoolDocId,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  candidateSchoolIds.forEach((id) => schoolIds.add(id));
+  [user.schoolName, user.institutionName].forEach((v) => {
+    if (v) schoolNames.add(normStr(v));
+  });
+
+  const directSchoolSnap = await adminDb.collection('schools').doc(uid).get().catch(() => null);
+  if (directSchoolSnap?.exists) {
+    schoolIds.add(directSchoolSnap.id);
+    const d = directSchoolSnap.data() || {};
+    if (d.name || d.schoolName) schoolNames.add(normStr(d.name || d.schoolName));
+  }
+
+  for (const sid of candidateSchoolIds) {
+    const sSnap = await adminDb.collection('schools').doc(sid).get().catch(() => null);
+    if (sSnap?.exists) {
+      schoolIds.add(sSnap.id);
+      const d = sSnap.data() || {};
+      if (d.name || d.schoolName) schoolNames.add(normStr(d.name || d.schoolName));
+    }
+  }
+
+  const email = String(user.email || decoded?.email || '').trim();
+  const schoolQueries: Array<Promise<any>> = [
+    adminDb.collection('schools').where('adminUid', '==', uid).limit(5).get().catch(() => null),
+    adminDb.collection('schools').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+    adminDb.collection('schools').where('userId', '==', uid).limit(5).get().catch(() => null),
+  ];
+  if (email) {
+    schoolQueries.push(
+      adminDb.collection('schools').where('contactEmail', '==', email).limit(5).get().catch(() => null),
+      adminDb.collection('schools').where('email', '==', email).limit(5).get().catch(() => null)
+    );
+  }
+  const matchedSchools = await Promise.all(schoolQueries);
+  matchedSchools.forEach((snap) => {
+    snap?.docs?.forEach((d: any) => {
+      schoolIds.add(d.id);
+      const data = d.data() || {};
+      if (data.name || data.schoolName) schoolNames.add(normStr(data.name || data.schoolName));
+    });
+  });
+
+  const normalizedIds = new Set<string>(Array.from(schoolIds).map(normStr));
+  // Preserve both exact and lowercase IDs for matching against normalized and raw queries
+  schoolIds.forEach((id) => normalizedIds.add(id));
+  return { schoolIds: normalizedIds, schoolNames };
+};
+
+const resolveStudentIdentity = async (
+  uid: string,
+  decoded: any,
+  user: any
+): Promise<StudentMatchIdentity> => {
   const ids = new Set<string>([uid]);
   const emails = new Set<string>();
   const schoolIds = new Set<string>();
@@ -129,120 +298,102 @@ const resolveStudentIdentity = async (uid: string, decoded: any, user: any) => {
   const programIds = new Set<string>();
   const programNames = new Set<string>();
 
-  const emailValues = [user.email, decoded?.email].filter(Boolean).map(normalize);
-  emailValues.forEach(email => emails.add(email));
-  ['studentId', 'studentDocId', 'individualStudentId', 'studentRecordId'].forEach(key => {
-    if (user[key]) ids.add(String(user[key]));
+  const rawEmails = [user.email, decoded?.email].filter(Boolean).map((v) => String(v).trim());
+  rawEmails.forEach((email) => emails.add(normStr(email)));
+  ['studentId', 'studentDocId', 'individualStudentId', 'studentRecordId', 'linkedStudentId'].forEach((key) => {
+    if (user[key]) ids.add(String(user[key]).trim());
   });
 
   const absorb = (doc: any) => {
-    const data = doc.data() || {};
-    ids.add(doc.id);
-    [data.id, data.studentId, data.studentDocId, data.individualStudentId, data.firebaseUid, data.uid].forEach(v => {
-      if (v) ids.add(String(v));
+    const data = doc.data ? doc.data() : doc;
+    if (doc.id) ids.add(String(doc.id));
+    [data.id, data.studentId, data.studentDocId, data.individualStudentId, data.firebaseUid, data.uid, data.linkedStudentId].forEach(
+      (v) => {
+        if (v) ids.add(String(v).trim());
+      }
+    );
+    [data.email, data.studentEmail, data.parentEmail].forEach((v) => {
+      if (v) emails.add(normStr(v));
     });
-    [data.email, data.parentEmail].forEach(v => {
-      if (v) emails.add(normalize(v));
+    if (data.schoolId) schoolIds.add(String(data.schoolId).trim());
+    [data.schoolName, data.school].forEach((v) => {
+      if (v) schoolNames.add(normStr(v));
     });
-    [data.schoolId].forEach(v => {
-      if (v) schoolIds.add(String(v));
+    [data.class, data.grade, data.classLevel, data.year, data.level].forEach((v) => {
+      if (v) classesForStudent.add(normStr(v));
     });
-    [data.schoolName, data.school].forEach(v => {
-      if (v) schoolNames.add(normalize(v));
+    [data.programId, data.assignedProgramId, data.programmeId].forEach((v) => {
+      if (v) programIds.add(normStr(v));
     });
-    [data.class, data.grade, data.classLevel, data.year, data.level].forEach(v => {
-      if (v) classesForStudent.add(normalize(v));
+    [data.programName, data.programmeName, data.program, data.plan, data.track, data.programTitle].forEach((v) => {
+      if (v) programNames.add(normStr(v));
     });
-    [data.programId, data.assignedProgramId, data.programmeId].forEach(v => {
-      if (v) programIds.add(normalize(v));
-    });
-    [data.programName, data.programmeName, data.program, data.plan, data.track, data.programTitle].forEach(v => {
-      if (v) programNames.add(normalize(v));
-    });
+    if (Array.isArray(data.programs)) {
+      data.programs.forEach((p: any) => {
+        if (typeof p === 'string' && p.trim()) programNames.add(normStr(p));
+        else if (p && typeof p === 'object') {
+          if (p.id) programIds.add(normStr(p.id));
+          if (p.name || p.title) programNames.add(normStr(p.name || p.title));
+        }
+      });
+    }
     if (Array.isArray(data.subjects)) {
       data.subjects.forEach((s: any) => {
-        if (typeof s === 'string' && s.trim()) programNames.add(normalize(s));
+        if (typeof s === 'string' && s.trim()) programNames.add(normStr(s));
       });
     }
   };
 
-  const lookups: Promise<any>[] = [];
-  lookups.push(adminDb.collection('students').where('firebaseUid', '==', uid).limit(5).get().catch(() => null));
-  lookups.push(adminDb.collection('individualStudents').where('firebaseUid', '==', uid).limit(5).get().catch(() => null));
-  for (const email of emailValues) {
-    lookups.push(adminDb.collection('students').where('email', '==', email).limit(5).get().catch(() => null));
-    lookups.push(adminDb.collection('individualStudents').where('email', '==', email).limit(5).get().catch(() => null));
+  const lookups: Promise<any>[] = [
+    adminDb.collection('students').doc(uid).get().catch(() => null),
+    adminDb.collection('individualStudents').doc(uid).get().catch(() => null),
+    adminDb.collection('students').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+    adminDb.collection('individualStudents').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+  ];
+  for (const id of Array.from(ids)) {
+    if (id === uid) continue;
+    lookups.push(
+      adminDb.collection('students').doc(id).get().catch(() => null),
+      adminDb.collection('individualStudents').doc(id).get().catch(() => null)
+    );
+  }
+  for (const email of rawEmails) {
+    lookups.push(
+      adminDb.collection('students').where('email', '==', email).limit(5).get().catch(() => null),
+      adminDb.collection('individualStudents').where('email', '==', email).limit(5).get().catch(() => null)
+    );
   }
 
   const snapshots = await Promise.all(lookups);
-  snapshots.forEach(snapshot => snapshot?.docs?.forEach((doc: any) => absorb(doc)));
+  snapshots.forEach((snap) => {
+    if (!snap) return;
+    if (Array.isArray(snap.docs)) {
+      snap.docs.forEach((doc: any) => absorb(doc));
+    } else if (snap.exists) {
+      absorb(snap);
+    }
+  });
 
-  if (user.schoolId) schoolIds.add(String(user.schoolId));
-  if (user.schoolName) schoolNames.add(normalize(user.schoolName));
-  [user.class, user.grade, user.classLevel].forEach(v => { if (v) classesForStudent.add(normalize(v)); });
-  [user.programId].forEach(v => { if (v) programIds.add(normalize(v)); });
-  [user.programName, user.plan, user.track].forEach(v => { if (v) programNames.add(normalize(v)); });
+  if (user.schoolId) schoolIds.add(String(user.schoolId).trim());
+  if (user.schoolName) schoolNames.add(normStr(user.schoolName));
+  [user.class, user.grade, user.classLevel].forEach((v) => {
+    if (v) classesForStudent.add(normStr(v));
+  });
+  if (user.programId) programIds.add(normStr(user.programId));
+  [user.programName, user.plan, user.track].forEach((v) => {
+    if (v) programNames.add(normStr(v));
+  });
 
   return { ids, emails, schoolIds, schoolNames, classes: classesForStudent, programIds, programNames };
 };
 
-const matchesStudentIdentityRecord = (r: any, identity: {
-  ids: Set<string>;
-  emails: Set<string>;
-  schoolIds: Set<string>;
-  schoolNames: Set<string>;
-  classes: Set<string>;
-  programIds: Set<string>;
-  programNames: Set<string>;
-}) => {
-  const target = normalize(r.targetType);
-  const recordStudentId = String(r.studentId || '').trim();
-  const recordStudentEmail = normalize(r.studentEmail);
-  const isPrivateTarget = ['student', 'individual', 'private', 'parent'].includes(target) || Boolean(recordStudentId);
-
-  if (isPrivateTarget && !r.schoolId) {
-    return (
-      (recordStudentId && identity.ids.has(recordStudentId)) ||
-      (recordStudentEmail && identity.emails.has(recordStudentEmail))
-    );
-  }
-
-  if (identity.schoolIds.size === 0 && identity.schoolNames.size === 0) return false;
-
-  const recordSchoolId = String(r.schoolId || '').trim();
-  const recordSchoolName = normalize(r.schoolName);
-  const schoolMatch =
-    (recordSchoolId && identity.schoolIds.has(recordSchoolId)) ||
-    (recordSchoolName && identity.schoolNames.has(recordSchoolName));
-  if (!schoolMatch) return false;
-
-  const rProgId = normalize(r.programId || r.programmeId);
-  const rProgName = normalize(r.programName || r.programmeName);
-  if ((rProgId || rProgName) && (identity.programIds.size > 0 || identity.programNames.size > 0)) {
-    let progOk = false;
-    if (rProgId && identity.programIds.has(rProgId)) progOk = true;
-    if (rProgName && identity.programNames.has(rProgName)) progOk = true;
-    if (!progOk && rProgName) {
-      for (const enrolledProg of identity.programNames) {
-        if (enrolledProg.includes(rProgName) || rProgName.includes(enrolledProg)) {
-          progOk = true;
-          break;
-        }
-      }
-    }
-    if (!progOk) return false;
-  }
-
-  const recordClasses = Array.isArray(r.classLevels)
-    ? r.classLevels.map((value: any) => normalize(value))
-    : r.classLevel && normalize(r.classLevel) !== 'all classes' ? [normalize(r.classLevel)] : [];
-
-  if (!recordClasses.length || identity.classes.size === 0) return true;
-  return recordClasses.some((level: string) => identity.classes.has(level));
-};
-
-const resolveParentChildrenIdentities = async (uid: string, decoded: any, user: any, lockedChildSet: Set<string>) => {
-  const emailValues = [user.email, decoded?.email].filter(Boolean).map(normalize);
+const resolveParentChildrenIdentities = async (
+  uid: string,
+  decoded: any,
+  user: any,
+  lockedChildSet: Set<string>
+): Promise<ParentChildIdentity[]> => {
+  const emailValues = [user.email, decoded?.email].filter(Boolean).map((v) => String(v).trim());
   const childDocs = new Map<string, any>();
 
   const lookups: Promise<any>[] = [
@@ -251,20 +402,22 @@ const resolveParentChildrenIdentities = async (uid: string, decoded: any, user: 
     adminDb.collection('parents').doc(uid).get().catch(() => null),
   ];
   for (const email of emailValues) {
-    lookups.push(adminDb.collection('students').where('parentEmail', '==', email).limit(25).get().catch(() => null));
-    lookups.push(adminDb.collection('individualStudents').where('parentEmail', '==', email).limit(25).get().catch(() => null));
+    lookups.push(
+      adminDb.collection('students').where('parentEmail', '==', email).limit(25).get().catch(() => null),
+      adminDb.collection('individualStudents').where('parentEmail', '==', email).limit(25).get().catch(() => null)
+    );
   }
 
   const results = await Promise.all(lookups);
   const explicitChildIds = new Set<string>();
   const collectChildRef = (c: any) => {
-    const cid = typeof c === 'string' ? c : (c?.id || c?.studentId || c?.uid);
-    if (cid) explicitChildIds.add(String(cid));
+    const cid = typeof c === 'string' ? c : c?.id || c?.studentId || c?.uid;
+    if (cid) explicitChildIds.add(String(cid).trim());
   };
   if (Array.isArray(user.children)) user.children.forEach(collectChildRef);
   if (Array.isArray(user.studentIds)) user.studentIds.forEach(collectChildRef);
 
-  results.forEach(res => {
+  results.forEach((res) => {
     if (!res) return;
     if (Array.isArray(res.docs)) {
       res.docs.forEach((d: any) => childDocs.set(d.id, d.data() || {}));
@@ -285,19 +438,7 @@ const resolveParentChildrenIdentities = async (uid: string, decoded: any, user: 
     else if (iDoc?.exists) childDocs.set(iDoc.id, iDoc.data() || {});
   }
 
-  const childIdentities: Array<{
-    childId: string;
-    childName: string;
-    identity: {
-      ids: Set<string>;
-      emails: Set<string>;
-      schoolIds: Set<string>;
-      schoolNames: Set<string>;
-      classes: Set<string>;
-      programIds: Set<string>;
-      programNames: Set<string>;
-    };
-  }> = [];
+  const childIdentities: ParentChildIdentity[] = [];
 
   for (const [docId, data] of childDocs.entries()) {
     if (lockedChildSet.has(docId) || (data.studentId && lockedChildSet.has(String(data.studentId)))) {
@@ -311,50 +452,217 @@ const resolveParentChildrenIdentities = async (uid: string, decoded: any, user: 
     const programIds = new Set<string>();
     const programNames = new Set<string>();
 
-    [data.id, data.studentId, data.studentDocId, data.individualStudentId, data.firebaseUid, data.uid].forEach(v => {
-      if (v) ids.add(String(v));
+    [data.id, data.studentId, data.studentDocId, data.individualStudentId, data.firebaseUid, data.uid, data.linkedStudentId].forEach(
+      (v) => {
+        if (v) ids.add(String(v).trim());
+      }
+    );
+    [data.email, data.studentEmail].forEach((v) => {
+      if (v) emails.add(normStr(v));
     });
-    [data.email].forEach(v => { if (v) emails.add(normalize(v)); });
-    if (data.schoolId) schoolIds.add(String(data.schoolId));
-    [data.schoolName, data.school].forEach(v => { if (v) schoolNames.add(normalize(v)); });
-    [data.class, data.grade, data.classLevel, data.year, data.level].forEach(v => {
-      if (v) classesForChild.add(normalize(v));
+    if (data.schoolId) schoolIds.add(String(data.schoolId).trim());
+    [data.schoolName, data.school].forEach((v) => {
+      if (v) schoolNames.add(normStr(v));
     });
-    [data.programId, data.assignedProgramId, data.programmeId].forEach(v => {
-      if (v) programIds.add(normalize(v));
+    [data.class, data.grade, data.classLevel, data.year, data.level].forEach((v) => {
+      if (v) classesForChild.add(normStr(v));
     });
-    [data.programName, data.programmeName, data.program, data.plan, data.track, data.programTitle].forEach(v => {
-      if (v) programNames.add(normalize(v));
+    [data.programId, data.assignedProgramId, data.programmeId].forEach((v) => {
+      if (v) programIds.add(normStr(v));
+    });
+    [data.programName, data.programmeName, data.program, data.plan, data.track, data.programTitle].forEach((v) => {
+      if (v) programNames.add(normStr(v));
     });
     if (Array.isArray(data.subjects)) {
       data.subjects.forEach((s: any) => {
-        if (typeof s === 'string' && s.trim()) programNames.add(normalize(s));
+        if (typeof s === 'string' && s.trim()) programNames.add(normStr(s));
       });
     }
 
     childIdentities.push({
       childId: docId,
       childName: String(data.name || data.fullName || data.studentName || 'Student'),
-      identity: { ids, emails, schoolIds, schoolNames, classes: classesForChild, programIds, programNames },
+      identity: {
+        ids,
+        emails,
+        schoolIds,
+        schoolNames,
+        classes: classesForChild,
+        programIds,
+        programNames,
+      },
     });
   }
 
   return childIdentities;
 };
 
-const loadRecords = async () => {
-  const snap = await adminDb.collection('classSchedules').limit(4000).get();
-  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
-};
+/**
+ * Executes role-scoped Firestore queries against `classSchedules` so no role triggers
+ * an unfiltered full-collection read. Applies optional `fromDate` / `toDate` bounds cleanly.
+ */
+async function queryScopedSchedules(params: {
+  viewerRole: ReturnType<typeof resolveScheduleViewerRole>;
+  uid: string;
+  userEmail?: string;
+  schoolScope?: SchoolAuthScope;
+  studentIdentity?: StudentMatchIdentity;
+  parentChildren?: ParentChildIdentity[];
+  tutorIdentity?: TutorMatchIdentity;
+  tutorScope?: TutorAuthScope;
+  adminFilters?: { schoolId?: string; studentId?: string; tutorId?: string };
+  fromDate?: string;
+  toDate?: string;
+  limit: number;
+}): Promise<Array<Record<string, any>>> {
+  const col = adminDb.collection('classSchedules');
+  const applyDateBounds = (q: FirebaseFirestore.Query): FirebaseFirestore.Query => {
+    let next = q;
+    if (params.fromDate && isValidDateKey(params.fromDate)) {
+      next = next.where('date', '>=', params.fromDate);
+    }
+    if (params.toDate && isValidDateKey(params.toDate)) {
+      next = next.where('date', '<=', params.toDate);
+    }
+    return next;
+  };
 
-export const handler: Handler = async event => {
+  const perQueryLimit = Math.max(50, Math.min(500, params.limit * 2));
+  const queries: Array<Promise<FirebaseFirestore.QuerySnapshot | null>> = [];
+
+  if (params.viewerRole === 'SCHOOL') {
+    const rawSchoolIds = Array.from(params.schoolScope?.schoolIds || []).filter(Boolean);
+    for (const batch of chunkValues(rawSchoolIds, 10)) {
+      queries.push(
+        applyDateBounds(col.where('schoolId', 'in', batch))
+          .orderBy('date', 'asc')
+          .limit(perQueryLimit)
+          .get()
+          .catch(() => col.where('schoolId', 'in', batch).limit(perQueryLimit).get().catch(() => null))
+      );
+    }
+    return collectDocsIntoMap(queries);
+  }
+
+  if (params.viewerRole === 'STUDENT' || params.viewerRole === 'INDIVIDUAL_STUDENT') {
+    const idList = Array.from(params.studentIdentity?.ids || [params.uid]).filter(Boolean);
+    for (const batch of chunkValues(idList, 10)) {
+      queries.push(
+        applyDateBounds(col.where('studentId', 'in', batch))
+          .orderBy('date', 'asc')
+          .limit(perQueryLimit)
+          .get()
+          .catch(() => col.where('studentId', 'in', batch).limit(perQueryLimit).get().catch(() => null))
+      );
+    }
+    const emailList = Array.from(params.studentIdentity?.emails || []).filter(Boolean);
+    for (const batch of chunkValues(emailList, 10)) {
+      queries.push(col.where('studentEmail', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    const schoolIdList = Array.from(params.studentIdentity?.schoolIds || []).filter(Boolean);
+    for (const batch of chunkValues(schoolIdList, 10)) {
+      queries.push(
+        applyDateBounds(col.where('schoolId', 'in', batch))
+          .orderBy('date', 'asc')
+          .limit(perQueryLimit)
+          .get()
+          .catch(() => col.where('schoolId', 'in', batch).limit(perQueryLimit).get().catch(() => null))
+      );
+    }
+    return collectDocsIntoMap(queries);
+  }
+
+  if (params.viewerRole === 'PARENT') {
+    queries.push(
+      applyDateBounds(col.where('parentId', '==', params.uid))
+        .orderBy('date', 'asc')
+        .limit(perQueryLimit)
+        .get()
+        .catch(() => col.where('parentId', '==', params.uid).limit(perQueryLimit).get().catch(() => null))
+    );
+    if (params.userEmail) {
+      queries.push(col.where('parentEmail', '==', params.userEmail).limit(perQueryLimit).get().catch(() => null));
+    }
+    const allChildIds = Array.from(
+      new Set(
+        (params.parentChildren || []).flatMap((c) => Array.from(c.identity.ids)).filter(Boolean)
+      )
+    );
+    for (const batch of chunkValues(allChildIds, 10)) {
+      queries.push(col.where('studentId', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    const allChildSchoolIds = Array.from(
+      new Set(
+        (params.parentChildren || []).flatMap((c) => Array.from(c.identity.schoolIds)).filter(Boolean)
+      )
+    );
+    for (const batch of chunkValues(allChildSchoolIds, 10)) {
+      queries.push(col.where('schoolId', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    return collectDocsIntoMap(queries);
+  }
+
+  if (params.viewerRole === 'TUTOR') {
+    const tutorIds = Array.from(params.tutorIdentity?.ids || [params.uid]).filter(Boolean);
+    for (const batch of chunkValues(tutorIds, 10)) {
+      queries.push(
+        applyDateBounds(col.where('tutorId', 'in', batch))
+          .orderBy('date', 'asc')
+          .limit(perQueryLimit)
+          .get()
+          .catch(() => col.where('tutorId', 'in', batch).limit(perQueryLimit).get().catch(() => null))
+      );
+      queries.push(col.where('createdByUid', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+      queries.push(col.where('staffId', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    if (params.userEmail) {
+      queries.push(col.where('tutorEmail', '==', params.userEmail).limit(perQueryLimit).get().catch(() => null));
+    }
+    const schoolIds = Array.from(params.tutorScope?.schoolIds || []).filter(Boolean);
+    for (const batch of chunkValues(schoolIds, 10)) {
+      queries.push(col.where('schoolId', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    const studentIds = Array.from(params.tutorScope?.studentIds || []).filter(Boolean);
+    for (const batch of chunkValues(studentIds, 10)) {
+      queries.push(col.where('studentId', 'in', batch).limit(perQueryLimit).get().catch(() => null));
+    }
+    return collectDocsIntoMap(queries);
+  }
+
+  // ADMIN (explicitly bounded + filter-scoped)
+  let adminQuery: FirebaseFirestore.Query = col;
+  if (params.adminFilters?.schoolId) {
+    adminQuery = adminQuery.where('schoolId', '==', params.adminFilters.schoolId);
+  } else if (params.adminFilters?.studentId) {
+    adminQuery = adminQuery.where('studentId', '==', params.adminFilters.studentId);
+  } else if (params.adminFilters?.tutorId) {
+    adminQuery = adminQuery.where('tutorId', '==', params.adminFilters.tutorId);
+  }
+  const snap = await applyDateBounds(adminQuery)
+    .orderBy('date', 'asc')
+    .limit(Math.max(100, Math.min(1000, params.limit * 2)))
+    .get()
+    .catch(() => adminQuery.limit(Math.max(100, Math.min(1000, params.limit * 2))).get());
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+export const handler: Handler = async (event) => {
   try {
     const entitlementGuard = await enforceEntitlementOrLock(event);
-    if (!entitlementGuard.ok) return entitlementGuard.response;
+    if (entitlementGuard.ok === false) return entitlementGuard.response;
     const lockedChildSet = new Set(entitlementGuard.entitlement.lockedChildIds || []);
 
     const { decoded, user, uid } = await requireUser(event);
-    const role = String(user.role || '').toUpperCase();
+    const viewerRole = resolveScheduleViewerRole(user.role);
+    if (!viewerRole) {
+      return json(403, {
+        error: 'Your account role is not authorized to access class schedules.',
+        code: 'ROLE_FORBIDDEN',
+      });
+    }
+
+    const isAdminUser = viewerRole === 'ADMIN';
+    const isTutorUser = viewerRole === 'TUTOR';
     const method = event.httpMethod || 'GET';
     const params = event.queryStringParameters || {};
 
@@ -362,66 +670,111 @@ export const handler: Handler = async event => {
       const requestedSchoolId = String(params.schoolId || '').trim();
       const requestedStudentId = String(params.studentId || '').trim();
       const requestedTutorId = String(params.tutorId || '').trim();
-      let records = await loadRecords();
+      const fromDate = String(params.fromDate || '').trim();
+      const toDate = String(params.toDate || '').trim();
+      const statusFilter = String(params.status || '').trim().toUpperCase();
+      const limit = Math.max(1, Math.min(500, Number(params.limit || 250)));
+      const cursor = params.cursor ? String(params.cursor).trim() : null;
 
-      if (role === 'SCHOOL') {
-        let schoolId = String(user.schoolId || '').trim();
-        let schoolName = String(user.schoolName || user.name || '').trim();
-        if (!schoolId) {
-          const byUid = await adminDb.collection('schools').doc(uid).get();
-          if (byUid.exists) { schoolId = byUid.id; schoolName = String(byUid.data()?.name || schoolName); }
-          else if (user.email) {
-            const byEmail = await adminDb.collection('schools').where('contactEmail', '==', user.email).limit(1).get();
-            if (!byEmail.empty) { schoolId = byEmail.docs[0].id; schoolName = String(byEmail.docs[0].data()?.name || schoolName); }
-          }
+      let schoolScope: SchoolAuthScope | undefined;
+      let studentIdentity: StudentMatchIdentity | undefined;
+      let parentChildren: ParentChildIdentity[] | undefined;
+      let tutorIdentity: TutorMatchIdentity | undefined;
+      let tutorScope: TutorAuthScope | undefined;
+
+      if (viewerRole === 'SCHOOL') {
+        schoolScope = await resolveVerifiedSchoolScope(uid, decoded, user);
+        if (
+          requestedSchoolId &&
+          !schoolScope.schoolIds.has(requestedSchoolId) &&
+          !schoolScope.schoolIds.has(normStr(requestedSchoolId))
+        ) {
+          return json(403, {
+            error: 'Cross-school schedule access is not permitted.',
+            code: 'CROSS_SCHOOL_ACCESS_DENIED',
+          });
         }
-        const sid = normalize(schoolId), sname = normalize(schoolName);
-        records = records.filter((r: any) => {
-          const rid = normalize(r.schoolId), rn = normalize(r.schoolName);
-          return (sid && (rid === sid || rid === normalize(uid))) || (sname && rn && (rn === sname || rn.includes(sname) || sname.includes(rn))) || (requestedSchoolId && rid === normalize(requestedSchoolId));
-        });
-      } else if (role === 'STUDENT') {
-        const identity = await resolveStudentIdentity(uid, decoded, user);
-        records = records.filter((r: any) => matchesStudentIdentityRecord(r, identity));
-      } else if (role === 'PARENT') {
-        const childIdentities = await resolveParentChildrenIdentities(uid, decoded, user, lockedChildSet);
-        records = records.filter((r: any) => {
-          if (lockedChildSet.size > 0 && r.studentId && lockedChildSet.has(String(r.studentId))) return false;
-          const matchesParentDirect = String(r.parentId || '') === uid || normalize(r.parentEmail) === normalize(user.email);
-          if (matchesParentDirect) return true;
-          return childIdentities.some(child => matchesStudentIdentityRecord(r, child.identity));
-        });
-      } else if (isTutor(role)) {
-        const identity = await resolveTutorIdentity(uid, user);
-        const scope = await resolveTutorScope(uid, user, identity);
-        records = records.filter((r: any) => {
-          if (canTutorAccessRecord(r, identity)) return true;
-          if (r.schoolId && scope.schoolIds.has(String(r.schoolId || ''))) return true;
-          if (r.studentId && scope.studentIds.has(String(r.studentId || ''))) return true;
-          return false;
-        });
-      } else if (isAdmin(role)) {
-        if (requestedSchoolId) records = records.filter((r: any) => String(r.schoolId || '') === requestedSchoolId);
-        if (requestedStudentId) records = records.filter((r: any) => String(r.studentId || '') === requestedStudentId);
-        if (requestedTutorId) records = records.filter((r: any) => String(r.tutorId || '') === requestedTutorId);
+      } else if (viewerRole === 'STUDENT' || viewerRole === 'INDIVIDUAL_STUDENT') {
+        studentIdentity = await resolveStudentIdentity(uid, decoded, user);
+      } else if (viewerRole === 'PARENT') {
+        parentChildren = await resolveParentChildrenIdentities(uid, decoded, user, lockedChildSet);
+      } else if (isTutorUser) {
+        tutorIdentity = await resolveTutorIdentity(uid, decoded, user);
+        tutorScope = await resolveTutorScope(uid, user, tutorIdentity);
       }
 
-      // Idempotent automatic completion reconciliation in Africa/Lagos timezone
+      const rawRecords = await queryScopedSchedules({
+        viewerRole,
+        uid,
+        userEmail: String(user.email || decoded?.email || '').trim(),
+        schoolScope,
+        studentIdentity,
+        parentChildren,
+        tutorIdentity,
+        tutorScope,
+        adminFilters: isAdminUser
+          ? {
+              schoolId: requestedSchoolId || undefined,
+              studentId: requestedStudentId || undefined,
+              tutorId: requestedTutorId || undefined,
+            }
+          : undefined,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        limit,
+      });
+
       const nowDate = new Date();
       const lagosNow = getLagosNowParts(nowDate);
-      const reconciliationPatches = planAutomaticCompletionReconciliation(records, nowDate);
+
+      const filteredResult = filterAndNormalizeSchedulesForViewer({
+        viewerRole,
+        uid,
+        userEmail: String(user.email || decoded?.email || '').trim(),
+        rawRecords,
+        schoolScope,
+        studentIdentity,
+        parentChildren,
+        lockedChildIds: lockedChildSet,
+        tutorIdentity,
+        tutorScope,
+        adminFilters: isAdminUser
+          ? {
+              schoolId: requestedSchoolId || undefined,
+              studentId: requestedStudentId || undefined,
+              tutorId: requestedTutorId || undefined,
+            }
+          : undefined,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        statusFilter: statusFilter || undefined,
+        limit,
+        cursor,
+        now: nowDate,
+      });
+
+      // Idempotent automatic completion reconciliation ONLY across this viewer's authorized schedules
+      const authorizedRawById = new Map(rawRecords.map((r) => [String(r.id), r]));
+      const authorizedCandidates = filteredResult.schedules
+        .map((s) => authorizedRawById.get(s.id))
+        .filter((r): r is Record<string, any> => Boolean(r)) as any[];
+      const reconciliationPatches = planAutomaticCompletionReconciliation(authorizedCandidates, nowDate);
       if (reconciliationPatches.length > 0) {
         try {
           let batch = adminDb.batch();
           let writes = 0;
           for (const patch of reconciliationPatches) {
             const ref = adminDb.collection('classSchedules').doc(patch.id);
-            batch.set(ref, {
-              status: patch.status,
-              completionSource: patch.completionSource,
-              completedAt: patch.completedAt,
-              updatedAt: nowDate,
-            }, { merge: true });
+            batch.set(
+              ref,
+              {
+                status: patch.status,
+                completionSource: patch.completionSource,
+                completedAt: patch.completedAt,
+                updatedAt: nowDate,
+              },
+              { merge: true }
+            );
             writes++;
             if (writes >= 450) {
               await batch.commit();
@@ -435,99 +788,224 @@ export const handler: Handler = async event => {
         }
       }
 
-      records = records.map((r: any) => {
-        const resolved = resolveAuthoritativeScheduleStatus(r, lagosNow);
-        return {
-          ...r,
-          status: resolved.status,
-          completionSource: resolved.completionSource || r.completionSource || null,
-          isAutomaticallyCompleted: resolved.isAutomaticallyCompleted,
-        };
-      });
-
-      records.sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || '')) || String(a.startTime || '').localeCompare(String(b.startTime || '')));
       const groups = new Map<string, any>();
-      records.forEach((r: any) => {
+      filteredResult.schedules.forEach((r) => {
         const gid = String(r.scheduleGroupId || r.id);
         if (!groups.has(gid)) {
           groups.set(gid, {
             scheduleGroupId: gid,
-            targetType: r.targetType || 'SCHOOL', schoolId: r.schoolId, schoolName: r.schoolName,
-            studentId: r.studentId, studentName: r.studentName, parentId: r.parentId,
-            title: r.title, programId: r.programId, programName: r.programName,
-            tutorId: r.tutorId, tutorName: r.tutorName, startDate: r.startDate || r.date,
-            startTime: r.startTime, endTime: r.endTime, recurring: r.recurring !== false,
-            deliveryMode: r.deliveryMode || 'online', locationRoom: r.locationRoom || '',
-            weeks: r.occurrenceTotal || 1, classLevels: Array.isArray(r.classLevels) ? r.classLevels : r.classLevel ? [r.classLevel] : [], occurrences: []
+            targetType: r.targetType || 'SCHOOL',
+            schoolId: r.associations.schoolId,
+            schoolName: r.associations.schoolName,
+            studentId: r.associations.studentId,
+            studentName: r.associations.studentName,
+            parentId: r.associations.parentId,
+            title: r.title,
+            programId: r.programId,
+            programName: r.programName,
+            tutorId: r.associations.tutorId,
+            tutorName: r.associations.tutorName,
+            startDate: (r as any).startDate || r.date,
+            startTime: r.startTime,
+            endTime: r.endTime,
+            recurring: (r as any).recurring !== false,
+            deliveryMode: r.deliveryMode,
+            locationRoom: r.locationRoom,
+            weeks: (r as any).occurrenceTotal || 1,
+            classLevels: r.associations.classLevels,
+            occurrences: [],
           });
         }
         groups.get(gid).occurrences.push(r);
       });
-      return json(200, { schedules: records, groups: Array.from(groups.values()), classes });
+
+      return json(200, {
+        schedules: filteredResult.schedules,
+        groups: Array.from(groups.values()),
+        classes,
+        pagination: filteredResult.pagination,
+        viewerRole,
+        lagosNow,
+      });
     }
 
     if (method === 'POST') {
-      if (!isAdmin(role) && !isTutor(role)) return json(403, { error: 'Only authorised administrators and faculty can create class schedules.' });
+      if (!isAdminUser && !isTutorUser) {
+        return json(403, { error: 'Only authorised administrators and faculty can create class schedules.' });
+      }
       const body = JSON.parse(event.body || '{}');
       const targetType = String(body.targetType || 'SCHOOL').toUpperCase();
       const title = String(body.title || '').trim();
-      const tutorId = String(body.tutorId || (isTutor(role) ? uid : '')).trim();
-      const tutorName = String(body.tutorName || (isTutor(role) ? (user.name || user.displayName || 'Faculty') : '')).trim();
+      const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
+      const tutorId = isAdminUser ? String(body.tutorId || '').trim() : uid;
+      const tutorName = isAdminUser ? String(body.tutorName || '').trim() : String(body.tutorName || actorName).trim();
       const startDate = String(body.startDate || body.date || '').trim();
       const startTime = String(body.startTime || '').trim();
       const endTime = String(body.endTime || '').trim();
       const deliveryMode = String(body.deliveryMode || 'online').toLowerCase() === 'physical' ? 'physical' : 'online';
-      const locationRoom = String(body.locationRoom || '').trim();
+      const locationRoom = deliveryMode === 'physical' ? String(body.locationRoom || '').trim() : '';
       const durationMinutes = Number(body.durationMinutes || 0) || undefined;
       const recurring = body.recurring !== false;
-      const weeks = Math.min(52, Math.max(1, Number(body.weeks || 52)));
-      if (!title || !startDate || !startTime || !endTime) return json(400, { error: 'Title, start date, start time, and end time are required.' });
-      const groupId = adminDb.collection('classSchedules').doc().id;
-      const count = recurring ? weeks : 1;
-      let batch = adminDb.batch(); let writes = 0;
-      const commitIfNeeded = async () => { if (writes >= 450) { await batch.commit(); batch = adminDb.batch(); writes = 0; } };
+      const weeks = Math.min(52, Math.max(1, Number(body.weeks || 12)));
+
+      if (!title || !startDate || !startTime || !endTime) {
+        return json(400, { error: 'Title, start date, start time, and end time are required.' });
+      }
+      if (!isValidDateKey(startDate)) {
+        return json(400, { error: 'Start date must be a valid YYYY-MM-DD date.' });
+      }
+      if (!isValidTime24(startTime) || !isValidTime24(endTime) || parseTimeToMinutes(endTime) <= parseTimeToMinutes(startTime)) {
+        return json(400, { error: 'Valid startTime and endTime (with endTime after startTime) are required.' });
+      }
 
       const initialLinkCheck = validateMeetingLinkUrl(String(body.meetingLink || ''));
       if (String(body.meetingLink || '').trim() && !initialLinkCheck.valid) {
         return json(400, { error: initialLinkCheck.error || 'Please provide a valid HTTPS meeting link.' });
       }
-      const initialLink = initialLinkCheck.normalizedUrl;
-      const initialPlatform = initialLinkCheck.platform;
-      const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
+      const initialLink = deliveryMode === 'online' ? initialLinkCheck.normalizedUrl : '';
+      const initialPlatform = deliveryMode === 'online' ? initialLinkCheck.platform : 'In-Person';
+
+      if (isTutorUser) {
+        const identity = await resolveTutorIdentity(uid, decoded, user);
+        const tutorScope = await resolveTutorScope(uid, user, identity);
+        if (targetType === 'STUDENT') {
+          const sid = String(body.studentId || '').trim();
+          if (!sid || !tutorScope.studentIds.has(sid)) {
+            return json(403, { error: 'You are not assigned to schedule sessions for this student.' });
+          }
+        } else {
+          const schId = String(body.schoolId || '').trim();
+          if (!schId || !tutorScope.schoolIds.has(schId)) {
+            return json(403, { error: 'You are not assigned to schedule sessions for this school.' });
+          }
+        }
+      }
+
+      const groupId = adminDb.collection('classSchedules').doc().id;
+      const count = recurring ? weeks : 1;
+      let batch = adminDb.batch();
+      let writes = 0;
+      const commitIfNeeded = async () => {
+        if (writes >= 450) {
+          await batch.commit();
+          batch = adminDb.batch();
+          writes = 0;
+        }
+      };
       const nowDate = new Date();
 
       if (targetType === 'STUDENT') {
         const studentId = String(body.studentId || '').trim();
-        if (!studentId && !body.studentName) return json(400, { error: 'Private student name or student ID is required.' });
+        if (!studentId && !body.studentName) {
+          return json(400, { error: 'Private student name or student ID is required.' });
+        }
         for (let i = 0; i < count; i++) {
+          const occDate = generateWeeklyDateKey(startDate, i);
           const ref = adminDb.collection('classSchedules').doc();
           batch.set(ref, {
-            scheduleGroupId: groupId, targetType: 'STUDENT', studentId, studentName: String(body.studentName || ''), parentId: String(body.parentId || ''), studentEmail: String(body.studentEmail || ''),
-            title, programId: String(body.programId || ''), programName: String(body.programName || title), tutorId, tutorName,
-            deliveryMode, locationRoom, ...(durationMinutes ? { durationMinutes } : {}),
-            meetingLink: initialLink, defaultMeetingLink: initialLink, linkSource: 'INHERITED', platform: initialPlatform,
-            ...(initialLink ? { meetingLinkUpdatedByUid: uid, meetingLinkUpdatedByName: actorName, meetingLinkUpdatedAt: nowDate } : {}),
-            date: dateFor(startDate, i), startDate, startTime, endTime, status: 'SCHEDULED', recurring, recurrence: recurring ? 'WEEKLY' : 'ONCE', occurrenceNumber: i + 1, occurrenceTotal: count, createdBy: uid, createdByUid: uid, createdAt: nowDate, updatedAt: nowDate
-          }); writes++; await commitIfNeeded();
+            scheduleGroupId: groupId,
+            targetType: 'STUDENT',
+            studentId,
+            studentName: String(body.studentName || ''),
+            parentId: String(body.parentId || ''),
+            studentEmail: String(body.studentEmail || ''),
+            title,
+            programId: String(body.programId || ''),
+            programName: String(body.programName || title),
+            tutorId,
+            tutorName,
+            tutorEmail: String(user.email || decoded?.email || ''),
+            deliveryMode,
+            locationRoom,
+            ...(durationMinutes ? { durationMinutes } : {}),
+            meetingLink: initialLink,
+            defaultMeetingLink: initialLink,
+            linkSource: 'INHERITED',
+            platform: initialPlatform,
+            ...(initialLink
+              ? {
+                  meetingLinkUpdatedByUid: uid,
+                  meetingLinkUpdatedByName: actorName,
+                  meetingLinkUpdatedAt: nowDate,
+                }
+              : {}),
+            date: occDate,
+            dayOfWeek: getLagosDayOfWeek(occDate),
+            startDate,
+            startTime,
+            endTime,
+            status: 'SCHEDULED',
+            recurring,
+            recurrence: recurring ? 'WEEKLY' : 'ONCE',
+            occurrenceNumber: i + 1,
+            occurrenceTotal: count,
+            createdBy: uid,
+            createdByUid: uid,
+            createdAt: nowDate,
+            updatedAt: nowDate,
+          });
+          writes++;
+          await commitIfNeeded();
         }
       } else {
         const schoolId = String(body.schoolId || '').trim();
         const schoolName = String(body.schoolName || '').trim();
         const classLevels = normalizeClasses(body);
-        if (!schoolId || !classLevels.length) return json(400, { error: 'School and at least one class level are required for school schedules.' });
+        if (!schoolId || !classLevels.length) {
+          return json(400, { error: 'School and at least one class level are required for school schedules.' });
+        }
         const schoolSnap = await adminDb.collection('schools').doc(schoolId).get();
         const resolvedSchoolName = schoolName || String(schoolSnap.data()?.name || 'School');
-        for (let i = 0; i < count; i++) for (const classLevel of classLevels) {
-          const ref = adminDb.collection('classSchedules').doc();
-          batch.set(ref, {
-            scheduleGroupId: groupId, targetType: 'SCHOOL', schoolId, schoolName: resolvedSchoolName, classLevel, classLevels,
-            title, programId: String(body.programId || ''), programName: String(body.programName || title), tutorId, tutorName,
-            deliveryMode, locationRoom, ...(durationMinutes ? { durationMinutes } : {}),
-            meetingLink: initialLink, defaultMeetingLink: initialLink, linkSource: 'INHERITED', platform: initialPlatform,
-            ...(initialLink ? { meetingLinkUpdatedByUid: uid, meetingLinkUpdatedByName: actorName, meetingLinkUpdatedAt: nowDate } : {}),
-            date: dateFor(startDate, i), startDate, startTime, endTime, status: 'SCHEDULED', recurring,
-            recurrence: recurring ? 'WEEKLY' : 'ONCE', occurrenceNumber: i + 1, occurrenceTotal: count, createdBy: uid, createdByUid: uid, createdAt: nowDate, updatedAt: nowDate
-          }); writes++; await commitIfNeeded();
+        for (let i = 0; i < count; i++) {
+          const occDate = generateWeeklyDateKey(startDate, i);
+          const occDay = getLagosDayOfWeek(occDate);
+          for (const classLevel of classLevels) {
+            const ref = adminDb.collection('classSchedules').doc();
+            batch.set(ref, {
+              scheduleGroupId: groupId,
+              targetType: 'SCHOOL',
+              schoolId,
+              schoolName: resolvedSchoolName,
+              classLevel,
+              classLevels,
+              title,
+              programId: String(body.programId || ''),
+              programName: String(body.programName || title),
+              tutorId,
+              tutorName,
+              tutorEmail: String(user.email || decoded?.email || ''),
+              deliveryMode,
+              locationRoom,
+              ...(durationMinutes ? { durationMinutes } : {}),
+              meetingLink: initialLink,
+              defaultMeetingLink: initialLink,
+              linkSource: 'INHERITED',
+              platform: initialPlatform,
+              ...(initialLink
+                ? {
+                    meetingLinkUpdatedByUid: uid,
+                    meetingLinkUpdatedByName: actorName,
+                    meetingLinkUpdatedAt: nowDate,
+                  }
+                : {}),
+              date: occDate,
+              dayOfWeek: occDay,
+              startDate,
+              startTime,
+              endTime,
+              status: 'SCHEDULED',
+              recurring,
+              recurrence: recurring ? 'WEEKLY' : 'ONCE',
+              occurrenceNumber: i + 1,
+              occurrenceTotal: count,
+              createdBy: uid,
+              createdByUid: uid,
+              createdAt: nowDate,
+              updatedAt: nowDate,
+            });
+            writes++;
+            await commitIfNeeded();
+          }
         }
       }
       if (writes) await batch.commit();
@@ -535,6 +1013,9 @@ export const handler: Handler = async event => {
     }
 
     if (method === 'PATCH') {
+      if (!isAdminUser && !isTutorUser) {
+        return json(403, { error: 'Only assigned tutors and authorized administrators may update class schedules.' });
+      }
       const body = JSON.parse(event.body || '{}');
       const action = String(body.action || '').trim().toLowerCase();
       const scheduleId = String(body.scheduleId || '').trim();
@@ -542,12 +1023,7 @@ export const handler: Handler = async event => {
       const status = String(body.status || '').toUpperCase();
       const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
 
-      // Dedicated Per-Session / Scoped / Date-Range Meeting Link Manager
       if (action === 'update_meeting_link') {
-        if (!isAdmin(role) && !isTutor(role)) {
-          return json(403, { error: 'Only assigned tutors and authorized administrators may change class meeting links.' });
-        }
-
         const scope = String(body.scope || 'SINGLE').toUpperCase() as MeetingLinkUpdateScope;
         if (!['SINGLE', 'SELECTED_FUTURE', 'DATE_RANGE', 'ALL_FUTURE_INHERITED', 'ALL_FUTURE', 'RESET_TO_DEFAULT'].includes(scope)) {
           return json(400, { error: 'Invalid meeting link update scope.' });
@@ -591,14 +1067,11 @@ export const handler: Handler = async event => {
           return json(404, { error: 'No matching class schedule occurrences were found.' });
         }
 
-        if (isTutor(role) && !isAdmin(role)) {
-          const identity = await resolveTutorIdentity(uid, user);
+        if (isTutorUser) {
+          const identity = await resolveTutorIdentity(uid, decoded, user);
           const tutorScope = await resolveTutorScope(uid, user, identity);
           for (const entry of candidateDocs.values()) {
-            const hasAccess =
-              canTutorAccessRecord(entry.data, identity) ||
-              (entry.data.schoolId && tutorScope.schoolIds.has(String(entry.data.schoolId)));
-            if (!hasAccess) {
+            if (!canTutorAccessScheduleRecord(entry.data, identity, tutorScope)) {
               return json(403, { error: 'You can only manage meeting links for classes assigned to you.' });
             }
           }
@@ -637,6 +1110,7 @@ export const handler: Handler = async event => {
             updatedBy: uid,
             updatedByUid: uid,
             updatedByName: actorName,
+            updatedByRole: viewerRole,
             updatedAt: nowDate,
           };
           if (patch.defaultMeetingLink !== undefined) {
@@ -670,59 +1144,148 @@ export const handler: Handler = async event => {
         const snap = await ref.get();
         if (!snap.exists) return json(404, { error: 'Class schedule occurrence not found.' });
         const record = snap.data() || {};
-        let authorised = isAdmin(role);
-        if (isTutor(role)) {
-          const identity = await resolveTutorIdentity(uid, user);
+        if (isTutorUser) {
+          const identity = await resolveTutorIdentity(uid, decoded, user);
           const tutorScope = await resolveTutorScope(uid, user, identity);
-          authorised =
-            canTutorAccessRecord(record, identity) ||
-            Boolean(record.schoolId && tutorScope.schoolIds.has(String(record.schoolId)));
+          if (!canTutorAccessScheduleRecord(record, identity, tutorScope)) {
+            return json(403, { error: 'You are not authorised to edit this class schedule.' });
+          }
         }
-        if (!authorised) return json(403, { error: 'You are not authorised to edit this class schedule.' });
 
         if (status) {
-          if (!statuses.includes(status)) return json(400, { error: 'A valid schedule status is required.' });
-          const updateData: any = { status, updatedAt: new Date(), updatedBy: uid };
-          if (status === 'ABSENT') updateData.absenceReason = String(body.absenceReason || body.reason || 'Absent').trim();
-          if (status === 'NOT_COMPLETED') {
-            const notCompletedReason = String(body.notCompletedReason || body.reason || '').trim();
-            if (!notCompletedReason) return json(400, { error: 'A reason is required when marking a class as Not Completed.' });
-            updateData.notCompletedReason = notCompletedReason;
+          const validation = validateStatusTransitionRequest({
+            existing: record,
+            scheduleId,
+            status,
+            reason:
+              body.reason ??
+              body.absenceReason ??
+              body.cancellationReason ??
+              body.rescheduleReason ??
+              body.notCompletedReason,
+            newDate: body.newDate ?? body.rescheduledDate,
+            newStartTime: body.newStartTime ?? body.rescheduledStartTime,
+            newEndTime: body.newEndTime ?? body.rescheduledEndTime,
+          });
+          if (validation.ok === false) {
+            return json(validation.statusCode, { error: validation.error });
+          }
+          if (validation.idempotent) {
+            return json(200, { updated: true, idempotent: true, scheduleId, status: validation.status });
+          }
+
+          const nowDate = new Date();
+          const auditFields = {
+            previousStatus: String(record.status || 'SCHEDULED').toUpperCase(),
+            statusUpdatedAt: nowDate,
+            statusUpdatedBy: uid,
+            statusUpdatedByName: actorName,
+            statusUpdatedByRole: viewerRole,
+            updatedAt: nowDate,
+            updatedBy: uid,
+          };
+
+          if (validation.status === 'RESCHEDULED' && validation.replacementId) {
+            const replacementRef = adminDb.collection('classSchedules').doc(validation.replacementId);
+            const replacementSnap = await replacementRef.get();
+            if (replacementSnap.exists) {
+              return json(409, {
+                error: 'A rescheduled session already exists for that exact target date and time.',
+              });
+            }
+            const replacementPayload = buildRescheduleReplacementPayload({
+              sourceSchedule: record,
+              sourceId: scheduleId,
+              replacementId: validation.replacementId,
+              newDate: validation.newDate!,
+              newStartTime: validation.newStartTime!,
+              newEndTime: validation.newEndTime!,
+              reason: validation.reason,
+              now: nowDate,
+            });
+            await ref.set(
+              {
+                status: 'RESCHEDULED',
+                rescheduleReason: validation.reason,
+                rescheduledToDate: validation.newDate,
+                rescheduledToStartTime: validation.newStartTime,
+                rescheduledToEndTime: validation.newEndTime,
+                replacementId: validation.replacementId,
+                ...auditFields,
+              },
+              { merge: true }
+            );
+            await replacementRef.set(replacementPayload, { merge: false });
+            return json(200, {
+              updated: true,
+              scheduleId,
+              status: 'RESCHEDULED',
+              replacementId: validation.replacementId,
+            });
+          }
+
+          const updateData: Record<string, any> = { status: validation.status, ...auditFields };
+          if (validation.status === 'ABSENT') updateData.absenceReason = validation.reason;
+          if (validation.status === 'CANCELLED') updateData.cancellationReason = validation.reason;
+          if (validation.status === 'NOT_COMPLETED') {
+            updateData.notCompletedReason = validation.reason;
             updateData.completionSource = 'TUTOR_OVERRIDE';
           }
-          if (status === 'COMPLETED') {
+          if (validation.status === 'COMPLETED') {
             updateData.completionSource = 'MANUAL';
-            updateData.completedAt = new Date();
+            updateData.completedAt = nowDate;
           }
-          if (status === 'RESCHEDULED') {
-            updateData.rescheduleReason = String(body.rescheduleReason || body.reason || 'Rescheduled').trim();
-            updateData.rescheduledDate = String(body.rescheduledDate || body.newDate || '').trim();
-            updateData.rescheduledStartTime = String(body.rescheduledStartTime || body.newStartTime || '').trim();
-            updateData.rescheduledEndTime = String(body.rescheduledEndTime || body.newEndTime || '').trim();
-          }
-          if (status === 'CANCELLED') updateData.cancellationReason = String(body.cancellationReason || body.reason || 'Cancelled').trim();
           await ref.set(updateData, { merge: true });
-          return json(200, { updated: true, scheduleId, status });
+          return json(200, { updated: true, scheduleId, status: validation.status });
         }
 
         const editable: any = {};
-        ['title', 'programName', 'programId', 'startTime', 'endTime', 'meetingLink', 'date', 'startDate', 'deliveryMode', 'locationRoom'].forEach(key => {
-          if (body[key] !== undefined) editable[key] = String(body[key]).trim();
-        });
+        ['title', 'programName', 'programId', 'startTime', 'endTime', 'meetingLink', 'date', 'startDate', 'deliveryMode', 'locationRoom'].forEach(
+          (key) => {
+            if (body[key] !== undefined) editable[key] = String(body[key]).trim();
+          }
+        );
+        if (editable.date !== undefined) {
+          if (!isValidDateKey(editable.date)) {
+            return json(400, { error: 'Date must be a valid YYYY-MM-DD value.' });
+          }
+          editable.dayOfWeek = getLagosDayOfWeek(editable.date);
+        }
+        const effectiveStart = editable.startTime || record.startTime;
+        const effectiveEnd = editable.endTime || record.endTime;
+        if (editable.startTime !== undefined && !isValidTime24(editable.startTime)) {
+          return json(400, { error: 'startTime must use HH:mm format.' });
+        }
+        if (editable.endTime !== undefined && !isValidTime24(editable.endTime)) {
+          return json(400, { error: 'endTime must use HH:mm format.' });
+        }
+        if (
+          (editable.startTime !== undefined || editable.endTime !== undefined) &&
+          parseTimeToMinutes(effectiveEnd) <= parseTimeToMinutes(effectiveStart)
+        ) {
+          return json(400, { error: 'endTime must be after startTime.' });
+        }
+
         if (body.durationMinutes !== undefined) editable.durationMinutes = Number(body.durationMinutes) || 60;
         if (body.classLevel !== undefined) editable.classLevel = String(body.classLevel).trim();
         if (Array.isArray(body.classLevels)) editable.classLevels = normalizeClasses(body);
         if (editable.meetingLink !== undefined) {
           const check = validateMeetingLinkUrl(editable.meetingLink);
-          if (editable.meetingLink && !check.valid) return json(400, { error: check.error || 'Please provide a valid HTTPS meeting URL.' });
+          if (editable.meetingLink && !check.valid) {
+            return json(400, { error: check.error || 'Please provide a valid HTTPS meeting URL.' });
+          }
           editable.meetingLink = check.normalizedUrl;
           editable.platform = check.platform;
           editable.linkSource = 'CUSTOM_OVERRIDE';
         }
-        if (isAdmin(role) && body.tutorId !== undefined) editable.tutorId = String(body.tutorId || '').trim();
-        if (isAdmin(role) && body.tutorName !== undefined) editable.tutorName = String(body.tutorName || '').trim();
+        if (isAdminUser && body.tutorId !== undefined) editable.tutorId = String(body.tutorId || '').trim();
+        if (isAdminUser && body.tutorName !== undefined) editable.tutorName = String(body.tutorName || '').trim();
         if (!Object.keys(editable).length) return json(400, { error: 'No editable schedule fields were supplied.' });
-        editable.updatedAt = new Date(); editable.updatedBy = uid;
+        editable.updatedAt = new Date();
+        editable.updatedBy = uid;
+        editable.updatedByUid = uid;
+        editable.updatedByName = actorName;
+        editable.updatedByRole = viewerRole;
         await ref.set(editable, { merge: true });
         return json(200, { updated: true, scheduleId, changed: 1 });
       }
@@ -739,22 +1302,26 @@ export const handler: Handler = async event => {
       if (!resolvedGroupId) return json(400, { error: 'A recurring schedule group is required.' });
       const groupSnap = await adminDb.collection('classSchedules').where('scheduleGroupId', '==', resolvedGroupId).get();
       if (groupSnap.empty) return json(404, { error: 'Recurring schedule not found.' });
-      if (!isAdmin(role) && !isTutor(role)) return json(403, { error: 'Only administrators and assigned tutors can edit schedules.' });
-      if (isTutor(role)) {
-        const identity = await resolveTutorIdentity(uid, user);
+      if (isTutorUser) {
+        const identity = await resolveTutorIdentity(uid, decoded, user);
         const tutorScope = await resolveTutorScope(uid, user, identity);
-        const unauthorized = groupSnap.docs.some(d => {
-          const rec = d.data() || {};
-          return !canTutorAccessRecord(rec, identity) && !(rec.schoolId && tutorScope.schoolIds.has(String(rec.schoolId)));
-        });
+        const unauthorized = groupSnap.docs.some((d) => !canTutorAccessScheduleRecord(d.data() || {}, identity, tutorScope));
         if (unauthorized) return json(403, { error: 'You are not authorised to edit this recurring schedule.' });
       }
 
       const first = groupSnap.docs[0].data() || {};
-      const updateData: any = { updatedAt: new Date(), updatedBy: uid };
-      ['title', 'programName', 'programId', 'startTime', 'endTime', 'meetingLink', 'deliveryMode', 'locationRoom'].forEach(key => {
-        if (body[key] !== undefined) updateData[key] = String(body[key]).trim();
-      });
+      const updateData: any = {
+        updatedAt: new Date(),
+        updatedBy: uid,
+        updatedByUid: uid,
+        updatedByName: actorName,
+        updatedByRole: viewerRole,
+      };
+      ['title', 'programName', 'programId', 'startTime', 'endTime', 'meetingLink', 'deliveryMode', 'locationRoom'].forEach(
+        (key) => {
+          if (body[key] !== undefined) updateData[key] = String(body[key]).trim();
+        }
+      );
       if (body.durationMinutes !== undefined) updateData.durationMinutes = Number(body.durationMinutes) || 60;
       if (Array.isArray(body.classLevels) && body.classLevels.length > 0) {
         const normalizedLevels = normalizeClasses(body);
@@ -765,17 +1332,23 @@ export const handler: Handler = async event => {
       }
       if (updateData.meetingLink !== undefined) {
         const check = validateMeetingLinkUrl(updateData.meetingLink);
-        if (updateData.meetingLink && !check.valid) return json(400, { error: check.error || 'Please provide a valid HTTPS meeting URL.' });
+        if (updateData.meetingLink && !check.valid) {
+          return json(400, { error: check.error || 'Please provide a valid HTTPS meeting URL.' });
+        }
         updateData.meetingLink = check.normalizedUrl;
         updateData.defaultMeetingLink = check.normalizedUrl;
         updateData.platform = check.platform;
       }
-      if (body.weeks !== undefined) updateData.occurrenceTotal = Math.min(52, Math.max(1, Number(body.weeks || first.occurrenceTotal || 1)));
-      if (isAdmin(role)) {
+      if (body.weeks !== undefined) {
+        updateData.occurrenceTotal = Math.min(52, Math.max(1, Number(body.weeks || first.occurrenceTotal || 1)));
+      }
+      if (isAdminUser) {
         if (body.tutorId !== undefined) updateData.tutorId = String(body.tutorId || '').trim();
         if (body.tutorName !== undefined) updateData.tutorName = String(body.tutorName || '').trim();
       }
-      if (Object.keys(updateData).length <= 2) return json(400, { error: 'No recurring schedule changes were supplied.' });
+      if (Object.keys(updateData).length <= 5) {
+        return json(400, { error: 'No recurring schedule changes were supplied.' });
+      }
 
       const selectedIdSet = new Set<string>(
         Array.isArray(body.selectedOccurrenceIds)
@@ -785,12 +1358,13 @@ export const handler: Handler = async event => {
       if (scheduleId) selectedIdSet.add(scheduleId);
       const lagosNow = getLagosNowParts(new Date());
 
-      let batch = adminDb.batch(); let writes = 0; let changed = 0;
+      let batch = adminDb.batch();
+      let writes = 0;
+      let changed = 0;
       for (const d of groupSnap.docs) {
         const rec = d.data() || {};
         const resolved = resolveAuthoritativeScheduleStatus(rec, lagosNow);
         const recDate = String(rec.date || '').slice(0, 10);
-        // Protect past completed sessions from series edits
         const isPastOrCompleted =
           ['COMPLETED', 'ATTENDED', 'NOT_COMPLETED'].includes(resolved.status) ||
           (recDate && recDate < lagosNow.dateKey);
@@ -799,21 +1373,29 @@ export const handler: Handler = async event => {
         if (editScope === 'SELECTED_FUTURE' && !selectedIdSet.has(d.id)) continue;
         if (editScope === 'FUTURE_FROM_DATE' && anchorDate && recDate < anchorDate) continue;
 
-        batch.set(d.ref, updateData, { merge: true }); writes++; changed++;
-        if (writes >= 450) { await batch.commit(); batch = adminDb.batch(); writes = 0; }
+        batch.set(d.ref, updateData, { merge: true });
+        writes++;
+        changed++;
+        if (writes >= 450) {
+          await batch.commit();
+          batch = adminDb.batch();
+          writes = 0;
+        }
       }
       if (writes) await batch.commit();
       return json(200, { updated: true, changed, scheduleGroupId: resolvedGroupId, editScope });
     }
 
     if (method === 'DELETE') {
-      if (!isAdmin(role) && !isTutor(role)) {
+      if (!isAdminUser && !isTutorUser) {
         return json(403, { error: 'Only administrators and assigned tutors may delete class schedules.' });
       }
       const body = event.body ? JSON.parse(event.body || '{}') : {};
       const scheduleId = String(body.scheduleId || params.scheduleId || '').trim();
       const scheduleGroupId = String(body.scheduleGroupId || params.scheduleGroupId || '').trim();
-      const scope = String(body.scope || params.scope || (scheduleGroupId && !scheduleId ? 'SERIES' : 'SINGLE')).toUpperCase() as ScheduleDeleteScope;
+      const scope = String(
+        body.scope || params.scope || (scheduleGroupId && !scheduleId ? 'SERIES' : 'SINGLE')
+      ).toUpperCase() as ScheduleDeleteScope;
       const fromDate = String(body.fromDate || params.fromDate || '').trim();
       const selectedIds: string[] = Array.isArray(body.selectedOccurrenceIds)
         ? body.selectedOccurrenceIds.map((v: any) => String(v || '').trim()).filter(Boolean)
@@ -834,7 +1416,7 @@ export const handler: Handler = async event => {
 
       if (scope !== 'SINGLE' && resolvedGroupId) {
         const gSnap = await adminDb.collection('classSchedules').where('scheduleGroupId', '==', resolvedGroupId).get();
-        gSnap.docs.forEach(d => candidateDocs.set(d.id, { ref: d.ref, data: d.data() || {} }));
+        gSnap.docs.forEach((d) => candidateDocs.set(d.id, { ref: d.ref, data: d.data() || {} }));
       }
 
       for (const extraId of selectedIds) {
@@ -847,14 +1429,11 @@ export const handler: Handler = async event => {
         return json(404, { error: 'No matching class schedule sessions were found to delete.' });
       }
 
-      if (isTutor(role) && !isAdmin(role)) {
-        const identity = await resolveTutorIdentity(uid, user);
+      if (isTutorUser) {
+        const identity = await resolveTutorIdentity(uid, decoded, user);
         const tutorScope = await resolveTutorScope(uid, user, identity);
         for (const entry of candidateDocs.values()) {
-          const allowed =
-            canTutorAccessRecord(entry.data, identity) ||
-            Boolean(entry.data.schoolId && tutorScope.schoolIds.has(String(entry.data.schoolId)));
-          if (!allowed) {
+          if (!canTutorAccessScheduleRecord(entry.data, identity, tutorScope)) {
             return json(403, { error: 'You can only delete class schedules assigned to you.' });
           }
         }
@@ -866,7 +1445,7 @@ export const handler: Handler = async event => {
         const chunk = candidateIds.slice(i, i + 30);
         if (!chunk.length) continue;
         const attSnap = await adminDb.collection('attendance').where('scheduleId', 'in', chunk).get().catch(() => null);
-        attSnap?.docs.forEach(d => {
+        attSnap?.docs.forEach((d) => {
           const sid = String(d.data()?.scheduleId || '');
           if (sid) occurrenceIdsWithAttendance.add(sid);
         });
@@ -914,7 +1493,11 @@ export const handler: Handler = async event => {
 
     return json(405, { error: 'Method Not Allowed' });
   } catch (error: any) {
-    console.error('Class schedules error (engaging client fallback):', error);
-    return json(200, { schedules: [], fallback: true, error: 'Server handler unavailable; using client resolver.' });
+    console.error('Class schedules API error:', error);
+    const classified = classifyScheduleApiError(error);
+    return json(classified.statusCode, {
+      error: classified.message,
+      code: classified.code,
+    });
   }
 };

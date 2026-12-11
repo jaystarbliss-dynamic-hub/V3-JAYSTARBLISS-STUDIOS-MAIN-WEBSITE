@@ -414,7 +414,11 @@ export const handler: Handler = async (event) => {
           eventType: "school.updated",
           schoolId: targetSchoolId,
         });
-        return jsonResponse(event, 200, { synced: 1, schoolId: targetSchoolId });
+        return jsonResponse(event, 200, {
+          apiVersion: ECOSYSTEM_API_VERSION,
+          synced: 1,
+          schoolId: targetSchoolId,
+        });
       }
 
       const snap = await adminDb.collection("schools").get();

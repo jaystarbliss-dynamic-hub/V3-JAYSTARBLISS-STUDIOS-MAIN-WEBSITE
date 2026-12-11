@@ -9,8 +9,8 @@ import {
 import SEO from '../../components/ui/SEO';
 import { db, auth } from '../../lib/firebase';
 import { 
-  collection, getDocs, doc, updateDoc, deleteDoc, 
-  query, where, writeBatch, serverTimestamp 
+  collection, getDocs, doc, updateDoc, 
+  query, where, writeBatch, serverTimestamp, orderBy, limit 
 } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
 import { resolveRealName, formatTutorDropdownLabel } from '../../utils/userNames';
@@ -22,6 +22,10 @@ import {
   loadSchedulingDirectory,
   addMinutesToTime,
   calculateDurationMinutes,
+  deleteScheduleWithScope,
+  getLagosDayOfWeek,
+  getLagosNowParts,
+  normalizeScheduleWithAuthoritativeStatus,
 } from '../../lib/scheduleEngine';
 
 const CLASS_OPTIONS: string[] = [...CANONICAL_CLASSES];
@@ -189,17 +193,10 @@ const formatDisplayDate = (dateStr: string): string => {
   return `${d} ${MONTH_NAMES_SHORT[m - 1] || ''} ${y}`;
 };
 
-// Returns exact day of week (e.g. "Thursday") timezone-neutrally
+// Returns exact day of week (e.g. "Thursday") timezone-neutrally in Africa/Lagos
 const getWeekdayFromDateStr = (dateStr: string): string => {
   if (!dateStr) return '';
-  const parts = dateStr.split('-');
-  if (parts.length !== 3) return '';
-  const y = Number(parts[0]);
-  const m = Number(parts[1]);
-  const d = Number(parts[2]);
-  // Use UTC Noon to prevent any timezone boundary shift
-  const utcDate = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  return WEEKDAY_NAMES[utcDate.getUTCDay()] || '';
+  return getLagosDayOfWeek(dateStr);
 };
 
 // Formats full date with weekday: e.g. "Thursday, 24 September 2026"
@@ -338,7 +335,7 @@ const AdminClassSchedules: React.FC = () => {
     tutorId: '',
     tutorName: '',
     meetingLink: '',
-    startDate: new Date().toISOString().slice(0, 10),
+    startDate: getLagosNowParts().dateKey,
     recurring: true,
     weeks: '12'
   });
@@ -348,13 +345,14 @@ const AdminClassSchedules: React.FC = () => {
     setLoading(true);
     try {
       void migrateAllFirestoreClasses().catch(() => undefined);
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
       const [
         schoolSnap, 
         usersSnap, 
         enrollSnap, 
         indivSnap, 
         studSnap, 
-        schedSnap,
+        schedResult,
         tutorsSnap,
         staffSnap,
         appsSnap
@@ -364,7 +362,44 @@ const AdminClassSchedules: React.FC = () => {
         getDocs(collection(db, 'enrollment_requests')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
+        (async () => {
+          if (token) {
+            try {
+              const allApiRows: any[] = [];
+              let cursor: string | null = null;
+              let pageGuard = 0;
+              do {
+                const qs = new URLSearchParams({ limit: '500' });
+                if (cursor) qs.set('cursor', cursor);
+                const res = await fetch(`/.netlify/functions/class-schedules?${qs.toString()}`, {
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                if (!res.ok) break;
+                const payload = await res.json();
+                if (Array.isArray(payload?.schedules)) {
+                  allApiRows.push(...payload.schedules);
+                }
+                cursor = payload?.pagination?.hasMore ? payload?.pagination?.nextCursor || null : null;
+                pageGuard += 1;
+                if (!payload?.pagination?.hasMore && pageGuard === 1) {
+                  return { fromApi: true, rows: allApiRows };
+                }
+              } while (cursor && pageGuard < 10);
+              if (allApiRows.length > 0) {
+                return { fromApi: true, rows: allApiRows };
+              }
+            } catch {
+              // Fall back to bounded Firestore query when offline/API unavailable
+            }
+          }
+          const fallbackSnap = await getDocs(
+            query(collection(db, 'classSchedules'), orderBy('date', 'desc'), limit(500))
+          ).catch(() => ({ docs: [] } as any));
+          return {
+            fromApi: false,
+            rows: fallbackSnap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+          };
+        })(),
         getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'staff')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'tutor_applications')).catch(() => ({ docs: [] } as any))
@@ -546,8 +581,7 @@ const AdminClassSchedules: React.FC = () => {
       }
 
       // 4. Process Class Schedules occurrences and group them (normalizing and deduplicating all class labels)
-      const rawOccurrences: ScheduleOccurrence[] = schedSnap.docs.map((d: any) => {
-        const data = d.data();
+      const rawOccurrences: ScheduleOccurrence[] = (schedResult?.rows || []).map((data: any) => {
         const normClassLevel = data.classLevel ? normalizeClassList(data.classLevel).join(', ') || normalizeClassName(data.classLevel) : data.classLevel;
         const normClassLevels = Array.isArray(data.classLevels) ? normalizeClassList(data.classLevels) : (normClassLevel ? normalizeClassList(normClassLevel) : undefined);
         const normCombined = Array.isArray(data.combinedClasses) ? normalizeClassList(data.combinedClasses) : undefined;
@@ -560,16 +594,16 @@ const AdminClassSchedules: React.FC = () => {
                 : normalizeClassList(sg.classes || [])[0] || sg.label
             }))
           : data.slotGroups;
-        return {
-          id: d.id,
+        return normalizeScheduleWithAuthoritativeStatus({
           ...data,
+          id: data.id,
           ...(normClassLevel ? { classLevel: normClassLevel } : {}),
           ...(normClassLevels ? { classLevels: normClassLevels } : {}),
           ...(normCombined ? { combinedClasses: normCombined } : {}),
           ...(normSlots ? { slotGroups: normSlots } : {}),
-          // Calculate dayOfWeek timezone-neutrally from date if missing
-          dayOfWeek: data.dayOfWeek || getWeekdayFromDateStr(data.date)
-        };
+          // Calculate dayOfWeek timezone-neutrally in Africa/Lagos from date if missing
+          dayOfWeek: data.dayOfWeek || getWeekdayFromDateStr(data.date),
+        }) as unknown as ScheduleOccurrence;
       });
 
       // Deduplicate identical occurrences on same group, date, time slot, and combined classes if any legacy duplicates exist
@@ -810,7 +844,7 @@ const AdminClassSchedules: React.FC = () => {
       tutorId: g.tutorId || firstOcc?.tutorId || '',
       tutorName: g.tutorName || firstOcc?.tutorName || '',
       meetingLink: firstOcc?.meetingLink || '',
-      startDate: distinctDates[0] || firstOcc?.date || new Date().toISOString().slice(0, 10),
+      startDate: distinctDates[0] || firstOcc?.date || getLagosNowParts().dateKey,
       recurring: calculatedWeeks > 1 || distinctDates.length > 1,
       weeks: String(calculatedWeeks || 12)
     });
@@ -1220,24 +1254,37 @@ const AdminClassSchedules: React.FC = () => {
       return toast.error('End time must be after start time.');
     }
 
+    let cleanMeetingLink = occEditForm.meetingLink.trim();
+    if (cleanMeetingLink) {
+      const linkValidation = validateMeetingLink(cleanMeetingLink);
+      if (!linkValidation.valid) {
+        return toast.error(linkValidation.error || 'Please enter a valid HTTPS meeting URL.');
+      }
+      cleanMeetingLink = linkValidation.normalizedUrl;
+    }
+
     setSaving(true);
     try {
       const updateData: any = {
         date: occEditForm.date,
-        dayOfWeek: getWeekdayFromDateStr(occEditForm.date),
+        dayOfWeek: getLagosDayOfWeek(occEditForm.date),
         startTime: occEditForm.startTime,
         endTime: occEditForm.endTime,
-        meetingLink: occEditForm.meetingLink,
+        meetingLink: cleanMeetingLink,
         tutorName: occEditForm.tutorName,
         status: occEditForm.status,
         updatedAt: serverTimestamp()
       };
 
       await updateDoc(doc(db, 'classSchedules', editingOcc.id), updateData);
-      
+      const normalizedOcc = normalizeScheduleWithAuthoritativeStatus({
+        ...editingOcc,
+        ...updateData,
+      }) as unknown as ScheduleOccurrence;
+
       setGroups(prev => prev.map(g => ({
         ...g,
-        occurrences: g.occurrences.map(s => s.id === editingOcc.id ? { ...s, ...updateData } : s)
+        occurrences: g.occurrences.map(s => s.id === editingOcc.id ? normalizedOcc : s)
       })));
 
       toast.success('Session date and time updated successfully.');
@@ -1250,27 +1297,33 @@ const AdminClassSchedules: React.FC = () => {
     }
   };
 
-  // Delete entire recurring series
+  // Safely delete non-historical sessions in recurring series (preserving past/attended history)
   const executeDeleteGroup = async () => {
     if (!deleteConfirmGroup) return;
     setDeleting(true);
     try {
       const groupId = deleteConfirmGroup.scheduleGroupId;
-      const snap = await getDocs(query(collection(db, 'classSchedules'), where('scheduleGroupId', '==', groupId)));
-      const idsToDelete = new Set<string>();
-      snap.docs.forEach(d => idsToDelete.add(d.id));
-      deleteConfirmGroup.occurrences.forEach(occ => idsToDelete.add(occ.id));
+      const firstOcc = deleteConfirmGroup.occurrences[0];
+      if (!firstOcc) {
+        setDeleteConfirmGroup(null);
+        return;
+      }
+      const result = await deleteScheduleWithScope({
+        scheduleId: firstOcc.id,
+        scheduleGroupId: groupId,
+        scope: 'SERIES',
+      });
 
-      const delList = Array.from(idsToDelete);
-      for (let i = 0; i < delList.length; i += 300) {
-        const chunk = delList.slice(i, i + 300);
-        const batch = writeBatch(db);
-        chunk.forEach(id => batch.delete(doc(db, 'classSchedules', id)));
-        await batch.commit();
+      if (result.deletedCount === 0 && result.protectedHistoricalCount > 0) {
+        toast.info('All sessions in this series have past/attendance history and were preserved.');
+      } else {
+        const preservedNote =
+          result.protectedHistoricalCount > 0
+            ? ` (${result.protectedHistoricalCount} past/attended session${result.protectedHistoricalCount === 1 ? '' : 's'} preserved)`
+            : '';
+        toast.success(`Removed ${result.deletedCount} upcoming session(s) from "${deleteConfirmGroup.title}"${preservedNote}.`);
       }
 
-      setGroups(prev => prev.filter(g => g.scheduleGroupId !== groupId));
-      toast.success(`Removed timetable series "${deleteConfirmGroup.title}".`);
       setDeleteConfirmGroup(null);
       await load();
     } catch (e) {
@@ -1281,18 +1334,27 @@ const AdminClassSchedules: React.FC = () => {
     }
   };
 
-  // Delete single occurrence
+  // Safely delete single occurrence (blocks completed/attended history)
   const executeDeleteOccurrence = async () => {
     if (!deleteConfirmOcc) return;
     setDeleting(true);
     try {
-      await deleteDoc(doc(db, 'classSchedules', deleteConfirmOcc.id));
-      setGroups(prev => prev.map(g => ({
-        ...g,
-        occurrences: g.occurrences.filter(s => s.id !== deleteConfirmOcc.id)
-      })).filter(g => g.occurrences.length > 0));
+      const result = await deleteScheduleWithScope({
+        scheduleId: deleteConfirmOcc.id,
+        scheduleGroupId: deleteConfirmOcc.scheduleGroupId,
+        scope: 'SINGLE',
+      });
 
-      toast.success('Session occurrence deleted.');
+      if (result.deletedCount === 0 && result.protectedHistoricalCount > 0) {
+        toast.info('Completed or attended sessions cannot be deleted. Update status to Cancelled or Not Completed instead.');
+      } else {
+        setGroups(prev => prev.map(g => ({
+          ...g,
+          occurrences: g.occurrences.filter(s => s.id !== deleteConfirmOcc.id)
+        })).filter(g => g.occurrences.length > 0));
+        toast.success('Session occurrence deleted.');
+      }
+
       setDeleteConfirmOcc(null);
     } catch (e) {
       console.error('Delete occurrence error:', e);

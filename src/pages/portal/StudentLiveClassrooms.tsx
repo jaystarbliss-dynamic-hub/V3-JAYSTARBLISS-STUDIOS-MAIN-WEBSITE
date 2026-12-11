@@ -6,7 +6,9 @@ import { auth, db } from '../../lib/firebase';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import {
   doesScheduleMatchStudent,
+  formatDateKeyFriendly,
   getLagosNowParts,
+  normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
   resolveFullStudentEnrollmentContext,
   resolveOccurrenceMeetingLink,
@@ -41,14 +43,12 @@ const StudentLiveClassrooms: React.FC = () => {
 
     const load = async () => {
       try {
-        const uid = auth.currentUser?.uid || '';
+        const effective = getEffectiveAuth();
+        const uid = effective.effectiveUid || auth.currentUser?.uid || '';
         let studentId = sessionStorage.getItem('studentDocId') || '';
         let cachedClass = (sessionStorage.getItem('studentClass') || '').trim().toLowerCase();
         let cachedSchoolId = sessionStorage.getItem('studentSchoolId') || '';
-        let cachedSchoolName = sessionStorage.getItem('studentSchoolName') || '';
-        let cachedProgram = (sessionStorage.getItem('studentPlan') || sessionStorage.getItem('studentTrack') || '').trim().toLowerCase();
 
-        // If student details aren't in session, lookup student record from Firestore
         if (uid && (!cachedSchoolId || !cachedClass)) {
           try {
             const [indivSnap, studSnap] = await Promise.all([
@@ -61,34 +61,69 @@ const StudentLiveClassrooms: React.FC = () => {
               studentId = studentId || sDoc.id;
               cachedClass = cachedClass || (sData.class || sData.grade || '').trim().toLowerCase();
               cachedSchoolId = cachedSchoolId || sData.schoolId || '';
-              cachedSchoolName = cachedSchoolName || sData.schoolName || sData.school || '';
-              cachedProgram = cachedProgram || String(sData.plan || sData.programName || sData.track || '').trim().toLowerCase();
             }
           } catch (e) {
             console.warn('Student identity lookup notice in LiveClassrooms:', e);
           }
         }
 
-        // Fetch personal links, school links, and class schedules in parallel
-        const [linkSnaps, schSnap, netlifySchedules] = await Promise.all([
+        const enrollmentCtx = await resolveFullStudentEnrollmentContext(uid);
+
+        const [linkSnaps, apiResult] = await Promise.all([
           Promise.all([
             ...(studentId ? [getDocs(query(collection(db, 'personalLinks'), where('studentId', '==', studentId))).catch(() => ({ docs: [] } as any))] : []),
             ...(uid ? [getDocs(query(collection(db, 'personalLinks'), where('userId', '==', uid))).catch(() => ({ docs: [] } as any))] : [])
           ]),
-          getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
-          auth.currentUser?.getIdToken().then(token => 
-            fetch(`/.netlify/functions/class-schedules?schoolId=${encodeURIComponent(cachedSchoolId)}&studentId=${encodeURIComponent(studentId)}`, {
-              headers: { Authorization: `Bearer ${token}` }
-            }).then(r => r.ok ? r.json() : { schedules: [] }).catch(() => ({ schedules: [] }))
-          ).catch(() => ({ schedules: [] }))
+          auth.currentUser
+            ? auth.currentUser
+                .getIdToken()
+                .then((token) =>
+                  fetch('/.netlify/functions/class-schedules', {
+                    headers: { Authorization: `Bearer ${token}` },
+                  })
+                    .then(async (r) => {
+                      if (!r.ok) return { ok: false, schedules: [] as any[] };
+                      const payload = await r.json();
+                      return { ok: true, schedules: Array.isArray(payload?.schedules) ? payload.schedules : [] };
+                    })
+                    .catch(() => ({ ok: false, schedules: [] as any[] }))
+                )
+                .catch(() => ({ ok: false, schedules: [] as any[] }))
+            : Promise.resolve({ ok: false, schedules: [] as any[] }),
         ]);
+
+        let rawSchedules: any[] = apiResult.schedules;
+        if (!apiResult.ok) {
+          const scopedQueries: Promise<any>[] = [];
+          const studentIds = Array.from(enrollmentCtx.ids).filter(Boolean).slice(0, 10);
+          if (studentIds.length > 0) {
+            scopedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('studentId', 'in', studentIds), limit(80))).catch(() => ({ docs: [] } as any))
+            );
+          }
+          if (enrollmentCtx.schoolId) {
+            scopedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', enrollmentCtx.schoolId), limit(100))).catch(() => ({ docs: [] } as any))
+            );
+          }
+          const parentIds = Array.from(enrollmentCtx.parentIds).filter(Boolean).slice(0, 10);
+          if (parentIds.length > 0) {
+            scopedQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('parentId', 'in', parentIds), limit(60))).catch(() => ({ docs: [] } as any))
+            );
+          }
+          const snaps = await Promise.all(scopedQueries);
+          rawSchedules = snaps.flatMap((snap: any) =>
+            (snap?.docs || []).map((d: any) => ({ id: d.id, ...d.data() }))
+          );
+        }
 
         const sessionMap = new Map<string, LiveSession>();
         const lagosNow = getLagosNowParts();
         const todayStr = lagosNow.dateKey;
         const currentTimeStr = `${String(Math.floor(lagosNow.minutesOfDay / 60)).padStart(2, '0')}:${String(lagosNow.minutesOfDay % 60).padStart(2, '0')}`;
 
-        // 1. Process personal links
+        // 1. Process personal links (Africa/Lagos half-open [start, end) live window)
         linkSnaps.forEach(snap => {
           snap.forEach((d: any) => {
             const x = d.data();
@@ -101,7 +136,7 @@ const StudentLiveClassrooms: React.FC = () => {
               else {
                 if (x.startTime && x.endTime) {
                   if (currentTimeStr < x.startTime) status = 'UPCOMING';
-                  else if (currentTimeStr >= x.startTime && currentTimeStr <= x.endTime) status = 'LIVE_NOW';
+                  else if (currentTimeStr >= x.startTime && currentTimeStr < x.endTime) status = 'LIVE_NOW';
                   else status = 'COMPLETED';
                 } else {
                   status = 'UPCOMING';
@@ -117,6 +152,7 @@ const StudentLiveClassrooms: React.FC = () => {
               description: x.description,
               meetingTime: x.meetingTime || (x.startTime && x.endTime ? `${x.startTime} - ${x.endTime}` : undefined),
               date: x.date,
+              formattedDate: x.date ? formatDateKeyFriendly(String(x.date).slice(0, 10)) : undefined,
               startTime: x.startTime,
               endTime: x.endTime,
               tutorName: x.tutorName,
@@ -126,25 +162,17 @@ const StudentLiveClassrooms: React.FC = () => {
         });
 
         // 2. Process class schedules using authoritative StudentEnrollmentContext & Africa/Lagos status resolver
-        const effective = getEffectiveAuth();
-        const enrollmentCtx = await resolveFullStudentEnrollmentContext(
-          effective.effectiveUid || uid
-        );
-
-        const combinedRaw = [
-          ...(Array.isArray(netlifySchedules?.schedules) ? netlifySchedules.schedules : []),
-          ...schSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }))
-        ];
-
         const seenScheduleIds = new Set<string>();
-        const studentSchedules = combinedRaw.filter((r: any) => {
-          if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
-          seenScheduleIds.add(r.id);
-          return doesScheduleMatchStudent(r, enrollmentCtx);
-        });
+        const studentSchedules = rawSchedules
+          .filter((r: any) => {
+            if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
+            seenScheduleIds.add(r.id);
+            return doesScheduleMatchStudent(r, enrollmentCtx);
+          })
+          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r));
 
         studentSchedules.forEach((r: any) => {
-          const date = r.date || '';
+          const date = String(r.date || '').slice(0, 10);
           const startTime = r.startTime || '';
           const endTime = r.endTime || '';
           const resolvedStatus = resolveAuthoritativeScheduleStatus(r, lagosNow).status;
@@ -165,19 +193,7 @@ const StudentLiveClassrooms: React.FC = () => {
             status = 'UPCOMING';
           }
 
-          let formattedDate = date;
-          if (date) {
-            try {
-              const d = new Date(date + 'T00:00:00');
-              const day = d.getDate();
-              const suffix = (day >= 11 && day <= 13) ? 'th' : ['th', 'st', 'nd', 'rd', 'th', 'th', 'th', 'th', 'th', 'th'][day % 10];
-              const dayName = d.toLocaleDateString('en-NG', { weekday: 'long' });
-              formattedDate = `${dayName}, ${day}${suffix} ${d.toLocaleDateString('en-NG', { month: 'long' })} ${d.getFullYear()}`;
-            } catch {
-              formattedDate = date;
-            }
-          }
-
+          const formattedDate = date ? formatDateKeyFriendly(date) : '';
           const resolvedLink = resolveOccurrenceMeetingLink(r);
 
           sessionMap.set(`sch-${r.id}`, {

@@ -1299,3 +1299,71 @@ test("Firestore rules deny direct client writes to all ecosystem collections & P
   assert.equal(healthRes.body.includes(TEST_ENV.BUILD_BUDS_API_KEY), false);
   assert.equal(healthRes.body.includes(TEST_ENV.CLOUDINARY_API_SECRET), false);
 });
+
+test("Contract V1.1 API version header (X-JBS-API-Version): v1 accepted, unsupported version rejected, outbound headers include v1", async () => {
+  const h = createTestHarness();
+  const apiPath = "/api/v1/integrations/build-buds/schools";
+
+  // Valid v1 header passes
+  const validRes = await h.handler({
+    httpMethod: "GET",
+    path: apiPath,
+    headers: {
+      ...h.signedServiceHeaders({ method: "GET", path: apiPath }),
+      "x-jbs-api-version": "v1",
+    },
+  });
+  assert.equal(validRes.statusCode, 200);
+  assert.equal(validRes.headers["X-Ecosystem-Api-Version"], "v1");
+  assert.equal(validRes.headers["X-Ecosystem-Contract-Version"], "1.1");
+
+  // Unsupported version header rejected cleanly
+  const badVerRes = await h.handler({
+    httpMethod: "GET",
+    path: apiPath,
+    headers: {
+      ...h.signedServiceHeaders({ method: "GET", path: apiPath }),
+      "x-jbs-api-version": "v99",
+    },
+  });
+  assert.equal(badVerRes.statusCode, 400);
+  assert.equal(JSON.parse(badVerRes.body).errorCode, "UNSUPPORTED_API_VERSION");
+
+  // Outbound webhook & community statistics include X-JBS-API-Version: v1
+  let whVersionHeader = null;
+  await enqueueAndDispatchSyncEvent({
+    eventType: "school.updated",
+    entityType: "school",
+    entityId: "sch_approved_01",
+    payload: { schoolId: "sch_approved_01" },
+    idempotencyKey: "idem_api_version_check_01",
+    store: h.syncStore,
+    fetchFn: async (_url, init) => {
+      whVersionHeader = init.headers["X-JBS-API-Version"];
+      return { ok: true, status: 200, text: async () => "ok" };
+    },
+    env: TEST_ENV,
+    now: new Date(h.getNowMs()),
+  });
+  assert.equal(whVersionHeader, "v1");
+
+  let statsVersionHeader = null;
+  await fetchBuildBudsCommunityStatistics(TEST_ENV, async (_url, init) => {
+    statsVersionHeader = init.headers["X-JBS-API-Version"];
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        registeredBuilders: 1,
+        verifiedJaystarblissBuilders: 1,
+        activeBuilders: { count: 1, windowDays: 30 },
+        publishedProjects: { total: 1, publicCount: 1, privateHubCount: 0 },
+        approvedShowcases: { submittedCount: 0, approvedCount: 0, publishedCount: 0 },
+        schoolParticipation: { syncedApprovedSchoolsCount: 1, activeParticipatingSchoolsCount: 1, schoolLinkedBuildersCount: 1 },
+        generatedAt: "2026-12-11T12:00:00.000Z",
+      }),
+    };
+  });
+  assert.equal(statsVersionHeader, "v1");
+});
+

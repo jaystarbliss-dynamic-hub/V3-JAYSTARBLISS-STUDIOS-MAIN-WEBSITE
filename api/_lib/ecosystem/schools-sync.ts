@@ -373,6 +373,7 @@ export async function dispatchSyncEventRecord(params: {
       method: "POST",
       headers: {
         "Content-Type": "application/json; charset=utf-8",
+        "X-JBS-API-Version": ECOSYSTEM_API_VERSION,
         "X-JBS-Service-Id": ECOSYSTEM_SOURCE_SYSTEM,
         "X-JBS-Key-Id": webhookKey.keyId,
         "X-JBS-Event": params.record.eventType,

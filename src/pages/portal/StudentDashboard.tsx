@@ -64,6 +64,10 @@ import { usePortalScrollRestoration } from '../../hooks/usePortalPageState';
 import { getActiveImpersonation, getEffectiveAuth } from '../../utils/impersonation';
 import {
   doesScheduleMatchStudent,
+  formatDateKeyFriendly,
+  getLagosNowParts,
+  normalizeScheduleWithAuthoritativeStatus,
+  resolveAuthoritativeScheduleStatus,
   resolveFullStudentEnrollmentContext,
 } from '../../lib/scheduleEngine';
 import {
@@ -1329,7 +1333,7 @@ export const StudentDashboard: React.FC = () => {
         setModules([]);
       }
 
-      // Class schedules (combining Netlify API + Firestore classSchedules with full school, cohort, and program interlinking)
+      // Class schedules: /.netlify/functions/class-schedules is authoritative; scoped Firestore queries act only as offline fallback
       let resolvedSchedulesList: any[] = [];
       try {
         const schId = (studentRecord?.schoolId || '').trim();
@@ -1340,51 +1344,65 @@ export const StudentDashboard: React.FC = () => {
         const pId = studentRecord?.parentId;
         const currentProg = resolvedProgramTitle.toLowerCase().trim();
 
-        const scopedScheduleQueries: Promise<any>[] = [];
-        if (currentStudentId) {
-          scopedScheduleQueries.push(
-            getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentStudentId), limit(60))).catch(
-              () => ({ docs: [] } as any)
-            )
-          );
-        }
-        if (currentUid && currentUid !== currentStudentId) {
-          scopedScheduleQueries.push(
-            getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentUid), limit(60))).catch(
-              () => ({ docs: [] } as any)
-            )
-          );
-        }
-        if (schId) {
-          scopedScheduleQueries.push(
-            getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', schId), limit(80))).catch(
-              () => ({ docs: [] } as any)
-            )
-          );
-        }
-        if (pId) {
-          scopedScheduleQueries.push(
-            getDocs(query(collection(db, 'classSchedules'), where('parentId', '==', String(pId)), limit(60))).catch(
-              () => ({ docs: [] } as any)
-            )
-          );
+        let apiSchedules: any[] = [];
+        let apiSucceeded = false;
+
+        if (authUser) {
+          try {
+            const token = await authUser.getIdToken();
+            if (token) {
+              const res = await fetch('/.netlify/functions/class-schedules', {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              if (res.ok) {
+                const payload = await res.json();
+                if (Array.isArray(payload?.schedules)) {
+                  apiSchedules = payload.schedules;
+                  apiSucceeded = true;
+                }
+              }
+            }
+          } catch {
+            // Fall through to scoped offline fallback below
+          }
         }
 
-        const [scopedScheduleSnaps, netlifySchedules] = await Promise.all([
-          Promise.all(scopedScheduleQueries),
-          authUser?.getIdToken().then((token: string | null | undefined) => 
-            token ? fetch(`/.netlify/functions/class-schedules?schoolId=${encodeURIComponent(schId)}&studentId=${encodeURIComponent(currentStudentId)}`, {
-              headers: { Authorization: `Bearer ${token}` }
-            }).then(r => r.ok ? r.json() : { schedules: [] }).catch(() => ({ schedules: [] })) : { schedules: [] }
-          ).catch(() => ({ schedules: [] }))
-        ]);
-
-        const combinedRaw = [
-          ...(Array.isArray(netlifySchedules?.schedules) ? netlifySchedules.schedules : []),
-          ...scopedScheduleSnaps.flatMap((snap: any) =>
+        let combinedRaw: any[] = apiSchedules;
+        if (!apiSucceeded) {
+          const scopedScheduleQueries: Promise<any>[] = [];
+          if (currentStudentId) {
+            scopedScheduleQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentStudentId), limit(60))).catch(
+                () => ({ docs: [] } as any)
+              )
+            );
+          }
+          if (currentUid && currentUid !== currentStudentId) {
+            scopedScheduleQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('studentId', '==', currentUid), limit(60))).catch(
+                () => ({ docs: [] } as any)
+              )
+            );
+          }
+          if (schId) {
+            scopedScheduleQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('schoolId', '==', schId), limit(80))).catch(
+                () => ({ docs: [] } as any)
+              )
+            );
+          }
+          if (pId) {
+            scopedScheduleQueries.push(
+              getDocs(query(collection(db, 'classSchedules'), where('parentId', '==', String(pId)), limit(60))).catch(
+                () => ({ docs: [] } as any)
+              )
+            );
+          }
+          const scopedScheduleSnaps = await Promise.all(scopedScheduleQueries);
+          combinedRaw = scopedScheduleSnaps.flatMap((snap: any) =>
             (snap?.docs || []).map((d: any) => ({ id: d.id, ...d.data() }))
-          ),
-        ];
+          );
+        }
 
         const enrollmentCtx = await resolveFullStudentEnrollmentContext(lookupUid || currentStudentId);
         if (currentStudentId) enrollmentCtx.ids.add(currentStudentId);
@@ -1403,11 +1421,13 @@ export const StudentDashboard: React.FC = () => {
         if (pEmail) enrollmentCtx.parentEmails.add(pEmail);
 
         const seenScheduleIds = new Set<string>();
-        const filtered = combinedRaw.filter((r: any) => {
-          if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
-          seenScheduleIds.add(r.id);
-          return doesScheduleMatchStudent(r, enrollmentCtx);
-        });
+        const filtered = combinedRaw
+          .filter((r: any) => {
+            if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
+            seenScheduleIds.add(r.id);
+            return doesScheduleMatchStudent(r, enrollmentCtx);
+          })
+          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r));
 
         resolvedSchedulesList = filtered;
         setStudentSchedules(filtered);
@@ -1559,65 +1579,53 @@ export const StudentDashboard: React.FC = () => {
     return Array.from(set);
   }, [student?.subjects, enrolledProgramName, releasedGrades]);
 
-  // Real-time comparison for Live vs Upcoming classes
+  // Real-time Africa/Lagos comparison for Live vs Upcoming classes
   const scheduleAnalysis = useMemo(() => {
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const lagosNow = getLagosNowParts();
 
     let liveSession: any = null;
     const upcoming: any[] = [];
 
     studentSchedules.forEach((s) => {
-      const date = s.date || '';
-      const startTime = s.startTime || '';
-      const endTime = s.endTime || '';
-      const explicitStatus = String(s.status || '').toUpperCase();
+      const date = String(s.date || '').slice(0, 10);
+      const resolved = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow);
 
-      if (['COMPLETED', 'ATTENDED', 'CANCELLED', 'ABSENT'].includes(explicitStatus)) {
+      if (
+        resolved.status === 'COMPLETED' ||
+        resolved.status === 'ATTENDED' ||
+        resolved.status === 'CANCELLED' ||
+        resolved.status === 'ABSENT' ||
+        resolved.status === 'RESCHEDULED' ||
+        resolved.status === 'NOT_COMPLETED'
+      ) {
         return;
       }
 
-      let formattedDate = date;
-      if (date) {
-        try {
-          const d = new Date(date + 'T00:00:00');
-          const day = d.getDate();
-          const suffix = (day >= 11 && day <= 13) ? 'th' : ['th', 'st', 'nd', 'rd', 'th', 'th', 'th', 'th', 'th', 'th'][day % 10];
-          const dayName = d.toLocaleDateString('en-NG', { weekday: 'long' });
-          formattedDate = `${dayName}, ${day}${suffix} ${d.toLocaleDateString('en-NG', { month: 'long' })} ${d.getFullYear()}`;
-        } catch {
-          formattedDate = date;
-        }
-      }
+      const formattedDate = date ? formatDateKeyFriendly(date) : '';
 
-      if (date < todayStr) {
+      if (resolved.isLiveNow || resolved.status === 'ONGOING') {
+        if (!liveSession) {
+          liveSession = {
+            ...s,
+            status: 'ONGOING',
+            formattedDate,
+            isLive: true,
+          };
+        } else {
+          upcoming.push({ ...s, status: resolved.status, formattedDate, isLive: false });
+        }
         return;
       }
 
-      if (date === todayStr) {
-        if (startTime && endTime) {
-          if (currentTimeStr >= startTime && currentTimeStr <= endTime) {
-            liveSession = { ...s, formattedDate, isLive: true };
-            return;
-          }
-          if (currentTimeStr > endTime) {
-            return;
-          }
-        } else if (explicitStatus === 'ONGOING') {
-          liveSession = { ...s, formattedDate, isLive: true };
-          return;
-        }
-      }
-
-      upcoming.push({ ...s, formattedDate, isLive: false });
+      upcoming.push({ ...s, status: resolved.status, formattedDate, isLive: false });
     });
 
-    upcoming.sort((a, b) => {
-      const cmpDate = (a.date || '').localeCompare(b.date || '');
-      if (cmpDate !== 0) return cmpDate;
-      return (a.startTime || '').localeCompare(b.startTime || '');
-    });
+    upcoming.sort(
+      (a, b) =>
+        String(a.date || '').localeCompare(String(b.date || '')) ||
+        String(a.startTime || '').localeCompare(String(b.startTime || '')) ||
+        String(a.id || '').localeCompare(String(b.id || ''))
+    );
 
     return { liveSession, upcoming: upcoming.slice(0, 3) };
   }, [studentSchedules]);

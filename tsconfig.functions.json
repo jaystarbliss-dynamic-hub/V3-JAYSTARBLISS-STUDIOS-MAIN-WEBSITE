@@ -29,7 +29,9 @@
     "netlify/functions/jdi-question-bank.ts",
     "netlify/functions/portal-access-login.ts",
     "netlify/functions/ecosystem-build-buds.ts",
-    "netlify/functions/ecosystem-admin.ts"
+    "netlify/functions/ecosystem-admin.ts",
+    "netlify/functions/class-schedules.ts",
+    "netlify/functions/class-schedule-status.ts"
   ],
   "exclude": [
     "node_modules"

@@ -17,12 +17,13 @@ import {
   Video,
   List,
 } from 'lucide-react';
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import UnifiedMonthlyCalendar, { type CalendarScheduleItem } from './UnifiedMonthlyCalendar';
 import {
+  formatDateKeyFriendly,
+  getLagosDayOfWeek,
   getLagosNowParts,
   resolveAuthoritativeScheduleStatus,
   resolveOccurrenceMeetingLink,
@@ -134,6 +135,14 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
   const [selectedClassFilter] = useState<string>('ALL');
   const [expandedSessionKeys, setExpandedSessionKeys] = useState<Record<string, boolean>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [statusModal, setStatusModal] = useState<{
+    occurrenceIds: string[];
+    newStatus: string;
+    reason: string;
+    newDate: string;
+    newStartTime: string;
+    newEndTime: string;
+  } | null>(null);
   const [, setClockTick] = useState(0);
 
   useEffect(() => {
@@ -141,25 +150,49 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
     return () => window.clearInterval(timer);
   }, []);
 
-  const handleUpdateStatus = async (occurrenceIds: string[], newStatus: string) => {
+  const submitStatusMutation = async (
+    occurrenceIds: string[],
+    newStatus: string,
+    extra: { reason?: string; newDate?: string; newStartTime?: string; newEndTime?: string } = {}
+  ) => {
     if (!canManageStatus) {
       toast.error('Only assigned tutors and platform administrators can update class session status.');
+      return;
+    }
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      toast.error('Your session has expired. Please sign in again.');
       return;
     }
     const targetId = occurrenceIds[0];
     setUpdatingId(targetId);
     try {
+      const token = await currentUser.getIdToken();
       await Promise.all(
-        occurrenceIds.map((id) =>
-          updateDoc(doc(db, 'classSchedules', id), {
-            status: newStatus,
-            ...(newStatus === 'NOT_COMPLETED' ? { completionSource: 'TUTOR_OVERRIDE' } : {}),
-            ...(newStatus === 'COMPLETED' ? { completionSource: 'MANUAL' } : {}),
-            updatedAt: serverTimestamp(),
-          })
-        )
+        occurrenceIds.map(async (id) => {
+          const response = await fetch('/.netlify/functions/class-schedule-status', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              scheduleId: id,
+              status: newStatus,
+              ...(extra.reason ? { reason: extra.reason } : {}),
+              ...(extra.newDate ? { newDate: extra.newDate } : {}),
+              ...(extra.newStartTime ? { newStartTime: extra.newStartTime } : {}),
+              ...(extra.newEndTime ? { newEndTime: extra.newEndTime } : {}),
+            }),
+          });
+          if (!response.ok) {
+            const errPayload = await response.json().catch(() => ({}));
+            throw new Error(errPayload?.error || 'Unable to update session status.');
+          }
+        })
       );
       toast.success(`Class session status marked as ${newStatus}.`);
+      setStatusModal(null);
       if (onRefresh) onRefresh();
     } catch (e) {
       console.error('Update status error:', e);
@@ -167,6 +200,27 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
     } finally {
       setUpdatingId(null);
     }
+  };
+
+  const handleUpdateStatus = async (occurrenceIds: string[], newStatus: string) => {
+    if (!canManageStatus) {
+      toast.error('Only assigned tutors and platform administrators can update class session status.');
+      return;
+    }
+    const upper = String(newStatus || '').toUpperCase();
+    if (['CANCELLED', 'ABSENT', 'NOT_COMPLETED', 'RESCHEDULED'].includes(upper)) {
+      const firstOcc = schedules.find((s) => s.id === occurrenceIds[0]);
+      setStatusModal({
+        occurrenceIds,
+        newStatus: upper,
+        reason: '',
+        newDate: firstOcc?.date || getLagosNowParts().dateKey,
+        newStartTime: firstOcc?.startTime || '09:00',
+        newEndTime: firstOcc?.endTime || '10:00',
+      });
+      return;
+    }
+    await submitStatusMutation(occurrenceIds, upper);
   };
 
   const toggleExpand = (key: string) => {
@@ -231,28 +285,8 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
       }`;
 
       if (!sessionMap.has(groupKey)) {
-        let formattedDate = itemDate;
-        let dayName = '';
-        try {
-          const d = new Date(itemDate + 'T00:00:00');
-          if (!isNaN(d.getTime())) {
-            const day = d.getDate();
-            const suffix =
-              day % 10 === 1 && day % 100 !== 11
-                ? 'st'
-                : day % 10 === 2 && day % 100 !== 12
-                ? 'nd'
-                : day % 10 === 3 && day % 100 !== 13
-                ? 'rd'
-                : 'th';
-            dayName = d.toLocaleDateString('en-NG', { weekday: 'long' });
-            formattedDate = `${dayName}, ${day}${suffix} ${d.toLocaleDateString('en-NG', {
-              month: 'long',
-            })} ${d.getFullYear()}`;
-          }
-        } catch {
-          // fallback
-        }
+        const formattedDate = itemDate ? formatDateKeyFriendly(String(itemDate).slice(0, 10)) : itemDate;
+        const dayName = itemDate ? getLagosDayOfWeek(String(itemDate).slice(0, 10)) : '';
 
         const resolvedItemLink = resolveOccurrenceMeetingLink(item as unknown as Record<string, unknown>);
         sessionMap.set(groupKey, {
@@ -397,21 +431,19 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
       const isDone =
         sess.overallStatus === 'COMPLETED' ||
         sess.overallStatus === 'ATTENDED' ||
-        sess.overallStatus === 'NOT_COMPLETED';
+        sess.overallStatus === 'NOT_COMPLETED' ||
+        sess.overallStatus === 'CANCELLED' ||
+        sess.overallStatus === 'ABSENT' ||
+        sess.overallStatus === 'RESCHEDULED';
       const isPast = sess.date < todayStr && sess.overallStatus !== 'ONGOING';
 
       if (viewTab === 'UPCOMING') {
         if (sess.overallStatus === 'ONGOING') return true;
         if (isDone || isPast) return false;
-        return true;
+        return sess.overallStatus === 'SCHEDULED';
       } else {
         if (sess.overallStatus === 'ONGOING') return false;
-        return (
-          isDone ||
-          isPast ||
-          sess.overallStatus === 'CANCELLED' ||
-          sess.overallStatus === 'ABSENT'
-        );
+        return isDone || isPast;
       }
     });
 
@@ -931,7 +963,12 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
                                   const matchingOcc = session.occurrences.find(
                                     (o) => o.classLevel === lvl
                                   );
-                                  const occStatus = matchingOcc?.status || session.overallStatus;
+                                  const occStatus = matchingOcc
+                                    ? resolveAuthoritativeScheduleStatus(
+                                        matchingOcc as unknown as Record<string, unknown>,
+                                        getLagosNowParts()
+                                      ).status
+                                    : session.overallStatus;
                                   const occTime =
                                     matchingOcc?.startTime && matchingOcc?.endTime
                                       ? `${matchingOcc.startTime} – ${matchingOcc.endTime}`
@@ -1007,6 +1044,114 @@ export const SchoolClassScheduleTimeline: React.FC<SchoolClassScheduleTimelinePr
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {statusModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!statusModal.reason.trim()) {
+                toast.error('Please provide a reason for this status update.');
+                return;
+              }
+              if (
+                statusModal.newStatus === 'RESCHEDULED' &&
+                (!statusModal.newDate ||
+                  !statusModal.newStartTime ||
+                  !statusModal.newEndTime ||
+                  statusModal.newEndTime <= statusModal.newStartTime)
+              ) {
+                toast.error('Please provide a valid new date and time range.');
+                return;
+              }
+              void submitStatusMutation(statusModal.occurrenceIds, statusModal.newStatus, {
+                reason: statusModal.reason.trim(),
+                newDate: statusModal.newDate,
+                newStartTime: statusModal.newStartTime,
+                newEndTime: statusModal.newEndTime,
+              });
+            }}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="text-sm font-black text-slate-900 dark:text-white">
+              Mark Class Session as {statusModal.newStatus.replace('_', ' ')}
+            </h3>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                Reason (required)
+              </label>
+              <textarea
+                rows={3}
+                value={statusModal.reason}
+                onChange={(e) =>
+                  setStatusModal((prev) => (prev ? { ...prev, reason: e.target.value } : prev))
+                }
+                placeholder="Provide clear context for students, parents, and school administrators..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2.5 text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {statusModal.newStatus === 'RESCHEDULED' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">New Date</label>
+                  <input
+                    type="date"
+                    value={statusModal.newDate}
+                    onChange={(e) =>
+                      setStatusModal((prev) => (prev ? { ...prev, newDate: e.target.value } : prev))
+                    }
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">Start</label>
+                  <input
+                    type="time"
+                    value={statusModal.newStartTime}
+                    onChange={(e) =>
+                      setStatusModal((prev) =>
+                        prev ? { ...prev, newStartTime: e.target.value } : prev
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 mb-1">End</label>
+                  <input
+                    type="time"
+                    value={statusModal.newEndTime}
+                    onChange={(e) =>
+                      setStatusModal((prev) =>
+                        prev ? { ...prev, newEndTime: e.target.value } : prev
+                      )
+                    }
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStatusModal(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(updatingId)}
+                className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-bold disabled:opacity-50"
+              >
+                {updatingId ? 'Saving...' : 'Confirm Status'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

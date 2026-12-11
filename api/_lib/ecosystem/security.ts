@@ -99,7 +99,7 @@ export function getCorsHeaders(
     headers["Access-Control-Allow-Credentials"] = "true";
     headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, OPTIONS";
     headers["Access-Control-Allow-Headers"] =
-      "Authorization, Content-Type, X-JBS-Service-Id, X-JBS-Key-Id, X-JBS-Signature, X-JBS-Timestamp, X-JBS-Nonce, X-Idempotency-Key";
+      "Authorization, Content-Type, X-JBS-API-Version, X-Ecosystem-Contract-Version, X-JBS-Service-Id, X-JBS-Key-Id, X-JBS-Signature, X-JBS-Timestamp, X-JBS-Nonce, X-Idempotency-Key";
   }
 
   return headers;
@@ -497,6 +497,16 @@ export async function verifyBuildBudsServiceRequest(params: {
       statusCode: 401,
       errorCode: "INVALID_SERVICE_IDENTITY",
       errorMessage: "Missing or invalid X-JBS-Service-Id header.",
+    };
+  }
+
+  const apiVersionHeader = getHeader(params.event.headers, "x-jbs-api-version").toLowerCase();
+  if (apiVersionHeader && apiVersionHeader !== "v1") {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: "UNSUPPORTED_API_VERSION",
+      errorMessage: "Unsupported X-JBS-API-Version header. Expected 'v1'.",
     };
   }
 

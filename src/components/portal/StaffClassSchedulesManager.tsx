@@ -33,6 +33,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   updateDoc,
@@ -63,8 +64,11 @@ import {
   calculateDurationMinutes,
   canTutorManageSchedule,
   deleteScheduleWithScope,
+  formatDateKeyFriendly,
   getLagosDateKey,
+  getLagosDayOfWeek,
   getLagosNowParts,
+  getMondayDateKey,
   isHistoricalOccurrence,
   loadSchedulingDirectory,
   normalizeScheduleWithAuthoritativeStatus,
@@ -140,19 +144,9 @@ type RosterAttendanceRow = {
 
 type EditScopeType = 'SINGLE' | 'SELECTED_FUTURE' | 'FUTURE_FROM_DATE' | 'SERIES';
 
-const monday = (date: string) => {
-  const d = new Date(`${date}T12:00:00`);
-  const n = d.getDay();
-  d.setDate(d.getDate() + (n === 0 ? -6 : 1 - n));
-  return d.toISOString().slice(0, 10);
-};
+const monday = (date: string) => getMondayDateKey(date);
 
-const label = (date: string) =>
-  new Date(`${date}T12:00:00`).toLocaleDateString('en-NG', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'short',
-  });
+const label = (date: string) => formatDateKeyFriendly(date);
 
 const statusLabel = (status?: string) => {
   const upper = String(status || 'SCHEDULED').toUpperCase();
@@ -326,7 +320,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       const rawName = tutorName || effective.effectiveName || sessionStorage.getItem('userName') || user?.displayName || '';
       const email = effective.effectiveEmail || sessionStorage.getItem('userEmail') || user?.email || '';
 
-      const [dirData, fallbackSchools, fallbackStudents, allSchedSnap, attendanceSnap] = await Promise.all([
+      const [dirData, fallbackSchools, fallbackStudents] = await Promise.all([
         loadSchedulingDirectory({
           role: 'tutor',
           uid,
@@ -339,16 +333,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         propStudents && propStudents.length
           ? Promise.resolve(propStudents)
           : fetchAcademicStudentsFallback().catch(() => []),
-        getDocs(collection(db, 'classSchedules')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'attendance')).catch(() => ({ docs: [] } as any)),
       ]);
-
-      const recordedScheduleIds = new Set<string>();
-      attendanceSnap.docs.forEach((d: any) => {
-        const sid = String(d.data()?.scheduleId || '').trim();
-        if (sid) recordedScheduleIds.add(sid);
-      });
-      setAttendanceScheduleIds(recordedScheduleIds);
 
       // Merge any prop/fallback schools into authorized schools list
       const schoolMap = new Map<string, AuthorizedSchoolOption>();
@@ -385,25 +370,95 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       });
       setStudents(fallbackStudents);
 
-      // Combine API schedules and direct Firestore schedules scoped to Tutor
-      let apiList: Schedule[] = [];
-      try {
-        const r = await fetch('/.netlify/functions/class-schedules', {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (r.ok) {
-          const data = await r.json();
-          if (Array.isArray(data.schedules)) {
-            apiList = data.schedules;
-          }
-        }
-      } catch {
-        // Fallback to direct Firestore
+      // Strictly scoped attendance queries (never unscoped collection scan)
+      const resolvedSchoolIds = resolvedSchools.map((s) => s.id).filter(Boolean);
+      const privateStudentIds = dirData.privateStudents.map((s) => s.id).filter(Boolean);
+      const attQueries: Promise<any>[] = [];
+      for (let i = 0; i < resolvedSchoolIds.length; i += 10) {
+        attQueries.push(
+          getDocs(
+            query(
+              collection(db, 'attendance'),
+              where('schoolId', 'in', resolvedSchoolIds.slice(i, i + 10)),
+              limit(200)
+            )
+          ).catch(() => ({ docs: [] } as any))
+        );
+      }
+      for (let i = 0; i < privateStudentIds.length; i += 10) {
+        attQueries.push(
+          getDocs(
+            query(
+              collection(db, 'attendance'),
+              where('studentId', 'in', privateStudentIds.slice(i, i + 10)),
+              limit(150)
+            )
+          ).catch(() => ({ docs: [] } as any))
+        );
       }
 
-      const firestoreList: Schedule[] = allSchedSnap.docs.map(
-        (d: any) => ({ id: d.id, ...d.data() } as Schedule)
-      );
+      // Authoritative /.netlify/functions/class-schedules primary with strictly scoped offline fallback
+      let apiList: Schedule[] = [];
+      let apiOk = false;
+      if (token) {
+        try {
+          const r = await fetch('/.netlify/functions/class-schedules', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (r.ok) {
+            const data = await r.json();
+            if (Array.isArray(data?.schedules)) {
+              apiList = data.schedules;
+              apiOk = true;
+            }
+          }
+        } catch {
+          // Fall through to scoped offline fallback below
+        }
+      }
+
+      const firestoreList: Schedule[] = [];
+      if (!apiOk) {
+        const tutorIds = Array.from(
+          new Set([uid, ...Array.from(dirData.tutorScope?.tutorIds || [])].map((v) => String(v || '').trim()).filter(Boolean))
+        );
+        const scopedQueries: Promise<any>[] = [];
+        if (tutorIds.length > 0) {
+          scopedQueries.push(
+            getDocs(
+              query(collection(db, 'classSchedules'), where('tutorId', 'in', tutorIds.slice(0, 10)), limit(150))
+            ).catch(() => ({ docs: [] } as any))
+          );
+        }
+        for (let i = 0; i < resolvedSchoolIds.length; i += 10) {
+          scopedQueries.push(
+            getDocs(
+              query(collection(db, 'classSchedules'), where('schoolId', 'in', resolvedSchoolIds.slice(i, i + 10)), limit(150))
+            ).catch(() => ({ docs: [] } as any))
+          );
+        }
+        for (let i = 0; i < privateStudentIds.length; i += 10) {
+          scopedQueries.push(
+            getDocs(
+              query(collection(db, 'classSchedules'), where('studentId', 'in', privateStudentIds.slice(i, i + 10)), limit(100))
+            ).catch(() => ({ docs: [] } as any))
+          );
+        }
+        const scopedSnaps = await Promise.all(scopedQueries);
+        scopedSnaps.forEach((snap: any) => {
+          snap?.docs?.forEach((d: any) => firestoreList.push({ id: d.id, ...d.data() } as Schedule));
+        });
+      }
+
+      const attSnaps = await Promise.all(attQueries);
+      const recordedScheduleIds = new Set<string>();
+      attSnaps.forEach((snap: any) => {
+        snap?.docs?.forEach((d: any) => {
+          const sid = String(d.data()?.scheduleId || '').trim();
+          if (sid) recordedScheduleIds.add(sid);
+        });
+      });
+      setAttendanceScheduleIds(recordedScheduleIds);
 
       const mergedMap = new Map<string, Schedule>();
       [...apiList, ...firestoreList].forEach((s) => {
@@ -1186,9 +1241,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         const isCustomLink = Boolean(cleanUrl && existingDefault && cleanUrl !== existingDefault);
         await updateDoc(doc(db, 'classSchedules', editing.id), {
           date: form.date,
-          dayOfWeek: new Date(`${form.date}T12:00:00`).toLocaleDateString('en-US', {
-            weekday: 'long',
-          }),
+          dayOfWeek: getLagosDayOfWeek(form.date),
           startTime: form.startTime,
           endTime: form.endTime,
           durationMinutes,
@@ -1384,17 +1437,47 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       setHolidayWeek(null);
       return;
     }
+    const reasonText = holidayReason.trim() || 'Tutor holiday / no classes this week';
     try {
-      const batch = writeBatch(db);
-      ids.forEach((id) =>
-        batch.update(doc(db, 'classSchedules', id), {
-          status: 'CANCELLED',
-          cancellationReason: holidayReason.trim() || 'Tutor holiday / no classes this week',
-          holidayWeek: true,
-          updatedAt: serverTimestamp(),
-        })
-      );
-      await batch.commit();
+      const user = auth.currentUser;
+      const token = user ? await user.getIdToken() : '';
+      let handledByApi = false;
+      if (token) {
+        try {
+          const results = await Promise.all(
+            ids.map((id) =>
+              fetch('/.netlify/functions/class-schedule-status', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  scheduleId: id,
+                  status: 'CANCELLED',
+                  reason: reasonText,
+                }),
+              })
+            )
+          );
+          if (results.every((r) => r.ok)) {
+            handledByApi = true;
+          }
+        } catch {
+          // Fall back to direct Firestore batch update below
+        }
+      }
+
+      if (!handledByApi) {
+        const batch = writeBatch(db);
+        ids.forEach((id) =>
+          batch.update(doc(db, 'classSchedules', id), {
+            status: 'CANCELLED',
+            cancellationReason: reasonText,
+            holidayWeek: true,
+            updatedAt: serverTimestamp(),
+          })
+        );
+        await batch.commit();
+      }
+
       toast.success('The selected week has been marked as a holiday.');
       setHolidayWeek(null);
       await load();

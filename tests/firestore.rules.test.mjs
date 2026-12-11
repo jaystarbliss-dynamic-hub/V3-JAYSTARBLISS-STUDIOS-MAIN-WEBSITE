@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { initializeTestEnvironment, assertSucceeds, assertFails } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
 
 const projectId = "demo-jaystarbliss-lms-rules";
 const rules = readFileSync(new URL("../firestore.rules", import.meta.url), "utf8");
@@ -17,6 +17,9 @@ before(async () => {
   await env.withSecurityRulesDisabled(async context => {
     const db = context.firestore();
     await setDoc(doc(db, "users", "school-admin"), { role: "SCHOOL_ADMIN", schoolId: "school-a" });
+    await setDoc(doc(db, "users", "tutor-a"), { role: "TUTOR", schoolId: "school-a" });
+    await setDoc(doc(db, "tutors", "tutor-a"), { role: "TUTOR", schoolId: "school-a" });
+    await setDoc(doc(db, "users", "disabled-student"), { role: "STUDENT", schoolId: "school-a", accountStatus: "DISABLED" });
     await setDoc(doc(db, "users", "parent-a"), { role: "PARENT", email: "parent-a@example.com" });
     await setDoc(doc(db, "users", "parent-b"), { role: "PARENT", email: "parent-b@example.com" });
     await setDoc(doc(db, "users", "super-admin"), { role: "SUPER_ADMIN" });
@@ -79,6 +82,40 @@ before(async () => {
     });
     await setDoc(doc(db, "jdiNotifications", "private-parent-b"), {
       recipientUid: "parent-b", isRead: false, title: "Another user private notice",
+    });
+
+    await setDoc(doc(db, "classSchedules", "sched-school-a"), {
+      title: "Robotics A",
+      targetType: "SCHOOL",
+      schoolId: "school-a",
+      tutorId: "tutor-a",
+      date: "2026-12-20",
+      startTime: "10:00",
+      endTime: "11:00",
+      status: "SCHEDULED",
+      meetingLink: "https://meet.google.com/school-a",
+    });
+    await setDoc(doc(db, "classSchedules", "sched-school-b"), {
+      title: "Robotics B",
+      targetType: "SCHOOL",
+      schoolId: "school-b",
+      tutorId: "tutor-b",
+      date: "2026-12-20",
+      startTime: "10:00",
+      endTime: "11:00",
+      status: "SCHEDULED",
+      meetingLink: "https://meet.google.com/school-b",
+    });
+    await setDoc(doc(db, "classSchedules", "sched-completed-a"), {
+      title: "Completed Robotics A",
+      targetType: "SCHOOL",
+      schoolId: "school-a",
+      tutorId: "tutor-a",
+      date: "2026-12-01",
+      startTime: "10:00",
+      endTime: "11:00",
+      status: "COMPLETED",
+      meetingLink: "https://meet.google.com/completed-a",
     });
   });
 });
@@ -198,3 +235,32 @@ test("school users cannot read or mutate legacy passcode documents directly", as
   const studentDb = env.authenticatedContext("student-a", { email: "student@example.com" }).firestore();
   await assertFails(getDoc(doc(studentDb, "schoolPasscodes", "school-a-passcode")));
 });
+
+test("classSchedules blocks cross-school reads, disabled users, unencrypted meeting links, school status/link edits, and historical deletes", async () => {
+  const tutorDb = env.authenticatedContext("tutor-a", { email: "tutor-a@example.com" }).firestore();
+  const schoolDb = env.authenticatedContext("school-admin", { email: "school@example.com" }).firestore();
+  const disabledDb = env.authenticatedContext("disabled-student", { email: "disabled@example.com" }).firestore();
+  const parentBDb = env.authenticatedContext("parent-b", { email: "parent-b@example.com" }).firestore();
+
+  // Disabled accounts cannot read even same-school schedules
+  await assertFails(getDoc(doc(disabledDb, "classSchedules", "sched-school-a")));
+
+  // Cross-tenant isolation: school-admin, tutor-a, and parent-b cannot read school-b or school-a inappropriately
+  await assertSucceeds(getDoc(doc(schoolDb, "classSchedules", "sched-school-a")));
+  await assertFails(getDoc(doc(schoolDb, "classSchedules", "sched-school-b")));
+  await assertFails(getDoc(doc(tutorDb, "classSchedules", "sched-school-b")));
+  await assertFails(getDoc(doc(parentBDb, "classSchedules", "sched-school-a")));
+
+  // School cannot modify meetingLink or status directly
+  await assertFails(updateDoc(doc(schoolDb, "classSchedules", "sched-school-a"), { meetingLink: "https://evil.example.com" }));
+  await assertFails(updateDoc(doc(schoolDb, "classSchedules", "sched-school-a"), { status: "CANCELLED" }));
+
+  // Tutor cannot inject insecure http:// meetingLink or transfer ownership
+  await assertFails(updateDoc(doc(tutorDb, "classSchedules", "sched-school-a"), { meetingLink: "http://insecure.example.com" }));
+  await assertFails(updateDoc(doc(tutorDb, "classSchedules", "sched-school-a"), { tutorId: "tutor-b" }));
+
+  // Non-admin tutors cannot delete COMPLETED schedules
+  await assertFails(deleteDoc(doc(tutorDb, "classSchedules", "sched-completed-a")));
+  await assertSucceeds(deleteDoc(doc(tutorDb, "classSchedules", "sched-school-a")));
+});
+

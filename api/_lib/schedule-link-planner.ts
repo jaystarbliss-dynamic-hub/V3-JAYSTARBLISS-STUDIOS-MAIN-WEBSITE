@@ -26,15 +26,125 @@ export type MeetingLinkUpdateScope =
   | "ALL_FUTURE"
   | "RESET_TO_DEFAULT";
 
-export type AuthoritativeScheduleStatus =
-  | "SCHEDULED"
-  | "ONGOING"
-  | "COMPLETED"
-  | "ATTENDED"
-  | "ABSENT"
-  | "CANCELLED"
-  | "RESCHEDULED"
-  | "NOT_COMPLETED";
+export const AUTHORITATIVE_SCHEDULE_STATUSES = [
+  "SCHEDULED",
+  "ONGOING",
+  "COMPLETED",
+  "ATTENDED",
+  "ABSENT",
+  "CANCELLED",
+  "RESCHEDULED",
+  "NOT_COMPLETED",
+] as const;
+
+export type AuthoritativeScheduleStatus = (typeof AUTHORITATIVE_SCHEDULE_STATUSES)[number];
+
+const AUTHORITATIVE_STATUS_SET = new Set<string>(AUTHORITATIVE_SCHEDULE_STATUSES);
+
+export function isValidScheduleStatus(value: unknown): value is AuthoritativeScheduleStatus {
+  return AUTHORITATIVE_STATUS_SET.has(String(value || "").trim().toUpperCase());
+}
+
+export function isValidDateKey(value: unknown): boolean {
+  const s = String(value || "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+export function isValidTime24(value: unknown): boolean {
+  const s = String(value || "").trim();
+  const match = /^(\d{2}):(\d{2})$/.exec(s);
+  if (!match) return false;
+  const hour = Number(match[1]);
+  const min = Number(match[2]);
+  return hour >= 0 && hour <= 23 && min >= 0 && min <= 59;
+}
+
+const WEEKDAY_NAMES_UTC = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+/**
+ * Pure calendar weekday computation for a YYYY-MM-DD key using UTC noon.
+ * Never drifts across browser/server timezones.
+ */
+export function getLagosDayOfWeek(dateKey: string): string {
+  if (!isValidDateKey(dateKey)) return "";
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  return WEEKDAY_NAMES_UTC[dt.getUTCDay()] || "";
+}
+
+/**
+ * Pure calendar date arithmetic on YYYY-MM-DD keys (immune to local/DST shifts).
+ */
+export function addDaysToDateKey(dateKey: string, days: number): string {
+  if (!isValidDateKey(dateKey)) return dateKey;
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    dt.getUTCDate()
+  ).padStart(2, "0")}`;
+}
+
+/**
+ * Returns the Monday YYYY-MM-DD key of the ISO week containing `dateKey`.
+ */
+export function getMondayDateKey(dateKey: string): string {
+  if (!isValidDateKey(dateKey)) return dateKey;
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const day = dt.getUTCDay();
+  const offset = day === 0 ? -6 : 1 - day;
+  return addDaysToDateKey(dateKey, offset);
+}
+
+/**
+ * Formats a YYYY-MM-DD key into a friendly date (e.g. "Thursday, 22nd April 2026")
+ * without browser-local timezone drift.
+ */
+export function formatDateKeyFriendly(dateKey: string): string {
+  if (!isValidDateKey(dateKey)) return String(dateKey || "");
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dayName = WEEKDAY_NAMES_UTC[dt.getUTCDay()] || "";
+  const monthNames = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
+  const monthName = monthNames[m - 1] || "";
+  const suffix =
+    d >= 11 && d <= 13
+      ? "th"
+      : ["th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th"][d % 10];
+  return `${dayName}, ${d}${suffix} ${monthName} ${y}`;
+}
 
 export type ScheduleDeleteScope =
   | "SINGLE"
@@ -146,17 +256,18 @@ export interface ResolvedScheduleStatusInfo {
 }
 
 /**
- * Single authoritative class-status resolver across the entire platform (Section 13).
+ * Single authoritative class-status resolver across the entire platform.
  *
- * Rules:
+ * Rules (Africa/Lagos):
  * - Respects explicit tutor/admin overrides: CANCELLED, RESCHEDULED, ABSENT, NOT_COMPLETED, ATTENDED.
- * - Respects already-stored COMPLETED sessions.
- * - For SCHEDULED or ONGOING sessions, compares scheduled date + endTime against Africa/Lagos time:
- *   - If date < lagosDateKey, OR (date === lagosDateKey && lagosMinutes > endMinutes),
+ * - Respects already-stored COMPLETED sessions (preserving AUTOMATIC vs MANUAL completionSource).
+ * - For SCHEDULED or ONGOING sessions, compares scheduled date + [startTime, endTime) against Africa/Lagos time:
+ *   - If date < lagosDateKey, OR (date === lagosDateKey && lagosMinutes >= endMinutes),
  *     the session is automatically COMPLETED (`completionSource: "AUTOMATIC"`).
- *   - If date === lagosDateKey && startMinutes <= lagosMinutes <= endMinutes,
+ *   - If date === lagosDateKey && startMinutes <= lagosMinutes < endMinutes,
  *     the session is ONGOING (`isLiveNow: true`).
  *   - If date > lagosDateKey (or today before startTime), the session is SCHEDULED.
+ * - Automatic completion NEVER fabricates individual attendance records (`ATTENDED` stays distinct).
  */
 export function resolveAuthoritativeScheduleStatus(
   occurrence: Partial<ScheduleOccurrenceLinkView>,
@@ -216,9 +327,10 @@ export function resolveAuthoritativeScheduleStatus(
   }
 
   const startMins = parseTimeToMinutes(occurrence.startTime, 9 * 60);
-  const endMins = parseTimeToMinutes(occurrence.endTime, Math.min(23 * 60 + 59, startMins + 60));
+  const parsedEndMins = parseTimeToMinutes(occurrence.endTime, Math.min(23 * 60 + 59, startMins + 60));
+  const endMins = parsedEndMins > startMins ? parsedEndMins : Math.min(23 * 60 + 59, startMins + 60);
 
-  if (occDate < lagos.dateKey || (occDate === lagos.dateKey && lagos.minutesOfDay > endMins)) {
+  if (occDate < lagos.dateKey || (occDate === lagos.dateKey && lagos.minutesOfDay >= endMins)) {
     return {
       storedStatus,
       status: "COMPLETED",
@@ -234,7 +346,7 @@ export function resolveAuthoritativeScheduleStatus(
   if (
     occDate === lagos.dateKey &&
     lagos.minutesOfDay >= startMins &&
-    lagos.minutesOfDay <= endMins
+    lagos.minutesOfDay < endMins
   ) {
     return {
       storedStatus,
@@ -803,5 +915,447 @@ export function buildMonthlyCalendarGrid(
     weeks,
     allCells,
     cells: allCells,
+  };
+}
+
+export type ScheduleViewerScope =
+  | "ADMIN"
+  | "TUTOR"
+  | "SCHOOL"
+  | "PARENT"
+  | "STUDENT"
+  | "INDIVIDUAL_STUDENT";
+
+export type ScheduleClassification =
+  | "UPCOMING"
+  | "ONGOING"
+  | "COMPLETED"
+  | "HISTORICAL_EXCEPTION";
+
+export interface NormalizedScheduleRecord {
+  id: string;
+  scheduleGroupId: string;
+  targetType: string;
+  title: string;
+  programId: string;
+  programName: string;
+  viewerScope: ScheduleViewerScope;
+  date: string;
+  dayOfWeek: string;
+  formattedDate: string;
+  startTime: string;
+  endTime: string;
+  lagosNow: LagosNowParts;
+  storedStatus: string;
+  status: AuthoritativeScheduleStatus;
+  isLiveNow: boolean;
+  isAutoCompleted: boolean;
+  isAutomaticallyCompleted: boolean;
+  completionSource: "AUTOMATIC" | "MANUAL" | "TUTOR_OVERRIDE" | null;
+  classification: ScheduleClassification;
+  isUpcoming: boolean;
+  isCompleted: boolean;
+  isHistoricalException: boolean;
+  deliveryMode: "online" | "physical";
+  locationRoom: string;
+  meetingLink: string;
+  defaultMeetingLink: string;
+  linkSource: MeetingLinkSource;
+  platform: string;
+  isLinkOverridden: boolean;
+  isValidHttpsLink: boolean;
+  rescheduleRelationship: {
+    rescheduledFromId: string | null;
+    rescheduledFromDate: string | null;
+    rescheduledToDate: string | null;
+    rescheduledToStartTime: string | null;
+    rescheduledToEndTime: string | null;
+    replacementId: string | null;
+    rescheduleReason: string | null;
+  };
+  associations: {
+    schoolId: string | null;
+    schoolName: string | null;
+    classLevel: string | null;
+    classLevels: string[];
+    studentId: string | null;
+    studentName: string | null;
+    parentId: string | null;
+    parentName: string | null;
+    tutorId: string | null;
+    tutorName: string | null;
+    matchedChildIds: string[];
+    matchedChildNames: string[];
+  };
+}
+
+const EXCEPTION_STATUSES = new Set<AuthoritativeScheduleStatus>([
+  "CANCELLED",
+  "RESCHEDULED",
+  "ABSENT",
+  "NOT_COMPLETED",
+]);
+
+export function classifyAuthoritativeSchedule(
+  status: AuthoritativeScheduleStatus
+): ScheduleClassification {
+  if (status === "ONGOING") return "ONGOING";
+  if (status === "COMPLETED" || status === "ATTENDED") return "COMPLETED";
+  if (EXCEPTION_STATUSES.has(status)) return "HISTORICAL_EXCEPTION";
+  return "UPCOMING";
+}
+
+/**
+ * Normalizes any raw Firestore/API schedule document into the canonical contract
+ * consumed identically by APIs, Student, Individual Student, Parent, School, Tutor, and Admin dashboards.
+ */
+export function normalizeScheduleForViewer<T extends Record<string, any>>(
+  raw: T,
+  options?: {
+    viewerScope?: ScheduleViewerScope;
+    nowOrLagos?: Date | LagosNowParts;
+    matchedChildIds?: string[];
+    matchedChildNames?: string[];
+  }
+): T & NormalizedScheduleRecord {
+  const lagosNow =
+    options?.nowOrLagos && typeof (options.nowOrLagos as LagosNowParts).dateKey === "string"
+      ? (options.nowOrLagos as LagosNowParts)
+      : getLagosNowParts((options?.nowOrLagos as Date) || new Date());
+
+  const date = String(raw.date || "").trim().slice(0, 10);
+  const startTime = String(raw.startTime || raw.daySessionStartTime || "").trim();
+  const endTime = String(raw.endTime || raw.daySessionEndTime || "").trim();
+  const resolvedStatus = resolveAuthoritativeScheduleStatus(
+    {
+      id: String(raw.id || ""),
+      date,
+      startTime,
+      endTime,
+      status: raw.status,
+      completionSource: raw.completionSource,
+      notCompletedReason: raw.notCompletedReason,
+      archivedAt: raw.archivedAt,
+      isArchived: raw.isArchived,
+    },
+    lagosNow
+  );
+
+  const linkInfo = resolveOccurrenceMeetingLink({
+    id: String(raw.id || ""),
+    meetingLink: raw.meetingLink,
+    defaultMeetingLink: raw.defaultMeetingLink,
+    linkSource: raw.linkSource,
+    platform: raw.platform,
+  });
+  const deliveryMode =
+    String(raw.deliveryMode || "online").trim().toLowerCase() === "physical"
+      ? "physical"
+      : "online";
+  const linkValidation = validateMeetingLinkUrl(linkInfo.effectiveLink);
+  const safeHttpsLink =
+    deliveryMode === "online" && linkInfo.effectiveLink && linkValidation.valid
+      ? linkValidation.normalizedUrl
+      : "";
+
+  const classification = classifyAuthoritativeSchedule(resolvedStatus.effectiveStatus);
+  const classLevels = Array.isArray(raw.classLevels)
+    ? raw.classLevels.map((v: unknown) => String(v || "").trim()).filter(Boolean)
+    : raw.classLevel
+      ? [String(raw.classLevel).trim()]
+      : [];
+
+  const matchedChildIds = Array.from(
+    new Set([
+      ...(Array.isArray(raw.matchedChildIds) ? raw.matchedChildIds.map(String) : []),
+      ...(options?.matchedChildIds || []),
+    ].filter(Boolean))
+  );
+  const matchedChildNames = Array.from(
+    new Set([
+      ...(Array.isArray(raw.matchedChildNames) ? raw.matchedChildNames.map(String) : []),
+      ...(options?.matchedChildNames || []),
+    ].filter(Boolean))
+  );
+
+  const replacementId =
+    raw.replacementId
+      ? String(raw.replacementId)
+      : raw.rescheduledToDate && raw.rescheduledToStartTime
+        ? `${String(raw.id || "")}-rescheduled-${String(raw.rescheduledToDate)}-${String(
+            raw.rescheduledToStartTime
+          ).replace(":", "")}`
+        : null;
+
+  return {
+    ...raw,
+    id: String(raw.id || ""),
+    scheduleGroupId: String(raw.scheduleGroupId || raw.id || ""),
+    targetType: String(raw.targetType || (raw.schoolId ? "SCHOOL" : "STUDENT")).toUpperCase(),
+    title: String(raw.title || raw.programName || "Class Session").trim(),
+    programId: String(raw.programId || raw.programmeId || "").trim(),
+    programName: String(raw.programName || raw.programmeName || raw.title || "").trim(),
+    viewerScope: options?.viewerScope || "STUDENT",
+    date,
+    dayOfWeek: String(raw.dayOfWeek || "").trim() || getLagosDayOfWeek(date),
+    formattedDate: formatDateKeyFriendly(date),
+    startTime,
+    endTime,
+    lagosNow,
+    storedStatus: resolvedStatus.storedStatus,
+    status: resolvedStatus.effectiveStatus,
+    isLiveNow: resolvedStatus.isLiveNow,
+    isAutoCompleted: resolvedStatus.isAutoCompleted,
+    isAutomaticallyCompleted: resolvedStatus.isAutomaticallyCompleted,
+    completionSource: resolvedStatus.completionSource,
+    classification,
+    isUpcoming: classification === "UPCOMING",
+    isCompleted: classification === "COMPLETED",
+    isHistoricalException: classification === "HISTORICAL_EXCEPTION",
+    deliveryMode,
+    locationRoom: deliveryMode === "physical" ? String(raw.locationRoom || "").trim() : "",
+    meetingLink: safeHttpsLink,
+    defaultMeetingLink:
+      linkInfo.defaultMeetingLink && validateMeetingLinkUrl(linkInfo.defaultMeetingLink).valid
+        ? validateMeetingLinkUrl(linkInfo.defaultMeetingLink).normalizedUrl
+        : "",
+    linkSource: linkInfo.linkSource,
+    platform: deliveryMode === "physical" ? "In-Person" : linkInfo.platform,
+    isLinkOverridden: linkInfo.isOverridden,
+    isValidHttpsLink: Boolean(safeHttpsLink),
+    rescheduleRelationship: {
+      rescheduledFromId: raw.rescheduledFromId ? String(raw.rescheduledFromId) : null,
+      rescheduledFromDate: raw.rescheduledFromDate ? String(raw.rescheduledFromDate) : null,
+      rescheduledToDate: raw.rescheduledToDate ? String(raw.rescheduledToDate) : null,
+      rescheduledToStartTime: raw.rescheduledToStartTime
+        ? String(raw.rescheduledToStartTime)
+        : raw.rescheduledStartTime
+          ? String(raw.rescheduledStartTime)
+          : null,
+      rescheduledToEndTime: raw.rescheduledToEndTime
+        ? String(raw.rescheduledToEndTime)
+        : raw.rescheduledEndTime
+          ? String(raw.rescheduledEndTime)
+          : null,
+      replacementId,
+      rescheduleReason: raw.rescheduleReason
+        ? String(raw.rescheduleReason)
+        : raw.rescheduledReason
+          ? String(raw.rescheduledReason)
+          : null,
+    },
+    associations: {
+      schoolId: raw.schoolId ? String(raw.schoolId) : null,
+      schoolName: raw.schoolName ? String(raw.schoolName) : null,
+      classLevel: classLevels[0] || (raw.classLevel ? String(raw.classLevel) : null),
+      classLevels,
+      studentId: raw.studentId ? String(raw.studentId) : null,
+      studentName: raw.studentName ? String(raw.studentName) : null,
+      parentId: raw.parentId ? String(raw.parentId) : null,
+      parentName: raw.parentName ? String(raw.parentName) : null,
+      tutorId: raw.tutorId ? String(raw.tutorId) : null,
+      tutorName: raw.tutorName ? String(raw.tutorName) : null,
+      matchedChildIds,
+      matchedChildNames,
+    },
+    matchedChildIds,
+    matchedChildNames,
+  };
+}
+
+export const REASON_REQUIRED_STATUSES = new Set<AuthoritativeScheduleStatus>([
+  "ABSENT",
+  "CANCELLED",
+  "RESCHEDULED",
+  "NOT_COMPLETED",
+]);
+
+export interface ValidatedStatusTransition {
+  ok: true;
+  status: AuthoritativeScheduleStatus;
+  reason: string;
+  idempotent: boolean;
+  newDate?: string;
+  newStartTime?: string;
+  newEndTime?: string;
+  replacementId?: string;
+}
+
+export interface RejectedStatusTransition {
+  ok: false;
+  statusCode: number;
+  error: string;
+}
+
+/**
+ * Pure validator for schedule status transitions and rescheduling.
+ * Guarantees strict allowlisting, required reasons, date/time validity, and idempotency.
+ */
+export function validateStatusTransitionRequest(params: {
+  existing: Record<string, any>;
+  scheduleId: string;
+  status: unknown;
+  reason?: unknown;
+  newDate?: unknown;
+  newStartTime?: unknown;
+  newEndTime?: unknown;
+  now?: Date;
+}): ValidatedStatusTransition | RejectedStatusTransition {
+  const rawStatus = String(params.status || "").trim().toUpperCase();
+  if (!isValidScheduleStatus(rawStatus)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `Invalid schedule status "${rawStatus || ""}".`,
+    };
+  }
+  const status = rawStatus as AuthoritativeScheduleStatus;
+  const reason = String(params.reason || "").trim();
+
+  if (REASON_REQUIRED_STATUSES.has(status) && reason.length < 2) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `A descriptive reason is required when marking a class ${status.toLowerCase().replace(/_/g, " ")}.`,
+    };
+  }
+
+  const existingStatus = String(params.existing?.status || "SCHEDULED").trim().toUpperCase();
+
+  if (status === "RESCHEDULED") {
+    const newDate = String(params.newDate || "").trim();
+    const newStartTime = String(params.newStartTime || "").trim();
+    const newEndTime = String(params.newEndTime || "").trim();
+
+    if (!isValidDateKey(newDate)) {
+      return { ok: false, statusCode: 400, error: "A valid reschedule date (YYYY-MM-DD) is required." };
+    }
+    if (!isValidTime24(newStartTime) || !isValidTime24(newEndTime)) {
+      return { ok: false, statusCode: 400, error: "Valid start and end times (HH:mm) are required." };
+    }
+    if (parseTimeToMinutes(newEndTime) <= parseTimeToMinutes(newStartTime)) {
+      return { ok: false, statusCode: 400, error: "Rescheduled end time must be after start time." };
+    }
+    if (
+      newDate === String(params.existing?.date || "").trim() &&
+      newStartTime === String(params.existing?.startTime || "").trim() &&
+      newEndTime === String(params.existing?.endTime || "").trim()
+    ) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "The rescheduled class must move to a different date or time slot.",
+      };
+    }
+
+    const lagosNow = getLagosNowParts(params.now || new Date());
+    if (
+      newDate < lagosNow.dateKey ||
+      (newDate === lagosNow.dateKey && parseTimeToMinutes(newEndTime) <= lagosNow.minutesOfDay)
+    ) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: "Rescheduled session must be scheduled in an active or future Africa/Lagos time slot.",
+      };
+    }
+
+    const replacementId = `${params.scheduleId}-rescheduled-${newDate}-${newStartTime.replace(":", "")}`;
+    const alreadySameReschedule =
+      existingStatus === "RESCHEDULED" &&
+      String(params.existing?.rescheduledToDate || "") === newDate &&
+      String(params.existing?.rescheduledToStartTime || "") === newStartTime &&
+      String(params.existing?.rescheduledToEndTime || "") === newEndTime;
+
+    return {
+      ok: true,
+      status,
+      reason,
+      idempotent: alreadySameReschedule,
+      newDate,
+      newStartTime,
+      newEndTime,
+      replacementId,
+    };
+  }
+
+  const existingReason =
+    status === "ABSENT"
+      ? String(params.existing?.absenceReason || "")
+      : status === "CANCELLED"
+        ? String(params.existing?.cancellationReason || "")
+        : status === "NOT_COMPLETED"
+          ? String(params.existing?.notCompletedReason || "")
+          : "";
+
+  const idempotent =
+    existingStatus === status &&
+    (!REASON_REQUIRED_STATUSES.has(status) || existingReason.trim() === reason);
+
+  return {
+    ok: true,
+    status,
+    reason,
+    idempotent,
+  };
+}
+
+/**
+ * Builds a clean replacement occurrence payload without leaking stale historical fields
+ * (absenceReason, cancellationReason, completedAt, previous reschedule targets, etc.).
+ */
+export function buildRescheduleReplacementPayload(params: {
+  sourceSchedule: Record<string, any>;
+  sourceId: string;
+  replacementId: string;
+  newDate: string;
+  newStartTime: string;
+  newEndTime: string;
+  reason: string;
+  now?: Date;
+}): Record<string, any> {
+  const now = params.now || new Date();
+  const cleanSource = { ...params.sourceSchedule };
+  const staleFields = [
+    "absenceReason",
+    "cancellationReason",
+    "notCompletedReason",
+    "completionSource",
+    "completedAt",
+    "rescheduledToDate",
+    "rescheduledToStartTime",
+    "rescheduledToEndTime",
+    "rescheduledDate",
+    "rescheduledStartTime",
+    "rescheduledEndTime",
+    "rescheduleReason",
+    "replacementId",
+    "statusUpdatedAt",
+    "statusUpdatedBy",
+    "statusUpdatedByName",
+    "statusUpdatedByRole",
+    "previousStatus",
+    "subClassStatuses",
+    "holidayWeek",
+  ];
+  for (const field of staleFields) {
+    delete cleanSource[field];
+  }
+
+  return {
+    ...cleanSource,
+    id: params.replacementId,
+    date: params.newDate,
+    dayOfWeek: getLagosDayOfWeek(params.newDate),
+    startTime: params.newStartTime,
+    endTime: params.newEndTime,
+    daySessionStartTime: params.newStartTime,
+    daySessionEndTime: params.newEndTime,
+    status: "SCHEDULED",
+    rescheduledFromId: params.sourceId,
+    rescheduledFromDate: String(params.sourceSchedule.date || ""),
+    rescheduledReason: params.reason,
+    createdAt: now,
+    updatedAt: now,
   };
 }

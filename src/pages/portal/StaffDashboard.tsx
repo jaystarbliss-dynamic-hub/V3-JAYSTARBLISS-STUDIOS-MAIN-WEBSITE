@@ -67,6 +67,12 @@ import {
   resolveTutorAssignedContext,
   type AcademicStudentRecord,
 } from '../../lib/academicFallback';
+import {
+  getLagosNowParts,
+  getMondayDateKey,
+  normalizeScheduleWithAuthoritativeStatus,
+  resolveAuthoritativeScheduleStatus,
+} from '../../lib/scheduleEngine';
 import PortalHeroBanner, {
   PORTAL_BANNER_BTN_GLASS,
   PORTAL_BANNER_BTN_LIGHT,
@@ -310,6 +316,7 @@ const StaffDashboard: React.FC = () => {
           let scopedAttendance: any[] = [];
           try {
             let loadedSchedules: any[] = [];
+            let apiSucceeded = false;
             if (currentUser && !effective.isMasquerading) {
               const token = await currentUser.getIdToken();
               const res = await fetch('/.netlify/functions/class-schedules', {
@@ -319,6 +326,7 @@ const StaffDashboard: React.FC = () => {
                 const data = await res.json().catch(() => ({}));
                 if (Array.isArray(data.schedules)) {
                   loadedSchedules = data.schedules;
+                  apiSucceeded = true;
                 }
               }
             }
@@ -331,7 +339,7 @@ const StaffDashboard: React.FC = () => {
             const assignedSchoolIdSet = new Set(assignedSchoolIdsList);
             const assignedStudentIdSet = new Set(assignedStudentIdsList);
 
-            if (!loadedSchedules.length) {
+            if (!apiSucceeded) {
               const schedQueries: Promise<any>[] = [];
               if (tutorCtx?.isAdmin) {
                 schedQueries.push(
@@ -368,21 +376,23 @@ const StaffDashboard: React.FC = () => {
               loadedSchedules = Array.from(schedMap.values());
             }
 
-            tutorSchedules = loadedSchedules.filter((s: any) => {
-              if (tutorCtx?.isAdmin) return true;
-              const sTutorId = String(s.tutorId || '').trim();
-              const sTutorEmail = String(s.tutorEmail || '').trim().toLowerCase();
-              const sTutorName = String(s.tutorName || '').trim().toLowerCase();
-              const sSchoolId = String(s.schoolId || '').trim();
-              const sStudentId = String(s.studentId || '').trim();
-              return (
-                (sTutorId && aliasIds.has(sTutorId)) ||
-                (tutorEmailLower && sTutorEmail === tutorEmailLower) ||
-                (tutorNameLower && sTutorName === tutorNameLower) ||
-                (sSchoolId && assignedSchoolIdSet.has(sSchoolId)) ||
-                (sStudentId && assignedStudentIdSet.has(sStudentId))
-              );
-            });
+            tutorSchedules = loadedSchedules
+              .filter((s: any) => {
+                if (tutorCtx?.isAdmin) return true;
+                const sTutorId = String(s.tutorId || '').trim();
+                const sTutorEmail = String(s.tutorEmail || '').trim().toLowerCase();
+                const sTutorName = String(s.tutorName || '').trim().toLowerCase();
+                const sSchoolId = String(s.schoolId || '').trim();
+                const sStudentId = String(s.studentId || '').trim();
+                return (
+                  (sTutorId && aliasIds.has(sTutorId)) ||
+                  (tutorEmailLower && sTutorEmail === tutorEmailLower) ||
+                  (tutorNameLower && sTutorName === tutorNameLower) ||
+                  (sSchoolId && assignedSchoolIdSet.has(sSchoolId)) ||
+                  (sStudentId && assignedStudentIdSet.has(sStudentId))
+                );
+              })
+              .map((s: any) => normalizeScheduleWithAuthoritativeStatus(s));
 
             // Fetch Attendance Records strictly scoped to assigned schools & private students (eliminates full-collection scan)
             const attQueries: Promise<any>[] = [];
@@ -630,22 +640,22 @@ const StaffDashboard: React.FC = () => {
     return Array.from(set).sort();
   }, [scopedStudents]);
 
-  // Compute Lessons Taken & Attendance Analytics for Recharts
+  // Compute Authoritative Lessons & Explicit Attendance Analytics for Recharts
   const dashboardAnalytics = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const lagosNow = getLagosNowParts();
     const scopedStudentIdSet = new Set(scopedStudents.map((s) => s.id));
 
-    // 1. Lessons summary counts
+    // 1. Lessons summary counts using Africa/Lagos authoritative statuses
     let completedLessons = 0;
     let scheduledUpcoming = 0;
     let absentOrMissed = 0;
     let rescheduledCount = 0;
 
     scopedSchedules.forEach((s) => {
-      const st = String(s.status || 'SCHEDULED').toUpperCase();
-      if (['COMPLETED', 'ATTENDED'].includes(st) || (st === 'SCHEDULED' && s.date && s.date < todayStr)) {
+      const st = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow).status;
+      if (st === 'COMPLETED' || st === 'ATTENDED') {
         completedLessons++;
-      } else if (st === 'ABSENT' || st === 'CANCELLED') {
+      } else if (st === 'ABSENT' || st === 'CANCELLED' || st === 'NOT_COMPLETED') {
         absentOrMissed++;
       } else if (st === 'RESCHEDULED') {
         rescheduledCount++;
@@ -654,7 +664,7 @@ const StaffDashboard: React.FC = () => {
       }
     });
 
-    // 2. Attendance Rate Calculation (combines explicit attendance records + session status records)
+    // 2. Explicit Attendance Rate Calculation (derived strictly from recorded attendance entries—never fabricated from schedule statuses)
     const filteredAttRecords = attendanceRecords.filter((rec) => {
       if (scopeMode === 'OVERALL') return true;
       if (scopeMode === 'SCHOOL') {
@@ -675,45 +685,33 @@ const StaffDashboard: React.FC = () => {
       }
     });
 
-    // Also include past/completed/absent schedule occurrences if not already in attendance collection
-    scopedSchedules.forEach((s) => {
-      const st = String(s.status || 'SCHEDULED').toUpperCase();
-      if (['COMPLETED', 'ATTENDED'].includes(st)) {
-        attendedUnits++;
-        totalTrackedUnits++;
-      } else if (st === 'ABSENT') {
-        totalTrackedUnits++;
-      } else if (st === 'SCHEDULED' && s.date && s.date < todayStr) {
-        attendedUnits++;
-        totalTrackedUnits++;
-      }
-    });
-
     const averageAttendanceRate: number | null =
       totalTrackedUnits > 0 ? Math.round((attendedUnits / totalTrackedUnits) * 100) : null;
 
-    // 3. Weekly Lessons Taken & Attendance Trend (Recharts series)
+    // 3. Weekly Lessons Taken & Attendance Trend (Recharts series in Africa/Lagos)
     const weekBuckets = new Map<
       string,
       { label: string; lessonsTaken: number; scheduled: number; attended: number; totalTrack: number }
     >();
 
     const allDates = [
-      ...scopedSchedules.map((s) => String(s.date || '')),
-      ...filteredAttRecords.map((a) => String(a.date || '')),
+      ...scopedSchedules.map((s) => String(s.date || '').slice(0, 10)),
+      ...filteredAttRecords.map((a) => String(a.date || '').slice(0, 10)),
     ]
-      .filter((d) => /^\d{4}-\d{2}-\d{2}/.test(d))
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
       .sort();
 
     if (allDates.length > 0) {
       allDates.forEach((dateStr) => {
-        const dt = new Date(`${dateStr.slice(0, 10)}T12:00:00`);
-        if (Number.isNaN(dt.getTime())) return;
-        const day = dt.getDay();
-        dt.setDate(dt.getDate() + (day === 0 ? -6 : 1 - day));
-        const weekKey = dt.toISOString().slice(0, 10);
-        const shortLabel = dt.toLocaleDateString('en-NG', { day: 'numeric', month: 'short' });
+        const weekKey = getMondayDateKey(dateStr);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) return;
         if (!weekBuckets.has(weekKey)) {
+          const dt = new Date(`${weekKey}T12:00:00Z`);
+          const shortLabel = dt.toLocaleDateString('en-NG', {
+            day: 'numeric',
+            month: 'short',
+            timeZone: 'Africa/Lagos',
+          });
           weekBuckets.set(weekKey, {
             label: shortLabel,
             lessonsTaken: 0,
@@ -725,34 +723,23 @@ const StaffDashboard: React.FC = () => {
       });
 
       scopedSchedules.forEach((s) => {
-        if (!s.date || !/^\d{4}-\d{2}-\d{2}/.test(s.date)) return;
-        const dt = new Date(`${s.date.slice(0, 10)}T12:00:00`);
-        const day = dt.getDay();
-        dt.setDate(dt.getDate() + (day === 0 ? -6 : 1 - day));
-        const weekKey = dt.toISOString().slice(0, 10);
+        const dateStr = String(s.date || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
+        const weekKey = getMondayDateKey(dateStr);
         const bucket = weekBuckets.get(weekKey);
         if (!bucket) return;
-        const st = String(s.status || 'SCHEDULED').toUpperCase();
-        if (
-          ['COMPLETED', 'ATTENDED'].includes(st) ||
-          (st === 'SCHEDULED' && s.date < todayStr)
-        ) {
+        const st = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow).status;
+        if (st === 'COMPLETED' || st === 'ATTENDED') {
           bucket.lessonsTaken += 1;
-          bucket.attended += 1;
-          bucket.totalTrack += 1;
-        } else if (st === 'ABSENT') {
-          bucket.totalTrack += 1;
-        } else {
+        } else if (st === 'SCHEDULED' || st === 'ONGOING') {
           bucket.scheduled += 1;
         }
       });
 
       filteredAttRecords.forEach((rec) => {
-        if (!rec.date || !/^\d{4}-\d{2}-\d{2}/.test(rec.date)) return;
-        const dt = new Date(`${rec.date.slice(0, 10)}T12:00:00`);
-        const day = dt.getDay();
-        dt.setDate(dt.getDate() + (day === 0 ? -6 : 1 - day));
-        const weekKey = dt.toISOString().slice(0, 10);
+        const dateStr = String(rec.date || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return;
+        const weekKey = getMondayDateKey(dateStr);
         const bucket = weekBuckets.get(weekKey);
         if (!bucket) return;
         bucket.totalTrack += 1;
@@ -814,20 +801,20 @@ const StaffDashboard: React.FC = () => {
     });
   }, [scopedStudents, rosterCategory, selectedClassFilter, rosterSearch]);
 
-  // Upcoming class reminders sorted by actual session date & startTime
+  // Upcoming class reminders sorted by actual Africa/Lagos session date & startTime
   const upcomingReminders = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const lagosNow = getLagosNowParts();
     return scopedSchedules
-      .filter((s) => {
-        if (!s.date) return false;
-        const st = String(s.status || 'SCHEDULED').toUpperCase();
-        if (['CANCELLED', 'ABSENT'].includes(st)) return false;
-        return s.date >= todayStr;
+      .map((s) => {
+        const resolved = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow);
+        return { ...s, status: resolved.status };
       })
+      .filter((s) => Boolean(s.date) && (s.status === 'SCHEDULED' || s.status === 'ONGOING'))
       .sort(
         (a, b) =>
           String(a.date || '').localeCompare(String(b.date || '')) ||
-          String(a.startTime || '').localeCompare(String(b.startTime || ''))
+          String(a.startTime || '').localeCompare(String(b.startTime || '')) ||
+          String(a.id || '').localeCompare(String(b.id || ''))
       )
       .slice(0, 6);
   }, [scopedSchedules]);

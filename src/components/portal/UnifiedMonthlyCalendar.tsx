@@ -111,7 +111,6 @@ export function getScheduleStatusPresentation(session: CalendarScheduleItem) {
           'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40',
       };
     case 'COMPLETED':
-    case 'ATTENDED':
       return {
         status: 'COMPLETED',
         label: isAutoCompleted ? 'Completed (Auto)' : 'Completed',
@@ -121,6 +120,17 @@ export function getScheduleStatusPresentation(session: CalendarScheduleItem) {
         pillClass: 'text-emerald-600 dark:text-emerald-400',
         cellChipClass:
           'bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/30',
+      };
+    case 'ATTENDED':
+      return {
+        status: 'ATTENDED',
+        label: 'Attended',
+        shortLabel: 'Attended',
+        dotClass: 'bg-teal-500',
+        textClass: 'text-teal-600 dark:text-teal-400',
+        pillClass: 'text-teal-600 dark:text-teal-400',
+        cellChipClass:
+          'bg-teal-50/80 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 border-teal-200 dark:border-teal-500/30',
       };
     case 'NOT_COMPLETED':
       return {
@@ -281,11 +291,12 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
 
   const formattedSelectedDate = useMemo(() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(selectedDateKey)) return selectedDateKey;
-    return new Date(`${selectedDateKey}T12:00:00`).toLocaleDateString('en-GB', {
+    return new Date(`${selectedDateKey}T12:00:00Z`).toLocaleDateString('en-GB', {
       weekday: 'long',
       day: 'numeric',
       month: 'long',
       year: 'numeric',
+      timeZone: 'Africa/Lagos',
     });
   }, [selectedDateKey]);
 

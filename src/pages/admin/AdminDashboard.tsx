@@ -5,7 +5,7 @@ import {
   ShieldCheck, CheckCircle2, MessageSquare,
   Keyboard, ExternalLink, Copy, Check, Edit2, Save, X, Image as ImageIcon,
   Clock, AlertCircle, ChevronRight, UserCheck, XCircle, Mail, Phone,
-  CreditCard, FileText, Layers, Briefcase, Bell
+  CreditCard, FileText, Layers, Briefcase, Bell, CalendarDays
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -32,6 +32,7 @@ import {
   setPortalCache,
 } from '../../lib/portalDataCache';
 import { fetchAllProgramsMap } from '../../lib/programHierarchy';
+import { getLagosNowParts, resolveAuthoritativeScheduleStatus } from '../../lib/scheduleEngine';
 import { usePortalScrollRestoration } from '../../hooks/usePortalPageState';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, 
@@ -118,7 +119,11 @@ const AdminDashboard: React.FC = () => {
     services: 0,
     resources: 0,
     exams: 0,
-    pendingEnrollments: 0
+    pendingEnrollments: 0,
+    scheduleOngoing: 0,
+    scheduleUpcoming: 0,
+    scheduleCompleted: 0,
+    scheduleMissedOrCancelled: 0,
   });
 
   const [inquiriesData, setInquiriesData] = useState<any[]>([]);
@@ -250,6 +255,7 @@ const AdminDashboard: React.FC = () => {
             edclubSnap,
             pendingEnrollmentsSnap,
             pendingStudentReqsSnap,
+            schedulesOverviewList,
           ] = await Promise.all([
             needUsers || scope === 'FINANCE_ADMIN' ? safeCount('users') : Promise.resolve(0),
             needSchoolsCount ? safeCount('schools') : Promise.resolve(0),
@@ -275,6 +281,26 @@ const AdminDashboard: React.FC = () => {
             needPendingEnrollments
               ? getDocs(query(collection(db, 'student_requests'), where('status', '==', 'pending'), limit(50))).catch(() => emptySnap)
               : Promise.resolve(emptySnap),
+            capabilities.canViewAcademicAnalytics
+              ? (async () => {
+                  try {
+                    const token = await auth.currentUser?.getIdToken();
+                    if (token) {
+                      const r = await fetch('/.netlify/functions/class-schedules?limit=300', {
+                        headers: { Authorization: `Bearer ${token}` },
+                      });
+                      if (r.ok) {
+                        const data = await r.json();
+                        if (Array.isArray(data?.schedules)) return data.schedules;
+                      }
+                    }
+                  } catch {
+                    // Fall through to bounded query
+                  }
+                  const snap = await getDocs(query(collection(db, 'classSchedules'), limit(300))).catch(() => emptySnap);
+                  return snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+                })()
+              : Promise.resolve([]),
           ]);
 
           let edclubState: AdminDashboardSnapshot['edclub'] | undefined;
@@ -375,6 +401,19 @@ const AdminDashboard: React.FC = () => {
               ? Math.max(0, studentsCountExact) + Math.max(0, indStudentsCountExact)
               : studentsList.length;
 
+          const lagosNow = getLagosNowParts();
+          let scheduleOngoing = 0;
+          let scheduleUpcoming = 0;
+          let scheduleCompleted = 0;
+          let scheduleMissedOrCancelled = 0;
+          (Array.isArray(schedulesOverviewList) ? schedulesOverviewList : []).forEach((s: any) => {
+            const st = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow).status;
+            if (st === 'ONGOING') scheduleOngoing += 1;
+            else if (st === 'SCHEDULED') scheduleUpcoming += 1;
+            else if (st === 'COMPLETED' || st === 'ATTENDED') scheduleCompleted += 1;
+            else scheduleMissedOrCancelled += 1;
+          });
+
           const resolvedSnapshot: AdminDashboardSnapshot = {
             metrics: {
               users: usersCountExact >= 0 ? Math.max(usersCountExact, usersSnap.size) : usersSnap.size,
@@ -386,6 +425,10 @@ const AdminDashboard: React.FC = () => {
               resources: resourcesList.length,
               exams: examsList.length,
               pendingEnrollments: pendingList.length,
+              scheduleOngoing,
+              scheduleUpcoming,
+              scheduleCompleted,
+              scheduleMissedOrCancelled,
             },
             usersData: usersList,
             studentsData: studentsList,
@@ -763,6 +806,32 @@ const AdminDashboard: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Authoritative Africa/Lagos Timetable Operations Strip */}
+      {capabilities.canViewAcademicAnalytics && (
+        <div className="pro-surface rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 flex items-center justify-center shrink-0">
+              <CalendarDays size={17} />
+            </div>
+            <div>
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                Timetable &amp; Live Class Operations (Africa/Lagos)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                {metrics.scheduleOngoing} Live · {metrics.scheduleUpcoming} Upcoming · {metrics.scheduleCompleted} Completed · {metrics.scheduleMissedOrCancelled} Cancelled/Moved
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/admin/schedules"
+            className="text-xs font-bold text-[#1E293B] dark:text-slate-200 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors inline-flex items-center gap-1"
+          >
+            <span>Open Class Schedules</span>
+            <ArrowUpRight size={13} />
+          </Link>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* PENDING STUDENT ENROLLMENTS & ACCESS APPROVALS QUEUE */}

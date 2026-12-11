@@ -137,11 +137,37 @@ service cloud.firestore {
         )
       );
     }
-    function hasStaffSchoolAccess(schoolId) { 
+    function hasStaffSchoolAccess(schoolId) {
       return isAuth() && (
-        isAnyAdmin() || 
-        isStaffOrTutor()
-      ); 
+        isAnyAdmin() ||
+        (
+          schoolId != null && schoolId != '' && isStaffOrTutor() && (
+            (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
+              schoolId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolIds', []) ||
+              schoolId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assignedSchoolIds', [])
+            )) ||
+            (exists(/databases/$(database)/documents/tutors/$(request.auth.uid)) && (
+              get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
+              schoolId in get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('schoolIds', []) ||
+              schoolId in get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('assignedSchoolIds', [])
+            )) ||
+            (exists(/databases/$(database)/documents/staff/$(request.auth.uid)) && (
+              get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
+              schoolId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('schoolIds', []) ||
+              schoolId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('assignedSchoolIds', [])
+            )) ||
+            (exists(/databases/$(database)/documents/schools/$(schoolId)) && (
+              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutorId', '') == request.auth.uid ||
+              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedTutorId', '') == request.auth.uid ||
+              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedStaffId', '') == request.auth.uid ||
+              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutorIds', []) ||
+              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedTutors', []) ||
+              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutors', [])
+            ))
+          )
+        )
+      );
     }
     function isSchoolUser() { 
       return isAuth() && (
@@ -185,6 +211,52 @@ service cloud.firestore {
     function isParentOfStudent(studentId) { return isAuth() && exists(/databases/$(database)/documents/individualStudents/$(studentId)) && get(/databases/$(database)/documents/individualStudents/$(studentId)).data.parentId == request.auth.uid; }
     function isOwnLearner(studentId) { return isAuth() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.userId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.userId == request.auth.uid))); }
     function isAssignedStaffToStudent(studentId) { return isStaffOrTutor() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.instructorId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.instructorId == request.auth.uid))); }
+
+    function isValidClassSchedulePayload(data) {
+      return data.get('status', 'SCHEDULED') in [
+          'SCHEDULED', 'ONGOING', 'COMPLETED', 'ATTENDED',
+          'ABSENT', 'CANCELLED', 'RESCHEDULED', 'NOT_COMPLETED'
+        ] &&
+        (!('title' in data) || (data.title is string && data.title.size() <= 200)) &&
+        (!('meetingLink' in data) || data.meetingLink == null || data.meetingLink == '' || (data.meetingLink is string && data.meetingLink.size() <= 1024 && data.meetingLink.matches('^https://.*'))) &&
+        (!('defaultMeetingLink' in data) || data.defaultMeetingLink == null || data.defaultMeetingLink == '' || (data.defaultMeetingLink is string && data.defaultMeetingLink.size() <= 1024 && data.defaultMeetingLink.matches('^https://.*')));
+    }
+    function isScheduleTutorOwner(data) {
+      return isAuth() && (
+        data.get('tutorId', '') == request.auth.uid ||
+        data.get('staffId', '') == request.auth.uid ||
+        data.get('assignedTutorId', '') == request.auth.uid ||
+        data.get('createdByUid', '') == request.auth.uid ||
+        data.get('createdBy', '') == request.auth.uid ||
+        (request.auth.token.email != null && data.get('tutorEmail', '').lower() == request.auth.token.email.lower())
+      );
+    }
+    function canTutorAccessSchedule(data) {
+      return isStaffOrTutor() && (
+        isScheduleTutorOwner(data) ||
+        (data.get('schoolId', '') != '' && hasStaffSchoolAccess(data.get('schoolId', ''))) ||
+        (data.get('studentId', '') != '' && isAssignedStaffToStudent(data.get('studentId', '')))
+      );
+    }
+    function canStudentReadSchedule(data) {
+      return isAuth() && (
+        data.get('studentId', '') == request.auth.uid ||
+        data.get('studentUid', '') == request.auth.uid ||
+        data.get('firebaseUid', '') == request.auth.uid ||
+        (userStudentDocId() != null && data.get('studentId', '') == userStudentDocId()) ||
+        (request.auth.token.email != null && data.get('studentEmail', '').lower() == request.auth.token.email.lower()) ||
+        (data.get('studentId', '') != '' && isOwnLearner(data.get('studentId', ''))) ||
+        (userParentId() != null && data.get('targetType', '') == 'PARENT' && data.get('parentId', '') == userParentId()) ||
+        (userSchoolId() != null && data.get('targetType', 'SCHOOL') == 'SCHOOL' && data.get('schoolId', '') == userSchoolId())
+      );
+    }
+    function canParentReadSchedule(data) {
+      return isAuth() && (
+        data.get('parentId', '') == request.auth.uid ||
+        (request.auth.token.email != null && data.get('parentEmail', '').lower() == request.auth.token.email.lower()) ||
+        (data.get('studentId', '') != '' && isParentOfStudent(data.get('studentId', '')))
+      );
+    }
 
     function isValidInitialIndividualStudentOnboarding(data) {
       return data.get('onboardingManaged', false) == true &&
@@ -959,33 +1031,64 @@ service cloud.firestore {
     }
     match /schoolPrograms/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /classSchedules/{scheduleId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
-      allow create: if isAnyAdmin() || isStaffOrTutor();
-      allow update: if isAnyAdmin() || (
-        isStaffOrTutor() && (
-          resource.data.get('tutorId', '') == request.auth.uid ||
-          resource.data.get('staffId', '') == request.auth.uid ||
-          resource.data.get('assignedTutorId', '') == request.auth.uid ||
-          resource.data.get('createdByUid', '') == request.auth.uid ||
-          hasStaffSchoolAccess(resource.data.get('schoolId', null))
+      allow read: if isAnyAdmin() || (
+        isActiveUserRecord() && (
+          canTutorAccessSchedule(resource.data) ||
+          (isSchoolUser() && resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', ''))) ||
+          canParentReadSchedule(resource.data) ||
+          canStudentReadSchedule(resource.data)
         )
-      ) || (
-        isSchoolUser() &&
-        isSameSchool(resource.data.get('schoolId', null)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'meetingLink', 'defaultMeetingLink', 'linkSource',
-          'meetingLinkUpdatedByUid', 'meetingLinkUpdatedByName', 'meetingLinkUpdatedAt'
-        ])
+      );
+      allow create: if isAnyAdmin() || (
+        isActiveUserRecord() &&
+        isStaffOrTutor() &&
+        isValidClassSchedulePayload(request.resource.data) &&
+        (
+          request.resource.data.get('tutorId', '') == request.auth.uid ||
+          request.resource.data.get('createdByUid', '') == request.auth.uid
+        ) &&
+        (
+          request.resource.data.get('schoolId', '') == '' ||
+          hasStaffSchoolAccess(request.resource.data.get('schoolId', ''))
+        ) &&
+        (
+          request.resource.data.get('studentId', '') == '' ||
+          isAssignedStaffToStudent(request.resource.data.get('studentId', '')) ||
+          (
+            request.resource.data.get('schoolId', '') != '' &&
+            hasStaffSchoolAccess(request.resource.data.get('schoolId', ''))
+          )
+        )
+      );
+      allow update: if isAnyAdmin() || (
+        isActiveUserRecord() &&
+        isValidClassSchedulePayload(request.resource.data) && (
+          (
+            canTutorAccessSchedule(resource.data) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'tutorId', 'staffId', 'assignedTutorId', 'schoolId', 'studentId',
+              'parentId', 'targetType', 'createdBy', 'createdByUid'
+            ])
+          ) ||
+          (
+            isSchoolUser() &&
+            resource.data.get('schoolId', '') != '' &&
+            isSameSchool(resource.data.get('schoolId', '')) &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'meetingLink', 'defaultMeetingLink', 'linkSource', 'platform',
+              'meetingLinkUpdatedByUid', 'meetingLinkUpdatedByName', 'meetingLinkUpdatedAt',
+              'tutorId', 'staffId', 'assignedTutorId', 'tutorName', 'tutorEmail',
+              'schoolId', 'schoolName', 'studentId', 'parentId', 'targetType',
+              'scheduleGroupId', 'status', 'completionSource', 'completedAt',
+              'createdBy', 'createdByUid'
+            ])
+          )
+        )
       );
       allow delete: if isAnyAdmin() || (
-        isStaffOrTutor() && (
-          resource.data.get('tutorId', '') == request.auth.uid ||
-          resource.data.get('staffId', '') == request.auth.uid ||
-          resource.data.get('assignedTutorId', '') == request.auth.uid ||
-          resource.data.get('createdByUid', '') == request.auth.uid ||
-          resource.data.get('createdBy', '') == request.auth.uid ||
-          hasStaffSchoolAccess(resource.data.get('schoolId', null))
-        )
+        isActiveUserRecord() &&
+        canTutorAccessSchedule(resource.data) &&
+        !(resource.data.get('status', 'SCHEDULED') in ['COMPLETED', 'ATTENDED', 'ABSENT', 'NOT_COMPLETED'])
       );
     }
     match /agreements/{agreementId} {

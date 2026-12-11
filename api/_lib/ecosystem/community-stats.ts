@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  ECOSYSTEM_API_VERSION,
   ECOSYSTEM_SOURCE_SYSTEM,
   type BuildBudsCommunityStatistics,
   type BuildBudsCommunityStatisticsMetrics,
@@ -188,6 +189,7 @@ export async function fetchBuildBudsCommunityStatistics(
 
     const headers: Record<string, string> = {
       Accept: "application/json",
+      "X-JBS-API-Version": ECOSYSTEM_API_VERSION,
       "X-JBS-Service-Id": ECOSYSTEM_SOURCE_SYSTEM,
       "X-JBS-Key-Id": serviceKey.keyId,
       "X-JBS-Timestamp": timestamp,

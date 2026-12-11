@@ -20,6 +20,11 @@ import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import { PortalLockdownView } from '../../components/portal/PortalLockdownView';
+import {
+  getLagosNowParts,
+  normalizeScheduleWithAuthoritativeStatus,
+  resolveAuthoritativeScheduleStatus,
+} from '../../lib/scheduleEngine';
 import PortalHeroBanner, {
   PORTAL_BANNER_BTN_GLASS,
   PORTAL_BANNER_BTN_LIGHT,
@@ -427,10 +432,12 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
           let resolvedSchedules: ClassSchedule[] = [];
           try {
             const scheduleResult = await jsonFetch<{ schedules: ClassSchedule[] }>('/.netlify/functions/class-schedules');
-            if (Array.isArray(scheduleResult.schedules) && scheduleResult.schedules.length > 0) {
-              resolvedSchedules = scheduleResult.schedules;
+            if (Array.isArray(scheduleResult?.schedules)) {
+              resolvedSchedules = scheduleResult.schedules.map((s) =>
+                normalizeScheduleWithAuthoritativeStatus(s as unknown as Record<string, unknown>) as unknown as ClassSchedule
+              );
             } else {
-              throw new Error('Empty from server, try Firestore query');
+              throw new Error('Malformed server schedule response');
             }
           } catch {
             const [schedSnap, nameSnap] = await Promise.all([
@@ -438,9 +445,15 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
               schoolRecordData.name ? getDocs(query(collection(db, 'classSchedules'), where('schoolName', '==', schoolRecordData.name), limit(120))).catch(() => ({ docs: [] })) : Promise.resolve({ docs: [] })
             ]);
             const schedMap = new Map<string, ClassSchedule>();
-            schedSnap.docs.forEach(d => schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule));
+            schedSnap.docs.forEach(d => {
+              const normalized = normalizeScheduleWithAuthoritativeStatus({ id: d.id, ...d.data() }) as unknown as ClassSchedule;
+              schedMap.set(d.id, normalized);
+            });
             nameSnap.docs.forEach(d => {
-              if (!schedMap.has(d.id)) schedMap.set(d.id, { id: d.id, ...d.data() } as ClassSchedule);
+              if (!schedMap.has(d.id)) {
+                const normalized = normalizeScheduleWithAuthoritativeStatus({ id: d.id, ...d.data() }) as unknown as ClassSchedule;
+                schedMap.set(d.id, normalized);
+              }
             });
             resolvedSchedules = Array.from(schedMap.values());
           }
@@ -517,11 +530,19 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
   }, [studentBreakdowns, school?.programs]);
 
   const upcomingSessionsPreview = useMemo(() => {
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const lagosNow = getLagosNowParts();
     return classSchedules
-      .filter(s => s.date >= todayStr && s.status !== 'CANCELLED' && s.status !== 'COMPLETED')
-      .sort((a, b) => `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`))
+      .map((s) => {
+        const resolved = resolveAuthoritativeScheduleStatus(s as unknown as Record<string, unknown>, lagosNow);
+        return { ...s, status: resolved.status };
+      })
+      .filter((s) => s.status === 'SCHEDULED' || s.status === 'ONGOING')
+      .sort(
+        (a, b) =>
+          String(a.date || '').localeCompare(String(b.date || '')) ||
+          String(a.startTime || '').localeCompare(String(b.startTime || '')) ||
+          String(a.id || '').localeCompare(String(b.id || ''))
+      )
       .slice(0, 4);
   }, [classSchedules]);
 

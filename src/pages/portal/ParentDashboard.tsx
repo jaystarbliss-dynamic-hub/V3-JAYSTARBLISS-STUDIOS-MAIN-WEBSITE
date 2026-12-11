@@ -63,7 +63,11 @@ import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, formatNormalizedClassDisplay, normalizeClassName } from '../../lib/classes';
 import {
   type StudentEnrollmentContext,
+  addDaysToDateKey,
   doesScheduleMatchStudent,
+  getLagosNowParts,
+  normalizeScheduleWithAuthoritativeStatus,
+  resolveAuthoritativeScheduleStatus,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
 import { ParentLearningTracks } from '../../components/portal/ParentLearningTracks';
@@ -385,9 +389,29 @@ const ParentDashboard: React.FC = () => {
           return !keys.some((k) => lockedChildSet.has(k));
         });
 
-        // Scoped schedule queries for this parent & unlocked children (replaces full `classSchedules` scan)
+        // Authoritative /.netlify/functions/class-schedules primary with scoped offline fallback
         const fetchScopedParentSchedules = async (): Promise<any[]> => {
           if (allChildrenLocked || unlockedChildList.length === 0) return [];
+          const currentUser = auth.currentUser;
+          if (currentUser) {
+            try {
+              const token = await currentUser.getIdToken();
+              if (token) {
+                const res = await fetch('/.netlify/functions/class-schedules', {
+                  headers: { Authorization: `Bearer ${token}` },
+                });
+                if (res.ok) {
+                  const data = await res.json();
+                  if (Array.isArray(data?.schedules)) {
+                    return data.schedules;
+                  }
+                }
+              }
+            } catch {
+              // Fall through to scoped offline fallback
+            }
+          }
+
           const childIdsForQuery = Array.from(
             new Set(
               unlockedChildList
@@ -484,7 +508,7 @@ const ParentDashboard: React.FC = () => {
         let resolvedSchedules: any[] = [];
         if (schedResult.status === 'fulfilled' && Array.isArray(schedResult.value) && unlockedChildList.length > 0) {
           const allScheds = schedResult.value;
-          const childContexts: StudentEnrollmentContext[] = unlockedChildList.map((c) => {
+          const childContexts: Array<{ childId: string; childName: string; ctx: StudentEnrollmentContext }> = unlockedChildList.map((c) => {
             const cAny = c as any;
             const cSchoolId = String(cAny.schoolId || '').trim();
             const cSchoolName = String(cAny.schoolName || cAny.school || '').trim();
@@ -499,28 +523,46 @@ const ParentDashboard: React.FC = () => {
               });
             }
             return {
-              ids: new Set(
-                [c.id, cAny.linkedStudentId, cAny.studentDocId, cAny.firebaseUid]
-                  .filter(Boolean)
-                  .map(String)
-              ),
-              emails: new Set([c.email].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
-              names: new Set([c.fullName, c.name].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
-              isSchoolStudent: Boolean(cSchoolId || cSchoolName),
-              schoolId: cSchoolId,
-              schoolName: cSchoolName,
-              className: String(c.class || c.grade || 'Grade 1'),
-              programIds: new Set([cAny.programId].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
-              programNames: cProgNames,
-              parentIds: new Set([userUid].filter(Boolean)),
-              parentEmails: new Set([userEmail].filter(Boolean)),
+              childId: String(cAny.studentDocId || cAny.linkedStudentId || c.id || ''),
+              childName: String(c.fullName || c.name || 'Enrolled Child').trim(),
+              ctx: {
+                ids: new Set(
+                  [c.id, cAny.linkedStudentId, cAny.studentDocId, cAny.firebaseUid]
+                    .filter(Boolean)
+                    .map(String)
+                ),
+                emails: new Set([c.email].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
+                names: new Set([c.fullName, c.name].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
+                isSchoolStudent: Boolean(cSchoolId || cSchoolName),
+                schoolId: cSchoolId,
+                schoolName: cSchoolName,
+                className: String(c.class || c.grade || 'Grade 1'),
+                programIds: new Set([cAny.programId].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
+                programNames: cProgNames,
+                parentIds: new Set([userUid].filter(Boolean)),
+                parentEmails: new Set([userEmail].filter(Boolean)),
+              },
             };
           });
-          resolvedSchedules = allScheds.filter((s: any) => {
-            const targetSid = String(s.studentId || s.childId || '').trim();
-            if (targetSid && lockedChildSet.has(targetSid)) return false;
-            return childContexts.some((ctx) => doesScheduleMatchStudent(s, ctx));
-          });
+          resolvedSchedules = allScheds
+            .map((s: any) => {
+              const targetSid = String(s.studentId || s.childId || '').trim();
+              if (targetSid && lockedChildSet.has(targetSid)) return null;
+              const matched = childContexts.filter((entry) => doesScheduleMatchStudent(s, entry.ctx));
+              if (matched.length === 0) return null;
+              const existingMatchedIds = Array.isArray(s.matchedChildIds) && s.matchedChildIds.length > 0
+                ? s.matchedChildIds
+                : matched.map((m) => m.childId).filter(Boolean);
+              const existingMatchedNames = Array.isArray(s.matchedChildNames) && s.matchedChildNames.length > 0
+                ? s.matchedChildNames
+                : matched.map((m) => m.childName).filter(Boolean);
+              return normalizeScheduleWithAuthoritativeStatus({
+                ...s,
+                matchedChildIds: existingMatchedIds,
+                matchedChildNames: existingMatchedNames,
+              });
+            })
+            .filter(Boolean);
           setSchedules(resolvedSchedules);
         } else {
           setSchedules([]);
@@ -692,23 +734,24 @@ const ParentDashboard: React.FC = () => {
     ];
   }, [assignments, assessments, analyticsChildId]);
 
-  // Chronological agenda grouping for schedules
+  // Chronological Africa/Lagos agenda grouping for active/upcoming schedules
   const groupedSchedules = useMemo(() => {
-    const now = new Date();
-    const todayKey = now.toISOString().slice(0, 10);
-    const tomorrow = new Date(now);
-    tomorrow.setDate(now.getDate() + 1);
-    const tomorrowKey = tomorrow.toISOString().slice(0, 10);
-    const weekEnd = new Date(now);
-    weekEnd.setDate(now.getDate() + 7);
-    const weekEndKey = weekEnd.toISOString().slice(0, 10);
+    const lagosNow = getLagosNowParts();
+    const todayKey = lagosNow.dateKey;
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const weekEndKey = addDaysToDateKey(todayKey, 7);
 
     const active = schedules
-      .filter((s) => String(s.status || '').toLowerCase() !== 'rescheduled')
+      .map((s) => {
+        const resolved = resolveAuthoritativeScheduleStatus(s as Record<string, unknown>, lagosNow);
+        return { ...s, status: resolved.status, completionSource: resolved.completionSource };
+      })
+      .filter((s) => s.status === 'SCHEDULED' || s.status === 'ONGOING')
       .sort(
         (a, b) =>
           String(a.date || '').localeCompare(String(b.date || '')) ||
-          String(a.startTime || '').localeCompare(String(b.startTime || ''))
+          String(a.startTime || '').localeCompare(String(b.startTime || '')) ||
+          String(a.id || '').localeCompare(String(b.id || ''))
       );
 
     const groups: { key: string; label: string; items: any[] }[] = [
