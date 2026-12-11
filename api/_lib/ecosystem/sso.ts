@@ -14,6 +14,8 @@ import {
   isSafePublicHttpsUrl,
   sanitizePlainText,
   sha256Hex,
+  timingSafeEqualStr,
+  type NonceStore,
 } from "./security.ts";
 import {
   evaluateStudentRecordPrivateHub,
@@ -21,6 +23,9 @@ import {
 } from "./private-hub.ts";
 
 export const SSO_CODE_TTL_SECONDS = 60;
+export const SSO_NONCE_REPLAY_TTL_MS = 10 * 60 * 1000; // 10 minutes
+export const MAX_SSO_STATE_LENGTH = 2048;
+export const MAX_SSO_NONCE_LENGTH = 512;
 
 export interface SsoCodeStore {
   saveCode(record: SsoAuthorizationCodeRecord): Promise<void>;
@@ -76,6 +81,64 @@ export class InMemorySsoCodeStore implements SsoCodeStore {
   }
 }
 
+function hasControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates an opaque cryptographic SSO parameter (`state` or `nonce`) WITHOUT silently truncating it.
+ */
+export function validateOpaqueSsoParam(
+  rawValue: string | null | undefined,
+  options: {
+    fieldName: "state" | "nonce";
+    maxLength: number;
+    required: boolean;
+  }
+): { ok: true; value: string } | { ok: false; errorCode: string; message: string } {
+  const errorCode = options.fieldName === "state" ? "INVALID_SSO_STATE" : "INVALID_SSO_NONCE";
+  if (rawValue === null || rawValue === undefined || rawValue === "") {
+    if (options.required) {
+      return {
+        ok: false,
+        errorCode,
+        message: `SSO ${options.fieldName} parameter is required.`,
+      };
+    }
+    return { ok: true, value: "" };
+  }
+
+  if (typeof rawValue !== "string") {
+    return {
+      ok: false,
+      errorCode,
+      message: `SSO ${options.fieldName} parameter must be a string.`,
+    };
+  }
+
+  if (rawValue.length > options.maxLength) {
+    return {
+      ok: false,
+      errorCode,
+      message: `SSO ${options.fieldName} exceeds maximum allowed length of ${options.maxLength} characters.`,
+    };
+  }
+
+  if (hasControlOrWhitespace(rawValue)) {
+    return {
+      ok: false,
+      errorCode,
+      message: `SSO ${options.fieldName} must not contain whitespace or control characters.`,
+    };
+  }
+
+  return { ok: true, value: rawValue };
+}
+
 export function getAllowedBuildBudsRedirectHosts(env: NodeJS.ProcessEnv = process.env): string[] {
   const hosts = new Set<string>(["buildbuds.jaystarblissstudios.com"]);
   const configuredBase = String(env.BUILD_BUDS_BASE_URL || "").trim();
@@ -119,7 +182,6 @@ export function validateBuildBudsRedirectUri(
   }
 
   const parsed = new URL(redirectUri);
-  // Strip any fragment and reject embedded credentials
   if (parsed.username || parsed.password || parsed.hash) {
     return {
       ok: false,
@@ -129,6 +191,80 @@ export function validateBuildBudsRedirectUri(
   }
 
   return { ok: true, normalized: parsed.toString() };
+}
+
+/**
+ * Validates Build Buds-initiated SSO entry parameters (`redirect_uri`, `state`, `nonce`)
+ * and builds the Jaystarbliss frontend SSO handoff URL (`/sso/build-buds`).
+ */
+export function buildSsoStartHandoffUrl(params: {
+  redirectUri?: string | null;
+  state?: string | null;
+  nonce?: string | null;
+  env?: NodeJS.ProcessEnv;
+}):
+  | { ok: true; location: string; redirectUri: string; state: string; nonce: string }
+  | { ok: false; statusCode: number; errorCode: string; message: string } {
+  const env = params.env || process.env;
+  const defaultCallback =
+    String(env.BUILD_BUDS_SSO_CALLBACK_URL || "").trim() ||
+    `${String(env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com").replace(/\/+$/, "")}/auth/jaystarbliss/callback`;
+
+  const candidateRedirect = String(params.redirectUri || defaultCallback).trim();
+  const redirectCheck = validateBuildBudsRedirectUri(candidateRedirect, env);
+  if ("errorCode" in redirectCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: redirectCheck.errorCode,
+      message: redirectCheck.message,
+    };
+  }
+
+  const stateCheck = validateOpaqueSsoParam(params.state, {
+    fieldName: "state",
+    maxLength: MAX_SSO_STATE_LENGTH,
+    required: false,
+  });
+  if ("errorCode" in stateCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: stateCheck.errorCode,
+      message: stateCheck.message,
+    };
+  }
+
+  const nonceCheck = validateOpaqueSsoParam(params.nonce, {
+    fieldName: "nonce",
+    maxLength: MAX_SSO_NONCE_LENGTH,
+    required: false,
+  });
+  if ("errorCode" in nonceCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: nonceCheck.errorCode,
+      message: nonceCheck.message,
+    };
+  }
+
+  const publicOrigin = String(env.PUBLIC_APP_URL || "https://jaystarblissstudios.com")
+    .trim()
+    .replace(/\/+$/, "");
+
+  const handoff = new URL(`${publicOrigin}/sso/build-buds`);
+  handoff.searchParams.set("redirect_uri", redirectCheck.normalized);
+  if (stateCheck.value) handoff.searchParams.set("state", stateCheck.value);
+  if (nonceCheck.value) handoff.searchParams.set("nonce", nonceCheck.value);
+
+  return {
+    ok: true,
+    location: handoff.toString(),
+    redirectUri: redirectCheck.normalized,
+    state: stateCheck.value,
+    nonce: nonceCheck.value,
+  };
 }
 
 export async function issueBuildBudsSsoCode(params: {
@@ -150,7 +286,7 @@ export async function issueBuildBudsSsoCode(params: {
     String(env.BUILD_BUDS_SSO_CALLBACK_URL || "").trim() ||
     `${String(env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com").replace(/\/+$/, "")}/auth/jaystarbliss/callback`;
 
-  const candidateRedirect = sanitizePlainText(params.redirectUri || defaultCallback, 512);
+  const candidateRedirect = String(params.redirectUri || defaultCallback).trim();
   const redirectCheck = validateBuildBudsRedirectUri(candidateRedirect, env);
   if ("errorCode" in redirectCheck) {
     return {
@@ -158,6 +294,35 @@ export async function issueBuildBudsSsoCode(params: {
       statusCode: 400,
       errorCode: redirectCheck.errorCode,
       message: redirectCheck.message,
+    };
+  }
+
+  // Never truncate cryptographic state or nonce supplied by Build Buds
+  const stateCheck = validateOpaqueSsoParam(params.state, {
+    fieldName: "state",
+    maxLength: MAX_SSO_STATE_LENGTH,
+    required: false,
+  });
+  if ("errorCode" in stateCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: stateCheck.errorCode,
+      message: stateCheck.message,
+    };
+  }
+
+  const nonceCheck = validateOpaqueSsoParam(params.nonce, {
+    fieldName: "nonce",
+    maxLength: MAX_SSO_NONCE_LENGTH,
+    required: false,
+  });
+  if ("errorCode" in nonceCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: nonceCheck.errorCode,
+      message: nonceCheck.message,
     };
   }
 
@@ -175,10 +340,8 @@ export async function issueBuildBudsSsoCode(params: {
 
   const rawCode = crypto.randomBytes(32).toString("base64url");
   const codeHash = sha256Hex(rawCode);
-  const state =
-    sanitizePlainText(params.state || "", 128) || crypto.randomBytes(16).toString("base64url");
-  const nonce =
-    sanitizePlainText(params.nonce || "", 128) || crypto.randomBytes(16).toString("base64url");
+  const state = stateCheck.value || crypto.randomBytes(24).toString("base64url");
+  const nonce = nonceCheck.value || crypto.randomBytes(24).toString("base64url");
 
   const issuedAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + SSO_CODE_TTL_SECONDS * 1000).toISOString();
@@ -222,10 +385,12 @@ export async function exchangeBuildBudsSsoCode(params: {
   code: string;
   redirectUri: string;
   state?: string | null;
+  nonce?: string | null;
   buildBudsUid?: string | null;
   serviceId: string;
   studentAdapter: StudentAuthorityLookupAdapter;
   ssoStore: SsoCodeStore;
+  nonceStore: NonceStore;
   env?: NodeJS.ProcessEnv;
   now?: Date;
 }): Promise<
@@ -237,13 +402,41 @@ export async function exchangeBuildBudsSsoCode(params: {
   const nowIso = now.toISOString();
 
   const rawCode = sanitizePlainText(params.code || "", 256);
-  const redirectUri = sanitizePlainText(params.redirectUri || "", 512);
+  const redirectUri = String(params.redirectUri || "").trim();
   if (!rawCode || rawCode.length < 20 || !redirectUri) {
     return {
       ok: false,
       statusCode: 400,
       errorCode: "INVALID_SSO_EXCHANGE_REQUEST",
       message: "Authorization code and redirectUri are required.",
+    };
+  }
+
+  const stateCheck = validateOpaqueSsoParam(params.state, {
+    fieldName: "state",
+    maxLength: MAX_SSO_STATE_LENGTH,
+    required: true,
+  });
+  if ("errorCode" in stateCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: "SSO_STATE_MISMATCH",
+      message: "Original SSO state parameter is required and must match the authorization request.",
+    };
+  }
+
+  const nonceCheck = validateOpaqueSsoParam(params.nonce, {
+    fieldName: "nonce",
+    maxLength: MAX_SSO_NONCE_LENGTH,
+    required: true,
+  });
+  if ("errorCode" in nonceCheck) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: "SSO_NONCE_MISMATCH",
+      message: "Original SSO nonce parameter is required and must match the authorization request.",
     };
   }
 
@@ -300,12 +493,33 @@ export async function exchangeBuildBudsSsoCode(params: {
     };
   }
 
-  if (params.state && sanitizePlainText(params.state, 128) !== record.state) {
+  if (!timingSafeEqualStr(stateCheck.value, record.state)) {
     return {
       ok: false,
       statusCode: 400,
       errorCode: "SSO_STATE_MISMATCH",
       message: "SSO state parameter mismatch.",
+    };
+  }
+
+  if (!timingSafeEqualStr(nonceCheck.value, record.nonce)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: "SSO_NONCE_MISMATCH",
+      message: "SSO nonce parameter mismatch.",
+    };
+  }
+
+  // Persist single-use SSO nonce consumption across serverless instances
+  const nonceKey = sha256Hex(`sso:nonce:${BUILD_BUDS_APP_ID}:${record.nonce}`);
+  const nonceFresh = await params.nonceStore.consumeOnce(nonceKey, SSO_NONCE_REPLAY_TTL_MS);
+  if (!nonceFresh) {
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: "SSO_NONCE_REPLAYED",
+      message: "SSO nonce has already been consumed and cannot be replayed.",
     };
   }
 

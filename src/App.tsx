@@ -125,6 +125,7 @@ const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReport
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
 const AdminEcosystem = lazy(() => import("./pages/admin/AdminEcosystem"));
 const AdminShowcaseSubmissions = lazy(() => import("./pages/admin/AdminShowcaseSubmissions"));
+const BuildBudsSsoStart = lazy(() => import("./pages/BuildBudsSsoStart"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
 import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
 import { getPortalCache, setPortalCache } from "./lib/portalDataCache";
@@ -429,6 +430,8 @@ function AnimatedRoutes() {
         <Route path="/unsubscribe" element={<PageTransition><Unsubscribe /></PageTransition>} />
         <Route path="/portal" element={<PageTransition><SecurePortalLogin /></PageTransition>} />
         <Route path="/register" element={<PageTransition><Register /></PageTransition>} />
+        <Route path="/sso/build-buds" element={<BuildBudsSsoStart />} />
+        <Route path="/auth/build-buds/start" element={<BuildBudsSsoStart />} />
 
         <Route
           path="/portal/student/exams/:attemptId"

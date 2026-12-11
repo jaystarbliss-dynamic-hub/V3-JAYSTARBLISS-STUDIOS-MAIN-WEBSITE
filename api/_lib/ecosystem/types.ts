@@ -1,4 +1,5 @@
 export const ECOSYSTEM_API_VERSION = "v1" as const;
+export const ECOSYSTEM_CONTRACT_VERSION = "1.1" as const;
 export const ECOSYSTEM_SOURCE_SYSTEM = "jaystarbliss-studios" as const;
 export const BUILD_BUDS_APP_ID = "build-buds" as const;
 
@@ -26,6 +27,7 @@ export interface BuildBudsSchoolDirectoryItem {
 
 export interface BuildBudsSchoolsResponse {
   apiVersion: typeof ECOSYSTEM_API_VERSION;
+  contractVersion: typeof ECOSYSTEM_CONTRACT_VERSION;
   sourceSystem: typeof ECOSYSTEM_SOURCE_SYSTEM;
   schools: BuildBudsSchoolDirectoryItem[];
   pagination: {
@@ -44,6 +46,7 @@ export interface BuildBudsSchoolsResponse {
 export type PrivateHubEntitlementStatus =
   | "ACTIVE_ELIGIBLE"
   | "INACTIVE_NOT_ENROLLED"
+  | "EXPIRED"
   | "LOCKED_BILLING"
   | "REVOKED"
   | "SUSPENDED"
@@ -59,7 +62,10 @@ export type PrivateHubReasonCode =
   | "ACCOUNT_DISABLED_OR_SUSPENDED"
   | "PORTAL_ACCESS_RESTRICTED"
   | "PRIVATE_HUB_EXPLICITLY_REVOKED"
+  | "PRIVATE_HUB_ENTITLEMENT_EXPIRED"
   | "PRIVATE_HUB_NOT_ENTITLED"
+  | "MISSING_ENTITLEMENT_RECORD"
+  | "ENTITLEMENT_DATA_INCONSISTENT"
   | "ACCOUNT_LOCKED_OR_RESTRICTED"
   | "HISTORICAL_ONLY_NO_ACTIVE_ENTITLEMENT"
   | "NO_ACTIVE_ENROLMENT";
@@ -164,9 +170,14 @@ export type EcosystemSyncEventType =
   | "school.suspended"
   | "school.deaffiliated"
   | "school.reactivated"
-  | "student.entitlement.revoked"
-  | "student.entitlement.restored"
-  | "student.session.logout";
+  | "student.entitlement_updated"
+  | "student.suspended"
+  | "student.revoked"
+  | "student.entitlement_restored"
+  | "student.session.logout"
+  | "showcase.status_updated";
+
+export type EcosystemSyncEntityType = "school" | "student" | "showcase";
 
 export type EcosystemSyncDeliveryStatus =
   | "PENDING"
@@ -179,7 +190,7 @@ export interface EcosystemSyncEventRecord {
   idempotencyKey: string;
   targetApp: EcosystemAppId;
   eventType: EcosystemSyncEventType;
-  entityType: "school" | "student";
+  entityType: EcosystemSyncEntityType;
   entityId: string;
   payload: Record<string, unknown>;
   status: EcosystemSyncDeliveryStatus;
@@ -272,6 +283,8 @@ export interface ShowcaseSubmissionRecord {
     reviewedAt: string;
   } | null;
   publishedPortfolioId: string | null;
+  publishedPortfolioSlug?: string | null;
+  publishedUrl?: string | null;
   publishedAt: string | null;
   publishedBy: {
     adminUid: string;
@@ -280,6 +293,17 @@ export interface ShowcaseSubmissionRecord {
   auditHistory: ShowcaseAuditEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ShowcaseSubmissionStatusResponse {
+  apiVersion: typeof ECOSYSTEM_API_VERSION;
+  submissionId: string;
+  sourceProjectId: string;
+  status: ShowcaseSubmissionStatus;
+  reviewerResponse: string | null;
+  updatedAt: string;
+  publishedUrl?: string | null;
+  publishedAt?: string | null;
 }
 
 export type CloudinaryUploadScope =
@@ -316,19 +340,38 @@ export interface SignedCloudinaryUploadResponse {
   ownershipTrackingId: string;
 }
 
-export interface BuildBudsCommunityOverview {
+export interface BuildBudsCommunityStatisticsMetrics {
+  registeredBuilders: number;
+  verifiedJaystarblissBuilders: number;
+  activeBuilders: {
+    count: number;
+    windowDays: number;
+  };
+  publishedProjects: {
+    total: number;
+    publicCount: number;
+    privateHubCount: number;
+  };
+  approvedShowcases: {
+    submittedCount: number;
+    approvedCount: number;
+    publishedCount: number;
+  };
+  schoolParticipation: {
+    syncedApprovedSchoolsCount: number;
+    activeParticipatingSchoolsCount: number;
+    schoolLinkedBuildersCount: number;
+  };
+  activeDiscussionsCount?: number | null;
+  pendingModerationCount?: number | null;
+  generatedAt: string;
+}
+
+export interface BuildBudsCommunityStatistics {
   available: boolean;
   status: "LIVE" | "UNCONFIGURED" | "UNAVAILABLE";
   fetchedAt: string;
   sourceUrl: string | null;
   errorMessage: string | null;
-  metrics: {
-    activeCommunityUsers: number;
-    verifiedJaystarblissStudents: number;
-    publicProjectsCount: number;
-    privateHubProjectsCount: number;
-    activeDiscussionsCount: number;
-    pendingModerationCount: number;
-    approvedAffiliatedSchoolsCount: number;
-  } | null;
+  metrics: BuildBudsCommunityStatisticsMetrics | null;
 }

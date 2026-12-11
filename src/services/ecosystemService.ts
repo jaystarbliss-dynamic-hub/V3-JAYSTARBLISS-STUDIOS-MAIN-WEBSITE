@@ -1,6 +1,6 @@
 import { auth } from '../lib/firebase';
 import type {
-  BuildBudsCommunityOverview,
+  BuildBudsCommunityStatistics,
   EcosystemIdentityLinkRecord,
   EcosystemSyncEventRecord,
   ShowcaseSubmissionRecord,
@@ -10,16 +10,25 @@ import type {
 
 export interface EcosystemOverviewResponse {
   apiVersion: string;
+  contractVersion?: string;
   integration: {
     appId: string;
     appName: string;
     subdomain: string;
-    status: 'CONNECTED' | 'PARTIALLY_CONFIGURED' | 'NOT_CONFIGURED';
+    status: 'CONNECTED' | 'DEGRADED' | 'PARTIALLY_CONFIGURED' | 'NOT_CONFIGURED';
+    liveCommunicationVerified: boolean;
+    ssoReady: boolean;
+    serviceAuthReady: boolean;
+    serviceKeyId: string | null;
+    webhookReady: boolean;
+    webhookKeyId: string | null;
+    cloudinarySigningReady: boolean;
     credentialsConfigured: boolean;
     webhookConfigured: boolean;
     cloudinarySigningConfigured: boolean;
     lastSyncAttemptAt: string | null;
     lastSuccessfulSyncAt: string | null;
+    lastSuccessfulSchoolSyncAt: string | null;
     lastSyncError: string | null;
   };
   metrics: {
@@ -33,10 +42,19 @@ export interface EcosystemOverviewResponse {
     publishedBuildBudsProjectsCount: number;
     failedSyncEventsCount: number;
     submissionCounts: Record<ShowcaseSubmissionStatus, number>;
+    showcasePublicationSummary: {
+      totalSubmitted: number;
+      pendingReview: number;
+      underReview: number;
+      changesRequested: number;
+      approvedAwaitingPublish: number;
+      published: number;
+      rejected: number;
+    };
   };
   recentErrors: EcosystemSyncEventRecord[];
   recentSyncEvents: EcosystemSyncEventRecord[];
-  communityOverview: BuildBudsCommunityOverview;
+  communityStatistics: BuildBudsCommunityStatistics;
   cloudinaryConfigSummary: {
     cloudName: string | null;
     buildBudsFolder: string;
@@ -108,8 +126,12 @@ export async function reviewShowcaseSubmissionAction(params: {
 export async function publishShowcaseSubmissionAction(params: {
   submissionId: string;
   isFeatured?: boolean;
-}): Promise<{ portfolioId: string; submission: ShowcaseSubmissionRecord }> {
-  return callEcosystemAdmin<{ portfolioId: string; submission: ShowcaseSubmissionRecord }>({
+}): Promise<{ portfolioId: string; publishedUrl?: string | null; submission: ShowcaseSubmissionRecord }> {
+  return callEcosystemAdmin<{
+    portfolioId: string;
+    publishedUrl?: string | null;
+    submission: ShowcaseSubmissionRecord;
+  }>({
     action: 'publish_showcase_submission',
     ...params,
   });
@@ -140,6 +162,8 @@ export async function updateStudentPrivateHubAccess(params: {
   studentId: string;
   allow: boolean;
   reason?: string;
+  expiresAt?: string | null;
+  overrideHistorical?: boolean;
 }): Promise<{ updated: boolean; privateHubAccess: boolean; privateHubStatus: string }> {
   return callEcosystemAdmin({
     action: 'update_student_private_hub_access',
@@ -148,11 +172,13 @@ export async function updateStudentPrivateHubAccess(params: {
 }
 
 /**
- * Initiates a secure single-use SSO handoff from the Jaystarbliss Student Portal to Build Buds.
- * Never passes Firebase ID tokens or secrets in the URL.
+ * Initiates a secure single-use SSO handoff from Jaystarbliss Studios to Build Buds.
+ * Preserves cryptographic `state` and `nonce` untouched and NEVER places tokens or secrets in URLs.
  */
 export async function launchBuildBudsStudentSso(options?: {
   redirectUri?: string;
+  state?: string;
+  nonce?: string;
 }): Promise<SsoAuthorizeResponse> {
   const token = await getBearerToken();
   const baseUrl = (
@@ -161,6 +187,9 @@ export async function launchBuildBudsStudentSso(options?: {
   ).replace(/\/+$/, '');
 
   const redirectUri = options?.redirectUri || `${baseUrl}/auth/jaystarbliss/callback`;
+  const payload: Record<string, string> = { redirectUri };
+  if (options?.state) payload.state = options.state;
+  if (options?.nonce) payload.nonce = options.nonce;
 
   const res = await fetch('/api/v1/integrations/build-buds/sso/authorize', {
     method: 'POST',
@@ -168,7 +197,7 @@ export async function launchBuildBudsStudentSso(options?: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ redirectUri }),
+    body: JSON.stringify(payload),
   });
 
   const data = await res.json().catch(() => ({}));

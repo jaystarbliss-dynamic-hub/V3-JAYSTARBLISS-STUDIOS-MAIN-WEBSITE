@@ -4,14 +4,15 @@ import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
 import {
   BUILD_BUDS_APP_ID,
   ECOSYSTEM_API_VERSION,
+  ECOSYSTEM_CONTRACT_VERSION,
   type CloudinaryUploadScope,
   type EcosystemIdentityLinkRecord,
   type EcosystemSyncEventRecord,
   type ShowcaseSubmissionStatus,
 } from "../../api/_lib/ecosystem/types.ts";
 import {
-  getBuildBudsApiKeys,
-  getBuildBudsWebhookSecrets,
+  getBuildBudsServiceKeys,
+  getBuildBudsWebhookKeys,
   getHeader,
   jsonResponse,
   logEcosystemEvent,
@@ -31,13 +32,19 @@ import {
   getCloudinaryConfig,
 } from "../../api/_lib/ecosystem/cloudinary-signing.ts";
 import {
-  fetchBuildBudsCommunityOverview,
+  computeTruthfulIntegrationStatus,
+  fetchBuildBudsCommunityStatistics,
+} from "../../api/_lib/ecosystem/community-stats.ts";
+import {
   FirestoreMediaUploadOwnershipStore,
   FirestoreShowcaseSubmissionStore,
   FirestoreSyncEventStore,
   notifyBuildBudsSchoolLifecycle,
+  notifyBuildBudsShowcaseStatusUpdated,
   notifyBuildBudsStudentEntitlementChange,
 } from "../../api/_lib/ecosystem/firestore-adapters.ts";
+
+export { computeTruthfulIntegrationStatus };
 
 const ALLOWED_ECOSYSTEM_ADMIN_ROLES = new Set([
   "super_admin",
@@ -73,6 +80,7 @@ const SUPER_ADMIN_EMAILS = new Set([
   "admin@jaystarbliss.com",
   "admin@jaystarbliss-studios.name.ng",
 ]);
+
 
 async function authenticateAdmin(event: any): Promise<
   | { ok: true; uid: string; email: string; name: string; role: string; isSuperAdmin: boolean }
@@ -147,7 +155,7 @@ export const handler: Handler = async (event) => {
     const syncStore = new FirestoreSyncEventStore();
     const mediaOwnershipStore = new FirestoreMediaUploadOwnershipStore();
 
-    // 1. ECOSYSTEM OVERVIEW (Integration Health + Live Build Buds Community Overview)
+    // 1. ECOSYSTEM OVERVIEW (Truthful Integration Health + Live Build Buds Community Statistics)
     if (action === "get_overview") {
       const [
         integrationSnap,
@@ -156,7 +164,7 @@ export const handler: Handler = async (event) => {
         submissions,
         syncEventsSnap,
         publishedPortfolioSnap,
-        communityOverview,
+        communityStatistics,
       ] = await Promise.all([
         adminDb.collection("ecosystemIntegrations").doc(BUILD_BUDS_APP_ID).get().catch(() => null),
         adminDb.collection("ecosystemIdentityLinks").get().catch(() => null),
@@ -164,7 +172,7 @@ export const handler: Handler = async (event) => {
         showcaseStore.listSubmissions("all").catch(() => []),
         adminDb.collection("ecosystemSyncEvents").limit(60).get().catch(() => null),
         adminDb.collection("portfolio").where("sourceSystem", "==", BUILD_BUDS_APP_ID).get().catch(() => null),
-        fetchBuildBudsCommunityOverview(),
+        fetchBuildBudsCommunityStatistics(),
       ]);
 
       const integrationDoc = integrationSnap?.exists ? (integrationSnap.data() as Record<string, any>) : {};
@@ -179,6 +187,7 @@ export const handler: Handler = async (event) => {
         .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || "0") - Date.parse(a.updatedAt || a.createdAt || "0"));
       const failedSyncEvents = syncEvents.filter((e) => e.status === "FAILED");
       const deliveredSyncEvents = syncEvents.filter((e) => e.status === "DELIVERED");
+      const deliveredSchoolSyncEvents = deliveredSyncEvents.filter((e) => e.entityType === "school");
 
       const submissionCounts: Record<ShowcaseSubmissionStatus, number> = {
         pending_review: 0,
@@ -194,22 +203,23 @@ export const handler: Handler = async (event) => {
         }
       }
 
-      const keys = getBuildBudsApiKeys();
-      const webhooks = getBuildBudsWebhookSecrets();
+      const serviceKeys = getBuildBudsServiceKeys();
+      const webhookKeys = getBuildBudsWebhookKeys();
       const cloudinary = getCloudinaryConfig();
 
-      const credentialsConfigured = Boolean(keys.current || keys.previous);
-      const webhookConfigured = Boolean(process.env.BUILD_BUDS_WEBHOOK_URL && webhooks.current);
-      const cloudinarySigningConfigured = Boolean(
+      const serviceAuthReady = Boolean(serviceKeys.current || serviceKeys.previous);
+      const webhookReady = Boolean(process.env.BUILD_BUDS_WEBHOOK_URL && webhookKeys.current);
+      const ssoReady = serviceAuthReady;
+      const cloudinarySigningReady = Boolean(
         cloudinary.cloudName && cloudinary.apiKey && cloudinary.apiSecret
       );
 
-      let integrationStatus: "CONNECTED" | "PARTIALLY_CONFIGURED" | "NOT_CONFIGURED" = "NOT_CONFIGURED";
-      if (credentialsConfigured && webhookConfigured && communityOverview.available) {
-        integrationStatus = "CONNECTED";
-      } else if (credentialsConfigured || webhookConfigured) {
-        integrationStatus = "PARTIALLY_CONFIGURED";
-      }
+      const integrationStatus = computeTruthfulIntegrationStatus({
+        serviceAuthReady,
+        webhookReady,
+        cloudinarySigningReady,
+        liveStatisticsVerified: communityStatistics.available,
+      });
 
       const configuredBaseUrl = String(process.env.BUILD_BUDS_BASE_URL || "").trim();
       const safeSubdomain =
@@ -217,19 +227,37 @@ export const handler: Handler = async (event) => {
           ? configuredBaseUrl
           : "https://buildbuds.jaystarblissstudios.com";
 
+      const publishedCount = Math.max(
+        submissionCounts.published,
+        publishedPortfolioSnap?.size || 0
+      );
+
       return jsonResponse(event, 200, {
         apiVersion: ECOSYSTEM_API_VERSION,
+        contractVersion: ECOSYSTEM_CONTRACT_VERSION,
         integration: {
           appId: BUILD_BUDS_APP_ID,
           appName: "Build Buds",
           subdomain: safeSubdomain,
           status: integrationStatus,
-          credentialsConfigured,
-          webhookConfigured,
-          cloudinarySigningConfigured,
+          liveCommunicationVerified: communityStatistics.available,
+          ssoReady,
+          serviceAuthReady,
+          serviceKeyId: serviceKeys.current?.keyId || null,
+          webhookReady,
+          webhookKeyId: webhookKeys.current?.keyId || null,
+          cloudinarySigningReady,
+          // Backward-compatible aliases for any existing UI bindings
+          credentialsConfigured: serviceAuthReady,
+          webhookConfigured: webhookReady,
+          cloudinarySigningConfigured: cloudinarySigningReady,
           lastSyncAttemptAt: integrationDoc.lastSyncAttemptAt || syncEvents[0]?.lastAttemptAt || null,
           lastSuccessfulSyncAt:
             integrationDoc.lastSuccessfulSyncAt || deliveredSyncEvents[0]?.deliveredAt || null,
+          lastSuccessfulSchoolSyncAt:
+            integrationDoc.lastSuccessfulSchoolSyncAt ||
+            deliveredSchoolSyncEvents[0]?.deliveredAt ||
+            null,
           lastSyncError: integrationDoc.lastSyncError || failedSyncEvents[0]?.lastError || null,
         },
         metrics: {
@@ -241,22 +269,28 @@ export const handler: Handler = async (event) => {
           pendingShowcaseReviewCount:
             submissionCounts.pending_review + submissionCounts.under_review,
           approvedAwaitingPublishCount: submissionCounts.approved,
-          publishedBuildBudsProjectsCount: Math.max(
-            submissionCounts.published,
-            publishedPortfolioSnap?.size || 0
-          ),
+          publishedBuildBudsProjectsCount: publishedCount,
           failedSyncEventsCount: failedSyncEvents.length,
           submissionCounts,
+          showcasePublicationSummary: {
+            totalSubmitted: submissions.length,
+            pendingReview: submissionCounts.pending_review,
+            underReview: submissionCounts.under_review,
+            changesRequested: submissionCounts.changes_requested,
+            approvedAwaitingPublish: submissionCounts.approved,
+            published: publishedCount,
+            rejected: submissionCounts.rejected,
+          },
         },
         recentErrors: failedSyncEvents.slice(0, 10),
         recentSyncEvents: syncEvents.slice(0, 15),
-        communityOverview,
+        communityStatistics,
         cloudinaryConfigSummary: {
           cloudName: cloudinary.cloudName || null,
           buildBudsFolder: cloudinary.folders.buildBudsRoot,
           jaystarblissFolder: cloudinary.folders.jaystarblissRoot,
           presets: cloudinary.presets,
-          signingReady: cloudinarySigningConfigured,
+          signingReady: cloudinarySigningReady,
         },
       });
     }
@@ -312,6 +346,11 @@ export const handler: Handler = async (event) => {
         });
       }
 
+      // Emit signed showcase.status_updated webhook on editorial status changes
+      if (result.statusChanged) {
+        await notifyBuildBudsShowcaseStatusUpdated(result.submission);
+      }
+
       return jsonResponse(event, 200, {
         apiVersion: ECOSYSTEM_API_VERSION,
         submission: result.submission,
@@ -336,6 +375,7 @@ export const handler: Handler = async (event) => {
         actor: { adminUid: admin.uid, adminName: admin.name },
         isFeatured: Boolean(body.isFeatured),
         store: showcaseStore,
+        mediaOwnershipStore,
       });
 
       if ("errorCode" in result) {
@@ -345,10 +385,14 @@ export const handler: Handler = async (event) => {
         });
       }
 
+      // Emit signed showcase.status_updated webhook with publishedUrl & publishedAt
+      await notifyBuildBudsShowcaseStatusUpdated(result.submission);
+
       return jsonResponse(event, 200, {
         apiVersion: ECOSYSTEM_API_VERSION,
         published: true,
         portfolioId: result.portfolioId,
+        publishedUrl: result.submission.publishedUrl,
         submission: result.submission,
       });
     }
@@ -416,16 +460,24 @@ export const handler: Handler = async (event) => {
         body.reason || (allow ? "Granted by Jaystarbliss Admin" : "Revoked by Jaystarbliss Admin"),
         240
       );
+      const expiresAtRaw = body.expiresAt ? sanitizePlainText(body.expiresAt, 64) : null;
+      const overrideHistorical = Boolean(body.overrideHistorical);
 
       if (!studentId) {
         return jsonResponse(event, 400, { error: "studentId is required." });
       }
 
+      if (expiresAtRaw && !Number.isFinite(Date.parse(expiresAtRaw))) {
+        return jsonResponse(event, 400, { error: "expiresAt must be a valid ISO-8601 timestamp." });
+      }
+
       const nowIso = new Date().toISOString();
-      const patch = {
+      const patch: Record<string, unknown> = {
         privateHubAccess: allow,
         privateHubStatus: allow ? "ACTIVE" : "REVOKED",
         privateHubReason: reason,
+        privateHubExpiresAt: allow ? expiresAtRaw : null,
+        privateHubOverrideHistorical: allow ? overrideHistorical : false,
         privateHubUpdatedAt: nowIso,
         privateHubUpdatedBy: admin.uid,
         updatedAt: nowIso,
@@ -451,7 +503,7 @@ export const handler: Handler = async (event) => {
       }
 
       await notifyBuildBudsStudentEntitlementChange({
-        eventType: allow ? "student.entitlement.restored" : "student.entitlement.revoked",
+        eventType: allow ? "student.entitlement_restored" : "student.revoked",
         jaystarblissStudentId: studentId,
         jaystarblissUid: firebaseUid,
         reason,
@@ -462,6 +514,8 @@ export const handler: Handler = async (event) => {
         studentId,
         firebaseUid,
         reason,
+        expiresAt: allow ? expiresAtRaw : null,
+        overrideHistorical: allow ? overrideHistorical : false,
         actorId: admin.uid,
         actorName: admin.name,
         timestamp: FieldValue.serverTimestamp(),

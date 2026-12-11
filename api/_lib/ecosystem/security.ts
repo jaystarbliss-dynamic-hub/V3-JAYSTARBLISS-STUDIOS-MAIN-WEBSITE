@@ -90,6 +90,7 @@ export function getCorsHeaders(
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Ecosystem-Api-Version": "v1",
+    "X-Ecosystem-Contract-Version": "1.1",
     Vary: "Origin",
   };
 
@@ -98,7 +99,7 @@ export function getCorsHeaders(
     headers["Access-Control-Allow-Credentials"] = "true";
     headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, OPTIONS";
     headers["Access-Control-Allow-Headers"] =
-      "Authorization, Content-Type, X-JBS-Service-Id, X-JBS-Signature, X-JBS-Timestamp, X-JBS-Nonce, X-Idempotency-Key";
+      "Authorization, Content-Type, X-JBS-Service-Id, X-JBS-Key-Id, X-JBS-Signature, X-JBS-Timestamp, X-JBS-Nonce, X-Idempotency-Key";
   }
 
   return headers;
@@ -249,22 +250,63 @@ export class SlidingWindowRateLimiter {
   }
 }
 
+export interface ServiceKeySlot {
+  slot: "current" | "previous";
+  keyId: string;
+  secret: string;
+}
+
 export interface ServiceAuthResult {
   ok: boolean;
   serviceId?: string;
+  keyId?: string;
   keySlot?: "current" | "previous";
   errorCode?: string;
   errorMessage?: string;
   statusCode?: number;
 }
 
+export function getBuildBudsServiceKeys(env: NodeJS.ProcessEnv = process.env): {
+  current: ServiceKeySlot | null;
+  previous: ServiceKeySlot | null;
+} {
+  const currentSecret = String(env.BUILD_BUDS_API_KEY || "").trim();
+  const previousSecret = String(env.BUILD_BUDS_API_KEY_PREVIOUS || "").trim();
+  const currentKeyId = sanitizePlainText(env.BUILD_BUDS_KEY_ID || "jbs-bb-k1", 64) || "jbs-bb-k1";
+  const previousKeyId =
+    sanitizePlainText(env.BUILD_BUDS_KEY_ID_PREVIOUS || "jbs-bb-k0", 64) || "jbs-bb-k0";
+
+  return {
+    current: currentSecret ? { slot: "current", keyId: currentKeyId, secret: currentSecret } : null,
+    previous: previousSecret ? { slot: "previous", keyId: previousKeyId, secret: previousSecret } : null,
+  };
+}
+
 export function getBuildBudsApiKeys(env: NodeJS.ProcessEnv = process.env): {
   current: string;
   previous: string;
 } {
+  const slots = getBuildBudsServiceKeys(env);
   return {
-    current: String(env.BUILD_BUDS_API_KEY || "").trim(),
-    previous: String(env.BUILD_BUDS_API_KEY_PREVIOUS || "").trim(),
+    current: slots.current?.secret || "",
+    previous: slots.previous?.secret || "",
+  };
+}
+
+export function getBuildBudsWebhookKeys(env: NodeJS.ProcessEnv = process.env): {
+  current: ServiceKeySlot | null;
+  previous: ServiceKeySlot | null;
+} {
+  const currentSecret = String(env.BUILD_BUDS_WEBHOOK_SECRET || "").trim();
+  const previousSecret = String(env.BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS || "").trim();
+  const currentKeyId =
+    sanitizePlainText(env.BUILD_BUDS_WEBHOOK_KEY_ID || "jbs-wh-k1", 64) || "jbs-wh-k1";
+  const previousKeyId =
+    sanitizePlainText(env.BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS || "jbs-wh-k0", 64) || "jbs-wh-k0";
+
+  return {
+    current: currentSecret ? { slot: "current", keyId: currentKeyId, secret: currentSecret } : null,
+    previous: previousSecret ? { slot: "previous", keyId: previousKeyId, secret: previousSecret } : null,
   };
 }
 
@@ -272,21 +314,42 @@ export function getBuildBudsWebhookSecrets(env: NodeJS.ProcessEnv = process.env)
   current: string;
   previous: string;
 } {
+  const slots = getBuildBudsWebhookKeys(env);
   return {
-    current: String(env.BUILD_BUDS_WEBHOOK_SECRET || "").trim(),
-    previous: String(env.BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS || "").trim(),
+    current: slots.current?.secret || "",
+    previous: slots.previous?.secret || "",
   };
 }
 
+/**
+ * Canonical V1.1 HMAC-SHA256 Service Signing String:
+ *   METHOD\nCANONICAL_PATH\nTIMESTAMP\nNONCE\nSHA256_HEX(RAW_BODY)\nSERVICE_ID\nKEY_ID
+ *
+ * Identical across Jaystarbliss Studios and Build Buds.
+ */
 export function buildServiceRequestSigningPayload(params: {
   method: string;
   path: string;
   timestamp: string;
   nonce: string;
   rawBody: string;
+  serviceId: string;
+  keyId: string;
 }): string {
   const bodyHash = sha256Hex(params.rawBody || "");
-  return `${params.method.toUpperCase()}\n${params.path}\n${params.timestamp}\n${params.nonce}\n${bodyHash}`;
+  const normalizedMethod = String(params.method || "GET").trim().toUpperCase();
+  const normalizedPath = String(params.path || "/").trim();
+  const normalizedServiceId = String(params.serviceId || "").trim().toLowerCase();
+  const normalizedKeyId = String(params.keyId || "").trim();
+  return [
+    normalizedMethod,
+    normalizedPath,
+    String(params.timestamp || "").trim(),
+    String(params.nonce || "").trim(),
+    bodyHash,
+    normalizedServiceId,
+    normalizedKeyId,
+  ].join("\n");
 }
 
 export function signServiceRequest(params: {
@@ -296,43 +359,112 @@ export function signServiceRequest(params: {
   timestamp: string;
   nonce: string;
   rawBody: string;
+  serviceId: string;
+  keyId: string;
 }): string {
-  return hmacSha256Hex(params.secret, buildServiceRequestSigningPayload(params));
+  return `v1=${hmacSha256Hex(params.secret, buildServiceRequestSigningPayload(params))}`;
 }
 
-export function signWebhookPayload(secret: string, timestamp: string, rawBody: string): string {
-  return `v1=${hmacSha256Hex(secret, `${timestamp}.${rawBody}`)}`;
+/**
+ * Canonical V1.1 Outbound/Inbound Webhook Signing String:
+ *   TIMESTAMP\nNONCE\nEVENT_ID\nSERVICE_ID\nKEY_ID\nSHA256_HEX(RAW_BODY)
+ *
+ * Header format: `X-JBS-Signature: v1=<hex>`
+ */
+export function buildWebhookSigningPayload(params: {
+  timestamp: string;
+  nonce: string;
+  eventId: string;
+  serviceId: string;
+  keyId: string;
+  rawBody: string;
+}): string {
+  return [
+    String(params.timestamp || "").trim(),
+    String(params.nonce || "").trim(),
+    String(params.eventId || "").trim(),
+    String(params.serviceId || "").trim().toLowerCase(),
+    String(params.keyId || "").trim(),
+    sha256Hex(params.rawBody || ""),
+  ].join("\n");
+}
+
+export function signWebhookPayload(params: {
+  secret: string;
+  timestamp: string;
+  nonce: string;
+  eventId: string;
+  serviceId: string;
+  keyId: string;
+  rawBody: string;
+}): string {
+  return `v1=${hmacSha256Hex(params.secret, buildWebhookSigningPayload(params))}`;
+}
+
+export function normalizeSignatureHeader(signatureHeader: string): string {
+  const trimmed = String(signatureHeader || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("v1=")) return trimmed.toLowerCase();
+  if (/^[a-fA-F0-9]{64}$/.test(trimmed)) return `v1=${trimmed.toLowerCase()}`;
+  return trimmed.toLowerCase();
 }
 
 export function verifyWebhookSignature(params: {
   signatureHeader: string;
   timestampHeader: string;
+  nonceHeader: string;
+  eventIdHeader: string;
+  serviceIdHeader: string;
+  keyIdHeader: string;
   rawBody: string;
-  secrets: string[];
+  keys: ServiceKeySlot[];
+  expectedServiceId?: string;
   nowMs?: number;
   maxSkewSeconds?: number;
-}): { ok: boolean; errorCode?: string } {
-  const tsNum = Number(params.timestampHeader);
+}): { ok: boolean; keySlot?: "current" | "previous"; errorCode?: string } {
+  const expectedSvc = (params.expectedServiceId || "jaystarbliss-studios").toLowerCase();
+  const actualSvc = String(params.serviceIdHeader || "").trim().toLowerCase();
+  if (actualSvc !== expectedSvc) {
+    return { ok: false, errorCode: "WEBHOOK_SERVICE_IDENTITY_INVALID" };
+  }
+
+  const tsStr = String(params.timestampHeader || "").trim();
+  const tsNum = Number(tsStr);
   const nowMs = params.nowMs ?? Date.now();
   const maxSkew = (params.maxSkewSeconds ?? 300) * 1000;
-  if (!Number.isFinite(tsNum) || Math.abs(nowMs - tsNum * 1000) > maxSkew) {
+  if (!tsStr || !/^\d+$/.test(tsStr) || !Number.isFinite(tsNum) || Math.abs(nowMs - tsNum * 1000) > maxSkew) {
     return { ok: false, errorCode: "WEBHOOK_TIMESTAMP_OUT_OF_WINDOW" };
   }
 
-  const provided = String(params.signatureHeader || "").trim();
+  const nonce = String(params.nonceHeader || "").trim();
+  const eventId = String(params.eventIdHeader || "").trim();
+  const keyId = String(params.keyIdHeader || "").trim();
+  if (!nonce || nonce.length < 12 || nonce.length > 128 || !eventId || !keyId) {
+    return { ok: false, errorCode: "WEBHOOK_HEADERS_INCOMPLETE" };
+  }
+
+  const provided = normalizeSignatureHeader(params.signatureHeader);
   if (!provided) {
     return { ok: false, errorCode: "WEBHOOK_SIGNATURE_MISSING" };
   }
 
-  const activeSecrets = params.secrets.map((s) => s.trim()).filter(Boolean);
-  if (activeSecrets.length === 0) {
-    return { ok: false, errorCode: "WEBHOOK_SECRET_UNCONFIGURED" };
+  const matchingKeys = params.keys.filter((k) => k.secret && k.keyId === keyId);
+  if (matchingKeys.length === 0) {
+    return { ok: false, errorCode: "WEBHOOK_KEY_ID_INVALID" };
   }
 
-  for (const secret of activeSecrets) {
-    const expected = signWebhookPayload(secret, params.timestampHeader, params.rawBody);
+  for (const key of matchingKeys) {
+    const expected = signWebhookPayload({
+      secret: key.secret,
+      timestamp: tsStr,
+      nonce,
+      eventId,
+      serviceId: actualSvc,
+      keyId,
+      rawBody: params.rawBody,
+    });
     if (timingSafeEqualStr(provided, expected)) {
-      return { ok: true };
+      return { ok: true, keySlot: key.slot };
     }
   }
 
@@ -340,36 +472,39 @@ export function verifyWebhookSignature(params: {
 }
 
 /**
- * Verifies Build Buds server-to-server integration calls.
- * Supports:
- * 1) Strict HMAC-SHA256 signed requests (`X-JBS-Service-Id` + `X-JBS-Timestamp` + `X-JBS-Nonce` + `X-JBS-Signature`)
- * 2) Dedicated Bearer Service Key (`Authorization: Bearer <BUILD_BUDS_API_KEY>` + `X-JBS-Service-Id: build-buds`)
- *    plus optional replay headers when supplied; supports key rotation (`CURRENT` + `PREVIOUS`).
+ * Verifies Build Buds server-to-server integration calls using the canonical V1.1 HMAC-SHA256 contract:
+ * Required headers:
+ *   - X-JBS-Service-Id: build-buds
+ *   - X-JBS-Key-Id: <configured current or previous key ID>
+ *   - X-JBS-Timestamp: <unix-seconds within +/- 300s>
+ *   - X-JBS-Nonce: <12..128 char unique nonce, atomically consumed>
+ *   - X-JBS-Signature: v1=<hex(HMAC-SHA256(secret, canonicalPayload))>
  */
 export async function verifyBuildBudsServiceRequest(params: {
   event: EcosystemRequestLike;
   canonicalPath: string;
   nonceStore: NonceStore;
   env?: NodeJS.ProcessEnv;
-  requireHmac?: boolean;
   nowMs?: number;
 }): Promise<ServiceAuthResult> {
   const env = params.env || process.env;
   const nowMs = params.nowMs ?? Date.now();
-  const serviceId = getHeader(params.event.headers, "x-jbs-service-id").toLowerCase();
 
+  const serviceId = getHeader(params.event.headers, "x-jbs-service-id").toLowerCase();
   if (serviceId !== "build-buds") {
     return {
       ok: false,
       statusCode: 401,
       errorCode: "INVALID_SERVICE_IDENTITY",
-      errorMessage: "Missing or invalid ecosystem service identifier.",
+      errorMessage: "Missing or invalid X-JBS-Service-Id header.",
     };
   }
 
-  const { current, previous } = getBuildBudsApiKeys(env);
-  const webhookSecrets = getBuildBudsWebhookSecrets(env);
-  if (!current && !previous) {
+  const serviceKeys = getBuildBudsServiceKeys(env);
+  const availableSlots = [serviceKeys.current, serviceKeys.previous].filter(
+    (s): s is ServiceKeySlot => Boolean(s && s.secret)
+  );
+  if (availableSlots.length === 0) {
     return {
       ok: false,
       statusCode: 503,
@@ -378,125 +513,92 @@ export async function verifyBuildBudsServiceRequest(params: {
     };
   }
 
-  const signature = getHeader(params.event.headers, "x-jbs-signature");
+  const keyId = getHeader(params.event.headers, "x-jbs-key-id");
   const timestamp = getHeader(params.event.headers, "x-jbs-timestamp");
   const nonce = getHeader(params.event.headers, "x-jbs-nonce");
-  const authHeader = getHeader(params.event.headers, "authorization");
-  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const signature = normalizeSignatureHeader(getHeader(params.event.headers, "x-jbs-signature"));
 
-  if (signature) {
-    if (!timestamp || !nonce || nonce.length < 12 || nonce.length > 128) {
-      return {
-        ok: false,
-        statusCode: 401,
-        errorCode: "MISSING_REPLAY_PROTECTION_HEADERS",
-        errorMessage: "Signed requests must include valid timestamp and nonce headers.",
-      };
-    }
-
-    const tsSeconds = Number(timestamp);
-    if (!Number.isFinite(tsSeconds) || Math.abs(nowMs - tsSeconds * 1000) > 5 * 60 * 1000) {
-      return {
-        ok: false,
-        statusCode: 401,
-        errorCode: "REQUEST_TIMESTAMP_EXPIRED",
-        errorMessage: "Signed request timestamp is outside the permitted clock window.",
-      };
-    }
-
-    const signingCandidates: Array<{ slot: "current" | "previous"; secret: string }> = [];
-    if (webhookSecrets.current) signingCandidates.push({ slot: "current", secret: webhookSecrets.current });
-    if (webhookSecrets.previous) signingCandidates.push({ slot: "previous", secret: webhookSecrets.previous });
-    if (current) signingCandidates.push({ slot: "current", secret: current });
-    if (previous) signingCandidates.push({ slot: "previous", secret: previous });
-
-    const rawBody = params.event.body || "";
-    const method = params.event.httpMethod || "GET";
-    let matchedSlot: "current" | "previous" | null = null;
-
-    for (const candidate of signingCandidates) {
-      const expected = signServiceRequest({
-        secret: candidate.secret,
-        method,
-        path: params.canonicalPath,
-        timestamp,
-        nonce,
-        rawBody,
-      });
-      if (timingSafeEqualStr(signature, expected)) {
-        matchedSlot = candidate.slot;
-        break;
-      }
-    }
-
-    if (!matchedSlot) {
-      return {
-        ok: false,
-        statusCode: 401,
-        errorCode: "INVALID_REQUEST_SIGNATURE",
-        errorMessage: "Request signature verification failed.",
-      };
-    }
-
-    const nonceHash = sha256Hex(`svc:${serviceId}:${nonce}`);
-    const fresh = await params.nonceStore.consumeOnce(nonceHash, 10 * 60 * 1000);
-    if (!fresh) {
-      return {
-        ok: false,
-        statusCode: 409,
-        errorCode: "REPLAY_DETECTED",
-        errorMessage: "Duplicate request nonce rejected.",
-      };
-    }
-
-    return { ok: true, serviceId, keySlot: matchedSlot };
+  if (!keyId) {
+    return {
+      ok: false,
+      statusCode: 401,
+      errorCode: "MISSING_KEY_ID",
+      errorMessage: "X-JBS-Key-Id header is required for signed service requests.",
+    };
   }
 
-  if (params.requireHmac) {
+  if (!signature) {
     return {
       ok: false,
       statusCode: 401,
       errorCode: "SIGNATURE_REQUIRED",
-      errorMessage: "Cryptographic request signature is required for this endpoint.",
+      errorMessage: "X-JBS-Signature HMAC-SHA256 header is required.",
     };
   }
 
-  if (!bearerToken) {
+  if (!timestamp || !/^\d+$/.test(timestamp) || !nonce || nonce.length < 12 || nonce.length > 128) {
     return {
       ok: false,
       statusCode: 401,
-      errorCode: "SERVICE_AUTH_REQUIRED",
-      errorMessage: "Valid service authentication credentials are required.",
+      errorCode: "MISSING_REPLAY_PROTECTION_HEADERS",
+      errorMessage: "Signed requests must include valid numeric X-JBS-Timestamp and X-JBS-Nonce headers.",
     };
   }
 
-  let keySlot: "current" | "previous" | null = null;
-  if (current && timingSafeEqualStr(bearerToken, current)) keySlot = "current";
-  else if (previous && timingSafeEqualStr(bearerToken, previous)) keySlot = "previous";
-
-  if (!keySlot) {
+  const tsSeconds = Number(timestamp);
+  if (!Number.isFinite(tsSeconds) || Math.abs(nowMs - tsSeconds * 1000) > 5 * 60 * 1000) {
     return {
       ok: false,
       statusCode: 401,
-      errorCode: "INVALID_SERVICE_CREDENTIALS",
-      errorMessage: "Service credentials were rejected.",
+      errorCode: "INVALID_TIMESTAMP",
+      errorMessage: "Signed request timestamp is outside the 5-minute clock window.",
     };
   }
 
-  if (nonce) {
-    const nonceHash = sha256Hex(`svc:${serviceId}:${nonce}`);
-    const fresh = await params.nonceStore.consumeOnce(nonceHash, 10 * 60 * 1000);
-    if (!fresh) {
-      return {
-        ok: false,
-        statusCode: 409,
-        errorCode: "REPLAY_DETECTED",
-        errorMessage: "Duplicate request nonce rejected.",
-      };
-    }
+  const matchedSlot = availableSlots.find((slot) => slot.keyId === keyId);
+  if (!matchedSlot) {
+    return {
+      ok: false,
+      statusCode: 401,
+      errorCode: "UNKNOWN_KEY_ID",
+      errorMessage: "Unrecognized X-JBS-Key-Id value.",
+    };
   }
 
-  return { ok: true, serviceId, keySlot };
+  const rawBody = params.event.body || "";
+  const method = String(params.event.httpMethod || "GET").toUpperCase();
+  const expectedSignature = signServiceRequest({
+    secret: matchedSlot.secret,
+    method,
+    path: params.canonicalPath,
+    timestamp,
+    nonce,
+    rawBody,
+    serviceId,
+    keyId,
+  });
+
+  if (!timingSafeEqualStr(signature, expectedSignature)) {
+    return {
+      ok: false,
+      statusCode: 401,
+      errorCode: "INVALID_REQUEST_SIGNATURE",
+      errorMessage: "HMAC-SHA256 request signature verification failed.",
+    };
+  }
+
+  const nonceHash = sha256Hex(`svc:${serviceId}:${keyId}:${nonce}`);
+  const fresh = await params.nonceStore.consumeOnce(nonceHash, 10 * 60 * 1000);
+  if (!fresh) {
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: "REPLAY_DETECTED",
+      errorMessage: "Duplicate request nonce rejected.",
+    };
+  }
+
+  return { ok: true, serviceId, keyId, keySlot: matchedSlot.slot };
 }
 
 export function isSafePublicHttpsUrl(

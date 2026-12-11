@@ -2,15 +2,17 @@ import crypto from "node:crypto";
 import {
   BUILD_BUDS_APP_ID,
   ECOSYSTEM_API_VERSION,
+  ECOSYSTEM_CONTRACT_VERSION,
   ECOSYSTEM_SOURCE_SYSTEM,
   type BuildBudsSchoolDirectoryItem,
   type BuildBudsSchoolsResponse,
+  type EcosystemSyncEntityType,
   type EcosystemSyncEventRecord,
   type EcosystemSyncEventType,
   type SchoolAffiliationStatus,
 } from "./types.ts";
 import {
-  getBuildBudsWebhookSecrets,
+  getBuildBudsWebhookKeys,
   isSafePublicHttpsUrl,
   logEcosystemEvent,
   sanitizePlainText,
@@ -194,10 +196,7 @@ export function buildSchoolsDirectoryResponse(params: {
     .filter((item): item is BuildBudsSchoolDirectoryItem => Boolean(item))
     .filter((item) => (includeInactive ? true : item.affiliationStatus === "APPROVED_ACTIVE"))
     .filter((item) => (hasUpdatedSince ? Date.parse(item.updatedAt) >= updatedSinceMs : true))
-    .sort((a, b) => {
-      const cmp = a.schoolId.localeCompare(b.schoolId);
-      return cmp;
-    });
+    .sort((a, b) => a.schoolId.localeCompare(b.schoolId));
 
   let startIndex = 0;
   if (params.cursor) {
@@ -211,6 +210,7 @@ export function buildSchoolsDirectoryResponse(params: {
 
   return {
     apiVersion: ECOSYSTEM_API_VERSION,
+    contractVersion: ECOSYSTEM_CONTRACT_VERSION,
     sourceSystem: ECOSYSTEM_SOURCE_SYSTEM,
     schools: page,
     pagination: {
@@ -234,6 +234,7 @@ export interface SyncEventStore {
   updateIntegrationSyncState(update: {
     lastSyncAttemptAt: string;
     lastSuccessfulSyncAt?: string;
+    lastSuccessfulSchoolSyncAt?: string;
     lastSyncError?: string | null;
     lastEventType?: EcosystemSyncEventType;
   }): Promise<void>;
@@ -263,6 +264,7 @@ export class InMemorySyncEventStore implements SyncEventStore {
   async updateIntegrationSyncState(update: {
     lastSyncAttemptAt: string;
     lastSuccessfulSyncAt?: string;
+    lastSuccessfulSchoolSyncAt?: string;
     lastSyncError?: string | null;
     lastEventType?: EcosystemSyncEventType;
   }): Promise<void> {
@@ -281,14 +283,15 @@ export async function dispatchSyncEventRecord(params: {
   fetchFn?: WebhookFetchFn;
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  nonceOverride?: string;
 }): Promise<EcosystemSyncEventRecord> {
   const env = params.env || process.env;
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
   const webhookUrl = String(env.BUILD_BUDS_WEBHOOK_URL || "").trim();
-  const { current: webhookSecret } = getBuildBudsWebhookSecrets(env);
+  const { current: webhookKey } = getBuildBudsWebhookKeys(env);
 
-  if (!webhookUrl || !webhookSecret) {
+  if (!webhookUrl || !webhookKey) {
     const skipped: EcosystemSyncEventRecord = {
       ...params.record,
       status: "SKIPPED_UNCONFIGURED",
@@ -337,7 +340,16 @@ export async function dispatchSyncEventRecord(params: {
   };
   const rawBody = JSON.stringify(envelope);
   const timestamp = String(Math.floor(now.getTime() / 1000));
-  const signature = signWebhookPayload(webhookSecret, timestamp, rawBody);
+  const nonce = params.nonceOverride || crypto.randomBytes(16).toString("hex");
+  const signature = signWebhookPayload({
+    secret: webhookKey.secret,
+    timestamp,
+    nonce,
+    eventId: params.record.eventId,
+    serviceId: ECOSYSTEM_SOURCE_SYSTEM,
+    keyId: webhookKey.keyId,
+    rawBody,
+  });
 
   const fetcher: WebhookFetchFn =
     params.fetchFn ||
@@ -361,11 +373,13 @@ export async function dispatchSyncEventRecord(params: {
       method: "POST",
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "X-JBS-Source": ECOSYSTEM_SOURCE_SYSTEM,
+        "X-JBS-Service-Id": ECOSYSTEM_SOURCE_SYSTEM,
+        "X-JBS-Key-Id": webhookKey.keyId,
         "X-JBS-Event": params.record.eventType,
         "X-JBS-Delivery-Id": params.record.eventId,
-        "X-JBS-Webhook-Timestamp": timestamp,
-        "X-JBS-Webhook-Signature": signature,
+        "X-JBS-Timestamp": timestamp,
+        "X-JBS-Nonce": nonce,
+        "X-JBS-Signature": signature,
         "X-Idempotency-Key": params.record.idempotencyKey,
       },
       body: rawBody,
@@ -386,6 +400,7 @@ export async function dispatchSyncEventRecord(params: {
       await params.store.updateIntegrationSyncState({
         lastSyncAttemptAt: nowIso,
         lastSuccessfulSyncAt: nowIso,
+        ...(delivered.entityType === "school" ? { lastSuccessfulSchoolSyncAt: nowIso } : {}),
         lastSyncError: null,
         lastEventType: delivered.eventType,
       });
@@ -438,7 +453,7 @@ export async function dispatchSyncEventRecord(params: {
 
 export async function enqueueAndDispatchSyncEvent(params: {
   eventType: EcosystemSyncEventType;
-  entityType: "school" | "student";
+  entityType: EcosystemSyncEntityType;
   entityId: string;
   payload: Record<string, unknown>;
   idempotencyKey?: string;
@@ -446,6 +461,7 @@ export async function enqueueAndDispatchSyncEvent(params: {
   fetchFn?: WebhookFetchFn;
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  nonceOverride?: string;
 }): Promise<{ deduplicated: boolean; record: EcosystemSyncEventRecord }> {
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
@@ -484,6 +500,7 @@ export async function enqueueAndDispatchSyncEvent(params: {
     fetchFn: params.fetchFn,
     env: params.env,
     now,
+    nonceOverride: params.nonceOverride,
   });
 
   return { deduplicated: Boolean(existing), record: delivered };

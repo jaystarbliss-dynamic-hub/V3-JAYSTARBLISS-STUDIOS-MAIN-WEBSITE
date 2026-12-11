@@ -157,7 +157,12 @@ const SecurePortalLogin: React.FC = () => {
           programSlug: effectiveProgramSlug,
         });
       }
-      if (role === 'student' && safeReturn.startsWith('/portal/student')) {
+      if (
+        role === 'student' &&
+        (safeReturn.startsWith('/portal/student') ||
+          safeReturn.startsWith('/sso/build-buds') ||
+          safeReturn.startsWith('/auth/build-buds/start'))
+      ) {
         return safeReturn;
       }
       if (role === 'parent' && safeReturn.startsWith('/portal/parent')) {

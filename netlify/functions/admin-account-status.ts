@@ -101,7 +101,11 @@ export const handler: Handler = async (event) => {
         targetProfile.studentDocId || targetProfile.individualStudentId || userId
       ).trim();
       await notifyBuildBudsStudentEntitlementChange({
-        eventType: disabled ? "student.entitlement.revoked" : "student.entitlement.restored",
+        eventType: disabled
+          ? status === "SUSPENDED"
+            ? "student.suspended"
+            : "student.revoked"
+          : "student.entitlement_restored",
         jaystarblissStudentId: canonicalStudentId,
         jaystarblissUid: userId,
         reason: `Account status changed from ${previousStatus} to ${status}`,

@@ -1,18 +1,23 @@
 import crypto from "node:crypto";
 import {
   BUILD_BUDS_APP_ID,
+  ECOSYSTEM_API_VERSION,
   ECOSYSTEM_SOURCE_SYSTEM,
   type ShowcaseAuditEntry,
   type ShowcaseMediaAsset,
   type ShowcaseSubmissionRecord,
   type ShowcaseSubmissionStatus,
+  type ShowcaseSubmissionStatusResponse,
 } from "./types.ts";
 import {
   isSafePublicHttpsUrl,
   sanitizePlainText,
   sha256Hex,
 } from "./security.ts";
-import { validateBuildBudsReusableMediaAsset } from "./cloudinary-signing.ts";
+import {
+  verifyShowcaseMediaOwnership,
+  type MediaUploadOwnershipStore,
+} from "./cloudinary-signing.ts";
 
 export interface ShowcaseSubmissionIntakePayload {
   sourceProjectId: string;
@@ -49,10 +54,16 @@ export interface ShowcaseSubmissionIntakePayload {
   editorialNotes?: string;
 }
 
+export type AtomicCreateSubmissionResult =
+  | { status: "CREATED" }
+  | { status: "DUPLICATE_IDEMPOTENCY"; existing: ShowcaseSubmissionRecord }
+  | { status: "DUPLICATE_PROJECT"; existing: ShowcaseSubmissionRecord };
+
 export interface ShowcaseSubmissionStore {
   findBySourceProjectId(sourceProjectId: string): Promise<ShowcaseSubmissionRecord | null>;
   findByIdempotencyKey(idempotencyKey: string): Promise<ShowcaseSubmissionRecord | null>;
   getById(submissionId: string): Promise<ShowcaseSubmissionRecord | null>;
+  createSubmissionAtomically(record: ShowcaseSubmissionRecord): Promise<AtomicCreateSubmissionResult>;
   saveSubmission(record: ShowcaseSubmissionRecord): Promise<void>;
   listSubmissions(status?: ShowcaseSubmissionStatus | "all"): Promise<ShowcaseSubmissionRecord[]>;
   publishToExistingPortfolio(params: {
@@ -85,6 +96,23 @@ export class InMemoryShowcaseSubmissionStore implements ShowcaseSubmissionStore 
   async getById(submissionId: string): Promise<ShowcaseSubmissionRecord | null> {
     const found = this.submissions.get(submissionId);
     return found ? { ...found, auditHistory: [...found.auditHistory] } : null;
+  }
+
+  async createSubmissionAtomically(
+    record: ShowcaseSubmissionRecord
+  ): Promise<AtomicCreateSubmissionResult> {
+    for (const item of this.submissions.values()) {
+      if (item.idempotencyKey === record.idempotencyKey) {
+        return { status: "DUPLICATE_IDEMPOTENCY", existing: { ...item } };
+      }
+    }
+    for (const item of this.submissions.values()) {
+      if (item.sourceProjectId === record.sourceProjectId && item.status !== "rejected") {
+        return { status: "DUPLICATE_PROJECT", existing: { ...item } };
+      }
+    }
+    this.submissions.set(record.id, { ...record, auditHistory: [...record.auditHistory] });
+    return { status: "CREATED" };
   }
 
   async saveSubmission(record: ShowcaseSubmissionRecord): Promise<void> {
@@ -121,6 +149,16 @@ export function slugifyPortfolioTitle(title: string, fallbackId: string): string
   return base || `build-buds-${fallbackId.slice(0, 12)}`;
 }
 
+export function buildPublishedShowcaseUrl(
+  slug: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const origin = String(env.PUBLIC_APP_URL || "https://jaystarblissstudios.com")
+    .trim()
+    .replace(/\/+$/, "");
+  return `${origin}/portfolio/${encodeURIComponent(slug)}`;
+}
+
 export function buildSafeStudentAttribution(student: ShowcaseSubmissionRecord["student"]): string {
   const explicit = sanitizePlainText(student.attributionLabel || "", 120);
   if (explicit) return explicit;
@@ -135,14 +173,50 @@ export function buildSafeStudentAttribution(student: ShowcaseSubmissionRecord["s
 }
 
 /**
+ * Projects a showcase submission record into the strictly minimal public-status contract
+ * returned by `GET /api/v1/integrations/build-buds/showcase-submissions/:submissionId`
+ * and emitted in `showcase.status_updated` webhooks.
+ */
+export function projectShowcaseSubmissionStatus(
+  record: ShowcaseSubmissionRecord,
+  env: NodeJS.ProcessEnv = process.env
+): ShowcaseSubmissionStatusResponse {
+  const reviewerResponse =
+    record.reviewDecisionReason ||
+    (record.status === "changes_requested" || record.status === "rejected"
+      ? record.editorialNotes || null
+      : null);
+
+  const response: ShowcaseSubmissionStatusResponse = {
+    apiVersion: ECOSYSTEM_API_VERSION,
+    submissionId: record.id,
+    sourceProjectId: record.sourceProjectId,
+    status: record.status,
+    reviewerResponse: reviewerResponse ? sanitizePlainText(reviewerResponse, 500) : null,
+    updatedAt: record.updatedAt,
+  };
+
+  if (record.status === "published") {
+    const slug =
+      record.publishedPortfolioSlug ||
+      slugifyPortfolioTitle(record.editorialTitle || record.title, record.sourceProjectId);
+    response.publishedUrl = record.publishedUrl || buildPublishedShowcaseUrl(slug, env);
+    response.publishedAt = record.publishedAt || record.updatedAt;
+  }
+
+  return response;
+}
+
+/**
  * Ingests a showcase submission forwarded by Build Buds admin.
- * Strictly validates consent, media, source URL, prevents duplicates,
+ * Strictly validates consent, media ownership records, source URL, prevents duplicates atomically,
  * and ALWAYS stores with status `pending_review` (NEVER auto-publishes).
  */
 export async function ingestBuildBudsShowcaseSubmission(params: {
   payload: Partial<ShowcaseSubmissionIntakePayload>;
   idempotencyKeyHeader?: string | null;
   store: ShowcaseSubmissionStore;
+  mediaOwnershipStore: MediaUploadOwnershipStore;
   env?: NodeJS.ProcessEnv;
   now?: Date;
 }): Promise<
@@ -201,7 +275,11 @@ export async function ingestBuildBudsShowcaseSubmission(params: {
     };
   }
 
-  if (!p.submittedBy || !sanitizePlainText(p.submittedBy.adminId || "", 128) || !sanitizePlainText(p.submittedBy.adminName || "", 120)) {
+  if (
+    !p.submittedBy ||
+    !sanitizePlainText(p.submittedBy.adminId || "", 128) ||
+    !sanitizePlainText(p.submittedBy.adminName || "", 120)
+  ) {
     return {
       ok: false,
       statusCode: 400,
@@ -229,9 +307,19 @@ export async function ingestBuildBudsShowcaseSubmission(params: {
     };
   }
 
+  const expectedOwnerIds = [
+    p.student.jaystarblissStudentId,
+    p.student.pseudonymousId,
+  ];
   const validatedMedia: ShowcaseMediaAsset[] = [];
   for (const item of rawMedia) {
-    const check = validateBuildBudsReusableMediaAsset(item, env);
+    const check = await verifyShowcaseMediaOwnership({
+      asset: item,
+      ownershipStore: params.mediaOwnershipStore,
+      expectedOwnerIds,
+      expectedProjectId: sourceProjectId,
+      env,
+    });
     if ("errorCode" in check) {
       return {
         ok: false,
@@ -246,26 +334,6 @@ export async function ingestBuildBudsShowcaseSubmission(params: {
   const idempotencyKey =
     sanitizePlainText(params.idempotencyKeyHeader || "", 128) ||
     `bb_showcase_${sha256Hex(`${BUILD_BUDS_APP_ID}:${sourceProjectId}`).slice(0, 24)}`;
-
-  const existingByIdem = await params.store.findByIdempotencyKey(idempotencyKey);
-  if (existingByIdem) {
-    return {
-      ok: true,
-      statusCode: 200,
-      deduplicated: true,
-      submission: existingByIdem,
-    };
-  }
-
-  const existingByProject = await params.store.findBySourceProjectId(sourceProjectId);
-  if (existingByProject && existingByProject.status !== "rejected") {
-    return {
-      ok: false,
-      statusCode: 409,
-      errorCode: "DUPLICATE_SHOWCASE_SUBMISSION",
-      message: "This Build Buds project already has an active or published showcase submission.",
-    };
-  }
 
   const liveUrl = p.liveUrl && isSafePublicHttpsUrl(p.liveUrl) ? sanitizePlainText(p.liveUrl, 1024) : null;
   const embedUrl = p.embedUrl && isSafePublicHttpsUrl(p.embedUrl) ? sanitizePlainText(p.embedUrl, 1024) : null;
@@ -342,6 +410,8 @@ export async function ingestBuildBudsShowcaseSubmission(params: {
     reviewDecisionReason: null,
     reviewedBy: null,
     publishedPortfolioId: null,
+    publishedPortfolioSlug: null,
+    publishedUrl: null,
     publishedAt: null,
     publishedBy: null,
     auditHistory: [initialAudit],
@@ -349,7 +419,23 @@ export async function ingestBuildBudsShowcaseSubmission(params: {
     updatedAt: nowIso,
   };
 
-  await params.store.saveSubmission(record);
+  const atomicResult = await params.store.createSubmissionAtomically(record);
+  if (atomicResult.status === "DUPLICATE_IDEMPOTENCY") {
+    return {
+      ok: true,
+      statusCode: 200,
+      deduplicated: true,
+      submission: atomicResult.existing,
+    };
+  }
+  if (atomicResult.status === "DUPLICATE_PROJECT") {
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: "DUPLICATE_SHOWCASE_SUBMISSION",
+      message: "This Build Buds project already has an active or published showcase submission.",
+    };
+  }
 
   return {
     ok: true,
@@ -381,7 +467,7 @@ export async function reviewShowcaseSubmission(params: {
   store: ShowcaseSubmissionStore;
   now?: Date;
 }): Promise<
-  | { ok: true; submission: ShowcaseSubmissionRecord }
+  | { ok: true; statusChanged: boolean; submission: ShowcaseSubmissionRecord }
   | { ok: false; statusCode: number; errorCode: string; message: string }
 > {
   const nowIso = (params.now ?? new Date()).toISOString();
@@ -419,6 +505,8 @@ export async function reviewShowcaseSubmission(params: {
       message: "Please provide a clear editorial reason when requesting changes or rejecting a submission.",
     };
   }
+
+  const statusChanged = targetStatus !== existing.status;
 
   const updated: ShowcaseSubmissionRecord = {
     ...existing,
@@ -483,7 +571,7 @@ export async function reviewShowcaseSubmission(params: {
     createdAt: nowIso,
   });
 
-  return { ok: true, submission: updated };
+  return { ok: true, statusChanged, submission: updated };
 }
 
 /**
@@ -495,12 +583,14 @@ export async function publishApprovedShowcaseSubmission(params: {
   actor: { adminUid: string; adminName: string };
   isFeatured?: boolean;
   store: ShowcaseSubmissionStore;
+  mediaOwnershipStore: MediaUploadOwnershipStore;
   env?: NodeJS.ProcessEnv;
   now?: Date;
 }): Promise<
   | { ok: true; submission: ShowcaseSubmissionRecord; portfolioId: string; portfolioDoc: Record<string, unknown> }
   | { ok: false; statusCode: number; errorCode: string; message: string }
 > {
+  const env = params.env || process.env;
   const nowIso = (params.now ?? new Date()).toISOString();
   const existing = await params.store.getById(params.submissionId);
   if (!existing) {
@@ -539,10 +629,16 @@ export async function publishApprovedShowcaseSubmission(params: {
     };
   }
 
-  // Re-validate Cloudinary media assets for safe direct reuse (zero duplicate uploads)
+  // Re-validate Cloudinary media assets AND server-side ownership records (zero duplicate uploads)
   const verifiedMedia: ShowcaseMediaAsset[] = [];
   for (const mediaItem of existing.media) {
-    const check = validateBuildBudsReusableMediaAsset(mediaItem, params.env);
+    const check = await verifyShowcaseMediaOwnership({
+      asset: mediaItem,
+      ownershipStore: params.mediaOwnershipStore,
+      expectedOwnerIds: [existing.student.jaystarblissStudentId, existing.student.pseudonymousId],
+      expectedProjectId: existing.sourceProjectId,
+      env,
+    });
     if ("errorCode" in check) {
       return {
         ok: false,
@@ -556,6 +652,8 @@ export async function publishApprovedShowcaseSubmission(params: {
 
   const primaryMedia = verifiedMedia.find((m) => m.resourceType === "image") || verifiedMedia[0];
   const publishTitle = existing.editorialTitle || existing.title;
+  const publishSlug = slugifyPortfolioTitle(publishTitle, existing.sourceProjectId);
+  const publishedUrl = buildPublishedShowcaseUrl(publishSlug, env);
   const publishDescription = existing.editorialCaption
     ? `${existing.editorialDescription || existing.description}\n\n${existing.editorialCaption}`
     : existing.editorialDescription || existing.description;
@@ -564,7 +662,7 @@ export async function publishApprovedShowcaseSubmission(params: {
   // Matches existing `AdminPortfolioForm.tsx` -> `portfolio` collection schema exactly
   const portfolioDoc: Record<string, unknown> = {
     title: publishTitle,
-    slug: slugifyPortfolioTitle(publishTitle, existing.sourceProjectId),
+    slug: publishSlug,
     portfolioType: "STUDENT_WORK",
     creatorType: "STUDENT",
     creatorName: attribution,
@@ -620,6 +718,8 @@ export async function publishApprovedShowcaseSubmission(params: {
     ...existing,
     status: "published",
     publishedPortfolioId: portfolioId,
+    publishedPortfolioSlug: publishSlug,
+    publishedUrl,
     publishedAt: nowIso,
     publishedBy: {
       adminUid: params.actor.adminUid,
@@ -647,6 +747,7 @@ export async function publishApprovedShowcaseSubmission(params: {
     submissionId: updated.id,
     sourceProjectId: updated.sourceProjectId,
     portfolioId,
+    publishedUrl,
     actorId: params.actor.adminUid,
     actorName: params.actor.adminName,
     reusedMediaCount: verifiedMedia.length,

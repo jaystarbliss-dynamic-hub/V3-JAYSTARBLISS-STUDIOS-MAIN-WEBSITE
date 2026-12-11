@@ -40,12 +40,25 @@ export interface MediaUploadOwnershipRecord {
 
 export interface MediaUploadOwnershipStore {
   recordOwnership(record: MediaUploadOwnershipRecord): Promise<void>;
+  findByPublicId(publicId: string): Promise<MediaUploadOwnershipRecord | null>;
 }
 
 export class InMemoryMediaUploadOwnershipStore implements MediaUploadOwnershipStore {
   public records = new Map<string, MediaUploadOwnershipRecord>();
+
   async recordOwnership(record: MediaUploadOwnershipRecord): Promise<void> {
     this.records.set(record.ownershipTrackingId, { ...record });
+  }
+
+  async findByPublicId(publicId: string): Promise<MediaUploadOwnershipRecord | null> {
+    const normalized = String(publicId || "").trim().replace(/^\/+/, "");
+    if (!normalized) return null;
+    for (const item of this.records.values()) {
+      if (String(item.publicId || "").replace(/^\/+/, "") === normalized) {
+        return { ...item };
+      }
+    }
+    return null;
   }
 }
 
@@ -411,5 +424,71 @@ export function validateBuildBudsReusableMediaAsset(
       ownershipVerified: true,
       publicUseConsentVerified: true,
     },
+  };
+}
+
+/**
+ * Verifies a reusable Cloudinary asset against BOTH structural URL/folder checks AND
+ * the authoritative server-side `ecosystemMediaUploads` ownership record (fail closed).
+ */
+export async function verifyShowcaseMediaOwnership(params: {
+  asset: Partial<ShowcaseMediaAsset>;
+  ownershipStore: MediaUploadOwnershipStore;
+  expectedOwnerIds?: Array<string | null | undefined>;
+  expectedProjectId?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): Promise<
+  | { ok: true; normalized: ShowcaseMediaAsset; ownershipRecord: MediaUploadOwnershipRecord }
+  | { ok: false; errorCode: string; message: string }
+> {
+  const structural = validateBuildBudsReusableMediaAsset(params.asset, params.env);
+  if ("errorCode" in structural) {
+    return structural;
+  }
+
+  const record = await params.ownershipStore.findByPublicId(structural.normalized.publicId);
+  if (!record) {
+    return {
+      ok: false,
+      errorCode: "MEDIA_OWNERSHIP_RECORD_NOT_FOUND",
+      message: `Cloudinary asset '${structural.normalized.publicId}' has no verified server-side upload ownership record.`,
+    };
+  }
+
+  if (record.resourceType !== structural.normalized.resourceType) {
+    return {
+      ok: false,
+      errorCode: "MEDIA_OWNERSHIP_MISMATCH",
+      message: "Media asset resourceType does not match its recorded upload ownership metadata.",
+    };
+  }
+
+  // Build Buds uploads must match the submitting student owner & project (when tracked)
+  if (record.requestedBySystem === "build-buds") {
+    const cleanOwners = (params.expectedOwnerIds || [])
+      .map((id) => sanitizePlainText(id || "", 128))
+      .filter(Boolean);
+    if (cleanOwners.length > 0 && !cleanOwners.includes(record.ownerId)) {
+      return {
+        ok: false,
+        errorCode: "MEDIA_OWNERSHIP_MISMATCH",
+        message: "Media asset ownership record does not match the attributed student.",
+      };
+    }
+
+    const cleanProjectId = sanitizePlainText(params.expectedProjectId || "", 128);
+    if (cleanProjectId && record.projectId && record.projectId !== cleanProjectId) {
+      return {
+        ok: false,
+        errorCode: "MEDIA_OWNERSHIP_MISMATCH",
+        message: "Media asset ownership record does not match the submitted Build Buds project.",
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    normalized: structural.normalized,
+    ownershipRecord: record,
   };
 }

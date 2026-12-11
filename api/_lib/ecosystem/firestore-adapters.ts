@@ -4,7 +4,6 @@ import { resolveEntitlementForUser } from "../subscription-service";
 import {
   BUILD_BUDS_APP_ID,
   ECOSYSTEM_SOURCE_SYSTEM,
-  type BuildBudsCommunityOverview,
   type EcosystemIdentityLinkRecord,
   type EcosystemSyncEventRecord,
   type EcosystemSyncEventType,
@@ -13,12 +12,9 @@ import {
   type SsoAuthorizationCodeRecord,
 } from "./types.ts";
 import {
-  getBuildBudsApiKeys,
-  getBuildBudsWebhookSecrets,
-  isSafePublicHttpsUrl,
   logEcosystemEvent,
   sanitizePlainText,
-  signServiceRequest,
+  sha256Hex,
   type NonceStore,
 } from "./security.ts";
 import type {
@@ -29,11 +25,16 @@ import type { SsoCodeStore } from "./sso.ts";
 import {
   classifySchoolAffiliationStatus,
   enqueueAndDispatchSyncEvent,
+  normalizeIsoTimestamp,
   projectSchoolForBuildBuds,
   type RawSchoolDoc,
   type SyncEventStore,
 } from "./schools-sync.ts";
-import type { ShowcaseSubmissionStore } from "./showcase.ts";
+import {
+  projectShowcaseSubmissionStatus,
+  type AtomicCreateSubmissionResult,
+  type ShowcaseSubmissionStore,
+} from "./showcase.ts";
 import type {
   MediaUploadOwnershipRecord,
   MediaUploadOwnershipStore,
@@ -62,6 +63,17 @@ export class FirestoreNonceStore implements NonceStore {
       return true;
     });
   }
+}
+
+function extractIsoOrNull(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value === "string") return value.trim() || null;
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  if (typeof value === "object") {
+    const iso = normalizeIsoTimestamp(value, "");
+    return iso || null;
+  }
+  return String(value).trim() || null;
 }
 
 export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupAdapter {
@@ -98,6 +110,12 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
     let hasActiveRestriction = false;
     let basicHistoricalOnlyMode = false;
     let hasActiveProgrammes = false;
+    let entitlementLookupFailed = false;
+    let entitlementAuthorizesPrivateHub = Boolean(
+      studentData.entitlementAuthorizesPrivateHub === true ||
+        userData.entitlementAuthorizesPrivateHub === true
+    );
+    let hasEntitlementRecord = false;
 
     if (uid) {
       try {
@@ -112,8 +130,42 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
         );
         basicHistoricalOnlyMode = Boolean(entitlement.basicHistoricalOnlyMode);
         hasActiveProgrammes = Boolean(entitlement.hasActiveProgrammes);
+        hasEntitlementRecord = true;
+
+        // Check active non-expired subscriptions that explicitly authorize Private Hub
+        if (!entitlementAuthorizesPrivateHub && !isLocked && !hasActiveRestriction && !basicHistoricalOnlyMode) {
+          const subsSnap = await adminDb
+            .collection("subscriptions")
+            .where("userId", "==", uid)
+            .limit(20)
+            .get()
+            .catch(() => null);
+          if (subsSnap && !subsSnap.empty) {
+            const nowMs = Date.now();
+            for (const subDoc of subsSnap.docs) {
+              const sub = subDoc.data() || {};
+              const subStatus = String(sub.status || "").trim().toUpperCase();
+              const explicitlyIncludesHub = Boolean(
+                sub.privateHubAccess === true ||
+                  sub.includesPrivateHub === true ||
+                  sub.hasPrivateHubAccess === true
+              );
+              if (!explicitlyIncludesHub) continue;
+              if (!["ACTIVE", "TRIALING", "GRACE"].includes(subStatus)) continue;
+              const expIso = extractIsoOrNull(sub.expiresAt || sub.currentPeriodEnd || sub.endDate);
+              if (expIso) {
+                const expMs = Date.parse(expIso);
+                if (!Number.isFinite(expMs) || expMs <= nowMs) continue;
+              }
+              entitlementAuthorizesPrivateHub = true;
+              break;
+            }
+          }
+        }
       } catch (err) {
-        logEcosystemEvent("warn", "entitlement_lookup_fallback", {
+        // Fail closed on entitlement resolution errors
+        entitlementLookupFailed = true;
+        logEcosystemEvent("warn", "entitlement_lookup_failed_closed", {
           studentId: params.canonicalStudentId,
           error: (err as Error)?.message || "unknown",
         });
@@ -127,17 +179,25 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
         ? userData.privateHubAccess
         : null;
 
-    const explicitStatus = String(
-      studentData.privateHubStatus || userData.privateHubStatus || ""
-    ).trim() || null;
+    const explicitStatus =
+      String(studentData.privateHubStatus || userData.privateHubStatus || "").trim() || null;
 
+    const privateHubExpiresAt =
+      extractIsoOrNull(studentData.privateHubExpiresAt) ||
+      extractIsoOrNull(userData.privateHubExpiresAt);
+
+    const privateHubOverrideHistorical = Boolean(
+      studentData.privateHubOverrideHistorical === true ||
+        userData.privateHubOverrideHistorical === true
+    );
+
+    // Informational only — NEVER grants Private Hub eligibility by itself
     const hasEnrolledFields = Boolean(
       hasActiveProgrammes ||
         studentData.programId ||
         studentData.assignedProgramId ||
         (Array.isArray(studentData.selectedProgramIds) && studentData.selectedProgramIds.length > 0) ||
-        (Array.isArray(studentData.enrolledPrograms) && studentData.enrolledPrograms.length > 0) ||
-        (schoolId && schoolAffiliationActive)
+        (Array.isArray(studentData.enrolledPrograms) && studentData.enrolledPrograms.length > 0)
     );
 
     const accountStatus = String(
@@ -180,6 +240,11 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
       onboardingStatus,
       privateHubAccess: explicitAccess,
       privateHubStatus: explicitStatus,
+      privateHubExpiresAt,
+      privateHubOverrideHistorical,
+      entitlementAuthorizesPrivateHub,
+      hasEntitlementRecord: hasEntitlementRecord || typeof explicitAccess === "boolean" || Boolean(explicitStatus),
+      entitlementLookupFailed,
       hasActiveEnrolment: hasEnrolledFields,
       isLocked,
       hasActiveRestriction,
@@ -217,7 +282,6 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
       };
       canonicalStudentId = stdDirect?.exists ? stdDirect.id : indDirect!.id;
     } else {
-      // Fallback search by firebaseUid / userId
       const [q1, q2, q3, q4] = await Promise.all([
         adminDb.collection("students").where("firebaseUid", "==", cleanUid).limit(1).get().catch(() => null),
         adminDb.collection("individualStudents").where("firebaseUid", "==", cleanUid).limit(1).get().catch(() => null),
@@ -258,7 +322,7 @@ export class FirestoreStudentAuthorityAdapter implements StudentAuthorityLookupA
           }
         : null;
 
-    let uid: string | null =
+    const uid: string | null =
       String(studentData?.firebaseUid || studentData?.userId || "").trim() ||
       (userDirectSnap?.exists ? userDirectSnap.id : null);
 
@@ -358,6 +422,7 @@ export class FirestoreSyncEventStore implements SyncEventStore {
   async updateIntegrationSyncState(update: {
     lastSyncAttemptAt: string;
     lastSuccessfulSyncAt?: string;
+    lastSuccessfulSchoolSyncAt?: string;
     lastSyncError?: string | null;
     lastEventType?: EcosystemSyncEventType;
   }): Promise<void> {
@@ -404,6 +469,71 @@ export class FirestoreShowcaseSubmissionStore implements ShowcaseSubmissionStore
     const snap = await adminDb.collection("ecosystemShowcaseSubmissions").doc(submissionId).get();
     if (!snap.exists) return null;
     return snap.data() as ShowcaseSubmissionRecord;
+  }
+
+  async createSubmissionAtomically(
+    record: ShowcaseSubmissionRecord
+  ): Promise<AtomicCreateSubmissionResult> {
+    const idemLockRef = adminDb
+      .collection("ecosystemShowcaseIdemLocks")
+      .doc(sha256Hex(record.idempotencyKey));
+    const projectLockRef = adminDb
+      .collection("ecosystemShowcaseProjectLocks")
+      .doc(sha256Hex(`${record.sourceApp}:${record.sourceProjectId}`));
+    const submissionRef = adminDb.collection("ecosystemShowcaseSubmissions").doc(record.id);
+
+    return adminDb.runTransaction(async (tx) => {
+      const [idemSnap, projectSnap] = await Promise.all([
+        tx.get(idemLockRef),
+        tx.get(projectLockRef),
+      ]);
+
+      if (idemSnap.exists) {
+        const existingId = String(idemSnap.data()?.submissionId || "");
+        if (existingId) {
+          const existingSnap = await tx.get(
+            adminDb.collection("ecosystemShowcaseSubmissions").doc(existingId)
+          );
+          if (existingSnap.exists) {
+            return {
+              status: "DUPLICATE_IDEMPOTENCY" as const,
+              existing: existingSnap.data() as ShowcaseSubmissionRecord,
+            };
+          }
+        }
+      }
+
+      if (projectSnap.exists) {
+        const existingId = String(projectSnap.data()?.submissionId || "");
+        if (existingId) {
+          const existingSnap = await tx.get(
+            adminDb.collection("ecosystemShowcaseSubmissions").doc(existingId)
+          );
+          if (existingSnap.exists) {
+            const existingRecord = existingSnap.data() as ShowcaseSubmissionRecord;
+            if (existingRecord.status !== "rejected") {
+              return {
+                status: "DUPLICATE_PROJECT" as const,
+                existing: existingRecord,
+              };
+            }
+          }
+        }
+      }
+
+      tx.set(submissionRef, record);
+      tx.set(idemLockRef, {
+        idempotencyKey: record.idempotencyKey,
+        submissionId: record.id,
+        createdAt: record.createdAt,
+      });
+      tx.set(projectLockRef, {
+        sourceProjectId: record.sourceProjectId,
+        submissionId: record.id,
+        updatedAt: record.updatedAt,
+      });
+      return { status: "CREATED" as const };
+    });
   }
 
   async saveSubmission(record: ShowcaseSubmissionRecord): Promise<void> {
@@ -460,6 +590,19 @@ export class FirestoreMediaUploadOwnershipStore implements MediaUploadOwnershipS
       .collection("ecosystemMediaUploads")
       .doc(record.ownershipTrackingId)
       .set(record, { merge: true });
+  }
+
+  async findByPublicId(publicId: string): Promise<MediaUploadOwnershipRecord | null> {
+    const normalized = sanitizePlainText(publicId || "", 400).replace(/^\/+/, "");
+    if (!normalized) return null;
+    const snap = await adminDb
+      .collection("ecosystemMediaUploads")
+      .where("publicId", "==", normalized)
+      .limit(1)
+      .get()
+      .catch(() => null);
+    if (!snap || snap.empty) return null;
+    return snap.docs[0].data() as MediaUploadOwnershipRecord;
   }
 }
 
@@ -522,12 +665,14 @@ export async function notifyBuildBudsSchoolLifecycle(params: {
 }
 
 /**
- * Helper used when an admin revokes/suspends/restores a student's account or Private Hub entitlement.
+ * Helper used when an admin revokes/suspends/updates/restores a student's account or Private Hub entitlement.
  */
 export async function notifyBuildBudsStudentEntitlementChange(params: {
   eventType:
-    | "student.entitlement.revoked"
-    | "student.entitlement.restored"
+    | "student.entitlement_updated"
+    | "student.suspended"
+    | "student.revoked"
+    | "student.entitlement_restored"
     | "student.session.logout";
   jaystarblissStudentId: string;
   jaystarblissUid?: string | null;
@@ -537,16 +682,31 @@ export async function notifyBuildBudsStudentEntitlementChange(params: {
     const store = new FirestoreSyncEventStore();
     const nowIso = new Date().toISOString();
 
-    if (params.eventType === "student.entitlement.revoked") {
+    if (params.eventType === "student.revoked" || params.eventType === "student.suspended") {
       await adminDb
         .collection("ecosystemIdentityLinks")
         .doc(params.jaystarblissStudentId)
         .set(
           {
             privateHubEligible: false,
-            entitlementStatus: "REVOKED",
+            entitlementStatus: params.eventType === "student.suspended" ? "SUSPENDED" : "REVOKED",
             verificationStatus: "REVOKED",
             revokedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        )
+        .catch(() => undefined);
+    } else if (params.eventType === "student.entitlement_restored") {
+      await adminDb
+        .collection("ecosystemIdentityLinks")
+        .doc(params.jaystarblissStudentId)
+        .set(
+          {
+            privateHubEligible: true,
+            entitlementStatus: "ACTIVE_ELIGIBLE",
+            verificationStatus: "VERIFIED",
+            revokedAt: null,
             updatedAt: nowIso,
           },
           { merge: true }
@@ -576,125 +736,38 @@ export async function notifyBuildBudsStudentEntitlementChange(params: {
 }
 
 /**
- * Fetches live Build Buds Community Overview metrics for the Jaystarbliss Admin Center.
- * Strictly returns `available: false, metrics: null` when unconfigured or unreachable —
- * NEVER fabricates or returns dummy zero metrics.
+ * Emits a signed `showcase.status_updated` webhook to Build Buds whenever a Jaystarbliss admin
+ * changes a submission's review status or publishes it to the official Showcase.
  */
-export async function fetchBuildBudsCommunityOverview(
+export async function notifyBuildBudsShowcaseStatusUpdated(
+  submission: ShowcaseSubmissionRecord,
   env: NodeJS.ProcessEnv = process.env
-): Promise<BuildBudsCommunityOverview> {
-  const fetchedAt = new Date().toISOString();
-  const overviewUrl = String(env.BUILD_BUDS_COMMUNITY_OVERVIEW_URL || "").trim();
-  const { current: apiKey } = getBuildBudsApiKeys(env);
-  const { current: webhookSecret } = getBuildBudsWebhookSecrets(env);
-
-  if (!overviewUrl) {
-    return {
-      available: false,
-      status: "UNCONFIGURED",
-      fetchedAt,
-      sourceUrl: null,
-      errorMessage:
-        "BUILD_BUDS_COMMUNITY_OVERVIEW_URL is not configured yet. Configure the Build Buds integration endpoint to display live community telemetry.",
-      metrics: null,
-    };
-  }
-
-  if (!isSafePublicHttpsUrl(overviewUrl, { allowHttpLocalhost: env.NODE_ENV === "test" })) {
-    return {
-      available: false,
-      status: "UNAVAILABLE",
-      fetchedAt,
-      sourceUrl: null,
-      errorMessage: "Configured Build Buds Community Overview URL failed HTTPS validation.",
-      metrics: null,
-    };
-  }
-
+): Promise<void> {
   try {
-    const parsed = new URL(overviewUrl);
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const nonce = `ov_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      "X-JBS-Service-Id": ECOSYSTEM_SOURCE_SYSTEM,
-      "X-JBS-Timestamp": timestamp,
-      "X-JBS-Nonce": nonce,
-    };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    if (webhookSecret || apiKey) {
-      headers["X-JBS-Signature"] = signServiceRequest({
-        secret: webhookSecret || apiKey,
-        method: "GET",
-        path: parsed.pathname,
-        timestamp,
-        nonce,
-        rawBody: "",
-      });
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch(overviewUrl, { method: "GET", headers, signal: controller.signal });
-      if (!res.ok) {
-        return {
-          available: false,
-          status: "UNAVAILABLE",
-          fetchedAt,
-          sourceUrl: parsed.origin,
-          errorMessage: `Build Buds Community Overview API returned HTTP ${res.status}.`,
-          metrics: null,
-        };
-      }
-
-      const data = (await res.json().catch(() => null)) as Record<string, any> | null;
-      const m = data?.metrics || data;
-      if (
-        !m ||
-        typeof m.activeCommunityUsers !== "number" ||
-        typeof m.verifiedJaystarblissStudents !== "number"
-      ) {
-        return {
-          available: false,
-          status: "UNAVAILABLE",
-          fetchedAt,
-          sourceUrl: parsed.origin,
-          errorMessage: "Build Buds Community Overview returned an unexpected response schema.",
-          metrics: null,
-        };
-      }
-
-      return {
-        available: true,
-        status: "LIVE",
-        fetchedAt,
-        sourceUrl: parsed.origin,
-        errorMessage: null,
-        metrics: {
-          activeCommunityUsers: Number(m.activeCommunityUsers),
-          verifiedJaystarblissStudents: Number(m.verifiedJaystarblissStudents),
-          publicProjectsCount: Number(m.publicProjectsCount ?? 0),
-          privateHubProjectsCount: Number(m.privateHubProjectsCount ?? 0),
-          activeDiscussionsCount: Number(m.activeDiscussionsCount ?? 0),
-          pendingModerationCount: Number(m.pendingModerationCount ?? 0),
-          approvedAffiliatedSchoolsCount: Number(m.approvedAffiliatedSchoolsCount ?? 0),
-        },
-      };
-    } finally {
-      clearTimeout(timeout);
-    }
-  } catch (err: any) {
-    return {
-      available: false,
-      status: "UNAVAILABLE",
-      fetchedAt,
-      sourceUrl: null,
-      errorMessage: sanitizePlainText(
-        err?.message || "Unable to reach Build Buds Community Overview API.",
-        220
-      ),
-      metrics: null,
-    };
+    const store = new FirestoreSyncEventStore();
+    const statusPayload = projectShowcaseSubmissionStatus(submission, env);
+    await enqueueAndDispatchSyncEvent({
+      eventType: "showcase.status_updated",
+      entityType: "showcase",
+      entityId: submission.id,
+      idempotencyKey: `showcase_status_${sha256Hex(`${submission.id}:${submission.status}:${submission.updatedAt}`).slice(0, 24)}`,
+      payload: statusPayload as unknown as Record<string, unknown>,
+      store,
+      env,
+    });
+  } catch (err) {
+    logEcosystemEvent("warn", "showcase_status_sync_non_blocking_error", {
+      submissionId: submission.id,
+      status: submission.status,
+      error: (err as Error)?.message || "unknown",
+    });
   }
 }
+
+
+export {
+  fetchBuildBudsCommunityStatistics,
+  parseBuildBudsCommunityStatisticsPayload,
+  type StatisticsFetchFn,
+} from "./community-stats.ts";
+

@@ -1,12 +1,13 @@
 import {
   ECOSYSTEM_API_VERSION,
+  ECOSYSTEM_CONTRACT_VERSION,
   ECOSYSTEM_SOURCE_SYSTEM,
   type CloudinaryUploadScope,
   type PrivateHubAuthorizationDecision,
 } from "./types.ts";
 import {
-  getBuildBudsApiKeys,
-  getBuildBudsWebhookSecrets,
+  getBuildBudsServiceKeys,
+  getBuildBudsWebhookKeys,
   getHeader,
   isHttpsRequest,
   jsonResponse,
@@ -24,6 +25,7 @@ import {
   type StudentAuthorityLookupAdapter,
 } from "./private-hub.ts";
 import {
+  buildSsoStartHandoffUrl,
   exchangeBuildBudsSsoCode,
   issueBuildBudsSsoCode,
   type SsoCodeStore,
@@ -36,6 +38,7 @@ import {
 } from "./schools-sync.ts";
 import {
   ingestBuildBudsShowcaseSubmission,
+  projectShowcaseSubmissionStatus,
   type ShowcaseSubmissionStore,
 } from "./showcase.ts";
 import {
@@ -152,32 +155,70 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
 
     // 1. HEALTH CHECK
     if (method === "GET" && (subpath === "/health" || subpath === "/")) {
-      const keys = getBuildBudsApiKeys(env);
-      const webhooks = getBuildBudsWebhookSecrets(env);
+      const serviceKeys = getBuildBudsServiceKeys(env);
+      const webhookKeys = getBuildBudsWebhookKeys(env);
       const cloudinary = getCloudinaryConfig(env);
+      const serviceAuthConfigured = Boolean(serviceKeys.current || serviceKeys.previous);
       return jsonResponse(
         event,
         200,
         {
           apiVersion: ECOSYSTEM_API_VERSION,
+          contractVersion: ECOSYSTEM_CONTRACT_VERSION,
           sourceSystem: ECOSYSTEM_SOURCE_SYSTEM,
           status: deps.isBackendReady() ? "OK" : "DEGRADED",
           checkedAt: now.toISOString(),
           capabilities: {
-            serviceAuthConfigured: Boolean(keys.current || keys.previous),
-            webhookSigningConfigured: Boolean(webhooks.current || webhooks.previous),
-            outboundWebhookConfigured: Boolean(env.BUILD_BUDS_WEBHOOK_URL && webhooks.current),
+            serviceAuthConfigured,
+            keyIdConfigured: Boolean(serviceKeys.current?.keyId),
+            webhookSigningConfigured: Boolean(webhookKeys.current || webhookKeys.previous),
+            outboundWebhookConfigured: Boolean(env.BUILD_BUDS_WEBHOOK_URL && webhookKeys.current),
             cloudinarySigningConfigured: Boolean(
               cloudinary.cloudName && cloudinary.apiKey && cloudinary.apiSecret
             ),
-            ssoConfigured: true,
+            ssoConfigured: serviceAuthConfigured,
           },
         },
         env
       );
     }
 
-    // 2. STUDENT SSO AUTHORIZE
+    // 2A. BUILD BUDS-INITIATED SSO START (OAuth-style query params redirect_uri, state, nonce)
+    if (method === "GET" && subpath === "/sso/start") {
+      const q = event.queryStringParameters || {};
+      const handoff = buildSsoStartHandoffUrl({
+        redirectUri: q.redirect_uri || q.redirectUri,
+        state: q.state,
+        nonce: q.nonce,
+        env,
+      });
+
+      if ("errorCode" in handoff) {
+        return jsonResponse(
+          event,
+          handoff.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: handoff.errorCode,
+            error: handoff.message,
+          },
+          env
+        );
+      }
+
+      return {
+        statusCode: 302,
+        headers: {
+          Location: handoff.location,
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          "X-Content-Type-Options": "nosniff",
+          "X-Ecosystem-Contract-Version": ECOSYSTEM_CONTRACT_VERSION,
+        },
+        body: "",
+      };
+    }
+
+    // 2B. STUDENT SSO AUTHORIZE (authenticated Jaystarbliss student session -> short-lived code)
     if (method === "POST" && subpath === "/sso/authorize") {
       const authHeader = getHeader(event.headers, "authorization");
       const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -222,7 +263,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
 
       const issued = await issueBuildBudsSsoCode({
         firebaseUid: decoded.uid,
-        redirectUri: parsed.data.redirectUri,
+        redirectUri: parsed.data.redirectUri || parsed.data.redirect_uri,
         state: parsed.data.state,
         nonce: parsed.data.nonce,
         studentAdapter: deps.studentAdapter,
@@ -309,7 +350,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       );
     }
 
-    // Server-to-server Build Buds service authentication required below
+    // Server-to-server Build Buds canonical HMAC-SHA256 authentication required below
     const serviceAuth = await verifyBuildBudsServiceRequest({
       event,
       canonicalPath,
@@ -356,6 +397,56 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       return jsonResponse(event, 200, payload as unknown as Record<string, unknown>, env);
     }
 
+    // 5. GET /showcase-submissions/:submissionId (Minimal showcase review/publication status)
+    const showcaseStatusMatch = subpath.match(/^\/showcase-submissions\/([^/]+)$/);
+    if (method === "GET" && showcaseStatusMatch) {
+      let decodedId = "";
+      try {
+        decodedId = sanitizePlainText(decodeURIComponent(showcaseStatusMatch[1]), 128);
+      } catch {
+        return jsonResponse(
+          event,
+          400,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "INVALID_SUBMISSION_ID",
+            error: "Invalid showcase submission identifier.",
+          },
+          env
+        );
+      }
+
+      if (!decodedId) {
+        return jsonResponse(
+          event,
+          400,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "INVALID_SUBMISSION_ID",
+            error: "Showcase submission identifier is required.",
+          },
+          env
+        );
+      }
+
+      const submission = await deps.showcaseStore.getById(decodedId);
+      if (!submission) {
+        return jsonResponse(
+          event,
+          404,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "SUBMISSION_NOT_FOUND",
+            error: "Showcase submission was not found.",
+          },
+          env
+        );
+      }
+
+      const statusPayload = projectShowcaseSubmissionStatus(submission, env);
+      return jsonResponse(event, 200, statusPayload as unknown as Record<string, unknown>, env);
+    }
+
     const parsedBody = parseJsonBody(event.body);
     if (!parsedBody.ok) {
       return jsonResponse(
@@ -367,7 +458,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
     }
     const body = parsedBody.data;
 
-    // 5. POST /students/verify
+    // 6. POST /students/verify
     if (method === "POST" && subpath === "/students/verify") {
       const decision = await verifyStudentIdentityForBuildBuds({
         jaystarblissStudentId: body.jaystarblissStudentId || body.studentId,
@@ -383,7 +474,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       return jsonResponse(event, statusCode, decision as unknown as Record<string, unknown>, env);
     }
 
-    // 6. POST /students/authorize-post
+    // 7. POST /students/authorize-post
     if (method === "POST" && subpath === "/students/authorize-post") {
       const rawAction = String(body.action || "CREATE_POST").toUpperCase();
       const action: PrivateHubAuthorizationDecision["action"] =
@@ -408,16 +499,18 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       return jsonResponse(event, statusCode, decision as unknown as Record<string, unknown>, env);
     }
 
-    // 7. POST /sso/exchange
+    // 8. POST /sso/exchange
     if (method === "POST" && subpath === "/sso/exchange") {
       const exchanged = await exchangeBuildBudsSsoCode({
         code: body.code,
-        redirectUri: body.redirectUri,
+        redirectUri: body.redirectUri || body.redirect_uri,
         state: body.state,
+        nonce: body.nonce,
         buildBudsUid: body.buildBudsUid,
         serviceId: serviceAuth.serviceId || "build-buds",
         studentAdapter: deps.studentAdapter,
         ssoStore: deps.ssoStore,
+        nonceStore: deps.nonceStore,
         env,
         now,
       });
@@ -445,13 +538,14 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       return jsonResponse(event, 200, exchanged.data as unknown as Record<string, unknown>, env);
     }
 
-    // 8. POST /showcase-submissions
+    // 9. POST /showcase-submissions
     if (method === "POST" && subpath === "/showcase-submissions") {
       const idemHeader = getHeader(event.headers, "x-idempotency-key");
       const result = await ingestBuildBudsShowcaseSubmission({
         payload: body,
         idempotencyKeyHeader: idemHeader || body.idempotencyKey,
         store: deps.showcaseStore,
+        mediaOwnershipStore: deps.mediaOwnershipStore,
         env,
         now,
       });
@@ -493,7 +587,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       );
     }
 
-    // 9. POST /media/sign
+    // 10. POST /media/sign
     if (method === "POST" && subpath === "/media/sign") {
       const scope = sanitizePlainText(body.scope || "", 64) as CloudinaryUploadScope;
       if (scope !== "build_buds_student_project" && scope !== "build_buds_profile_media") {
@@ -509,7 +603,8 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         );
       }
 
-      if (scope === "build_buds_student_project" && body.requiresPrivateHub !== false) {
+      // Student project uploads ALWAYS enforce live fail-closed Private Hub entitlement authorization
+      if (scope === "build_buds_student_project") {
         const authz = await authorizePrivateHubAction({
           jaystarblissStudentId: body.jaystarblissStudentId || body.studentId || body.ownerId,
           jaystarblissUid: body.jaystarblissUid,

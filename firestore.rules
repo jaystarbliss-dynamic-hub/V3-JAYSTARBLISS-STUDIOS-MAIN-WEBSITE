@@ -217,7 +217,8 @@ service cloud.firestore {
             'paidThrough', 'nextDueDate', 'lockdownAt', 'selfFundedProgramIds',
             'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
             'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ]) &&
           (
             !request.resource.data.keys().hasAny([
@@ -242,7 +243,8 @@ service cloud.firestore {
             'selfFundedProgramIds','complimentaryOffer','lifecyclePolicy','renewalMethod',
             'invoiceId','subscriptionId','paystackSubscriptionCode','paystackPlanCode',
             'customFee','discountAmount','discountPercent','fee','amount','price','tuitionFee',
-            'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy'
+            'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy',
+            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub'
           ])) ||
         (isAuth() && request.auth.uid == userId &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -260,7 +262,8 @@ service cloud.firestore {
             'invoiceDueDate','approvedEnrollmentId','signedAgreementId','agreementSignedAt',
             'onboardingActivatedAt','adminNotes','changesRequestedNote','rejectionReason',
             'accountStatus','status',
-            'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy'
+            'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy',
+            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub'
           ]));
       allow delete: if isSuperAdmin() || (isAuth() && request.auth.uid == userId && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
@@ -291,7 +294,8 @@ service cloud.firestore {
           !request.resource.data.keys().hasAny([
             'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
             'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.keys().hasAny([
@@ -299,7 +303,8 @@ service cloud.firestore {
             'paymentStatus', 'paidThrough', 'nextDueDate', 'lockdownAt', 'remainingBalance',
             'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
             'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -307,7 +312,8 @@ service cloud.firestore {
           'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions',
           'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
           'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
-          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
         ]) &&
         (
           !request.resource.data.keys().hasAny([
@@ -327,7 +333,8 @@ service cloud.firestore {
             'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod',
             'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -342,7 +349,8 @@ service cloud.firestore {
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
             'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
             'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
@@ -362,7 +370,8 @@ service cloud.firestore {
           'invoiceDueDate', 'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt',
           'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
           'accountStatus', 'status',
-          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -397,7 +406,8 @@ service cloud.firestore {
           !request.resource.data.keys().hasAny([
             'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
             'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.keys().hasAny([
@@ -405,7 +415,8 @@ service cloud.firestore {
             'paymentStatus', 'paidThrough', 'nextDueDate', 'lockdownAt', 'remainingBalance',
             'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
             'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -413,7 +424,8 @@ service cloud.firestore {
           'nextDueDate', 'lockdownAt', 'isAdmin', 'admin', 'permissions',
           'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
           'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
-          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
         ]) &&
         (
           !request.resource.data.keys().hasAny([
@@ -433,7 +445,8 @@ service cloud.firestore {
             'complimentaryOffer', 'lifecyclePolicy', 'renewalMethod',
             'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -448,7 +461,8 @@ service cloud.firestore {
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
             'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
             'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
-            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+            'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
           ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
@@ -468,7 +482,8 @@ service cloud.firestore {
           'invoiceDueDate', 'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt',
           'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
           'accountStatus', 'status',
-          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy'
+          'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -1590,6 +1605,14 @@ service cloud.firestore {
     match /ecosystemShowcaseSubmissions/{submissionId} {
       allow read: if isAnyAdmin();
       allow write: if false;
+    }
+
+    match /ecosystemShowcaseIdemLocks/{lockId} {
+      allow read, write: if false;
+    }
+
+    match /ecosystemShowcaseProjectLocks/{lockId} {
+      allow read, write: if false;
     }
 
     match /ecosystemMediaUploads/{uploadId} {
