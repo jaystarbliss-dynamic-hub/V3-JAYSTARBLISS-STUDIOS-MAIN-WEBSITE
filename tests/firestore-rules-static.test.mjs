@@ -94,3 +94,50 @@ test('firestore.indexes.json includes composite date indexes for classSchedules 
     assert.ok(firstFields.includes(expected), `Missing composite index ${expected}`);
   }
 });
+
+test('server-only JDI exam and throttle collections deny all direct client access', () => {
+  for (const col of [
+    'match /jdiExams/{examId} {',
+    'match /jdiExamAttempts/{attemptId} {',
+    'match /jdiQuestionBank/{questionId} {',
+    'match /jdiAttemptLimits/{limitId} {',
+    'match /jdiPasscodeAttempts/{attemptId} {',
+  ]) {
+    const block = extractMatchBlock(rules, col);
+    assert.ok(block.includes('allow read, write: if false;'), `${col} must be server-only`);
+  }
+});
+
+test('jdiNotifications are private to the recipient and notifications enforce targetRole & admin-only updates', () => {
+  const jdiBlock = extractMatchBlock(rules, 'match /jdiNotifications/{notificationId} {');
+  assert.equal(jdiBlock.includes('isAnyAdmin()'), false, 'jdiNotifications must remain private even from admins');
+  assert.ok(jdiBlock.includes("resource.data.get('recipientUid', '') == request.auth.uid"));
+
+  const notifBlock = extractMatchBlock(rules, 'match /notifications/{notificationId} {');
+  assert.equal(/allow read:\s*if\s+isAuth\(\);/.test(notifBlock), false, 'notifications must not allow blanket isAuth() reads');
+  assert.ok(notifBlock.includes("notificationTargetRoleMatches(resource.data.get('targetRole', ''))"));
+  assert.ok(notifBlock.includes('allow update, delete: if isNotificationAdmin() || isAnyAdmin();'));
+});
+
+test('schoolPasscodes blocks school users and students from direct client access', () => {
+  const block = extractMatchBlock(rules, 'match /schoolPasscodes/{docId} {');
+  assert.equal(block.includes('isSchoolUser()'), false, 'schoolPasscodes must not grant school users direct access');
+  assert.equal(block.includes('isStaffOrTutor()'), false, 'schoolPasscodes must not grant staff direct access');
+  assert.ok(block.includes('allow read, write: if isAnyAdmin();'));
+});
+
+test('codingLabAccessOverride is protected against non-Super-Admin writes across schools, students, individualStudents, and users', () => {
+  for (const header of [
+    'match /schools/{schoolId} {',
+    'match /students/{studentId} {',
+    'match /individualStudents/{studentId} {',
+    'match /users/{userId} {',
+  ]) {
+    const block = extractMatchBlock(rules, header);
+    assert.ok(
+      block.includes("'codingLabAccessOverride'"),
+      `${header} must protect codingLabAccessOverride from non-Super-Admin writes`
+    );
+  }
+});
+

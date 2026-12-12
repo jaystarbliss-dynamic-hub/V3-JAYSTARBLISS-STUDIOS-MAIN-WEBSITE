@@ -20,8 +20,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
       - name: Lint
         run: npm run lint
       - name: Class schedules & Lagos engine tests
@@ -30,6 +30,10 @@ jobs:
         run: npm run test:ecosystem
       - name: Firestore rules & composite index static assertions
         run: npm run test:rules-static
+      - name: Super Admin Coding Lab access override tests
+        run: npm run test:coding-lab-access
+      - name: Programme payment & manual reversal tests
+        run: npm run test:programme-payments
       - name: Assessment domain tests
         run: npm run test:assessment
       - name: Portal login compatibility tests

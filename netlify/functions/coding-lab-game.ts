@@ -88,6 +88,25 @@ async function verifyStudentCodingLabEntitlement(params: {
     uid: params.uid,
     email: params.email,
   });
+  const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
+  const hasExplicitRevokeOrBlock =
+    codingLabDecision?.source === 'STUDENT_REVOKE_OVERRIDE' ||
+    codingLabDecision?.source === 'ACCOUNT_BLOCKED';
+  const hasActiveCodingLabOverride =
+    codingLabDecision?.allowed === true &&
+    (codingLabDecision.source === 'STUDENT_GRANT_OVERRIDE' ||
+      codingLabDecision.source === 'SCHOOL_OPEN_OVERRIDE');
+
+  if (hasExplicitRevokeOrBlock) {
+    return json(403, {
+      ok: false,
+      code: codingLabDecision?.source === 'ACCOUNT_BLOCKED' ? 'PORTAL_LOCKED' : 'CAPABILITY_RESTRICTED',
+      error:
+        codingLabDecision?.reason ||
+        'Coding Lab access is currently restricted for your account.',
+    });
+  }
+
   const isRestrictedOnboarding =
     String(params.caller.userData?.portalAccessStatus || '').toLowerCase() === 'restricted';
 
@@ -99,6 +118,21 @@ async function verifyStudentCodingLabEntitlement(params: {
         error: entitlement.message || 'Your account access is currently restricted.',
       });
     }
+    return null;
+  }
+
+  if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
+    return json(423, {
+      ok: false,
+      code: 'PORTAL_LOCKED',
+      error:
+        entitlement.message ||
+        'Portal access is currently locked due to an active account restriction.',
+    });
+  }
+
+  // An active Super Admin Coding Lab override unlocks Coding Lab without altering financial/billing state
+  if (hasActiveCodingLabOverride) {
     return null;
   }
 
@@ -120,6 +154,7 @@ async function verifyStudentCodingLabEntitlement(params: {
       ok: false,
       code: 'CAPABILITY_RESTRICTED',
       error:
+        codingLabDecision?.reason ||
         'Coding Lab is not enabled for your currently active programme(s). Please enrol in or renew a programme with Coding Lab access.',
     });
   }

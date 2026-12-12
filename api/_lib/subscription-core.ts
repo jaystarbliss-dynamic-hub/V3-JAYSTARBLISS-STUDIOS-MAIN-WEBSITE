@@ -20,7 +20,8 @@ import {
   type LockReasonCode,
   type PublicRestrictionSummary,
   type RestrictionType,
-} from "./restriction-core";
+} from "./restriction-core.ts";
+import type { EffectiveCodingLabAccessResult } from "../../src/lib/codingLabAccessOverride.ts";
 
 export const BUSINESS_TIMEZONE = "Africa/Lagos";
 export const GRACE_PERIOD_DAYS = 7;
@@ -142,6 +143,7 @@ export interface EffectivePortalCapabilities {
   hasActiveProgrammes: boolean;
   hasOnlyExpiredProgrammes: boolean;
   basicHistoricalOnlyMode: boolean;
+  codingLabAccess?: EffectiveCodingLabAccessResult;
 }
 
 export interface ChildEntitlementSummary {

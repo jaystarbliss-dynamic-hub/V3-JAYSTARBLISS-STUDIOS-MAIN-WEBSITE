@@ -15,14 +15,15 @@ service cloud.firestore {
         ))
       ); 
     }
-    function isActiveUserRecord() { 
+    function isActiveUserRecord() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuth() && (
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid))) || 
-        isAdminEmail() || 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-          !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'ACTIVE') in ['DISABLED', 'SUSPENDED', 'BANNED']) && 
-          !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('status', 'ACTIVE') in ['DISABLED', 'SUSPENDED', 'BANNED']))
-      ); 
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isAdminEmail() ||
+        (exists(userPath) &&
+          !(get(userPath).data.get('accountStatus', 'ACTIVE') in ['DISABLED', 'SUSPENDED', 'BANNED']) &&
+          !(get(userPath).data.get('status', 'ACTIVE') in ['DISABLED', 'SUSPENDED', 'BANNED']))
+      );
     }
     function isSuperAdmin() { 
       return isAuth() && (
@@ -102,14 +103,17 @@ service cloud.firestore {
         isStaffOrTutor()
       );
     }
-    function isStaffOrTutor() { 
+    function isStaffRoleOnly() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuth() && (
-        isAnyAdmin() || 
         exists(/databases/$(database)/documents/tutors/$(request.auth.uid)) ||
         exists(/databases/$(database)/documents/staff/$(request.auth.uid)) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['STAFF','staff','TUTOR','tutor','instructor','INSTRUCTOR','FACULTY','faculty','TEACHER','teacher'])
-      ); 
+        (exists(userPath) &&
+          get(userPath).data.get('role', '') in ['STAFF','staff','TUTOR','tutor','instructor','INSTRUCTOR','FACULTY','faculty','TEACHER','teacher'])
+      );
+    }
+    function isStaffOrTutor() {
+      return isAuth() && (isAnyAdmin() || isStaffRoleOnly());
     }
     function isResourceOwner(data) {
       return isAuth() && (
@@ -138,79 +142,116 @@ service cloud.firestore {
       );
     }
     function hasStaffSchoolAccess(schoolId) {
-      return isAuth() && (
-        isAnyAdmin() ||
-        (
-          schoolId != null && schoolId != '' && isStaffOrTutor() && (
-            (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
-              get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
-              schoolId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolIds', []) ||
-              schoolId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('assignedSchoolIds', [])
-            )) ||
-            (exists(/databases/$(database)/documents/tutors/$(request.auth.uid)) && (
-              get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
-              schoolId in get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('schoolIds', []) ||
-              schoolId in get(/databases/$(database)/documents/tutors/$(request.auth.uid)).data.get('assignedSchoolIds', [])
-            )) ||
-            (exists(/databases/$(database)/documents/staff/$(request.auth.uid)) && (
-              get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('schoolId', '') == schoolId ||
-              schoolId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('schoolIds', []) ||
-              schoolId in get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.get('assignedSchoolIds', [])
-            )) ||
-            (exists(/databases/$(database)/documents/schools/$(schoolId)) && (
-              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutorId', '') == request.auth.uid ||
-              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedTutorId', '') == request.auth.uid ||
-              get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedStaffId', '') == request.auth.uid ||
-              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutorIds', []) ||
-              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('assignedTutors', []) ||
-              request.auth.uid in get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutors', [])
-            ))
-          )
-        )
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let tutorPath = /databases/$(database)/documents/tutors/$(request.auth.uid);
+      let staffPath = /databases/$(database)/documents/staff/$(request.auth.uid);
+      let schoolPath = /databases/$(database)/documents/schools/$(schoolId);
+      return isAuth() && schoolId != null && schoolId != '' && isStaffRoleOnly() && (
+        (exists(userPath) && (
+          get(userPath).data.get('schoolId', '') == schoolId ||
+          schoolId in get(userPath).data.get('schoolIds', []) ||
+          schoolId in get(userPath).data.get('assignedSchoolIds', [])
+        )) ||
+        (exists(tutorPath) && (
+          get(tutorPath).data.get('schoolId', '') == schoolId ||
+          schoolId in get(tutorPath).data.get('schoolIds', []) ||
+          schoolId in get(tutorPath).data.get('assignedSchoolIds', [])
+        )) ||
+        (exists(staffPath) && (
+          get(staffPath).data.get('schoolId', '') == schoolId ||
+          schoolId in get(staffPath).data.get('schoolIds', []) ||
+          schoolId in get(staffPath).data.get('assignedSchoolIds', [])
+        )) ||
+        (exists(schoolPath) && (
+          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('tutorId', '') == request.auth.uid ||
+          get(schoolPath).data.get('assignedTutorId', '') == request.auth.uid ||
+          get(schoolPath).data.get('assignedStaffId', '') == request.auth.uid ||
+          request.auth.uid in get(schoolPath).data.get('tutorIds', []) ||
+          request.auth.uid in get(schoolPath).data.get('assignedTutors', []) ||
+          request.auth.uid in get(schoolPath).data.get('tutors', [])
+        ))
       );
     }
-    function isSchoolUser() { 
+    function isSchoolRoleOnly() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return isAuth() && (
-        isAnyAdmin() ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['SCHOOL','school','SCHOOL_ADMIN','school_admin','schoolAdmin','SCHOOLADMIN','institution','INSTITUTION']) ||
+        (exists(userPath) &&
+          get(userPath).data.get('role', '') in ['SCHOOL','school','SCHOOL_ADMIN','school_admin','schoolAdmin','SCHOOLADMIN','institution','INSTITUTION']) ||
         exists(/databases/$(database)/documents/schools/$(request.auth.uid))
-      ); 
+      );
     }
-    function userSchoolId() { 
-      return isAuth() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) 
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolId', get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('school_id', get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('schoolDocId', null)))
-        : null; 
+    function isSchoolUser() {
+      return isAuth() && (isAnyAdmin() || isSchoolRoleOnly());
+    }
+    function userSchoolId() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuth() && exists(userPath)
+        ? get(userPath).data.get('schoolId', get(userPath).data.get('school_id', get(userPath).data.get('schoolDocId', null)))
+        : null;
     }
     function userParentId() {
-      return isAuth() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('parentId', get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('parentUid', null))
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuth() && exists(userPath)
+        ? get(userPath).data.get('parentId', get(userPath).data.get('parentUid', null))
         : null;
     }
     function userStudentDocId() {
-      return isAuth() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('studentDocId', get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('individualStudentId', null))
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuth() && exists(userPath)
+        ? get(userPath).data.get('studentDocId', get(userPath).data.get('individualStudentId', null))
         : null;
+    }
+    function isSameSchoolDirect(schoolId) {
+      let schoolPath = /databases/$(database)/documents/schools/$(schoolId);
+      return isAuth() && schoolId != null && schoolId != '' && (
+        schoolId == request.auth.uid ||
+        schoolId == userSchoolId() ||
+        (exists(schoolPath) && (
+          get(schoolPath).data.get('email', '') == request.auth.token.email ||
+          get(schoolPath).data.get('contactEmail', '') == request.auth.token.email ||
+          get(schoolPath).data.get('adminUid', '') == request.auth.uid ||
+          get(schoolPath).data.get('firebaseUid', '') == request.auth.uid ||
+          get(schoolPath).data.get('userId', '') == request.auth.uid
+        ))
+      );
     }
     function isSameSchool(schoolId) {
       return isAuth() && schoolId != null && schoolId != '' && (
         isSuperAdmin() ||
-        schoolId == request.auth.uid ||
-        schoolId == userSchoolId() ||
-        (exists(/databases/$(database)/documents/schools/$(schoolId)) && (
-          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('email', '') == request.auth.token.email ||
-          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('contactEmail', '') == request.auth.token.email ||
-          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('adminUid', '') == request.auth.uid ||
-          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('firebaseUid', '') == request.auth.uid ||
-          get(/databases/$(database)/documents/schools/$(schoolId)).data.get('userId', '') == request.auth.uid
-        )) || hasStaffSchoolAccess(schoolId)
+        isSameSchoolDirect(schoolId) ||
+        hasStaffSchoolAccess(schoolId)
       );
     }
     function isOwnStudent(data) { return isAuth() && (data.get('firebaseUid', '') == request.auth.uid || data.get('userId', '') == request.auth.uid); }
     function isOwnParent(data) { return isAuth() && (data.get('parentId', '') == request.auth.uid || data.get('userId', '') == request.auth.uid || data.get('firebaseUid', '') == request.auth.uid); }
-    function isParentOfStudent(studentId) { return isAuth() && exists(/databases/$(database)/documents/individualStudents/$(studentId)) && get(/databases/$(database)/documents/individualStudents/$(studentId)).data.parentId == request.auth.uid; }
-    function isOwnLearner(studentId) { return isAuth() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.userId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.firebaseUid == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.userId == request.auth.uid))); }
-    function isAssignedStaffToStudent(studentId) { return isStaffOrTutor() && ((exists(/databases/$(database)/documents/individualStudents/$(studentId)) && (get(/databases/$(database)/documents/individualStudents/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/individualStudents/$(studentId)).data.instructorId == request.auth.uid)) || (exists(/databases/$(database)/documents/students/$(studentId)) && (get(/databases/$(database)/documents/students/$(studentId)).data.tutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.staffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedTutorId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.assignedStaffId == request.auth.uid || get(/databases/$(database)/documents/students/$(studentId)).data.instructorId == request.auth.uid))); }
+    function isParentOfStudent(studentId) {
+      let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
+      return isAuth() && exists(indPath) && get(indPath).data.get('parentId', '') == request.auth.uid;
+    }
+    function isOwnLearner(studentId) {
+      let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
+      let stdPath = /databases/$(database)/documents/students/$(studentId);
+      return isAuth() && (
+        (exists(indPath) && (get(indPath).data.get('firebaseUid', '') == request.auth.uid || get(indPath).data.get('userId', '') == request.auth.uid)) ||
+        (exists(stdPath) && (get(stdPath).data.get('firebaseUid', '') == request.auth.uid || get(stdPath).data.get('userId', '') == request.auth.uid))
+      );
+    }
+    function matchesStaffStudentDoc(s) {
+      return s.get('tutorId', '') == request.auth.uid ||
+        s.get('staffId', '') == request.auth.uid ||
+        s.get('assignedTutorId', '') == request.auth.uid ||
+        s.get('assignedStaffId', '') == request.auth.uid ||
+        s.get('instructorId', '') == request.auth.uid ||
+        request.auth.uid in s.get('assignedTutorIds', []);
+    }
+    function isAssignedStaffToStudent(studentId) {
+      let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
+      let stdPath = /databases/$(database)/documents/students/$(studentId);
+      return isStaffRoleOnly() && (
+        (exists(indPath) && matchesStaffStudentDoc(get(indPath).data)) ||
+        (exists(stdPath) && matchesStaffStudentDoc(get(stdPath).data))
+      );
+    }
 
     function isValidClassSchedulePayload(data) {
       return data.get('status', 'SCHEDULED') in [
@@ -232,22 +273,27 @@ service cloud.firestore {
       );
     }
     function canTutorAccessSchedule(data) {
-      return isStaffOrTutor() && (
+      return isStaffRoleOnly() && (
         isScheduleTutorOwner(data) ||
         (data.get('schoolId', '') != '' && hasStaffSchoolAccess(data.get('schoolId', ''))) ||
         (data.get('studentId', '') != '' && isAssignedStaffToStudent(data.get('studentId', '')))
       );
     }
     function canStudentReadSchedule(data) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(userPath) ? get(userPath).data : {};
+      let uStudentDocId = u.get('studentDocId', u.get('individualStudentId', ''));
+      let uParentId = u.get('parentId', u.get('parentUid', ''));
+      let uSchoolId = u.get('schoolId', u.get('school_id', u.get('schoolDocId', '')));
       return isAuth() && (
         data.get('studentId', '') == request.auth.uid ||
         data.get('studentUid', '') == request.auth.uid ||
         data.get('firebaseUid', '') == request.auth.uid ||
-        (userStudentDocId() != null && data.get('studentId', '') == userStudentDocId()) ||
+        (uStudentDocId != '' && data.get('studentId', '') == uStudentDocId) ||
         (request.auth.token.email != null && data.get('studentEmail', '').lower() == request.auth.token.email.lower()) ||
         (data.get('studentId', '') != '' && isOwnLearner(data.get('studentId', ''))) ||
-        (userParentId() != null && data.get('targetType', '') == 'PARENT' && data.get('parentId', '') == userParentId()) ||
-        (userSchoolId() != null && data.get('targetType', 'SCHOOL') == 'SCHOOL' && data.get('schoolId', '') == userSchoolId())
+        (uParentId != '' && data.get('targetType', '') == 'PARENT' && data.get('parentId', '') == uParentId) ||
+        (uSchoolId != '' && data.get('targetType', 'SCHOOL') == 'SCHOOL' && data.get('schoolId', '') == uSchoolId)
       );
     }
     function canParentReadSchedule(data) {
@@ -281,7 +327,7 @@ service cloud.firestore {
         )
       );
       allow create: if isSuperAdmin() ||
-        (isAnyAdmin() && !isPrivilegedRole(request.resource.data.get('role', ''))) ||
+        (isAnyAdmin() && !isPrivilegedRole(request.resource.data.get('role', '')) && !request.resource.data.keys().hasAny(['codingLabAccessOverride'])) ||
         ((isSchoolUser() || isStaffOrTutor() || (isAuth() && request.auth.uid == userId)) &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
           !request.resource.data.keys().hasAny([
@@ -290,7 +336,8 @@ service cloud.firestore {
             'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
             'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ]) &&
           (
             !request.resource.data.keys().hasAny([
@@ -302,7 +349,7 @@ service cloud.firestore {
       allow update: if isSuperAdmin() ||
         (isAnyAdmin() &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAdmin','admin','permissions'])) ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAdmin','admin','permissions','codingLabAccessOverride'])) ||
         ((isSchoolUser() || isStaffOrTutor()) &&
           !isPrivilegedRole(resource.data.get('role', '')) &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -316,7 +363,8 @@ service cloud.firestore {
             'invoiceId','subscriptionId','paystackSubscriptionCode','paystackPlanCode',
             'customFee','discountAmount','discountPercent','fee','amount','price','tuitionFee',
             'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy',
-            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isAuth() && request.auth.uid == userId &&
           !isPrivilegedRole(request.resource.data.get('role', '')) &&
@@ -335,7 +383,8 @@ service cloud.firestore {
             'onboardingActivatedAt','adminNotes','changesRequestedNote','rejectionReason',
             'accountStatus','status',
             'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy',
-            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ]));
       allow delete: if isSuperAdmin() || (isAuth() && request.auth.uid == userId && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
@@ -361,13 +410,15 @@ service cloud.firestore {
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
       );
-      allow create: if isAnyAdmin() ||
+      allow create: if isSuperAdmin() ||
+        (isAnyAdmin() && !request.resource.data.keys().hasAny(['codingLabAccessOverride'])) ||
         (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null)) &&
           !request.resource.data.keys().hasAny([
             'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
             'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.keys().hasAny([
@@ -376,7 +427,8 @@ service cloud.firestore {
             'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
             'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -385,7 +437,8 @@ service cloud.firestore {
           'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
           'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+          'codingLabAccessOverride'
         ]) &&
         (
           !request.resource.data.keys().hasAny([
@@ -395,7 +448,8 @@ service cloud.firestore {
           (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
         )
       );
-      allow update: if isAnyAdmin() ||
+      allow update: if isSuperAdmin() ||
+        (isAnyAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['codingLabAccessOverride'])) ||
         (isSchoolUser() &&
           isSameSchool(resource.data.get('schoolId', null)) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -406,7 +460,8 @@ service cloud.firestore {
             'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -422,7 +477,8 @@ service cloud.firestore {
             'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
             'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
@@ -443,7 +499,8 @@ service cloud.firestore {
           'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
           'accountStatus', 'status',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+          'codingLabAccessOverride'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -473,13 +530,15 @@ service cloud.firestore {
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
       );
-      allow create: if isAnyAdmin() ||
+      allow create: if isSuperAdmin() ||
+        (isAnyAdmin() && !request.resource.data.keys().hasAny(['codingLabAccessOverride'])) ||
         (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null)) &&
           !request.resource.data.keys().hasAny([
             'isAdmin', 'admin', 'permissions', 'isExempt', 'complimentaryOffer',
             'approvedFee', 'agreedFee', 'pricingArrangement', 'invoiceId', 'subscriptionId',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.keys().hasAny([
@@ -488,7 +547,8 @@ service cloud.firestore {
             'approvedFee', 'agreedFee', 'amountPaid', 'pricingArrangement', 'billingModel',
             'complimentaryOffer', 'invoiceId', 'subscriptionId', 'fee', 'amount', 'price', 'tuitionFee',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) || (
         isAuth() &&
         !request.resource.data.keys().hasAny([
@@ -497,7 +557,8 @@ service cloud.firestore {
           'approvedProgramId', 'approvedProgramTitle', 'approvedEnrollmentId',
           'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+          'codingLabAccessOverride'
         ]) &&
         (
           !request.resource.data.keys().hasAny([
@@ -507,7 +568,8 @@ service cloud.firestore {
           (studentId == request.auth.uid && isValidInitialIndividualStudentOnboarding(request.resource.data))
         )
       );
-      allow update: if isAnyAdmin() ||
+      allow update: if isSuperAdmin() ||
+        (isAnyAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['codingLabAccessOverride'])) ||
         (isSchoolUser() &&
           isSameSchool(resource.data.get('schoolId', null)) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -518,7 +580,8 @@ service cloud.firestore {
             'invoiceId', 'invoiceIssued', 'subscriptionId', 'paystackSubscriptionCode', 'paystackPlanCode',
             'tuitionFee', 'fee', 'amount', 'price', 'customFee', 'discountAmount', 'discountPercent',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isStaffOrTutor() &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
@@ -534,7 +597,8 @@ service cloud.firestore {
             'applicationStatus', 'agreementStatus', 'portalAccessStatus', 'onboardingManaged',
             'approvedEnrollmentId', 'signedAgreementId', 'agreementSignedAt', 'onboardingActivatedAt',
             'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+            'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+            'codingLabAccessOverride'
           ])) ||
         (isAuth() && (
           resource.data.get('firebaseUid', '') == request.auth.uid ||
@@ -555,7 +619,8 @@ service cloud.firestore {
           'onboardingActivatedAt', 'adminNotes', 'changesRequestedNote', 'rejectionReason',
           'accountStatus', 'status',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
-          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub'
+          'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
+          'codingLabAccessOverride'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -721,12 +786,8 @@ service cloud.firestore {
         (isStaffOrTutor() && isResourceOwner(resource.data));
     }
     match /schoolPasscodes/{docId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() ||
-        (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)));
-      allow create: if isAnyAdmin() ||
-        (isSchoolUser() && isSameSchool(request.resource.data.get('schoolId', null)));
-      allow update, delete: if isAnyAdmin() ||
-        (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)));
+      // Legacy school passcode hash records are never directly readable or mutable by school users or students.
+      allow read, write: if isAnyAdmin();
     }
     match /staffGeneralResources/{resId} {
       allow read: if true;
@@ -935,44 +996,60 @@ service cloud.firestore {
       );
       allow delete: if isAnyAdmin();
     }
-    // JDI examination records
+    // JDI examination records, attempts, question bank, limits & passcode throttles are server-only
     match /jdiExams/{examId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
-      allow create, update: if isAnyAdmin() || isStaffOrTutor();
-      allow delete: if isAnyAdmin() || isStaffOrTutor();
+      allow read, write: if false;
     }
     match /schoolExams/{examId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
-      allow create, update: if isAnyAdmin() || isStaffOrTutor();
-      allow delete: if isAnyAdmin() || isStaffOrTutor();
+      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser();
+      allow create, update, delete: if isAnyAdmin() || isStaffOrTutor();
     }
     match /jdiExamAttempts/{attemptId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
-      allow create: if isAuth();
-      allow update: if isAnyAdmin() || isStaffOrTutor() || isAuth();
-      allow delete: if isAnyAdmin();
+      allow read, write: if false;
     }
     match /jdiQuestionBank/{questionId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser();
-      allow write: if isAnyAdmin() || isStaffOrTutor();
+      allow read, write: if false;
     }
     match /jdiAttemptLimits/{limitId} {
-      allow read, write: if isAuth();
+      allow read, write: if false;
     }
     match /jdiPasscodeAttempts/{attemptId} {
-      allow read, write: if isAuth();
+      allow read, write: if false;
     }
     match /jdiNotifications/{notificationId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || (isAuth() && (resource.data.get('recipientUid', '') == request.auth.uid || resource.data.get('userId', '') == request.auth.uid));
-      allow create: if isAnyAdmin() || isStaffOrTutor();
-      allow delete: if isAnyAdmin();
-      allow update: if isAnyAdmin() || isStaffOrTutor() || (isAuth() && (resource.data.get('recipientUid', '') == request.auth.uid || resource.data.get('userId', '') == request.auth.uid));
+      // JDI notifications are strictly private to the recipient (even from administrators).
+      allow read: if isAuth() && (
+        resource.data.get('recipientUid', '') == request.auth.uid ||
+        resource.data.get('userId', '') == request.auth.uid
+      );
+      allow create, delete: if false;
+      allow update: if isAuth() && (
+        resource.data.get('recipientUid', '') == request.auth.uid ||
+        resource.data.get('userId', '') == request.auth.uid
+      ) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt', 'updatedAt']);
     }
     match /notifications/{notificationId} {
-      allow read: if isAuth();
-      allow create: if isAnyAdmin() || isStaffOrTutor() || isSchoolUser() || isAuth();
-      allow update: if isAnyAdmin() || isStaffOrTutor() || isAuth();
-      allow delete: if isAnyAdmin();
+      allow read: if isNotificationAdmin() || isAnyAdmin() || (
+        isAuth() && (
+          resource.data.get('recipientId', '') == request.auth.uid ||
+          resource.data.get('recipientUid', '') == request.auth.uid ||
+          resource.data.get('targetUid', '') == request.auth.uid ||
+          resource.data.get('userId', '') == request.auth.uid ||
+          (userStudentDocId() != null && resource.data.get('recipientId', '') == userStudentDocId()) ||
+          (userSchoolId() != null && (
+            resource.data.get('recipientId', '') == userSchoolId() ||
+            resource.data.get('recipientId', '') == 'school_' + userSchoolId() ||
+            resource.data.get('schoolId', '') == userSchoolId()
+          )) ||
+          (
+            (resource.data.get('recipientId', '') == 'all' || resource.data.get('recipientType', '') == 'all') &&
+            notificationTargetRoleMatches(resource.data.get('targetRole', ''))
+          )
+        )
+      );
+      allow create: if isNotificationAdmin() || isAnyAdmin() || isStaffOrTutor() || isSchoolUser();
+      // Ordinary recipients must not mutate shared notification documents (e.g., readBy).
+      allow update, delete: if isNotificationAdmin() || isAnyAdmin();
     }
     match /activityLogs/{logId} { allow read: if isAnyAdmin(); allow write: if isAnyAdmin() || isAuth(); }
     match /treasuryLogs/{logId} { allow read, write: if isAnyAdmin(); }
@@ -1017,31 +1094,35 @@ service cloud.firestore {
     }
     match /schools/{schoolId} {
       allow read: if true;
-      allow create, delete: if isAnyAdmin();
-      allow update: if isAnyAdmin() || (
-        isAuth() &&
-        isSameSchool(schoolId) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'billing', 'subscriptionStatus', 'isExempt', 'nextDueAt', 'lockdownAt', 'billingCycle',
-          'programs', 'complimentaryOffer', 'onboardingStatus', 'partnershipStatus',
-          'paymentStatus', 'amountPaid', 'remainingBalance', 'manuallyLocked', 'manuallyUnlocked',
-          'override', 'exemption', 'subscriptionId', 'initialPaymentRequired'
-        ])
-      );
+      allow create: if isSuperAdmin() || (isAnyAdmin() && !request.resource.data.keys().hasAny(['codingLabAccessOverride']));
+      allow delete: if isAnyAdmin();
+      allow update: if isSuperAdmin() ||
+        (isAnyAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['codingLabAccessOverride'])) ||
+        (
+          isAuth() &&
+          isSameSchool(schoolId) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'billing', 'subscriptionStatus', 'isExempt', 'nextDueAt', 'lockdownAt', 'billingCycle',
+            'programs', 'complimentaryOffer', 'onboardingStatus', 'partnershipStatus',
+            'paymentStatus', 'amountPaid', 'remainingBalance', 'manuallyLocked', 'manuallyUnlocked',
+            'override', 'exemption', 'subscriptionId', 'initialPaymentRequired',
+            'codingLabAccessOverride'
+          ])
+        );
     }
     match /schoolPrograms/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /classSchedules/{scheduleId} {
       allow read: if isAnyAdmin() || (
         isActiveUserRecord() && (
           canTutorAccessSchedule(resource.data) ||
-          (isSchoolUser() && resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', ''))) ||
+          (isSchoolRoleOnly() && resource.data.get('schoolId', '') != '' && isSameSchoolDirect(resource.data.get('schoolId', ''))) ||
           canParentReadSchedule(resource.data) ||
           canStudentReadSchedule(resource.data)
         )
       );
       allow create: if isAnyAdmin() || (
         isActiveUserRecord() &&
-        isStaffOrTutor() &&
+        isStaffRoleOnly() &&
         isValidClassSchedulePayload(request.resource.data) &&
         (
           request.resource.data.get('tutorId', '') == request.auth.uid ||
@@ -1071,9 +1152,9 @@ service cloud.firestore {
             ])
           ) ||
           (
-            isSchoolUser() &&
+            isSchoolRoleOnly() &&
             resource.data.get('schoolId', '') != '' &&
-            isSameSchool(resource.data.get('schoolId', '')) &&
+            isSameSchoolDirect(resource.data.get('schoolId', '')) &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny([
               'meetingLink', 'defaultMeetingLink', 'linkSource', 'platform',
               'meetingLinkUpdatedByUid', 'meetingLinkUpdatedByName', 'meetingLinkUpdatedAt',

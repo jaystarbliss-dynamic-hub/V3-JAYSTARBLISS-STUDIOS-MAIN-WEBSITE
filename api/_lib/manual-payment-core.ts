@@ -74,6 +74,7 @@ export interface ManualPaymentInput {
   verifiedByUid: string;
   verifiedByName: string;
   verifiedByEmail?: string | null;
+  rejectOverpayment?: boolean;
 }
 
 export interface ManualPaymentComputationResult {
@@ -133,11 +134,15 @@ export function computeManualPaymentRecordAndTransition(
   const verifiedAt = new Date();
   const method = normalizeManualPaymentMethod(input.paymentMethod);
 
-  const contractAmount = Math.max(
-    payAmount,
-    Number(Number(input.contractAmount || 0).toFixed(2))
-  );
+  const rawContract = Number(Number(input.contractAmount || 0).toFixed(2));
   const priorPaid = Math.max(0, Number(Number(input.priorAmountPaid || 0).toFixed(2)));
+  if (input.rejectOverpayment && rawContract > 0) {
+    const allowedRemaining = Number(Math.max(0, rawContract - priorPaid).toFixed(2));
+    if (allowedRemaining <= 0 || payAmount > allowedRemaining + 0.001) {
+      throw new Error("MANUAL_PAYMENT_EXCEEDS_BALANCE");
+    }
+  }
+  const contractAmount = Math.max(payAmount, rawContract);
   const cumulativePaid = Number((priorPaid + payAmount).toFixed(2));
   const remainingBalance = Number(Math.max(0, contractAmount - cumulativePaid).toFixed(2));
   const isPartial = remainingBalance > 0;
@@ -276,3 +281,310 @@ export function computeManualPaymentRecordAndTransition(
     duplicateFingerprint,
   };
 }
+
+export interface ProgrammeEnrollmentManualEligibility {
+  eligible: boolean;
+  code?:
+    | "SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING"
+    | "COMPLIMENTARY_OR_FREE_PROGRAMME_NO_PAYMENT";
+  message?: string;
+  billingResponsibility: "STUDENT_SELF_FUNDED" | "PARENT" | "SCHOOL";
+  isComplimentaryOrFree: boolean;
+}
+
+export function validateProgrammeEnrollmentManualPaymentEligibility(
+  enrollment: Record<string, any> | null | undefined
+): ProgrammeEnrollmentManualEligibility {
+  const e = enrollment || {};
+  const rawResp = String(
+    e.billingResponsibility || e.fundingResponsibility || "STUDENT_SELF_FUNDED"
+  )
+    .trim()
+    .toUpperCase();
+
+  const isSchoolFunded =
+    rawResp === "SCHOOL_FUNDED" || rawResp === "SCHOOL";
+  if (isSchoolFunded) {
+    return {
+      eligible: false,
+      code: "SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING",
+      message:
+        "This programme is school-funded. Record payments at the partner school level rather than as a personal student payment.",
+      billingResponsibility: "SCHOOL",
+      isComplimentaryOrFree: false,
+    };
+  }
+
+  const enrollmentStatus = String(e.enrollmentStatus || "").trim().toUpperCase();
+  const feeSource = String(e.feeSource || "").trim().toUpperCase();
+  const approvedFee = Number(e.approvedFee ?? 0);
+  const isComplimentaryOrFree =
+    e.paymentRequired === false ||
+    e.isComplimentary === true ||
+    enrollmentStatus === "EXEMPT" ||
+    feeSource === "COMPLIMENTARY" ||
+    feeSource === "FREE" ||
+    (!Number.isFinite(approvedFee) || approvedFee <= 0);
+
+  const normalizedResp: "STUDENT_SELF_FUNDED" | "PARENT" =
+    rawResp === "PARENT_FUNDED" || rawResp === "PARENT"
+      ? "PARENT"
+      : "STUDENT_SELF_FUNDED";
+
+  if (isComplimentaryOrFree) {
+    return {
+      eligible: false,
+      code: "COMPLIMENTARY_OR_FREE_PROGRAMME_NO_PAYMENT",
+      message:
+        "Complimentary or zero-fee programmes cannot be marked as paid via manual payment recording.",
+      billingResponsibility: normalizedResp,
+      isComplimentaryOrFree: true,
+    };
+  }
+
+  return {
+    eligible: true,
+    billingResponsibility: normalizedResp,
+    isComplimentaryOrFree: false,
+  };
+}
+
+export function isReversibleManualPaymentRecord(
+  payment: Record<string, any> | null | undefined
+): { reversible: boolean; code?: string; reason?: string } {
+  if (!payment || typeof payment !== "object") {
+    return { reversible: false, code: "PAYMENT_NOT_FOUND", reason: "Payment record not found." };
+  }
+
+  const paymentSource = String(payment.paymentSource || "").trim().toUpperCase();
+  const checkoutProvider = String(payment.checkoutProvider || "").trim().toLowerCase();
+  const hasProviderTx = Boolean(String(payment.providerTransactionId || payment.paystackReference || "").trim());
+
+  const isPaystack =
+    paymentSource === "PAYSTACK" ||
+    checkoutProvider === "paystack" ||
+    hasProviderTx;
+  const isManualAdmin =
+    !isPaystack &&
+    (paymentSource === "MANUAL_ADMIN" ||
+      checkoutProvider === "manual_admin" ||
+      payment.recordedOffline === true);
+
+  if (!isManualAdmin) {
+    return {
+      reversible: false,
+      code: "CANNOT_REVERSE_PAYSTACK_PAYMENT",
+      reason:
+        "Paystack or online gateway payments cannot be reversed using the manual-payment reversal tool. Use the official Paystack refund workflow.",
+    };
+  }
+
+  const statusUpper = String(payment.status || payment.paymentStatus || "").trim().toUpperCase();
+  const reversalStatus = String(payment.reversalStatus || "").trim().toUpperCase();
+  if (
+    payment.reversed === true ||
+    statusUpper === "REVERSED" ||
+    reversalStatus === "REVERSED"
+  ) {
+    return {
+      reversible: false,
+      code: "PAYMENT_ALREADY_REVERSED",
+      reason: "This manual payment has already been reversed and cannot be reversed twice.",
+    };
+  }
+
+  return { reversible: true };
+}
+
+export interface ManualPaymentReversalInput {
+  paymentRecord: Record<string, any>;
+  contractAmount: number;
+  priorAmountPaid: number;
+  paymentHistory?: Array<Record<string, any>>;
+  allowDepositAccess?: boolean;
+  depositAmount?: number;
+  reason: string;
+  reversedByUid: string;
+  reversedByName: string;
+  reversedByEmail?: string | null;
+  reversalAuditId?: string;
+  now?: Date;
+}
+
+export interface ManualPaymentReversalResult {
+  paymentReference: string;
+  reversedAmount: number;
+  paymentPatch: {
+    reversed: true;
+    reversalStatus: "REVERSED";
+    status: "REVERSED";
+    paymentStatus: "REVERSED";
+    reversedAt: string;
+    reversedByUid: string;
+    reversedByName: string;
+    reversedByEmail: string | null;
+    reversalReason: string;
+    reversalAuditId: string | null;
+    updatedAt: string;
+  };
+  updatedPaymentHistory: Array<Record<string, any>>;
+  nextAmountPaid: number;
+  nextRemainingBalance: number;
+  nextPaymentStatus: "UNPAID" | "PARTIALLY_PAID" | "PAID";
+  nextEnrollmentStatus: "APPROVED_AWAITING_PAYMENT" | "PARTIALLY_PAID" | "ACTIVE";
+  nextSubscriptionStatus: SubscriptionState;
+  lastActivePaymentReference: string | null;
+  lastActivePaidAt: string | null;
+}
+
+export function computeManualPaymentReversalAndTransition(
+  input: ManualPaymentReversalInput
+): ManualPaymentReversalResult {
+  const cleanReason = String(input.reason || "").trim();
+  if (!cleanReason) {
+    throw new Error("REVERSAL_REASON_REQUIRED");
+  }
+
+  const eligibility = isReversibleManualPaymentRecord(input.paymentRecord);
+  if (!eligibility.reversible) {
+    throw new Error(eligibility.code || "CANNOT_REVERSE_PAYSTACK_PAYMENT");
+  }
+
+  const now = input.now || new Date();
+  const nowIso = now.toISOString();
+  const paymentRef = String(
+    input.paymentRecord.reference || input.paymentRecord.id || ""
+  ).trim();
+  const reversedAmount = Number(
+    Number(
+      input.paymentRecord.baseAmount ??
+        input.paymentRecord.amount ??
+        input.paymentRecord.customerTotal ??
+        0
+    ).toFixed(2)
+  );
+  if (!Number.isFinite(reversedAmount) || reversedAmount <= 0) {
+    throw new Error("INVALID_MANUAL_PAYMENT_AMOUNT");
+  }
+
+  const contractAmount = Math.max(0, Number(Number(input.contractAmount || 0).toFixed(2)));
+  const priorPaid = Math.max(0, Number(Number(input.priorAmountPaid || 0).toFixed(2)));
+  const rawHistory = Array.isArray(input.paymentHistory) ? input.paymentHistory : [];
+
+  let matchedInHistory = false;
+  const updatedPaymentHistory = rawHistory.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const itemRef = String(item.reference || "").trim();
+    if (itemRef && itemRef === paymentRef) {
+      matchedInHistory = true;
+      return {
+        ...item,
+        reversed: true,
+        reversalStatus: "REVERSED",
+        status: "REVERSED",
+        reversedAt: nowIso,
+        reversedByUid: input.reversedByUid,
+        reversedByName: input.reversedByName,
+        reversalReason: cleanReason,
+      };
+    }
+    return item;
+  });
+
+  // Preserve original history and recalculate paid amount accurately
+  let nextAmountPaid: number;
+  if (matchedInHistory) {
+    const activeSum = updatedPaymentHistory.reduce((sum, item) => {
+      if (!item || typeof item !== "object") return sum;
+      const isRev =
+        item.reversed === true ||
+        String(item.status || "").trim().toUpperCase() === "REVERSED" ||
+        String(item.reversalStatus || "").trim().toUpperCase() === "REVERSED";
+      if (isRev) return sum;
+      const val = Number(item.baseAmount ?? item.amount ?? 0);
+      return Number.isFinite(val) && val > 0 ? sum + val : sum;
+    }, 0);
+    nextAmountPaid = Number(Math.max(0, activeSum).toFixed(2));
+  } else {
+    nextAmountPaid = Number(Math.max(0, priorPaid - reversedAmount).toFixed(2));
+  }
+
+  const nextRemainingBalance = Number(
+    Math.max(0, contractAmount - nextAmountPaid).toFixed(2)
+  );
+
+  let nextPaymentStatus: "UNPAID" | "PARTIALLY_PAID" | "PAID";
+  if (contractAmount > 0 && nextRemainingBalance <= 0 && nextAmountPaid >= contractAmount) {
+    nextPaymentStatus = "PAID";
+  } else if (nextAmountPaid > 0) {
+    nextPaymentStatus = "PARTIALLY_PAID";
+  } else {
+    nextPaymentStatus = "UNPAID";
+  }
+
+  const depositSatisfied = Boolean(
+    input.allowDepositAccess &&
+      Number(input.depositAmount || 0) > 0 &&
+      nextAmountPaid >= Number(input.depositAmount || 0)
+  );
+
+  let nextEnrollmentStatus: "APPROVED_AWAITING_PAYMENT" | "PARTIALLY_PAID" | "ACTIVE";
+  if (nextPaymentStatus === "PAID" || depositSatisfied) {
+    nextEnrollmentStatus = "ACTIVE";
+  } else if (nextPaymentStatus === "PARTIALLY_PAID") {
+    nextEnrollmentStatus = "PARTIALLY_PAID";
+  } else {
+    nextEnrollmentStatus = "APPROVED_AWAITING_PAYMENT";
+  }
+
+  const nextSubscriptionStatus: SubscriptionState =
+    nextEnrollmentStatus === "ACTIVE"
+      ? "ACTIVE"
+      : nextPaymentStatus === "PARTIALLY_PAID"
+      ? "PARTIALLY_PAID"
+      : "LOCKED";
+
+  const activeHistoryEntries = updatedPaymentHistory.filter((item) => {
+    if (!item || typeof item !== "object") return false;
+    return (
+      item.reversed !== true &&
+      String(item.status || "").trim().toUpperCase() !== "REVERSED" &&
+      String(item.reversalStatus || "").trim().toUpperCase() !== "REVERSED"
+    );
+  });
+  const latestActive =
+    activeHistoryEntries.length > 0
+      ? activeHistoryEntries[activeHistoryEntries.length - 1]
+      : null;
+
+  return {
+    paymentReference: paymentRef,
+    reversedAmount,
+    paymentPatch: {
+      reversed: true,
+      reversalStatus: "REVERSED",
+      status: "REVERSED",
+      paymentStatus: "REVERSED",
+      reversedAt: nowIso,
+      reversedByUid: input.reversedByUid,
+      reversedByName: input.reversedByName,
+      reversedByEmail: input.reversedByEmail || null,
+      reversalReason: cleanReason,
+      reversalAuditId: input.reversalAuditId || null,
+      updatedAt: nowIso,
+    },
+    updatedPaymentHistory,
+    nextAmountPaid,
+    nextRemainingBalance,
+    nextPaymentStatus,
+    nextEnrollmentStatus,
+    nextSubscriptionStatus,
+    lastActivePaymentReference: latestActive
+      ? String(latestActive.reference || "").trim() || null
+      : null,
+    lastActivePaidAt: latestActive
+      ? String(latestActive.paidAt || "").trim() || null
+      : null,
+  };
+}
+

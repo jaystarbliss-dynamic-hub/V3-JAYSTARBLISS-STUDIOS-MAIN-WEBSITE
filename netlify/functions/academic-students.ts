@@ -118,21 +118,75 @@ export const handler: Handler = async (event) => {
     };
 
     if (['TUTOR', 'STAFF', 'INSTRUCTOR', 'TEACHER'].includes(role)) {
-      // 1. Resolve school(s) assigned to this tutor
-      const staffAccessDoc = await adminDb.collection('staffSchoolAccess').doc(decoded.uid).get().catch(() => null);
+      const tutorEmailLower = String(user.email || decoded.email || '').trim().toLowerCase();
+      const aliasTutorIds = new Set<string>([decoded.uid]);
+      if (user.staffId) aliasTutorIds.add(String(user.staffId).trim());
+      if (user.tutorId) aliasTutorIds.add(String(user.tutorId).trim());
+      if (Array.isArray(user.aliasIds)) {
+        user.aliasIds.forEach((a: any) => {
+          if (a) aliasTutorIds.add(String(a).trim());
+        });
+      }
+
+      // Bounded alias discovery across tutors / staff / staffSchoolAccess
+      const [staffAccessDoc, tutorByUidSnap, staffByUidSnap, tutorByEmailSnap, staffByEmailSnap] = await Promise.all([
+        adminDb.collection('staffSchoolAccess').doc(decoded.uid).get().catch(() => null),
+        adminDb.collection('tutors').where('uid', '==', decoded.uid).limit(10).get().catch(() => ({ docs: [] } as any)),
+        adminDb.collection('staff').where('uid', '==', decoded.uid).limit(10).get().catch(() => ({ docs: [] } as any)),
+        tutorEmailLower
+          ? adminDb.collection('tutors').where('email', '==', tutorEmailLower).limit(10).get().catch(() => ({ docs: [] } as any))
+          : Promise.resolve({ docs: [] } as any),
+        tutorEmailLower
+          ? adminDb.collection('staff').where('email', '==', tutorEmailLower).limit(10).get().catch(() => ({ docs: [] } as any))
+          : Promise.resolve({ docs: [] } as any),
+      ]);
+
       const accessData = staffAccessDoc?.exists ? staffAccessDoc.data() || {} : {};
+      if (accessData.staffId) aliasTutorIds.add(String(accessData.staffId).trim());
+      if (accessData.tutorId) aliasTutorIds.add(String(accessData.tutorId).trim());
+      if (Array.isArray(accessData.aliasTutorIds)) {
+        accessData.aliasTutorIds.forEach((a: any) => {
+          if (a) aliasTutorIds.add(String(a).trim());
+        });
+      }
+      for (const snap of [tutorByUidSnap, staffByUidSnap, tutorByEmailSnap, staffByEmailSnap]) {
+        snap.docs?.forEach((d: any) => {
+          aliasTutorIds.add(d.id);
+          const dd = d.data() || {};
+          if (dd.uid) aliasTutorIds.add(String(dd.uid).trim());
+          if (dd.userId) aliasTutorIds.add(String(dd.userId).trim());
+        });
+      }
+
+      const aliasList = Array.from(aliasTutorIds).filter(Boolean);
+      const aliasBatches: string[][] = [];
+      for (let i = 0; i < aliasList.length; i += 10) {
+        aliasBatches.push(aliasList.slice(i, i + 10));
+      }
+
+      // 1. Resolve school(s) assigned to this tutor
       const tutorSchoolIds: string[] = [
         ...(Array.isArray(accessData.schoolIds) ? accessData.schoolIds.map(String) : []),
         ...(accessData.schoolId ? [String(accessData.schoolId)] : []),
-        ...(user.schoolId ? [String(user.schoolId)] : [])
+        ...(user.schoolId ? [String(user.schoolId)] : []),
       ];
 
-      // Also check schools where tutor is in assignedStaff or assignedTutors
+      // Also check schools where tutor is in assignedStaff or assignedTutors or program assignedTutors
       const schoolsSnap = await adminDb.collection('schools').limit(200).get().catch(() => ({ docs: [] } as any));
       schoolsSnap.docs.forEach((sDoc: any) => {
         const sd = sDoc.data() || {};
-        const isAssigned = (Array.isArray(sd.assignedStaff) && sd.assignedStaff.some((st: any) => String(st?.id || st?.uid || '') === decoded.uid)) ||
-          (Array.isArray(sd.assignedTutors) && sd.assignedTutors.some((st: any) => String(st?.tutorId || st?.id || st?.uid || '') === decoded.uid));
+        const matchesEntry = (st: any) => {
+          if (!st) return false;
+          if (typeof st === 'string') return aliasTutorIds.has(st.trim());
+          const stId = String(st?.tutorId || st?.id || st?.uid || st?.staffId || '').trim();
+          const stEmail = String(st?.tutorEmail || st?.email || '').trim().toLowerCase();
+          return (stId && aliasTutorIds.has(stId)) || (Boolean(tutorEmailLower) && stEmail === tutorEmailLower);
+        };
+        const isAssigned =
+          (Array.isArray(sd.assignedStaff) && sd.assignedStaff.some(matchesEntry)) ||
+          (Array.isArray(sd.assignedTutors) && sd.assignedTutors.some(matchesEntry)) ||
+          (Array.isArray(sd.programs) &&
+            sd.programs.some((p: any) => Array.isArray(p?.assignedTutors) && p.assignedTutors.some(matchesEntry)));
         if (isAssigned) tutorSchoolIds.push(sDoc.id);
       });
 
@@ -156,29 +210,50 @@ export const handler: Handler = async (event) => {
         });
       }
 
-      // 2. Load private students directly assigned to this tutor
-      for (const field of assignmentFields) {
+      // 2. Load private / individual students directly assigned to this tutor (scalar fields + multi-mentor array + email)
+      for (const batch of aliasBatches) {
+        for (const field of assignmentFields) {
+          for (const name of ['individualStudents', 'students']) {
+            try {
+              add(await adminDb.collection(name).where(field, 'in', batch).limit(200).get());
+            } catch (e) {
+              console.warn(`Student roster query failed for ${name}.${field}`, e);
+            }
+          }
+        }
         for (const name of ['individualStudents', 'students']) {
           try {
-            add(await adminDb.collection(name).where(field, '==', decoded.uid).limit(200).get());
+            add(await adminDb.collection(name).where('assignedTutorIds', 'array-contains-any', batch).limit(200).get());
           } catch (e) {
-            console.warn(`Student roster query failed for ${name}.${field}`, e);
+            console.warn(`Student roster array query failed for ${name}.assignedTutorIds`, e);
+          }
+        }
+      }
+      if (tutorEmailLower) {
+        for (const name of ['individualStudents', 'students']) {
+          try {
+            add(await adminDb.collection(name).where('tutorEmail', '==', tutorEmailLower).limit(100).get());
+            add(await adminDb.collection(name).where('assignedTutorEmails', 'array-contains', tutorEmailLower).limit(100).get());
+          } catch (e) {
+            console.warn(`Student roster email query failed for ${name}`, e);
           }
         }
       }
 
       // 3. Dedicated assignment documents
-      for (const collectionName of assignmentCollections) {
-        for (const field of assignmentFields) {
-          try {
-            const snap = await adminDb.collection(collectionName).where(field, '==', decoded.uid).limit(200).get();
-            for (const assignment of snap.docs) {
-              const data = assignment.data() || {};
-              const studentId = String(data.studentId || data.learnerId || data.cadetId || data.studentDocId || '').trim();
-              await addStudentById(studentId);
+      for (const batch of aliasBatches) {
+        for (const collectionName of assignmentCollections) {
+          for (const field of assignmentFields) {
+            try {
+              const snap = await adminDb.collection(collectionName).where(field, 'in', batch).limit(200).get();
+              for (const assignment of snap.docs) {
+                const data = assignment.data() || {};
+                const studentId = String(data.studentId || data.learnerId || data.cadetId || data.studentDocId || '').trim();
+                await addStudentById(studentId);
+              }
+            } catch (e) {
+              console.warn(`Tutor assignment compatibility query failed for ${collectionName}.${field}`, e);
             }
-          } catch (e) {
-            console.warn(`Tutor assignment compatibility query failed for ${collectionName}.${field}`, e);
           }
         }
       }

@@ -31,10 +31,12 @@ import {
 } from "./subscription-core";
 import {
   doesProgrammeCoverClass,
+  evaluateSchoolCodingLabOverrideStatus,
   isSchoolProgrammeActiveForTerm,
   isSpecificSchoolProgrammeEntitled,
   loadSchoolRosterCountAndProgrammeSubs,
   normalizeSchoolProgrammeRecord,
+  resolveEffectiveCodingLabAccess,
   type NormalizedSchoolProgramme,
 } from "./school-programme-entitlement";
 import {
@@ -847,12 +849,13 @@ export async function resolveEntitlementForUser(params: {
       normalizedSchoolProgrammes.reduce((sum, p) => sum + Number(p.remainingBalance || 0), 0).toFixed(2)
     );
 
-    const schoolEffectiveCapabilities: EffectivePortalCapabilities | undefined = hasConfiguredSchoolProgrammes
+    const schoolCodingLabOverride = evaluateSchoolCodingLabOverrideStatus(schoolDoc, now);
+    const schoolEffectiveCapabilities: EffectivePortalCapabilities | undefined = hasConfiguredSchoolProgrammes || schoolCodingLabOverride.isOpen
       ? {
           hasResources: entitledSchoolProgrammes.some((p) => p.hasResources),
           hasAssessments: entitledSchoolProgrammes.some((p) => p.hasAssessments),
           hasLiveClasses: entitledSchoolProgrammes.some((p) => p.hasLiveClasses),
-          hasCodingLab: entitledSchoolProgrammes.some((p) => p.hasCodingLab),
+          hasCodingLab: entitledSchoolProgrammes.some((p) => p.hasCodingLab) || schoolCodingLabOverride.isOpen,
           hasEdclub: entitledSchoolProgrammes.some((p) => p.hasEdclub),
           activeProgrammeIds: entitledSchoolProgrammes.map((p) => p.id).filter(Boolean),
           expiredProgrammeIds: normalizedSchoolProgrammes
@@ -1098,6 +1101,16 @@ export async function resolveEntitlementForUser(params: {
           };
         });
         const childCaps = resolveLearnerCapabilityUnion(childCapEntries);
+        const childCodingLabDecision = resolveEffectiveCodingLabAccess({
+          studentDoc: child,
+          schoolDoc: schoolDocData,
+          schoolId: childSchoolId,
+          programmeHasCodingLab: childCaps.hasCodingLab,
+          hasNonPaymentAccountLock: schoolEval.isManuallyLocked || schoolEval.hasNonPaymentRestriction,
+          now,
+        });
+        childCaps.hasCodingLab = childCodingLabDecision.allowed;
+        childCaps.codingLabAccess = childCodingLabDecision;
         const childLocked =
           schoolEval.isManuallyLocked || schoolEval.hasNonPaymentRestriction
             ? schoolEval.isLocked
@@ -1564,6 +1577,17 @@ export async function resolveEntitlementForUser(params: {
       ...schoolCapEntries,
       ...selfFundedCapabilityEntries,
     ]);
+    const codingLabDecision = resolveEffectiveCodingLabAccess({
+      studentDoc,
+      userDoc: userRecord,
+      schoolDoc,
+      schoolId,
+      programmeHasCodingLab: effectiveCapabilities.hasCodingLab,
+      hasNonPaymentAccountLock: evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction,
+      now,
+    });
+    effectiveCapabilities.hasCodingLab = codingLabDecision.allowed;
+    effectiveCapabilities.codingLabAccess = codingLabDecision;
 
     const effectiveLocked =
       evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction
@@ -1714,6 +1738,17 @@ export async function resolveEntitlementForUser(params: {
       primaryCapEntry,
       ...selfFundedCapabilityEntries,
     ]);
+    const codingLabDecision = resolveEffectiveCodingLabAccess({
+      studentDoc,
+      userDoc: userRecord,
+      schoolDoc: null,
+      schoolId: null,
+      programmeHasCodingLab: effectiveCapabilities.hasCodingLab,
+      hasNonPaymentAccountLock: evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction,
+      now,
+    });
+    effectiveCapabilities.hasCodingLab = codingLabDecision.allowed;
+    effectiveCapabilities.codingLabAccess = codingLabDecision;
     const effectiveLocked =
       evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction
         ? evaluated.isLocked
@@ -1860,6 +1895,17 @@ export async function resolveEntitlementForUser(params: {
     ...primaryCapEntries,
     ...selfFundedCapabilityEntries,
   ]);
+  const codingLabDecision = resolveEffectiveCodingLabAccess({
+    studentDoc,
+    userDoc: userRecord,
+    schoolDoc: null,
+    schoolId: null,
+    programmeHasCodingLab: effectiveCapabilities.hasCodingLab,
+    hasNonPaymentAccountLock: evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction,
+    now,
+  });
+  effectiveCapabilities.hasCodingLab = codingLabDecision.allowed;
+  effectiveCapabilities.codingLabAccess = codingLabDecision;
 
   const effectiveLocked =
     evaluated.isManuallyLocked || evaluated.hasNonPaymentRestriction

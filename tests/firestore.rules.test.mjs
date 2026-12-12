@@ -23,6 +23,25 @@ before(async () => {
     await setDoc(doc(db, "users", "parent-a"), { role: "PARENT", email: "parent-a@example.com" });
     await setDoc(doc(db, "users", "parent-b"), { role: "PARENT", email: "parent-b@example.com" });
     await setDoc(doc(db, "users", "super-admin"), { role: "SUPER_ADMIN" });
+    await setDoc(doc(db, "users", "edu-admin"), { role: "EDUCATION_ADMIN" });
+    await setDoc(doc(db, "schools", "school-a"), { name: "School A", email: "school@example.com" });
+    await setDoc(doc(db, "programme_enrollments", "enroll-a"), {
+      studentUid: "student-a",
+      studentDocId: "child-a",
+      programId: "prog-coding",
+      programTitle: "Coding & Robotics",
+      billingResponsibility: "STUDENT_SELF_FUNDED",
+      approvedFee: 50000,
+      amountPaid: 0,
+      remainingBalance: 50000,
+      paymentStatus: "UNPAID",
+      enrollmentStatus: "PENDING_PAYMENT",
+    });
+    await setDoc(doc(db, "payments", "pay-a"), {
+      userId: "student-a",
+      amount: 50000,
+      status: "PAID",
+    });
 
     await setDoc(doc(db, "students", "child-a"), {
       fullName: "Child A",
@@ -263,4 +282,57 @@ test("classSchedules blocks cross-school reads, disabled users, unencrypted meet
   await assertFails(deleteDoc(doc(tutorDb, "classSchedules", "sched-completed-a")));
   await assertSucceeds(deleteDoc(doc(tutorDb, "classSchedules", "sched-school-a")));
 });
+
+test("ordinary users and non-Super-Admin admins cannot modify codingLabAccessOverride on schools or students", async () => {
+  const studentDb = env.authenticatedContext("student-a", { email: "student@example.com" }).firestore();
+  const parentDb = env.authenticatedContext("parent-a", { email: "parent-a@example.com" }).firestore();
+  const schoolDb = env.authenticatedContext("school-admin", { email: "school@example.com" }).firestore();
+  const tutorDb = env.authenticatedContext("tutor-a", { email: "tutor-a@example.com" }).firestore();
+  const eduAdminDb = env.authenticatedContext("edu-admin", { email: "edu@example.com" }).firestore();
+  const overridePayload = {
+    codingLabAccessOverride: {
+      mode: "GRANT",
+      status: "ACTIVE",
+      reason: "Unauthorized client grant",
+    },
+  };
+
+  await assertFails(updateDoc(doc(studentDb, "students", "child-a"), overridePayload));
+  await assertFails(updateDoc(doc(studentDb, "individualStudents", "child-a"), overridePayload));
+  await assertFails(updateDoc(doc(parentDb, "students", "child-a"), overridePayload));
+  await assertFails(updateDoc(doc(schoolDb, "schools", "school-a"), {
+    codingLabAccessOverride: { mode: "OPEN", status: "ACTIVE", reason: "School self-open" },
+  }));
+  await assertFails(updateDoc(doc(schoolDb, "students", "child-a"), overridePayload));
+  await assertFails(updateDoc(doc(tutorDb, "students", "child-a"), overridePayload));
+  await assertFails(updateDoc(doc(eduAdminDb, "schools", "school-a"), {
+    codingLabAccessOverride: { mode: "OPEN", status: "ACTIVE", reason: "Non-super-admin grant" },
+  }));
+  await assertFails(updateDoc(doc(eduAdminDb, "students", "child-a"), overridePayload));
+});
+
+test("ordinary users cannot directly modify payment or programme_enrollments balance fields", async () => {
+  const studentDb = env.authenticatedContext("student-a", { email: "student@example.com" }).firestore();
+  const parentDb = env.authenticatedContext("parent-a", { email: "parent-a@example.com" }).firestore();
+  const schoolDb = env.authenticatedContext("school-admin", { email: "school@example.com" }).firestore();
+
+  await assertFails(updateDoc(doc(studentDb, "programme_enrollments", "enroll-a"), {
+    amountPaid: 50000,
+    remainingBalance: 0,
+    paymentStatus: "PAID",
+  }));
+  await assertFails(updateDoc(doc(parentDb, "programme_enrollments", "enroll-a"), {
+    paymentStatus: "PAID",
+  }));
+  await assertFails(updateDoc(doc(schoolDb, "programme_enrollments", "enroll-a"), {
+    approvedFee: 0,
+  }));
+  await assertFails(updateDoc(doc(studentDb, "payments", "pay-a"), { amount: 0, status: "PAID" }));
+  await assertFails(setDoc(doc(parentDb, "payments", "forged-pay"), {
+    userId: "parent-a",
+    amount: 50000,
+    status: "PAID",
+  }));
+});
+
 

@@ -1367,3 +1367,109 @@ test("Contract V1.1 API version header (X-JBS-API-Version): v1 accepted, unsuppo
   assert.equal(statsVersionHeader, "v1");
 });
 
+test("Outbound Build Buds webhook dispatcher-to-receiver contract: X-JBS-Event-Id, all 9 required headers, key rotation, and strict directional isolation", async () => {
+  const h = createTestHarness();
+  let captured = null;
+
+  const dispatchResult = await enqueueAndDispatchSyncEvent({
+    eventType: "school.approved",
+    entityType: "school",
+    entityId: "sch_contract_99",
+    payload: { schoolId: "sch_contract_99", affiliationStatus: "APPROVED_ACTIVE" },
+    idempotencyKey: "idem_webhook_contract_99",
+    store: h.syncStore,
+    fetchFn: async (_url, init) => {
+      captured = { headers: init.headers, rawBody: init.body, envelope: JSON.parse(init.body) };
+      return { ok: true, status: 200, text: async () => "ok" };
+    },
+    env: TEST_ENV,
+    now: new Date(h.getNowMs()),
+  });
+
+  assert.equal(dispatchResult.record.status, "DELIVERED");
+  assert.ok(captured, "Expected outbound webhook request to be dispatched");
+
+  const requiredHeaders = [
+    "X-JBS-API-Version",
+    "X-JBS-Service-Id",
+    "X-JBS-Key-Id",
+    "X-JBS-Event",
+    "X-JBS-Event-Id",
+    "X-JBS-Delivery-Id",
+    "X-JBS-Timestamp",
+    "X-JBS-Nonce",
+    "X-JBS-Signature",
+  ];
+  for (const name of requiredHeaders) {
+    assert.ok(captured.headers[name], `Missing required webhook header: ${name}`);
+  }
+
+  assert.equal(captured.headers["X-JBS-API-Version"], "v1");
+  assert.equal(captured.headers["X-JBS-Service-Id"], "jaystarbliss-studios");
+  assert.equal(captured.headers["X-JBS-Key-Id"], "jbs-wh-k1");
+  assert.equal(captured.headers["X-JBS-Event"], "school.approved");
+  assert.equal(captured.headers["X-JBS-Event-Id"], captured.envelope.eventId);
+  assert.equal(captured.headers["X-JBS-Delivery-Id"], captured.envelope.eventId);
+
+  // Receiver verifies using X-JBS-Event-Id and dedicated webhook secret (current key slot)
+  const verified = verifyWebhookSignature({
+    signatureHeader: captured.headers["X-JBS-Signature"],
+    timestampHeader: captured.headers["X-JBS-Timestamp"],
+    nonceHeader: captured.headers["X-JBS-Nonce"],
+    eventIdHeader: captured.headers["X-JBS-Event-Id"],
+    serviceIdHeader: captured.headers["X-JBS-Service-Id"],
+    keyIdHeader: captured.headers["X-JBS-Key-Id"],
+    rawBody: captured.rawBody,
+    keys: [
+      { slot: "current", keyId: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID, secret: TEST_ENV.BUILD_BUDS_WEBHOOK_SECRET },
+      { slot: "previous", keyId: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS, secret: TEST_ENV.BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS },
+    ],
+    nowMs: h.getNowMs(),
+  });
+  assert.equal(verified.ok, true);
+  assert.equal(verified.keySlot, "current");
+
+  // Previous webhook key rotation works when signed with jbs-wh-k0
+  const prevSigned = signWebhookPayload({
+    secret: TEST_ENV.BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS,
+    timestamp: captured.headers["X-JBS-Timestamp"],
+    nonce: captured.headers["X-JBS-Nonce"],
+    eventId: captured.headers["X-JBS-Event-Id"],
+    serviceId: "jaystarbliss-studios",
+    keyId: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS,
+    rawBody: captured.rawBody,
+  });
+  const verifiedPrev = verifyWebhookSignature({
+    signatureHeader: prevSigned,
+    timestampHeader: captured.headers["X-JBS-Timestamp"],
+    nonceHeader: captured.headers["X-JBS-Nonce"],
+    eventIdHeader: captured.headers["X-JBS-Event-Id"],
+    serviceIdHeader: "jaystarbliss-studios",
+    keyIdHeader: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS,
+    rawBody: captured.rawBody,
+    keys: [
+      { slot: "current", keyId: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID, secret: TEST_ENV.BUILD_BUDS_WEBHOOK_SECRET },
+      { slot: "previous", keyId: TEST_ENV.BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS, secret: TEST_ENV.BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS },
+    ],
+    nowMs: h.getNowMs(),
+  });
+  assert.equal(verifiedPrev.ok, true);
+  assert.equal(verifiedPrev.keySlot, "previous");
+
+  // Strict directional isolation: service API key MUST NOT verify webhook signatures
+  const crossDir = verifyWebhookSignature({
+    signatureHeader: captured.headers["X-JBS-Signature"],
+    timestampHeader: captured.headers["X-JBS-Timestamp"],
+    nonceHeader: captured.headers["X-JBS-Nonce"],
+    eventIdHeader: captured.headers["X-JBS-Event-Id"],
+    serviceIdHeader: captured.headers["X-JBS-Service-Id"],
+    keyIdHeader: captured.headers["X-JBS-Key-Id"],
+    rawBody: captured.rawBody,
+    keys: [{ slot: "current", keyId: TEST_ENV.BUILD_BUDS_KEY_ID, secret: TEST_ENV.BUILD_BUDS_API_KEY }],
+    nowMs: h.getNowMs(),
+  });
+  assert.equal(crossDir.ok, false);
+  assert.equal(crossDir.errorCode, "WEBHOOK_KEY_ID_INVALID");
+});
+
+

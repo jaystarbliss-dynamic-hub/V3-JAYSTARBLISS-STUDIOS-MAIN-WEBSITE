@@ -15,6 +15,7 @@ import {
 import type {
   CardinalDirection,
   CodingLabLevelDefinition,
+  ExecutionStep,
   HeroStyleId,
   MazeLevelObject,
   WorldThemeId,
@@ -33,18 +34,31 @@ export interface SceneLiveState {
   activatedSwitchIds: string[];
   bridgesActive: boolean;
   goalReached?: boolean;
+  /** Monotonic playback step counter so identical-position or consecutive walk steps trigger smoothly */
+  stepSeq?: number;
+  /** Active step action type */
+  stepAction?: ExecutionStep['action'];
+  /** Scheduled duration for this step in milliseconds */
+  stepDurationMs?: number;
+  /** Hint whether previous/next steps are consecutive forward moves for continuous walk momentum */
+  continuousWalk?: boolean;
 }
 
 interface MazeScene3DProps {
   level: CodingLabLevelDefinition;
   heroStyle: HeroStyleId;
   liveState: SceneLiveState;
+  isDark?: boolean;
+  cameraMode?: CameraViewMode;
+  onCameraModeChange?: (mode: CameraViewMode) => void;
   speedMultiplier?: 1 | 2;
   onToggleSpeed?: () => void;
   muted?: boolean;
   onToggleMute?: () => void;
   focusMode?: boolean;
   onToggleFocusMode?: () => void;
+  /** Hide speed/mute/focus buttons from canvas corner when consolidated into header Settings */
+  hideUtilityDock?: boolean;
   compact?: boolean;
 }
 
@@ -52,6 +66,9 @@ interface WorldPalette {
   skyTop: string;
   skyBottom: string;
   fog: string;
+  nightSkyTop: string;
+  nightSkyBottom: string;
+  nightFog: string;
   pathTop: string;
   pathChecker: string;
   pathSide: string;
@@ -70,6 +87,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#60A5FA',
     skyBottom: '#DBEAFE',
     fog: '#CFE4FE',
+    nightSkyTop: '#060B18',
+    nightSkyBottom: '#132642',
+    nightFog: '#0E1C33',
     pathTop: '#84CC16',
     pathChecker: '#A3E635',
     pathSide: '#9A6B42',
@@ -86,6 +106,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#FB923C',
     skyBottom: '#FEF3C7',
     fog: '#FDE6C4',
+    nightSkyTop: '#110A16',
+    nightSkyBottom: '#2B192E',
+    nightFog: '#211325',
     pathTop: '#F59E0B',
     pathChecker: '#FBBF24',
     pathSide: '#B45309',
@@ -102,6 +125,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#38BDF8',
     skyBottom: '#E0F2FE',
     fog: '#BAE6FD',
+    nightSkyTop: '#050C1B',
+    nightSkyBottom: '#0F2442',
+    nightFog: '#0B1A33',
     pathTop: '#CBD5E1',
     pathChecker: '#E2E8F0',
     pathSide: '#64748B',
@@ -118,6 +144,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#A855F7',
     skyBottom: '#F3E8FF',
     fog: '#E9D5FF',
+    nightSkyTop: '#0E071D',
+    nightSkyBottom: '#241447',
+    nightFog: '#1B0E36',
     pathTop: '#6EE7B7',
     pathChecker: '#A7F3D0',
     pathSide: '#0F766E',
@@ -134,6 +163,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#34D399',
     skyBottom: '#ECFDF5',
     fog: '#D1FAE5',
+    nightSkyTop: '#051314',
+    nightSkyBottom: '#0C2D2E',
+    nightFog: '#092224',
     pathTop: '#4ADE80',
     pathChecker: '#86EFAC',
     pathSide: '#78350F',
@@ -150,6 +182,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#6366F1',
     skyBottom: '#E0E7FF',
     fog: '#C7D2FE',
+    nightSkyTop: '#09091E',
+    nightSkyBottom: '#1B1D4A',
+    nightFog: '#131538',
     pathTop: '#FDE047',
     pathChecker: '#FEF08A',
     pathSide: '#A16207',
@@ -166,6 +201,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#0EA5E9',
     skyBottom: '#CCFBF1',
     fog: '#B5F3EC',
+    nightSkyTop: '#05101A',
+    nightSkyBottom: '#0C2A3B',
+    nightFog: '#091F2E',
     pathTop: '#94A3B8',
     pathChecker: '#CBD5E1',
     pathSide: '#334155',
@@ -182,6 +220,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#F43F5E',
     skyBottom: '#FFE4E6',
     fog: '#FECDD3',
+    nightSkyTop: '#160711',
+    nightSkyBottom: '#331223',
+    nightFog: '#260D1A',
     pathTop: '#E2E8F0',
     pathChecker: '#F1F5F9',
     pathSide: '#475569',
@@ -198,6 +239,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#EC4899',
     skyBottom: '#FCE7F3',
     fog: '#FBCFE8',
+    nightSkyTop: '#14081A',
+    nightSkyBottom: '#2F143B',
+    nightFog: '#230F2D',
     pathTop: '#BAE6FD',
     pathChecker: '#E0F2FE',
     pathSide: '#0369A1',
@@ -214,6 +258,9 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     skyTop: '#B91C1C',
     skyBottom: '#FEE2E2',
     fog: '#FECACA',
+    nightSkyTop: '#14060A',
+    nightSkyBottom: '#2D1019',
+    nightFog: '#210B12',
     pathTop: '#F8FAFC',
     pathChecker: '#E2E8F0',
     pathSide: '#1E293B',
@@ -226,6 +273,13 @@ const WORLD_PALETTES: Record<WorldThemeId, WorldPalette> = {
     foliageA: '#F59E0B',
     foliageB: '#DC2626',
   },
+};
+
+const OBJECT_COLOR_MAP: Record<string, string> = {
+  gold: '#F59E0B',
+  crimson: '#F43F5E',
+  emerald: '#10B981',
+  cyan: '#38BDF8',
 };
 
 function dirToYaw(dir: CardinalDirection): number {
@@ -242,6 +296,47 @@ function dirToYaw(dir: CardinalDirection): number {
   }
 }
 
+/**
+ * Determines gate rotation around Y so the archway ALWAYS stands perpendicular to the road/corridor.
+ * - rotationY = 0          -> Archway faces North/South (travelers move along Z axis).
+ * - rotationY = Math.PI/2  -> Archway faces East/West   (travelers move along X axis).
+ */
+function resolveDoorRotationY(level: CodingLabLevelDefinition, obj: MazeLevelObject): number {
+  const isPassableTile = (tx: number, ty: number) => {
+    if (ty < 0 || ty >= level.gridHeight || tx < 0 || tx >= level.gridWidth) return false;
+    const t = level.tiles[ty]?.[tx];
+    return t === 'path' || t === 'goal' || t === 'bridge';
+  };
+  const isBarrierTile = (tx: number, ty: number) => {
+    if (ty < 0 || ty >= level.gridHeight || tx < 0 || tx >= level.gridWidth) return true;
+    const t = level.tiles[ty]?.[tx];
+    return t === 'wall' || t === 'void' || t === 'water' || t === 'hazard';
+  };
+
+  const ewPassable =
+    (isPassableTile(obj.x - 1, obj.y) ? 1 : 0) + (isPassableTile(obj.x + 1, obj.y) ? 1 : 0);
+  const nsPassable =
+    (isPassableTile(obj.x, obj.y - 1) ? 1 : 0) + (isPassableTile(obj.x, obj.y + 1) ? 1 : 0);
+
+  if (ewPassable > nsPassable) return Math.PI / 2;
+  if (nsPassable > ewPassable) return 0;
+
+  const nsBarriers =
+    (isBarrierTile(obj.x, obj.y - 1) ? 1 : 0) + (isBarrierTile(obj.x, obj.y + 1) ? 1 : 0);
+  const ewBarriers =
+    (isBarrierTile(obj.x - 1, obj.y) ? 1 : 0) + (isBarrierTile(obj.x + 1, obj.y) ? 1 : 0);
+
+  if (nsBarriers > ewBarriers) return Math.PI / 2;
+  if (ewBarriers > nsBarriers) return 0;
+
+  // Fallback for open courtyards: orient perpendicular to primary approach axis
+  const dx = Math.abs(obj.x - level.start.x);
+  const dy = Math.abs(obj.y - level.start.y);
+  if (dx > dy) return Math.PI / 2;
+  if (dy > dx) return 0;
+  return level.start.dir === 'E' || level.start.dir === 'W' ? Math.PI / 2 : 0;
+}
+
 function detectSoftwareWebGL(): boolean {
   if (typeof document === 'undefined') return true;
   try {
@@ -255,7 +350,7 @@ function detectSoftwareWebGL(): boolean {
       renderer.includes('swiftshader') ||
       renderer.includes('llvmpipe') ||
       renderer.includes('software') ||
-      renderer.includes('angle') && renderer.includes('warp')
+      (renderer.includes('angle') && renderer.includes('warp'))
     );
   } catch {
     return true;
@@ -272,10 +367,11 @@ function supportsWebGL(): boolean {
   }
 }
 
-/**
- * Generates a subtle crisp tile surface texture with bevel border and micro-grain.
- */
-function createTileCanvasTexture(baseHex: string, borderHex: string): THREE.CanvasTexture | null {
+function createTileCanvasTexture(
+  baseHex: string,
+  borderHex: string,
+  speckleHex: string
+): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -287,13 +383,11 @@ function createTileCanvasTexture(baseHex: string, borderHex: string): THREE.Canv
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle recessed inner bevel
   ctx.strokeStyle = borderHex;
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, size - 6, size - 6);
 
-  // Micro-speckle for tactile depth
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillStyle = speckleHex;
   for (let i = 0; i < 36; i++) {
     const px = ((i * 37) % (size - 16)) + 8;
     const py = ((i * 53) % (size - 16)) + 8;
@@ -309,15 +403,16 @@ function createTileCanvasTexture(baseHex: string, borderHex: string): THREE.Canv
 /**
  * Configures procedural RoomEnvironment IBL reflections and tone mapping cleanly.
  */
-const StudioEnvironmentRig: React.FC<{ fogColor: string; isSoftwareGl: boolean }> = ({
-  fogColor,
-  isSoftwareGl,
-}) => {
+const StudioEnvironmentRig: React.FC<{
+  fogColor: string;
+  isSoftwareGl: boolean;
+  isDark: boolean;
+}> = ({ fogColor, isSoftwareGl, isDark }) => {
   const { gl, scene } = useThree();
 
   useEffect(() => {
     gl.toneMapping = THREE.ACESFilmicToneMapping;
-    gl.toneMappingExposure = 1.08;
+    gl.toneMappingExposure = isDark ? 0.98 : 1.08;
     gl.outputColorSpace = THREE.SRGBColorSpace;
 
     if (isSoftwareGl) {
@@ -329,6 +424,7 @@ const StudioEnvironmentRig: React.FC<{ fogColor: string; isSoftwareGl: boolean }
     const roomEnv = new RoomEnvironment();
     const envTarget = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
+    scene.environmentIntensity = isDark ? 0.65 : 1.0;
 
     return () => {
       scene.environment = null;
@@ -336,13 +432,13 @@ const StudioEnvironmentRig: React.FC<{ fogColor: string; isSoftwareGl: boolean }
       roomEnv.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, isSoftwareGl]);
+  }, [gl, scene, isSoftwareGl, isDark]);
 
   return <fog attach="fog" args={[fogColor, 18, 42]} />;
 };
 
 /**
- * Multi-part composite 3D playable hero models (Explorer Bot, Autonomous Rover, Hover Drone).
+ * Multi-part composite 3D playable hero models with natural bipedal gait & parabolic jump arc.
  * Local forward faces -Z, grounded bottom-center at y = 0.
  */
 const PlayableHero3D: React.FC<{
@@ -353,29 +449,113 @@ const PlayableHero3D: React.FC<{
   isJumping: boolean;
   isColliding: boolean;
   goalReached: boolean;
+  stepSeq?: number;
+  stepDurationMs?: number;
+  continuousWalk?: boolean;
   reducedMotion: boolean;
-}> = ({ heroStyle, targetX, targetZ, dir, isJumping, isColliding, goalReached, reducedMotion }) => {
+}> = ({
+  heroStyle,
+  targetX,
+  targetZ,
+  dir,
+  isJumping,
+  isColliding,
+  goalReached,
+  stepSeq = 0,
+  stepDurationMs,
+  continuousWalk = false,
+  reducedMotion,
+}) => {
   const rootRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
-  const leftBootRef = useRef<THREE.Mesh>(null);
-  const rightBootRef = useRef<THREE.Mesh>(null);
-  const leftArmRef = useRef<THREE.Mesh>(null);
-  const rightArmRef = useRef<THREE.Mesh>(null);
+  const shadowRef = useRef<THREE.Mesh>(null);
+  const jumpRingRef = useRef<THREE.Mesh>(null);
+
+  // Articulated joints for Explorer Bot
+  const leftHipRef = useRef<THREE.Group>(null);
+  const rightHipRef = useRef<THREE.Group>(null);
+  const leftShoulderRef = useRef<THREE.Group>(null);
+  const rightShoulderRef = useRef<THREE.Group>(null);
+  const torsoRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Group>(null);
+
+  // Drone & Rover sub-parts
   const rotorRefs = useRef<(THREE.Mesh | null)[]>([]);
   const wheelRefs = useRef<(THREE.Mesh | null)[]>([]);
-  const jumpTimerRef = useRef(0);
+  const thrusterRef = useRef<THREE.Mesh>(null);
+
+  // Segment motion state (all pre-allocated scalars — zero GC allocations in useFrame!)
+  const initializedPosRef = useRef(false);
+  const segStartXRef = useRef(targetX);
+  const segStartZRef = useRef(targetZ);
+  const segEndXRef = useRef(targetX);
+  const segEndZRef = useRef(targetZ);
+  const segElapsedRef = useRef(0);
+  const segDurationRef = useRef(0.32);
+  const segKindRef = useRef<'idle' | 'walk' | 'jump'>('idle');
+  const segContinuousRef = useRef(false);
+
+  const jumpRingTimerRef = useRef(0);
   const collideTimerRef = useRef(0);
   const walkPhaseRef = useRef(0);
-  const smoothSpeedRef = useRef(0);
+  const gaitBlendRef = useRef(0);
 
+  // Start a new smooth segment whenever destination or step sequence updates
   useEffect(() => {
-    if (isJumping) jumpTimerRef.current = 1;
-  }, [isJumping, targetX, targetZ]);
+    const root = rootRef.current;
+    if (!root || !initializedPosRef.current) {
+      if (root) {
+        root.position.set(targetX, 0.25, targetZ);
+        root.rotation.y = dirToYaw(dir);
+      }
+      segStartXRef.current = targetX;
+      segStartZRef.current = targetZ;
+      segEndXRef.current = targetX;
+      segEndZRef.current = targetZ;
+      segElapsedRef.current = 0;
+      segKindRef.current = 'idle';
+      initializedPosRef.current = true;
+      return;
+    }
+
+    const dist = Math.hypot(targetX - root.position.x, targetZ - root.position.z);
+
+    // Large distance jump (> 3.2 tiles) indicates level change or hard Reset -> place immediately
+    if (dist > 3.2) {
+      root.position.set(targetX, 0.25, targetZ);
+      root.rotation.y = dirToYaw(dir);
+      segStartXRef.current = targetX;
+      segStartZRef.current = targetZ;
+      segEndXRef.current = targetX;
+      segEndZRef.current = targetZ;
+      segElapsedRef.current = 0;
+      segKindRef.current = 'idle';
+      gaitBlendRef.current = 0;
+      return;
+    }
+
+    if (dist > 0.02 || isJumping) {
+      segStartXRef.current = root.position.x;
+      segStartZRef.current = root.position.z;
+      segEndXRef.current = targetX;
+      segEndZRef.current = targetZ;
+      segElapsedRef.current = 0;
+      const defaultDur = isJumping ? 0.56 : 0.32;
+      segDurationRef.current = Math.max(
+        0.13,
+        stepDurationMs ? (stepDurationMs / 1000) * 0.96 : defaultDur
+      );
+      segKindRef.current = isJumping ? 'jump' : 'walk';
+      segContinuousRef.current = Boolean(continuousWalk);
+      if (isJumping) {
+        jumpRingTimerRef.current = 1;
+      }
+    }
+  }, [targetX, targetZ, isJumping, stepSeq, stepDurationMs, continuousWalk]);
 
   useEffect(() => {
     if (isColliding) collideTimerRef.current = 1;
-  }, [isColliding]);
+  }, [isColliding, stepSeq]);
 
   useFrame((state, rawDelta) => {
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -387,188 +567,413 @@ const PlayableHero3D: React.FC<{
     const prevX = root.position.x;
     const prevZ = root.position.z;
 
-    // Smooth continuous gliding across tiles (critically damped so consecutive steps blend seamlessly)
-    const posLambda = reducedMotion ? 20 : 7.4;
-    const rotLambda = reducedMotion ? 22 : 10.5;
-    root.position.x = THREE.MathUtils.damp(root.position.x, targetX, posLambda, delta);
-    root.position.z = THREE.MathUtils.damp(root.position.z, targetZ, posLambda, delta);
+    // 1. Advance segment trajectory cleanly
+    let activeU = 1;
+    const segKind = segKindRef.current;
+    if (segKind !== 'idle') {
+      segElapsedRef.current = Math.min(segDurationRef.current, segElapsedRef.current + delta);
+      activeU = segDurationRef.current > 0 ? segElapsedRef.current / segDurationRef.current : 1;
 
-    const stepDist = Math.hypot(root.position.x - prevX, root.position.z - prevZ);
-    const instantSpeed = delta > 0.0001 ? stepDist / delta : 0;
-    smoothSpeedRef.current = THREE.MathUtils.damp(smoothSpeedRef.current, instantSpeed, 12, delta);
-    const speedFactor = THREE.MathUtils.clamp(smoothSpeedRef.current / 2.2, 0, 1);
+      if (segKind === 'walk') {
+        // Continuous multi-step momentum keeps walking silky instead of stop-and-go per tile
+        const smooth = activeU * activeU * (3 - 2 * activeU);
+        const blendFactor = segContinuousRef.current ? 0.14 : 0.62;
+        const hProg = THREE.MathUtils.lerp(activeU, smooth, blendFactor);
+        root.position.x = THREE.MathUtils.lerp(segStartXRef.current, segEndXRef.current, hProg);
+        root.position.z = THREE.MathUtils.lerp(segStartZRef.current, segEndZRef.current, hProg);
+      } else {
+        // Parabolic jump horizontal timing: gather crouched -> surge forward across obstacle -> plant feet
+        let hProg = 0;
+        if (activeU < 0.14) {
+          hProg = (activeU / 0.14) * 0.05;
+        } else if (activeU <= 0.86) {
+          const airU = (activeU - 0.14) / 0.72;
+          const easeAir = 0.52 * airU + 0.48 * (1 - Math.cos(airU * Math.PI)) * 0.5;
+          hProg = 0.05 + 0.92 * easeAir;
+        } else {
+          const landU = (activeU - 0.86) / 0.14;
+          hProg = 0.97 + 0.03 * landU;
+        }
+        root.position.x = THREE.MathUtils.lerp(segStartXRef.current, segEndXRef.current, hProg);
+        root.position.z = THREE.MathUtils.lerp(segStartZRef.current, segEndZRef.current, hProg);
+      }
 
-    // Shortest-angle yaw damping
-    const targetYaw = dirToYaw(dir);
-    let diff = targetYaw - root.rotation.y;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    root.rotation.y += diff * (1 - Math.exp(-rotLambda * delta));
-
-    // Advance walking/gliding phase when moving
-    if (!reducedMotion && speedFactor > 0.03) {
-      walkPhaseRef.current += delta * (9.5 + speedFactor * 8.5);
+      if (activeU >= 1) {
+        root.position.x = segEndXRef.current;
+        root.position.z = segEndZRef.current;
+        segKindRef.current = 'idle';
+      }
+    } else {
+      // Gentle settle if target drifted marginally
+      root.position.x = THREE.MathUtils.damp(root.position.x, targetX, 16, delta);
+      root.position.z = THREE.MathUtils.damp(root.position.z, targetZ, 16, delta);
     }
 
+    // Measure actual ground velocity for foot-lock & stride cadence
+    const moveDist = Math.hypot(root.position.x - prevX, root.position.z - prevZ);
+    const instantSpeed = delta > 0.0001 ? moveDist / delta : 0;
+    const isActivelyWalking = segKind === 'walk' || instantSpeed > 0.25;
+    gaitBlendRef.current = THREE.MathUtils.damp(
+      gaitBlendRef.current,
+      segKind === 'jump' ? 0 : isActivelyWalking ? 1 : 0,
+      isActivelyWalking ? 18 : 11,
+      delta
+    );
+    const gait = gaitBlendRef.current;
+
+    // Advance walk phase in lockstep with traveled tile distance (~1.25 full gait cycles per tile)
+    if (!reducedMotion && segKind !== 'jump') {
+      walkPhaseRef.current += moveDist * Math.PI * 2.2;
+    }
     const walkSin = Math.sin(walkPhaseRef.current);
     const walkCos = Math.cos(walkPhaseRef.current);
 
-    // Jump parabola + stride cadence bounce + idle bob + celebration hop
+    // 2. Smooth shortest-angle yaw interpolation
+    const rotLambda = reducedMotion ? 24 : 13;
+    const targetYaw = dirToYaw(dir);
+    let yawDiff = targetYaw - root.rotation.y;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    root.rotation.y += yawDiff * (1 - Math.exp(-rotLambda * delta));
+
+    // 3. Vertical height, squash/stretch, & pitch kinematics
+    const t = state.clock.elapsedTime;
     let yOffset = 0;
-    if (jumpTimerRef.current > 0) {
-      jumpTimerRef.current = Math.max(0, jumpTimerRef.current - delta * 2.6);
-      yOffset += Math.sin(jumpTimerRef.current * Math.PI) * 0.68;
-    }
-    if (!reducedMotion) {
-      const t = state.clock.elapsedTime;
-      if (heroStyle === 'hover_drone') {
-        yOffset += 0.24 + Math.sin(t * 3.4) * 0.06 + speedFactor * 0.04;
-      } else if (goalReached) {
-        yOffset += Math.abs(Math.sin(t * 6.2)) * 0.22;
-      } else if (heroStyle === 'explorer_bot') {
-        const strideBounce = Math.abs(walkSin) * 0.065 * speedFactor;
-        const idleBreath = Math.sin(t * 3.0) * 0.02 * (1 - speedFactor * 0.7);
-        yOffset += strideBounce + idleBreath;
+    let scaleY = 1;
+    let scaleXZ = 1;
+    let pitch = 0;
+    let roll = 0;
+
+    if (segKind === 'jump' && !reducedMotion) {
+      if (activeU < 0.14) {
+        // Anticipation crouch before launch
+        const prep = activeU / 0.14;
+        const crouch = Math.sin(prep * Math.PI * 0.5);
+        scaleY = 1 - 0.18 * crouch;
+        scaleXZ = 1 + 0.09 * crouch;
+        pitch = -0.14 * crouch;
+      } else if (activeU <= 0.86) {
+        // High ballistic parabolic arc
+        const airU = (activeU - 0.14) / 0.72;
+        const arc = 4 * airU * (1 - airU);
+        yOffset = arc * 1.15;
+        // Slight vertical elongation when launching/descending rapidly
+        const verticalSlope = Math.abs(1 - 2 * airU);
+        scaleY = 1 + 0.09 * verticalSlope;
+        scaleXZ = 1 - 0.045 * verticalSlope;
+        // Nose pitches up on takeoff, levels at peak, tilts forward into landing
+        pitch = -0.26 * (1 - 2 * airU) + 0.12;
       } else {
-        // Autonomous rover suspension micro-bounce while rolling
-        const suspensionBob = Math.sin(walkPhaseRef.current * 1.6) * 0.018 * speedFactor;
-        yOffset += suspensionBob + Math.sin(t * 3.0) * 0.012;
+        // Soft cushioned landing compression
+        const land = (activeU - 0.86) / 0.14;
+        const impact = Math.sin(land * Math.PI);
+        scaleY = 1 - 0.16 * impact;
+        scaleXZ = 1 + 0.08 * impact;
+        pitch = 0.14 * impact;
+      }
+    } else if (!reducedMotion) {
+      if (heroStyle === 'hover_drone') {
+        yOffset += 0.24 + Math.sin(t * 3.4) * 0.055 + gait * 0.04;
+        pitch = gait * 0.24;
+      } else if (goalReached) {
+        yOffset += Math.abs(Math.sin(t * 6.0)) * 0.24;
+        scaleY = 1 + Math.sin(t * 12) * 0.04;
+      } else if (heroStyle === 'explorer_bot') {
+        const strideBob = Math.abs(walkCos) * 0.055 * gait;
+        const idleBreath = Math.sin(t * 2.8) * 0.014 * (1 - gait);
+        yOffset += strideBob + idleBreath;
+        pitch = gait * 0.13;
+      } else {
+        // Solar Rover subtle tire rumble & pitch
+        yOffset += Math.abs(walkSin) * 0.018 * gait + Math.sin(t * 2.6) * 0.01;
+        pitch = gait * 0.07;
       }
     } else if (heroStyle === 'hover_drone') {
-      yOffset += 0.22;
+      yOffset = 0.22;
     }
 
-    // Forward velocity pitch & turn banking + collision recoil shake
-    const targetPitch = !reducedMotion
-      ? heroStyle === 'hover_drone'
-        ? speedFactor * 0.22
-        : heroStyle === 'explorer_bot'
-          ? speedFactor * 0.14
-          : speedFactor * 0.07
-      : 0;
-    body.rotation.x = THREE.MathUtils.damp(body.rotation.x, targetPitch, 11, delta);
+    // Apply Squash & Stretch + Height + Pitch/Roll
+    body.position.y = yOffset;
+    body.scale.set(
+      THREE.MathUtils.damp(body.scale.x, scaleXZ, 18, delta),
+      THREE.MathUtils.damp(body.scale.y, scaleY, 18, delta),
+      THREE.MathUtils.damp(body.scale.z, scaleXZ, 18, delta)
+    );
+    body.rotation.x = THREE.MathUtils.damp(body.rotation.x, pitch, 14, delta);
 
     if (collideTimerRef.current > 0) {
       collideTimerRef.current = Math.max(0, collideTimerRef.current - delta * 3.5);
-      body.rotation.z = Math.sin(collideTimerRef.current * Math.PI * 4) * 0.22;
+      roll = Math.sin(collideTimerRef.current * Math.PI * 4) * 0.24;
+      body.rotation.z = roll;
     } else {
-      const turnBank = !reducedMotion ? THREE.MathUtils.clamp(-diff * 0.28, -0.22, 0.22) : 0;
-      const strideSway = !reducedMotion && heroStyle === 'explorer_bot' ? walkCos * 0.045 * speedFactor : 0;
-      body.rotation.z = THREE.MathUtils.damp(body.rotation.z, turnBank + strideSway, 10, delta);
+      const turnBank = !reducedMotion ? THREE.MathUtils.clamp(-yawDiff * 0.26, -0.22, 0.22) : 0;
+      const strideSway =
+        !reducedMotion && heroStyle === 'explorer_bot' && segKind !== 'jump'
+          ? walkCos * 0.045 * gait
+          : 0;
+      body.rotation.z = THREE.MathUtils.damp(body.rotation.z, turnBank + strideSway, 12, delta);
     }
 
-    body.position.y = yOffset;
+    // 4. Dynamic Ground Shadow & Jump Shock Ring
+    if (shadowRef.current) {
+      const alt = Math.max(0, yOffset);
+      const s = 1 / (1 + alt * 0.72);
+      shadowRef.current.scale.set(s, s, 1);
+      const mat = shadowRef.current.material as THREE.MeshBasicMaterial;
+      mat.opacity = THREE.MathUtils.clamp(0.32 / (1 + alt * 0.85), 0.08, 0.34);
+    }
+    if (jumpRingRef.current) {
+      if (jumpRingTimerRef.current > 0) {
+        jumpRingTimerRef.current = Math.max(0, jumpRingTimerRef.current - delta * 2.2);
+        const prog = 1 - jumpRingTimerRef.current;
+        const ringScale = 0.5 + prog * 1.45;
+        jumpRingRef.current.visible = true;
+        jumpRingRef.current.scale.set(ringScale, ringScale, 1);
+        (jumpRingRef.current.material as THREE.MeshBasicMaterial).opacity =
+          (1 - prog) * 0.65;
+      } else {
+        jumpRingRef.current.visible = false;
+      }
+    }
 
-    // Articulated limb animation for Explorer Bot
+    // 5. Articulated Bipedal Limbs & Upper Body for Explorer Bot
     if (heroStyle === 'explorer_bot') {
-      if (leftBootRef.current && rightBootRef.current) {
-        const legSwing = !reducedMotion ? walkSin * 0.11 * speedFactor : 0;
-        const leftLift = !reducedMotion ? Math.max(0, walkSin) * 0.055 * speedFactor : 0;
-        const rightLift = !reducedMotion ? Math.max(0, -walkSin) * 0.055 * speedFactor : 0;
+      const isJumpPose = segKind === 'jump' && !reducedMotion;
+      const inAir = isJumpPose && activeU >= 0.14 && activeU <= 0.86;
+      const crouching = isJumpPose && (activeU < 0.14 || activeU > 0.86);
 
-        leftBootRef.current.position.z = THREE.MathUtils.damp(leftBootRef.current.position.z, -legSwing, 16, delta);
-        leftBootRef.current.position.y = THREE.MathUtils.damp(leftBootRef.current.position.y, 0.08 + leftLift, 16, delta);
-        leftBootRef.current.rotation.x = THREE.MathUtils.damp(leftBootRef.current.rotation.x, walkSin * 0.35 * speedFactor, 16, delta);
+      const targetLeftHipX = inAir
+        ? 0.62
+        : crouching
+          ? 0.34
+          : walkSin * 0.68 * gait;
+      const targetRightHipX = inAir
+        ? -0.48
+        : crouching
+          ? 0.34
+          : -walkSin * 0.68 * gait;
 
-        rightBootRef.current.position.z = THREE.MathUtils.damp(rightBootRef.current.position.z, legSwing, 16, delta);
-        rightBootRef.current.position.y = THREE.MathUtils.damp(rightBootRef.current.position.y, 0.08 + rightLift, 16, delta);
-        rightBootRef.current.rotation.x = THREE.MathUtils.damp(rightBootRef.current.rotation.x, -walkSin * 0.35 * speedFactor, 16, delta);
+      const targetLeftArmX = inAir
+        ? -1.15
+        : crouching
+          ? 0.65
+          : -walkSin * 0.58 * gait;
+      const targetRightArmX = inAir
+        ? -1.15
+        : crouching
+          ? 0.65
+          : walkSin * 0.58 * gait;
+
+      if (leftHipRef.current && rightHipRef.current) {
+        leftHipRef.current.rotation.x = THREE.MathUtils.damp(
+          leftHipRef.current.rotation.x,
+          targetLeftHipX,
+          18,
+          delta
+        );
+        rightHipRef.current.rotation.x = THREE.MathUtils.damp(
+          rightHipRef.current.rotation.x,
+          targetRightHipX,
+          18,
+          delta
+        );
       }
 
-      if (leftArmRef.current && rightArmRef.current) {
-        const armSwing = !reducedMotion ? walkSin * 0.48 * speedFactor : 0;
-        leftArmRef.current.rotation.x = THREE.MathUtils.damp(leftArmRef.current.rotation.x, 0.25 - armSwing, 14, delta);
-        rightArmRef.current.rotation.x = THREE.MathUtils.damp(rightArmRef.current.rotation.x, 0.25 + armSwing, 14, delta);
+      if (leftShoulderRef.current && rightShoulderRef.current) {
+        leftShoulderRef.current.rotation.x = THREE.MathUtils.damp(
+          leftShoulderRef.current.rotation.x,
+          targetLeftArmX,
+          16,
+          delta
+        );
+        rightShoulderRef.current.rotation.x = THREE.MathUtils.damp(
+          rightShoulderRef.current.rotation.x,
+          targetRightArmX,
+          16,
+          delta
+        );
+        const armFlare = inAir ? 0.42 : 0.12;
+        leftShoulderRef.current.rotation.z = THREE.MathUtils.damp(
+          leftShoulderRef.current.rotation.z,
+          armFlare,
+          14,
+          delta
+        );
+        rightShoulderRef.current.rotation.z = THREE.MathUtils.damp(
+          rightShoulderRef.current.rotation.z,
+          -armFlare,
+          14,
+          delta
+        );
+      }
+
+      if (torsoRef.current) {
+        const torsoTwist = !reducedMotion && !isJumpPose ? -walkSin * 0.08 * gait : 0;
+        torsoRef.current.rotation.y = THREE.MathUtils.damp(
+          torsoRef.current.rotation.y,
+          torsoTwist,
+          14,
+          delta
+        );
       }
 
       if (headRef.current) {
-        const headTurn = !reducedMotion ? THREE.MathUtils.clamp(diff * 0.35, -0.25, 0.25) : 0;
-        const headBob = !reducedMotion ? Math.sin(state.clock.elapsedTime * 2.5) * 0.03 : 0;
+        const headTurn = !reducedMotion ? THREE.MathUtils.clamp(yawDiff * 0.35, -0.28, 0.28) : 0;
+        const headTilt = !reducedMotion ? Math.sin(t * 2.2) * 0.03 * (1 - gait * 0.5) : 0;
         headRef.current.rotation.y = THREE.MathUtils.damp(headRef.current.rotation.y, headTurn, 12, delta);
-        headRef.current.rotation.z = THREE.MathUtils.damp(headRef.current.rotation.z, headBob, 10, delta);
+        headRef.current.rotation.z = THREE.MathUtils.damp(headRef.current.rotation.z, headTilt, 10, delta);
       }
     }
 
+    // 6. Rotors, Wheels & Drone Thruster
     if (!reducedMotion) {
+      const boostFactor = segKind === 'jump' ? 1.8 : 1;
       for (const r of rotorRefs.current) {
-        if (r) r.rotation.y += delta * (18 + speedFactor * 10);
+        if (r) r.rotation.y += delta * (18 + gait * 12) * boostFactor;
       }
-      if (speedFactor > 0.02) {
+      if (gait > 0.02 || segKind === 'jump') {
         for (const w of wheelRefs.current) {
-          if (w) w.rotation.x -= delta * (8 + speedFactor * 14);
+          if (w) w.rotation.x -= delta * (9 + gait * 15) * boostFactor;
         }
+      }
+      if (thrusterRef.current) {
+        const thrustScale = segKind === 'jump' ? 1.45 : 0.95 + gait * 0.25 + Math.sin(t * 16) * 0.08;
+        thrusterRef.current.scale.set(thrustScale, thrustScale, thrustScale);
       }
     }
   });
 
   return (
     <group ref={rootRef} position={[targetX, 0.25, targetZ]}>
-      {/* Ground contact shadow disc */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
-        <circleGeometry args={[0.32, 20]} />
-        <meshBasicMaterial color="#0F172A" transparent opacity={0.28} depthWrite={false} />
+      {/* Ground contact shadow disc (scales dynamically with altitude) */}
+      <mesh ref={shadowRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
+        <circleGeometry args={[0.34, 24]} />
+        <meshBasicMaterial color="#0F172A" transparent opacity={0.3} depthWrite={false} />
+      </mesh>
+
+      {/* Jump Pulse Shockwave Ring */}
+      <mesh
+        ref={jumpRingRef}
+        visible={false}
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.022, 0]}
+      >
+        <ringGeometry args={[0.24, 0.34, 24]} />
+        <meshBasicMaterial color="#38BDF8" transparent opacity={0.6} depthWrite={false} />
       </mesh>
 
       <group ref={bodyRef}>
         {heroStyle === 'explorer_bot' && (
           <group>
-            {/* Articulated Boots */}
-            <mesh ref={leftBootRef} position={[-0.12, 0.08, 0]} castShadow>
-              <boxGeometry args={[0.14, 0.14, 0.22]} />
-              <meshStandardMaterial color="#1E293B" roughness={0.5} metalness={0.3} />
-            </mesh>
-            <mesh ref={rightBootRef} position={[0.12, 0.08, 0]} castShadow>
-              <boxGeometry args={[0.14, 0.14, 0.22]} />
-              <meshStandardMaterial color="#1E293B" roughness={0.5} metalness={0.3} />
-            </mesh>
-            {/* Torso */}
-            <mesh position={[0, 0.34, 0]} castShadow>
-              <cylinderGeometry args={[0.2, 0.24, 0.36, 16]} />
-              <meshStandardMaterial color="#F8FAFC" roughness={0.28} metalness={0.18} />
-            </mesh>
-            {/* Sky-blue energy chest band */}
-            <mesh position={[0, 0.34, 0]} castShadow>
-              <cylinderGeometry args={[0.215, 0.215, 0.1, 16]} />
-              <meshStandardMaterial color="#0284C7" roughness={0.35} metalness={0.25} />
-            </mesh>
-            {/* Articulated Arms */}
-            <mesh ref={leftArmRef} position={[-0.27, 0.33, -0.04]} rotation={[0.25, 0, 0.2]} castShadow>
-              <capsuleGeometry args={[0.055, 0.16, 6, 10]} />
-              <meshStandardMaterial color="#E2E8F0" roughness={0.35} metalness={0.2} />
-            </mesh>
-            <mesh ref={rightArmRef} position={[0.27, 0.33, -0.04]} rotation={[0.25, 0, -0.2]} castShadow>
-              <capsuleGeometry args={[0.055, 0.16, 6, 10]} />
-              <meshStandardMaterial color="#E2E8F0" roughness={0.35} metalness={0.2} />
-            </mesh>
-            {/* Articulated Head Group */}
-            <group ref={headRef} position={[0, 0.67, 0]}>
-              <mesh castShadow>
-                <boxGeometry args={[0.38, 0.28, 0.34]} />
-                <meshStandardMaterial color="#FFFFFF" roughness={0.22} metalness={0.15} />
+            {/* Hip-Pivoted Left Leg + Knee + Boot */}
+            <group ref={leftHipRef} position={[-0.115, 0.24, 0]}>
+              <mesh position={[0, -0.075, 0]} castShadow>
+                <cylinderGeometry args={[0.048, 0.045, 0.15, 10]} />
+                <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.45} />
               </mesh>
-              {/* Dark visor facing -Z */}
-              <mesh position={[0, 0, -0.175]}>
-                <boxGeometry args={[0.3, 0.16, 0.03]} />
-                <meshStandardMaterial color="#0F172A" roughness={0.12} metalness={0.85} />
+              <mesh position={[0, -0.175, -0.035]} castShadow>
+                <boxGeometry args={[0.13, 0.11, 0.22]} />
+                <meshStandardMaterial color="#1E293B" roughness={0.48} metalness={0.32} />
               </mesh>
-              {/* Glowing cyan eyes facing -Z */}
-              <mesh position={[-0.075, 0.01, -0.195]}>
-                <sphereGeometry args={[0.035, 10, 10]} />
-                <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.6} />
+              <mesh position={[0, -0.215, -0.035]}>
+                <boxGeometry args={[0.138, 0.035, 0.23]} />
+                <meshStandardMaterial color="#38BDF8" roughness={0.35} metalness={0.2} />
               </mesh>
-              <mesh position={[0.075, 0.01, -0.195]}>
-                <sphereGeometry args={[0.035, 10, 10]} />
-                <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.6} />
+            </group>
+
+            {/* Hip-Pivoted Right Leg + Knee + Boot */}
+            <group ref={rightHipRef} position={[0.115, 0.24, 0]}>
+              <mesh position={[0, -0.075, 0]} castShadow>
+                <cylinderGeometry args={[0.048, 0.045, 0.15, 10]} />
+                <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.45} />
               </mesh>
-              {/* Antenna + glowing beacon tip */}
-              <mesh position={[0, 0.19, 0]}>
-                <cylinderGeometry args={[0.018, 0.022, 0.14, 8]} />
-                <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.7} />
+              <mesh position={[0, -0.175, -0.035]} castShadow>
+                <boxGeometry args={[0.13, 0.11, 0.22]} />
+                <meshStandardMaterial color="#1E293B" roughness={0.48} metalness={0.32} />
               </mesh>
-              <mesh position={[0, 0.27, 0]}>
-                <sphereGeometry args={[0.045, 10, 10]} />
-                <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.4} />
+              <mesh position={[0, -0.215, -0.035]}>
+                <boxGeometry args={[0.138, 0.035, 0.23]} />
+                <meshStandardMaterial color="#38BDF8" roughness={0.35} metalness={0.2} />
               </mesh>
+            </group>
+
+            {/* Upper Torso + Shoulders + Head Group */}
+            <group ref={torsoRef} position={[0, 0.26, 0]}>
+              {/* Pelvis collar */}
+              <mesh position={[0, 0.01, 0]} castShadow>
+                <cylinderGeometry args={[0.17, 0.15, 0.08, 14]} />
+                <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.4} />
+              </mesh>
+              {/* Main Chest Hull */}
+              <mesh position={[0, 0.17, 0]} castShadow>
+                <cylinderGeometry args={[0.195, 0.225, 0.28, 16]} />
+                <meshStandardMaterial color="#F8FAFC" roughness={0.26} metalness={0.18} />
+              </mesh>
+              {/* Sky-blue energy chest core */}
+              <mesh position={[0, 0.17, 0]} castShadow>
+                <cylinderGeometry args={[0.21, 0.21, 0.09, 16]} />
+                <meshStandardMaterial color="#0284C7" roughness={0.32} metalness={0.28} />
+              </mesh>
+              {/* Jetpack booster pack on back (+Z) */}
+              <mesh position={[0, 0.17, 0.2]} castShadow>
+                <boxGeometry args={[0.24, 0.22, 0.12]} />
+                <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.55} />
+              </mesh>
+
+              {/* Shoulder-Pivoted Left Arm */}
+              <group ref={leftShoulderRef} position={[-0.255, 0.24, 0]} rotation={[0, 0, 0.12]}>
+                <mesh position={[0, -0.01, 0]}>
+                  <sphereGeometry args={[0.055, 10, 10]} />
+                  <meshStandardMaterial color="#0284C7" roughness={0.3} metalness={0.4} />
+                </mesh>
+                <mesh position={[0, -0.12, -0.02]} castShadow>
+                  <capsuleGeometry args={[0.048, 0.15, 6, 10]} />
+                  <meshStandardMaterial color="#E2E8F0" roughness={0.32} metalness={0.2} />
+                </mesh>
+              </group>
+
+              {/* Shoulder-Pivoted Right Arm */}
+              <group ref={rightShoulderRef} position={[0.255, 0.24, 0]} rotation={[0, 0, -0.12]}>
+                <mesh position={[0, -0.01, 0]}>
+                  <sphereGeometry args={[0.055, 10, 10]} />
+                  <meshStandardMaterial color="#0284C7" roughness={0.3} metalness={0.4} />
+                </mesh>
+                <mesh position={[0, -0.12, -0.02]} castShadow>
+                  <capsuleGeometry args={[0.048, 0.15, 6, 10]} />
+                  <meshStandardMaterial color="#E2E8F0" roughness={0.32} metalness={0.2} />
+                </mesh>
+              </group>
+
+              {/* Articulated Head Group */}
+              <group ref={headRef} position={[0, 0.45, 0]}>
+                <mesh castShadow>
+                  <boxGeometry args={[0.38, 0.27, 0.34]} />
+                  <meshStandardMaterial color="#FFFFFF" roughness={0.22} metalness={0.15} />
+                </mesh>
+                {/* Dark visor facing -Z */}
+                <mesh position={[0, 0, -0.175]}>
+                  <boxGeometry args={[0.3, 0.16, 0.03]} />
+                  <meshStandardMaterial color="#0F172A" roughness={0.12} metalness={0.85} />
+                </mesh>
+                {/* Glowing cyan eyes facing -Z */}
+                <mesh position={[-0.075, 0.01, -0.195]}>
+                  <sphereGeometry args={[0.036, 10, 10]} />
+                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.7} />
+                </mesh>
+                <mesh position={[0.075, 0.01, -0.195]}>
+                  <sphereGeometry args={[0.036, 10, 10]} />
+                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.7} />
+                </mesh>
+                {/* Antenna + glowing beacon tip */}
+                <mesh position={[0, 0.19, 0]}>
+                  <cylinderGeometry args={[0.018, 0.022, 0.13, 8]} />
+                  <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.7} />
+                </mesh>
+                <mesh position={[0, 0.27, 0]}>
+                  <sphereGeometry args={[0.045, 10, 10]} />
+                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.5} />
+                </mesh>
+              </group>
             </group>
           </group>
         )}
@@ -608,11 +1013,11 @@ const PlayableHero3D: React.FC<{
             {/* Headlights facing -Z */}
             <mesh position={[-0.12, 0.25, -0.29]}>
               <sphereGeometry args={[0.04, 10, 10]} />
-              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.5} />
+              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.6} />
             </mesh>
             <mesh position={[0.12, 0.25, -0.29]}>
               <sphereGeometry args={[0.04, 10, 10]} />
-              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.5} />
+              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.6} />
             </mesh>
             {/* Solar deck */}
             <mesh position={[0, 0.34, 0.06]} castShadow>
@@ -630,11 +1035,11 @@ const PlayableHero3D: React.FC<{
             </mesh>
             <mesh position={[-0.06, 0.62, -0.235]}>
               <cylinderGeometry args={[0.03, 0.03, 0.03, 10]} />
-              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.5} />
+              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.6} />
             </mesh>
             <mesh position={[0.06, 0.62, -0.235]}>
               <cylinderGeometry args={[0.03, 0.03, 0.03, 10]} />
-              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.5} />
+              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.6} />
             </mesh>
           </group>
         )}
@@ -654,7 +1059,7 @@ const PlayableHero3D: React.FC<{
             {/* Forward scanner eye facing -Z */}
             <mesh position={[0, 0.28, -0.21]}>
               <sphereGeometry args={[0.075, 12, 12]} />
-              <meshStandardMaterial color="#22D3EE" emissive="#06B6D4" emissiveIntensity={1.7} />
+              <meshStandardMaterial color="#22D3EE" emissive="#06B6D4" emissiveIntensity={1.8} />
             </mesh>
             {/* 4 diagonal arms & spinning rotors */}
             {[
@@ -675,12 +1080,12 @@ const PlayableHero3D: React.FC<{
                   position={[0, 0.03, 0]}
                 >
                   <boxGeometry args={[0.22, 0.015, 0.04]} />
-                  <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.6} />
+                  <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.65} />
                 </mesh>
               </group>
             ))}
             {/* Bottom thruster glow */}
-            <mesh position={[0, 0.05, 0]}>
+            <mesh ref={thrusterRef} position={[0, 0.05, 0]}>
               <coneGeometry args={[0.1, 0.14, 12]} />
               <meshStandardMaterial
                 color="#38BDF8"
@@ -698,17 +1103,27 @@ const PlayableHero3D: React.FC<{
 };
 
 /**
- * Animated collectible / interactive props (gems, keys, doors, switches, crates, batteries).
+ * Animated collectible / interactive props (gems, keys, oriented gates/doors, switches, crates, batteries).
  */
 const LevelObject3D: React.FC<{
   obj: MazeLevelObject;
+  doorRotationY: number;
   offsetX: number;
   offsetZ: number;
   isCollected: boolean;
   isDoorOpen: boolean;
   isSwitchActive: boolean;
   reducedMotion: boolean;
-}> = ({ obj, offsetX, offsetZ, isCollected, isDoorOpen, isSwitchActive, reducedMotion }) => {
+}> = ({
+  obj,
+  doorRotationY,
+  offsetX,
+  offsetZ,
+  isCollected,
+  isDoorOpen,
+  isSwitchActive,
+  reducedMotion,
+}) => {
   const spinRef = useRef<THREE.Group>(null);
   const doorLeftRef = useRef<THREE.Mesh>(null);
   const doorRightRef = useRef<THREE.Mesh>(null);
@@ -721,17 +1136,31 @@ const LevelObject3D: React.FC<{
       spinRef.current.position.y = 0.56 + Math.sin(state.clock.elapsedTime * 3 + obj.x) * 0.07;
     }
     if (doorLeftRef.current && doorRightRef.current) {
-      const targetSlide = isDoorOpen ? 0.42 : 0.19;
+      // Smoothly slide gate leaves neatly inside the side pillars when unlocked
+      const targetPos = isDoorOpen ? 0.36 : 0.19;
+      const targetScaleX = isDoorOpen ? 0.16 : 1.0;
       doorLeftRef.current.position.x = THREE.MathUtils.damp(
         doorLeftRef.current.position.x,
-        -targetSlide,
-        10,
+        -targetPos,
+        12,
         delta
       );
       doorRightRef.current.position.x = THREE.MathUtils.damp(
         doorRightRef.current.position.x,
-        targetSlide,
-        10,
+        targetPos,
+        12,
+        delta
+      );
+      doorLeftRef.current.scale.x = THREE.MathUtils.damp(
+        doorLeftRef.current.scale.x,
+        targetScaleX,
+        12,
+        delta
+      );
+      doorRightRef.current.scale.x = THREE.MathUtils.damp(
+        doorRightRef.current.scale.x,
+        targetScaleX,
+        12,
         delta
       );
     }
@@ -745,14 +1174,7 @@ const LevelObject3D: React.FC<{
   const wz = obj.y - offsetZ;
 
   if (obj.type === 'gem') {
-    const color =
-      obj.color === 'crimson'
-        ? '#F43F5E'
-        : obj.color === 'emerald'
-          ? '#10B981'
-          : obj.color === 'gold'
-            ? '#F59E0B'
-            : '#38BDF8';
+    const color = OBJECT_COLOR_MAP[obj.color || 'cyan'] || '#38BDF8';
     return (
       <group ref={spinRef} position={[wx, 0.56, wz]}>
         <mesh castShadow>
@@ -760,7 +1182,7 @@ const LevelObject3D: React.FC<{
           <meshStandardMaterial
             color={color}
             emissive={color}
-            emissiveIntensity={0.45}
+            emissiveIntensity={0.55}
             roughness={0.14}
             metalness={0.35}
           />
@@ -774,7 +1196,13 @@ const LevelObject3D: React.FC<{
       <group ref={spinRef} position={[wx, 0.54, wz]}>
         <mesh castShadow>
           <cylinderGeometry args={[0.14, 0.14, 0.34, 12]} />
-          <meshStandardMaterial color="#0EA5E9" emissive="#38BDF8" emissiveIntensity={0.5} roughness={0.2} metalness={0.5} />
+          <meshStandardMaterial
+            color="#0EA5E9"
+            emissive="#38BDF8"
+            emissiveIntensity={0.55}
+            roughness={0.2}
+            metalness={0.5}
+          />
         </mesh>
         <mesh position={[0, 0.2, 0]}>
           <cylinderGeometry args={[0.07, 0.07, 0.06, 10]} />
@@ -785,48 +1213,78 @@ const LevelObject3D: React.FC<{
   }
 
   if (obj.type === 'key') {
+    const keyColor = OBJECT_COLOR_MAP[obj.color || 'gold'] || '#FBBF24';
     return (
       <group ref={spinRef} position={[wx, 0.58, wz]}>
         <mesh position={[0, 0.1, 0]} castShadow>
           <torusGeometry args={[0.12, 0.04, 10, 18]} />
-          <meshStandardMaterial color="#FBBF24" emissive="#F59E0B" emissiveIntensity={0.5} roughness={0.2} metalness={0.85} />
+          <meshStandardMaterial
+            color={keyColor}
+            emissive={keyColor}
+            emissiveIntensity={0.55}
+            roughness={0.2}
+            metalness={0.85}
+          />
         </mesh>
         <mesh position={[0, -0.1, 0]} castShadow>
           <boxGeometry args={[0.06, 0.26, 0.05]} />
-          <meshStandardMaterial color="#FBBF24" roughness={0.2} metalness={0.85} />
+          <meshStandardMaterial color={keyColor} roughness={0.2} metalness={0.85} />
         </mesh>
         <mesh position={[0.07, -0.17, 0]}>
           <boxGeometry args={[0.1, 0.05, 0.05]} />
-          <meshStandardMaterial color="#FBBF24" roughness={0.2} metalness={0.85} />
+          <meshStandardMaterial color={keyColor} roughness={0.2} metalness={0.85} />
         </mesh>
       </group>
     );
   }
 
   if (obj.type === 'door') {
+    const lockHex = isDoorOpen
+      ? '#10B981'
+      : OBJECT_COLOR_MAP[obj.color || 'gold'] || '#B91C1C';
     return (
-      <group position={[wx, 0.25, wz]}>
-        {/* Outer frame */}
-        <mesh position={[-0.44, 0.45, 0]} castShadow>
-          <boxGeometry args={[0.1, 0.9, 0.22]} />
-          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.6} />
+      <group position={[wx, 0.25, wz]} rotation={[0, doorRotationY, 0]}>
+        {/* Threshold base strip perpendicular across road */}
+        <mesh position={[0, 0.018, 0]} receiveShadow>
+          <boxGeometry args={[0.92, 0.032, 0.22]} />
+          <meshStandardMaterial
+            color={isDoorOpen ? '#065F46' : '#1E293B'}
+            roughness={0.45}
+            metalness={0.5}
+          />
         </mesh>
-        <mesh position={[0.44, 0.45, 0]} castShadow>
-          <boxGeometry args={[0.1, 0.9, 0.22]} />
-          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.6} />
+        {/* Outer left & right pillars */}
+        <mesh position={[-0.43, 0.48, 0]} castShadow>
+          <boxGeometry args={[0.11, 0.94, 0.24]} />
+          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.62} />
         </mesh>
-        <mesh position={[0, 0.88, 0]} castShadow>
-          <boxGeometry args={[0.98, 0.12, 0.24]} />
-          <meshStandardMaterial color={isDoorOpen ? '#10B981' : '#B91C1C'} emissive={isDoorOpen ? '#10B981' : '#B91C1C'} emissiveIntensity={0.4} />
+        <mesh position={[0.43, 0.48, 0]} castShadow>
+          <boxGeometry args={[0.11, 0.94, 0.24]} />
+          <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.62} />
         </mesh>
-        {/* Sliding panels */}
-        <mesh ref={doorLeftRef} position={[-0.19, 0.42, 0]} castShadow>
-          <boxGeometry args={[0.38, 0.82, 0.12]} />
-          <meshStandardMaterial color="#64748B" roughness={0.35} metalness={0.65} />
+        {/* Top archway lintel */}
+        <mesh position={[0, 0.92, 0]} castShadow>
+          <boxGeometry args={[0.98, 0.13, 0.26]} />
+          <meshStandardMaterial color="#1E293B" roughness={0.35} metalness={0.68} />
         </mesh>
-        <mesh ref={doorRightRef} position={[0.19, 0.42, 0]} castShadow>
-          <boxGeometry args={[0.38, 0.82, 0.12]} />
-          <meshStandardMaterial color="#64748B" roughness={0.35} metalness={0.65} />
+        {/* Color-coded security light bar (faces both ways along the road) */}
+        <mesh position={[0, 0.92, 0]}>
+          <boxGeometry args={[0.56, 0.06, 0.285]} />
+          <meshStandardMaterial
+            color={lockHex}
+            emissive={lockHex}
+            emissiveIntensity={isDoorOpen ? 1.1 : 0.75}
+            roughness={0.2}
+          />
+        </mesh>
+        {/* Sliding energy/steel gate doors */}
+        <mesh ref={doorLeftRef} position={[-0.19, 0.43, 0]} castShadow>
+          <boxGeometry args={[0.37, 0.82, 0.11]} />
+          <meshStandardMaterial color="#64748B" roughness={0.32} metalness={0.68} />
+        </mesh>
+        <mesh ref={doorRightRef} position={[0.19, 0.43, 0]} castShadow>
+          <boxGeometry args={[0.37, 0.82, 0.11]} />
+          <meshStandardMaterial color="#64748B" roughness={0.32} metalness={0.68} />
         </mesh>
       </group>
     );
@@ -844,7 +1302,7 @@ const LevelObject3D: React.FC<{
           <meshStandardMaterial
             color={isSwitchActive ? '#22C55E' : '#F59E0B'}
             emissive={isSwitchActive ? '#22C55E' : '#F59E0B'}
-            emissiveIntensity={0.8}
+            emissiveIntensity={0.85}
           />
         </mesh>
       </group>
@@ -974,7 +1432,8 @@ const MazeFallback2D: React.FC<{
   level: CodingLabLevelDefinition;
   liveState: SceneLiveState;
   palette: WorldPalette;
-}> = ({ level, liveState, palette }) => {
+  isDark: boolean;
+}> = ({ level, liveState, palette, isDark }) => {
   const tileSize = 48;
   const width = level.gridWidth * tileSize + 32;
   const height = level.gridHeight * tileSize + 32;
@@ -983,7 +1442,11 @@ const MazeFallback2D: React.FC<{
   return (
     <div
       className="w-full h-full flex items-center justify-center p-4"
-      style={{ background: `linear-gradient(180deg, ${palette.skyTop}, ${palette.skyBottom})` }}
+      style={{
+        background: isDark
+          ? `linear-gradient(180deg, ${palette.nightSkyTop}, ${palette.nightSkyBottom})`
+          : `linear-gradient(180deg, ${palette.skyTop}, ${palette.skyBottom})`,
+      }}
     >
       <svg
         viewBox={`0 0 ${width} ${height}`}
@@ -1041,6 +1504,26 @@ const MazeFallback2D: React.FC<{
           if (liveState.collectedIds.includes(obj.id)) return null;
           const cx = 16 + obj.x * tileSize + tileSize / 2 - 1.5;
           const cy = 16 + obj.y * tileSize + tileSize / 2 - 1.5;
+          if (obj.type === 'door') {
+            const rot = resolveDoorRotationY(level, obj);
+            const isVerticalBar = Math.abs(rot) > 0.1;
+            const gateColor = liveState.openedDoorIds.includes(obj.id)
+              ? '#10B981'
+              : OBJECT_COLOR_MAP[obj.color || 'gold'] || '#B91C1C';
+            return (
+              <rect
+                key={obj.id}
+                x={isVerticalBar ? cx - 5 : cx - 18}
+                y={isVerticalBar ? cy - 18 : cy - 5}
+                width={isVerticalBar ? 10 : 36}
+                height={isVerticalBar ? 36 : 10}
+                rx={4}
+                fill={gateColor}
+                stroke="#FFFFFF"
+                strokeWidth={2}
+              />
+            );
+          }
           const color =
             obj.type === 'gem'
               ? '#38BDF8'
@@ -1050,11 +1533,7 @@ const MazeFallback2D: React.FC<{
                   ? liveState.activatedSwitchIds.includes(obj.id)
                     ? '#22C55E'
                     : '#F59E0B'
-                  : obj.type === 'door'
-                    ? liveState.openedDoorIds.includes(obj.id)
-                      ? '#10B981'
-                      : '#B91C1C'
-                    : '#D97706';
+                  : '#D97706';
           return <circle key={obj.id} cx={cx} cy={cy} r={10} fill={color} stroke="#FFFFFF" strokeWidth={2} />;
         })}
 
@@ -1076,17 +1555,23 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   level,
   heroStyle,
   liveState,
+  isDark = false,
+  cameraMode: controlledCameraMode,
+  onCameraModeChange,
   speedMultiplier = 1,
   onToggleSpeed,
   muted = false,
   onToggleMute,
   focusMode = false,
   onToggleFocusMode,
+  hideUtilityDock = false,
   compact = false,
 }) => {
-  const [cameraMode, setCameraMode] = useState<CameraViewMode>('isometric');
+  const [internalCameraMode, setInternalCameraMode] = useState<CameraViewMode>('isometric');
   const [resetCounter, setResetCounter] = useState(0);
   const [contextLost, setContextLost] = useState(false);
+
+  const cameraMode = controlledCameraMode ?? internalCameraMode;
 
   const webglAvailable = useMemo(() => supportsWebGL(), []);
   const isSoftwareGl = useMemo(() => detectSoftwareWebGL(), []);
@@ -1103,10 +1588,12 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   const boardSpan = Math.max(level.gridWidth, level.gridHeight);
 
   const pathTextures = useMemo(() => {
-    const texA = createTileCanvasTexture(palette.pathTop, 'rgba(255,255,255,0.22)');
-    const texB = createTileCanvasTexture(palette.pathChecker, 'rgba(255,255,255,0.22)');
+    const border = isDark ? 'rgba(15,23,42,0.34)' : 'rgba(255,255,255,0.22)';
+    const speckle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.14)';
+    const texA = createTileCanvasTexture(palette.pathTop, border, speckle);
+    const texB = createTileCanvasTexture(palette.pathChecker, border, speckle);
     return { texA, texB };
-  }, [palette.pathTop, palette.pathChecker]);
+  }, [palette.pathTop, palette.pathChecker, isDark]);
 
   useEffect(() => {
     return () => {
@@ -1131,17 +1618,34 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
     return props.slice(0, 8);
   }, [level.tiles, level.gridWidth, level.gridHeight, offsetX, offsetZ]);
 
+  const doorRotations = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const obj of level.objects) {
+      if (obj.type === 'door') {
+        map.set(obj.id, resolveDoorRotationY(level, obj));
+      }
+    }
+    return map;
+  }, [level]);
+
   const cycleCamera = () => {
-    setCameraMode((prev) =>
-      prev === 'isometric' ? 'chase' : prev === 'chase' ? 'top' : 'isometric'
-    );
+    const next: CameraViewMode =
+      cameraMode === 'isometric' ? 'chase' : cameraMode === 'chase' ? 'top' : 'isometric';
+    if (onCameraModeChange) onCameraModeChange(next);
+    else setInternalCameraMode(next);
   };
+
+  const activeSkyTop = isDark ? palette.nightSkyTop : palette.skyTop;
+  const activeSkyBottom = isDark ? palette.nightSkyBottom : palette.skyBottom;
+  const activeFog = isDark ? palette.nightFog : palette.fog;
 
   return (
     <div
-      className="relative w-full h-full min-h-[280px] overflow-hidden rounded-2xl border border-slate-700/70 select-none"
+      className={`relative w-full h-full min-h-[260px] overflow-hidden rounded-2xl border select-none transition-colors ${
+        isDark ? 'border-slate-800' : 'border-sky-200/80'
+      }`}
       style={{
-        background: `linear-gradient(180deg, ${palette.skyTop} 0%, ${palette.skyBottom} 100%)`,
+        background: `linear-gradient(180deg, ${activeSkyTop} 0%, ${activeSkyBottom} 100%)`,
       }}
     >
       {webglAvailable && !contextLost ? (
@@ -1167,25 +1671,37 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             canvas.addEventListener('webglcontextrestored', handleRestored, false);
           }}
         >
-          <StudioEnvironmentRig fogColor={palette.fog} isSoftwareGl={isSoftwareGl} />
+          <StudioEnvironmentRig fogColor={activeFog} isSoftwareGl={isSoftwareGl} isDark={isDark} />
 
-          {/* 3-point sunlit studio lighting */}
-          <hemisphereLight args={['#FFFFFF', palette.pathSide, 0.85]} />
+          {/* 3-point sunlit or nocturnal moonlight studio lighting */}
+          <hemisphereLight
+            args={[isDark ? '#BAE6FD' : '#FFFFFF', palette.pathSide, isDark ? 0.65 : 0.85]}
+          />
           <directionalLight
             position={[9, 14, 7]}
-            intensity={1.55}
-            color="#FFF7ED"
+            intensity={isDark ? 1.2 : 1.55}
+            color={isDark ? '#E0F2FE' : '#FFF7ED'}
             castShadow={!isSoftwareGl}
             shadow-mapSize-width={1024}
             shadow-mapSize-height={1024}
             shadow-bias={-0.0004}
           />
-          <directionalLight position={[-8, 6, -6]} intensity={0.45} color="#BAE6FD" />
+          <directionalLight
+            position={[-8, 6, -6]}
+            intensity={isDark ? 0.55 : 0.45}
+            color={isDark ? '#38BDF8' : '#BAE6FD'}
+          />
 
           {/* Floating Island Base Plinth */}
           <mesh position={[0, -0.58, 0]} receiveShadow>
             <boxGeometry args={[level.gridWidth + 0.9, 0.52, level.gridHeight + 0.9]} />
-            <meshStandardMaterial color={palette.water} roughness={0.22} metalness={0.18} transparent opacity={0.86} />
+            <meshStandardMaterial
+              color={palette.water}
+              roughness={0.22}
+              metalness={0.18}
+              transparent
+              opacity={isDark ? 0.68 : 0.86}
+            />
           </mesh>
           <mesh position={[0, -0.96, 0]}>
             <boxGeometry args={[level.gridWidth + 0.5, 0.28, level.gridHeight + 0.5]} />
@@ -1220,7 +1736,12 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
                   <group key={`${x}-${y}`} position={[wx, 0, wz]}>
                     <mesh position={[0, -0.18, 0]}>
                       <boxGeometry args={[0.98, 0.36, 0.98]} />
-                      <meshStandardMaterial color={palette.water} roughness={0.18} transparent opacity={0.82} />
+                      <meshStandardMaterial
+                        color={palette.water}
+                        roughness={0.18}
+                        transparent
+                        opacity={0.82}
+                      />
                     </mesh>
                     {liveState.bridgesActive && (
                       <mesh position={[0, 0.14, 0]} castShadow receiveShadow>
@@ -1265,7 +1786,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
                       <meshStandardMaterial
                         color={palette.hazard}
                         emissive={palette.hazard}
-                        emissiveIntensity={1.1}
+                        emissiveIntensity={1.15}
                         roughness={0.2}
                       />
                     </mesh>
@@ -1284,7 +1805,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
                     <boxGeometry args={[0.96, 0.12, 0.96]} />
                     <meshStandardMaterial
                       map={isChecker ? pathTextures.texB : pathTextures.texA}
-                      color="#FFFFFF"
+                      color={isDark ? '#E2E8F0' : '#FFFFFF'}
                       roughness={0.62}
                       metalness={0.06}
                     />
@@ -1320,11 +1841,12 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             reducedMotion={reducedMotion}
           />
 
-          {/* Interactive Objects */}
+          {/* Interactive Objects (with corridor-aligned Gates) */}
           {level.objects.map((obj) => (
             <LevelObject3D
               key={obj.id}
               obj={obj}
+              doorRotationY={doorRotations.get(obj.id) ?? 0}
               offsetX={offsetX}
               offsetZ={offsetZ}
               isCollected={liveState.collectedIds.includes(obj.id)}
@@ -1334,7 +1856,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             />
           ))}
 
-          {/* Playable Hero */}
+          {/* Smooth Walking & Parabolic Jumping Hero */}
           <PlayableHero3D
             heroStyle={heroStyle}
             targetX={heroWorldX}
@@ -1343,6 +1865,9 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             isJumping={Boolean(liveState.isJumping)}
             isColliding={Boolean(liveState.isColliding)}
             goalReached={Boolean(liveState.goalReached)}
+            stepSeq={liveState.stepSeq}
+            stepDurationMs={liveState.stepDurationMs}
+            continuousWalk={liveState.continuousWalk}
             reducedMotion={reducedMotion}
           />
 
@@ -1355,73 +1880,97 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
           />
         </Canvas>
       ) : (
-        <MazeFallback2D level={level} liveState={liveState} palette={palette} />
+        <MazeFallback2D level={level} liveState={liveState} palette={palette} isDark={isDark} />
       )}
 
-      {/* Compact Mobile-Responsive Viewport Dock (no backdrop-blur over WebGL canvas) */}
+      {/* Minimal Camera Corner Pill (no backdrop-blur over WebGL canvas) */}
       {!compact && (
         <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
-          <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full bg-white/92 border border-sky-200 px-1.5 py-0.5 text-[11px] sm:text-xs text-slate-700 shadow-sm">
+          <div
+            className={`pointer-events-auto inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] sm:text-xs shadow-sm ${
+              isDark
+                ? 'bg-slate-900/92 border-slate-700 text-slate-200'
+                : 'bg-white/92 border-sky-200 text-slate-700'
+            }`}
+          >
             <button
               type="button"
               onClick={cycleCamera}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-sky-50 transition-colors cursor-pointer"
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors cursor-pointer ${
+                isDark ? 'hover:bg-slate-800' : 'hover:bg-sky-50'
+              }`}
               title="Switch 3D camera angle"
             >
-              <Camera className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-600" />
+              <Camera className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
               <span className="capitalize font-bold">{cameraMode}</span>
             </button>
             <button
               type="button"
               onClick={() => setResetCounter((c) => c + 1)}
-              className="inline-flex items-center justify-center rounded-full p-1 hover:bg-sky-50 transition-colors cursor-pointer"
+              className={`inline-flex items-center justify-center rounded-full p-1 transition-colors cursor-pointer ${
+                isDark ? 'hover:bg-slate-800' : 'hover:bg-sky-50'
+              }`}
               title="Reset camera angle"
             >
-              <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-600" />
+              <RotateCcw className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`} />
             </button>
           </div>
 
-          <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full bg-white/92 border border-sky-200 px-1.5 py-0.5 text-[11px] sm:text-xs text-slate-700 shadow-sm">
-            {onToggleSpeed && (
-              <button
-                type="button"
-                onClick={onToggleSpeed}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-1 hover:bg-sky-50 transition-colors cursor-pointer font-extrabold text-sky-700"
-                title="Toggle playback speed"
-              >
-                <Gauge className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-600" />
-                <span>{speedMultiplier}x</span>
-              </button>
-            )}
-            {onToggleMute && (
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className="inline-flex items-center justify-center rounded-full p-1 hover:bg-sky-50 transition-colors cursor-pointer"
-                title={muted ? 'Unmute game audio' : 'Mute game audio'}
-              >
-                {muted ? (
-                  <VolumeX className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400" />
-                ) : (
-                  <Volume2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600" />
-                )}
-              </button>
-            )}
-            {onToggleFocusMode && (
-              <button
-                type="button"
-                onClick={onToggleFocusMode}
-                className="inline-flex items-center justify-center rounded-full p-1 hover:bg-sky-50 transition-colors cursor-pointer"
-                title={focusMode ? 'Return to split screen' : 'Expand 3D focus view'}
-              >
-                {focusMode ? (
-                  <Minimize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-600" />
-                ) : (
-                  <Maximize2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-600" />
-                )}
-              </button>
-            )}
-          </div>
+          {!hideUtilityDock && (onToggleSpeed || onToggleMute || onToggleFocusMode) && (
+            <div
+              className={`pointer-events-auto inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] sm:text-xs shadow-sm ${
+                isDark
+                  ? 'bg-slate-900/92 border-slate-700 text-slate-200'
+                  : 'bg-white/92 border-sky-200 text-slate-700'
+              }`}
+            >
+              {onToggleSpeed && (
+                <button
+                  type="button"
+                  onClick={onToggleSpeed}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors cursor-pointer font-extrabold ${
+                    isDark ? 'hover:bg-slate-800 text-sky-300' : 'hover:bg-sky-50 text-sky-700'
+                  }`}
+                  title="Toggle playback speed"
+                >
+                  <Gauge className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+                  <span>{speedMultiplier}x</span>
+                </button>
+              )}
+              {onToggleMute && (
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className={`inline-flex items-center justify-center rounded-full p-1 transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800' : 'hover:bg-sky-50'
+                  }`}
+                  title={muted ? 'Unmute game audio' : 'Mute game audio'}
+                >
+                  {muted ? (
+                    <VolumeX className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-slate-400" />
+                  ) : (
+                    <Volume2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-500" />
+                  )}
+                </button>
+              )}
+              {onToggleFocusMode && (
+                <button
+                  type="button"
+                  onClick={onToggleFocusMode}
+                  className={`inline-flex items-center justify-center rounded-full p-1 transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800' : 'hover:bg-sky-50'
+                  }`}
+                  title={focusMode ? 'Return to split screen' : 'Expand 3D focus view'}
+                >
+                  {focusMode ? (
+                    <Minimize2 className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+                  ) : (
+                    <Maximize2 className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

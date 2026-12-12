@@ -31,7 +31,8 @@
     "netlify/functions/ecosystem-build-buds.ts",
     "netlify/functions/ecosystem-admin.ts",
     "netlify/functions/class-schedules.ts",
-    "netlify/functions/class-schedule-status.ts"
+    "netlify/functions/class-schedule-status.ts",
+    "netlify/functions/admin-coding-lab-access.ts"
   ],
   "exclude": [
     "node_modules"

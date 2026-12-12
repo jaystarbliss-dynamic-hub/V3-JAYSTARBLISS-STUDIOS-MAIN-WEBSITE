@@ -46,6 +46,9 @@ import {
   useRowActionMenu,
   type RowActionItem,
 } from '../../components/ui/RowActionMenu';
+import { StudentCodingLabAccessPanel } from '../../components/admin/StudentCodingLabAccessPanel';
+import { StudentProgrammePaymentsPanel } from '../../components/admin/StudentProgrammePaymentsPanel';
+import type { StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
 
 export interface AssignedStudentTutor {
   tutorId: string;
@@ -58,6 +61,8 @@ export interface AssignedStudentTutor {
 export interface UnifiedStudent {
   id: string;
   docSource: 'individualStudents' | 'students' | 'users';
+  studentsDocId?: string;
+  individualStudentDocId?: string;
   fullName: string;
   username: string;
   email: string;
@@ -88,6 +93,7 @@ export interface UnifiedStudent {
   pathwayStatus?: string;
   deliveryType?: ProgramDeliveryOption;
   agreedFee?: number;
+  codingLabAccessOverride?: StudentCodingLabAccessOverride | null;
 }
 
 interface Dispatch {
@@ -114,11 +120,14 @@ interface Credentials {
 const AdminStudents: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
+  const isSuperAdmin =
+    ['super_admin', 'superadmin'].includes(String(sessionStorage.getItem('userRole') || '').toLowerCase()) ||
+    String(auth.currentUser?.email || sessionStorage.getItem('userEmail') || '').toLowerCase() === 'johnrufai242@gmail.com';
   
   // Data State
   const [students, setStudents] = useState<UnifiedStudent[]>([]);
-  const [schools, setSchools] = useState<{ id: string; name: string }[]>([]);
-  const [tutors, setTutors] = useState<{ id: string; name: string; email: string }[]>([]);
+  const [schools, setSchools] = useState<{ id: string; name: string; rawData?: Record<string, any> }[]>([]);
+  const [tutors, setTutors] = useState<{ id: string; name: string; email: string; aliasIds?: string[] }[]>([]);
   const [parents, setParents] = useState<{ id: string; name: string; email: string; phone?: string }[]>([]);
   const [dispatches, setDispatches] = useState<Dispatch[]>([]);
   const [confirmDeleteDispatchKey, setConfirmDeleteDispatchKey] = useState<string | null>(null);
@@ -239,50 +248,74 @@ const AdminStudents: React.FC = () => {
       setProgramsMap(progMap);
 
       const schoolMap = new Map<string, string>();
-      const loadedSchools: { id: string; name: string }[] = [];
+      const loadedSchools: { id: string; name: string; rawData?: Record<string, any> }[] = [];
       schoolsSnap.docs.forEach((d: any) => {
         const data = d.data();
         const name = data.name || data.schoolName || d.id;
         schoolMap.set(d.id, name);
-        if (!loadedSchools.some(s => s.id === d.id)) loadedSchools.push({ id: d.id, name });
+        if (!loadedSchools.some(s => s.id === d.id)) {
+          loadedSchools.push({ id: d.id, name, rawData: { id: d.id, ...data } });
+        }
       });
       setSchools(loadedSchools);
 
-      const tutorMap = new Map<string, { id: string; name: string; email: string }>();
-
-      // Load from tutors collection
-      tutorsSnap.docs?.forEach((d: any) => {
-        const data = d.data();
-        const email = (data.email || '').toLowerCase().trim();
-        const resolvedName = resolveRealName(data, email);
-        const tObj = { id: d.id, name: resolvedName, email: data.email || '' };
-        tutorMap.set(d.id, tObj);
-        if (email) tutorMap.set(email, tObj);
-      });
-
-      // Load from staff collection
-      staffSnap.docs?.forEach((d: any) => {
-        const data = d.data();
-        const email = (data.email || '').toLowerCase().trim();
-        const resolvedName = resolveRealName(data, email);
-        const tObj = { id: d.id, name: resolvedName, email: data.email || '' };
-        if (!tutorMap.has(d.id)) tutorMap.set(d.id, tObj);
-        if (email && !tutorMap.has(email)) tutorMap.set(email, tObj);
-      });
+      const tutorMap = new Map<string, { id: string; name: string; email: string; aliasIds: string[] }>();
+      const registerTutor = (
+        canonicalId: string,
+        name: string,
+        emailRaw: string,
+        extraAliases: string[] = [],
+        preferCanonical = false
+      ) => {
+        const emailLower = (emailRaw || '').toLowerCase().trim();
+        const existing =
+          tutorMap.get(canonicalId) ||
+          (emailLower ? tutorMap.get(emailLower) : undefined) ||
+          extraAliases.map((a) => tutorMap.get(a)).find(Boolean);
+        const mergedAliases = Array.from(
+          new Set(
+            [
+              canonicalId,
+              ...(existing?.aliasIds || []),
+              ...(existing?.id ? [existing.id] : []),
+              ...extraAliases,
+            ]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          )
+        );
+        const resolvedId = preferCanonical || !existing ? canonicalId : existing.id;
+        const resolvedName =
+          (existing?.name && existing.name !== 'Instructor' && !preferCanonical ? existing.name : name) ||
+          existing?.name ||
+          name ||
+          'Instructor';
+        const resolvedEmail = emailRaw || existing?.email || '';
+        const tObj = {
+          id: resolvedId,
+          name: resolvedName,
+          email: resolvedEmail,
+          aliasIds: mergedAliases,
+        };
+        mergedAliases.forEach((alias) => tutorMap.set(alias, tObj));
+        if (emailLower) tutorMap.set(emailLower, tObj);
+      };
 
       const loadedParents: { id: string; name: string; email: string; phone?: string }[] = [];
       const parentMap = new Map<string, { id: string; name: string; email: string; phone?: string }>();
 
+      // Load canonical Firebase Auth UIDs from `users` first so tutorId always resolves to the instructor's real Auth UID
       usersSnap.docs.forEach((d: any) => {
         const u = d.data();
         const role = String(u.role || '').toUpperCase();
         const email = (u.email || '').toLowerCase().trim();
         const resolvedName = resolveRealName(u, email, role === 'PARENT' ? 'Parent' : 'Instructor');
 
-        if (['STAFF', 'TUTOR', 'INSTRUCTOR', 'TEACHER'].includes(role)) {
-          const tObj = { id: d.id, name: resolvedName, email: u.email || '' };
-          if (!tutorMap.has(d.id)) tutorMap.set(d.id, tObj);
-          if (email && !tutorMap.has(email)) tutorMap.set(email, tObj);
+        if (['STAFF', 'TUTOR', 'INSTRUCTOR', 'TEACHER', 'FACULTY'].includes(role)) {
+          const extras = [u.staffId, u.tutorId, ...(Array.isArray(u.aliasIds) ? u.aliasIds : [])]
+            .map((v: any) => String(v || '').trim())
+            .filter(Boolean);
+          registerTutor(d.id, resolvedName, u.email || '', extras, true);
         }
         if (['PARENT', 'GUARDIAN'].includes(role)) {
           const pObj = { id: d.id, name: resolvedName, email: u.email || '', phone: u.phone || u.phoneNumber };
@@ -290,6 +323,30 @@ const AdminStudents: React.FC = () => {
           parentMap.set(d.id, pObj);
           if (email) parentMap.set(email, pObj);
         }
+      });
+
+      // Merge alias doc IDs from `tutors` collection
+      tutorsSnap.docs?.forEach((d: any) => {
+        const data = d.data();
+        const email = (data.email || '').toLowerCase().trim();
+        const resolvedName = resolveRealName(data, email, 'Instructor');
+        const linkedUid = String(data.uid || data.userId || data.canonicalUid || '').trim();
+        const extras = [d.id, linkedUid, ...(Array.isArray(data.aliasIds) ? data.aliasIds : [])]
+          .map((v: any) => String(v || '').trim())
+          .filter(Boolean);
+        registerTutor(linkedUid || d.id, resolvedName, data.email || '', extras, Boolean(linkedUid));
+      });
+
+      // Merge alias doc IDs from `staff` collection
+      staffSnap.docs?.forEach((d: any) => {
+        const data = d.data();
+        const email = (data.email || '').toLowerCase().trim();
+        const resolvedName = resolveRealName(data, email, 'Instructor');
+        const linkedUid = String(data.uid || data.userId || data.canonicalUid || '').trim();
+        const extras = [d.id, linkedUid, ...(Array.isArray(data.aliasIds) ? data.aliasIds : [])]
+          .map((v: any) => String(v || '').trim())
+          .filter(Boolean);
+        registerTutor(linkedUid || d.id, resolvedName, data.email || '', extras, Boolean(linkedUid));
       });
 
       parentsSnap.docs.forEach((d: any) => {
@@ -303,9 +360,9 @@ const AdminStudents: React.FC = () => {
         }
       });
 
-      // Deduplicate tutors by ID and sort alphabetically by Real Name
+      // Deduplicate tutors by canonical ID and sort alphabetically by Real Name
       const uniqueTutors = Array.from(
-        new Map(Array.from(tutorMap.values()).map(t => [t.id, t])).values()
+        new Map(Array.from(tutorMap.values()).map((t) => [t.id, t])).values()
       ).sort((a, b) => a.name.localeCompare(b.name));
 
       setTutors(uniqueTutors);
@@ -387,6 +444,7 @@ const AdminStudents: React.FC = () => {
           pathwayStatus: data.pathwayStatus || ((Array.isArray(data.selectedProgramIds) && data.selectedProgramIds.length > 0) || (Array.isArray(data.assignedTrackIds) && data.assignedTrackIds.length > 0) || data.programId ? 'CONFIGURED' : 'PENDING_PROGRAMME_CONFIRMATION'),
           deliveryType: data.deliveryType || 'PUBLIC_GROUP',
           agreedFee: typeof data.agreedFee === 'number' ? data.agreedFee : undefined,
+          codingLabAccessOverride: data.codingLabAccessOverride || null,
         };
       };
 
@@ -421,7 +479,7 @@ const AdminStudents: React.FC = () => {
         const raw = d.data() || {};
         const hasIdentity = Boolean(raw.fullName || raw.studentName || raw.name || raw.username);
         if (!hasIdentity) return;
-        const student = normalizeStudent(d, 'students');
+        const student: UnifiedStudent = { ...normalizeStudent(d, 'students'), studentsDocId: d.id };
         const existingKey = findMatchingStudentKey(student, d.id, raw);
         if (existingKey) {
           const prev = studentMap.get(existingKey)!;
@@ -429,6 +487,7 @@ const AdminStudents: React.FC = () => {
             ...student,
             ...prev,
             id: existingKey,
+            studentsDocId: prev.studentsDocId || d.id,
             firebaseUid: prev.firebaseUid || student.firebaseUid,
             accessCode: prev.accessCode || student.accessCode,
           });
@@ -442,17 +501,29 @@ const AdminStudents: React.FC = () => {
         const raw = d.data() || {};
         const hasIdentity = Boolean(raw.fullName || raw.studentName || raw.name || raw.username);
         if (!hasIdentity) return;
-        const student = normalizeStudent(d, 'individualStudents');
+        const student: UnifiedStudent = { ...normalizeStudent(d, 'individualStudents'), individualStudentDocId: d.id };
         const existingKey = findMatchingStudentKey(student, d.id, raw);
         if (existingKey) {
           const prev = studentMap.get(existingKey)!;
+          const mergedAssignedTutors =
+            (Array.isArray(student.assignedTutors) && student.assignedTutors.length > 0
+              ? student.assignedTutors
+              : prev.assignedTutors) || [];
           studentMap.set(existingKey, {
             ...prev,
             ...student,
             id: existingKey,
+            docSource: prev.docSource,
+            studentsDocId: prev.studentsDocId,
+            individualStudentDocId: d.id,
+            tutorId: student.tutorId || prev.tutorId,
+            tutorName: student.tutorName || prev.tutorName,
+            tutorEmail: student.tutorEmail || prev.tutorEmail,
+            assignedTutors: mergedAssignedTutors,
             firebaseUid: student.firebaseUid || prev.firebaseUid,
             accessCode: student.accessCode || prev.accessCode,
             email: student.email || prev.email,
+            codingLabAccessOverride: student.codingLabAccessOverride || prev.codingLabAccessOverride || null,
           });
         } else {
           studentMap.set(d.id, student);
@@ -792,9 +863,24 @@ const AdminStudents: React.FC = () => {
         registrationType: form.studentType === 'parent' ? 'parent' : form.studentType === 'school' ? 'school' : 'individual',
         tutorId: form.tutorId || null,
         tutorName: tutorObj?.name || null,
-        tutorEmail: tutorObj?.email || null,
+        tutorEmail: tutorObj?.email ? tutorObj.email.toLowerCase().trim() : null,
         assignedTutorId: form.tutorId || null,
         assignedStaffId: form.tutorId || null,
+        staffId: form.tutorId || null,
+        instructorId: form.tutorId || null,
+        assignedTutorIds: form.tutorId
+          ? Array.from(new Set([form.tutorId, ...(tutorObj?.aliasIds || [])].filter(Boolean)))
+          : [],
+        assignedTutorEmails: tutorObj?.email ? [tutorObj.email.toLowerCase().trim()] : [],
+        assignedTutors: form.tutorId && tutorObj
+          ? [{
+              tutorId: form.tutorId,
+              tutorName: tutorObj.name,
+              tutorEmail: tutorObj.email.toLowerCase().trim(),
+              role: 'Lead Mentor',
+              trackOrSubject: resolvedTrackLabel,
+            }]
+          : [],
         accessCode: generatedCode,
         passcode: generatedCode,
         code: generatedCode,
@@ -1045,41 +1131,124 @@ const AdminStudents: React.FC = () => {
     if (!assigningTutorStudent) return;
     setSaving(true);
     try {
-      const primaryTutor = selectedTutorsList[0] || null;
+      // Auto-include any mentor currently selected in the dropdown even if admin clicked Save directly
+      let finalTutorsList = [...selectedTutorsList];
+      if (newMentorDraft.tutorId) {
+        const draftTutor = tutors.find(
+          (t) => t.id === newMentorDraft.tutorId || t.aliasIds?.includes(newMentorDraft.tutorId)
+        );
+        if (draftTutor && !finalTutorsList.some((item) => item.tutorId === draftTutor.id)) {
+          finalTutorsList.push({
+            tutorId: draftTutor.id,
+            tutorName: draftTutor.name,
+            tutorEmail: draftTutor.email,
+            role: newMentorDraft.role || 'Lead Mentor',
+            trackOrSubject: newMentorDraft.trackOrSubject || assigningTutorStudent.track || '',
+          });
+        }
+      }
+
+      // Normalize every mentor entry to canonical Auth UID and collect all alias IDs + lowercase emails
+      const allTutorIds = new Set<string>();
+      const allTutorEmails = new Set<string>();
+      finalTutorsList = finalTutorsList.map((entry) => {
+        const matchedTutor = tutors.find(
+          (t) =>
+            t.id === entry.tutorId ||
+            t.aliasIds?.includes(entry.tutorId) ||
+            (entry.tutorEmail && t.email.toLowerCase() === entry.tutorEmail.toLowerCase())
+        );
+        const canonicalId = matchedTutor?.id || entry.tutorId;
+        const resolvedEmail = (matchedTutor?.email || entry.tutorEmail || '').trim().toLowerCase();
+        if (canonicalId) allTutorIds.add(canonicalId);
+        if (entry.tutorId) allTutorIds.add(entry.tutorId);
+        matchedTutor?.aliasIds?.forEach((a) => {
+          if (a) allTutorIds.add(a);
+        });
+        if (resolvedEmail) allTutorEmails.add(resolvedEmail);
+        return {
+          ...entry,
+          tutorId: canonicalId,
+          tutorName: matchedTutor?.name || entry.tutorName,
+          tutorEmail: resolvedEmail,
+        };
+      });
+
+      const primaryTutor = finalTutorsList[0] || null;
       const tId = primaryTutor ? primaryTutor.tutorId : null;
       const tName = primaryTutor ? primaryTutor.tutorName : null;
-      const tEmail = primaryTutor ? (primaryTutor.tutorEmail || null) : null;
+      const tEmail = primaryTutor ? (primaryTutor.tutorEmail ? primaryTutor.tutorEmail.toLowerCase().trim() : null) : null;
 
-      const collectionTarget = assigningTutorStudent.docSource === 'students' ? 'students' : 'individualStudents';
-      await updateDoc(doc(db, collectionTarget, assigningTutorStudent.id), {
-        assignedTutors: selectedTutorsList,
+      const assignmentPayload = {
+        assignedTutors: finalTutorsList,
+        assignedTutorIds: Array.from(allTutorIds),
+        assignedTutorEmails: Array.from(allTutorEmails),
         tutorId: tId,
         tutorName: tName,
         tutorEmail: tEmail,
         assignedTutorId: tId,
         assignedStaffId: tId,
         staffId: tId,
-        updatedAt: serverTimestamp()
-      });
+        instructorId: tId,
+        updatedAt: serverTimestamp(),
+      };
+
+      const writes: Promise<unknown>[] = [];
+      if (assigningTutorStudent.studentsDocId) {
+        writes.push(
+          setDoc(doc(db, 'students', assigningTutorStudent.studentsDocId), assignmentPayload, { merge: true })
+        );
+      }
+      if (assigningTutorStudent.individualStudentDocId) {
+        writes.push(
+          setDoc(
+            doc(db, 'individualStudents', assigningTutorStudent.individualStudentDocId),
+            assignmentPayload,
+            { merge: true }
+          )
+        );
+      }
+      // If the student originated only from `users` or a non-canonical record, ensure an `individualStudents` doc exists
+      if (!assigningTutorStudent.studentsDocId && !assigningTutorStudent.individualStudentDocId) {
+        const targetCol = assigningTutorStudent.docSource === 'students' ? 'students' : 'individualStudents';
+        writes.push(
+          setDoc(
+            doc(db, targetCol, assigningTutorStudent.id),
+            {
+              fullName: assigningTutorStudent.fullName,
+              studentName: assigningTutorStudent.fullName,
+              username: assigningTutorStudent.username || '',
+              email: assigningTutorStudent.email || '',
+              class: assigningTutorStudent.class || 'Grade 1',
+              grade: assigningTutorStudent.grade || assigningTutorStudent.class || 'Grade 1',
+              schoolId: assigningTutorStudent.schoolId || null,
+              schoolName: assigningTutorStudent.schoolName || null,
+              parentId: assigningTutorStudent.parentId || null,
+              firebaseUid: assigningTutorStudent.firebaseUid || null,
+              ...assignmentPayload,
+            },
+            { merge: true }
+          )
+        );
+      }
 
       // Also update user doc if UID exists
       if (assigningTutorStudent.firebaseUid) {
-        await updateDoc(doc(db, 'users', assigningTutorStudent.firebaseUid), {
-          assignedTutors: selectedTutorsList,
-          tutorId: tId,
-          tutorName: tName,
-          assignedStaffId: tId,
-          updatedAt: serverTimestamp()
-        }).catch(() => undefined);
+        writes.push(
+          updateDoc(doc(db, 'users', assigningTutorStudent.firebaseUid), assignmentPayload).catch(() => undefined)
+        );
       }
 
+      await Promise.all(writes);
+
       toast.success(
-        selectedTutorsList.length > 0 
-          ? `Assigned ${selectedTutorsList.length} mentor(s) to ${assigningTutorStudent.fullName}.` 
+        finalTutorsList.length > 0
+          ? `Assigned ${finalTutorsList.length} mentor(s) to ${assigningTutorStudent.fullName}.`
           : `Unassigned mentors from ${assigningTutorStudent.fullName}.`
       );
       setAssigningTutorStudent(null);
       setSelectedTutorsList([]);
+      setNewMentorDraft({ tutorId: '', role: 'Lead Mentor', trackOrSubject: '' });
       await loadAllData();
     } catch (err: any) {
       toast.error('Failed to assign mentors: ' + err.message);
@@ -2557,7 +2726,7 @@ const AdminStudents: React.FC = () => {
       {/* MODAL: Manage Student & Operations Settings */}
       {managingStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:p-8 space-y-6">
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:p-8 space-y-6">
             
             {/* Modal Header */}
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
@@ -2889,6 +3058,57 @@ const AdminStudents: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {isSuperAdmin && (
+              <StudentCodingLabAccessPanel
+                student={{
+                  id: managingStudent.id,
+                  studentsDocId: managingStudent.studentsDocId,
+                  individualStudentDocId: managingStudent.individualStudentDocId,
+                  docSource: managingStudent.docSource,
+                  fullName: managingStudent.fullName,
+                  studentType: managingStudent.studentType,
+                  schoolId: managingStudent.schoolId,
+                  schoolName: managingStudent.schoolName,
+                  accountStatus: managingStudent.accountStatus,
+                  class: managingStudent.class,
+                  programId: managingStudent.selectedProgramIds?.[0],
+                  codingLabAccessOverride: managingStudent.codingLabAccessOverride || null,
+                }}
+                schoolDoc={
+                  managingStudent.schoolId
+                    ? schools.find((sc) => sc.id === managingStudent.schoolId)?.rawData || null
+                    : null
+                }
+                onOverrideUpdated={(nextOverride) => {
+                  setManagingStudent((prev) =>
+                    prev ? { ...prev, codingLabAccessOverride: nextOverride } : null
+                  );
+                  setStudents((prev) =>
+                    prev.map((st) =>
+                      st.id === managingStudent.id
+                        ? { ...st, codingLabAccessOverride: nextOverride }
+                        : st
+                    )
+                  );
+                }}
+              />
+            )}
+
+            {isSuperAdmin && (
+              <StudentProgrammePaymentsPanel
+                student={{
+                  id: managingStudent.id,
+                  firebaseUid: managingStudent.firebaseUid,
+                  studentsDocId: managingStudent.studentsDocId,
+                  individualStudentDocId: managingStudent.individualStudentDocId,
+                  fullName: managingStudent.fullName,
+                  email: managingStudent.email,
+                  schoolId: managingStudent.schoolId,
+                  schoolName: managingStudent.schoolName,
+                }}
+              />
+            )}
 
             {/* Actions Grid */}
             <div className="space-y-2.5">

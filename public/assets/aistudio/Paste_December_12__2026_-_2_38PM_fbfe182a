@@ -1,0 +1,842 @@
+# MASTER ENGINEERING PROMPT — JAYSTARBLISS STUDIOS
+## Final Ecosystem Hardening, Firestore Optimisation, Super Admin Coding Lab Access & Student Programme Payment Management
+
+**Repository:** `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+**Current branch:** `main`
+
+**Create working branch:** `fix/super-admin-codinglab-billing-ecosystem`
+
+**Primary objective:** Resolve the outstanding production and CI problems while implementing reliable Super Admin controls for school-wide and individual-student Coding Lab access, plus per-student programme payment management.
+
+This is an implementation task, not merely an audit or recommendations exercise.
+
+You must inspect the actual current repository, understand the existing architecture, implement the fixes, test them, and document the results.
+
+Do not discard, reset, replace, or unnecessarily rewrite existing work.
+
+---
+
+# PART A — NON-NEGOTIABLE ENGINEERING RULES
+
+## 1. Preserve existing Firestore optimisations
+
+This is extremely important.
+
+Previous engineering work already reduced excessive Firestore reads, unnecessary queries, duplicate requests, repeated subscriptions, and avoidable data fetching.
+
+**Do not undo those optimisations.**
+
+Before modifying anything:
+
+1. Inspect existing Firestore query patterns.
+2. Inspect caching and invalidation mechanisms.
+3. Inspect the existing student, school, subscription, billing, and entitlement loaders.
+4. Identify which data is already loaded and available to the relevant UI.
+5. Extend existing loaders and cached data wherever practical.
+
+The new features must not introduce:
+
+- Unbounded collection reads.
+- Repeated full-collection `getDocs()` calls.
+- N+1 queries for every student or school displayed.
+- A Firestore listener for every student row.
+- Duplicate fetches of data already held in page state.
+- Repeated reads on every component render.
+- Multiple competing entitlement records.
+- Unnecessary duplicated writes to `users`, `students`, and `individualStudents`.
+- Unnecessary additional Firestore collections when existing authoritative documents can safely carry the required metadata.
+
+Prefer targeted queries, existing cached records, lazy loading, batched or transactional writes, and precise cache invalidation.
+
+Any new Firestore query must have a clear justification, a bounded result size, and an identified loading point.
+
+**The feature must work without making the application noticeably more expensive to operate.**
+
+## 2. Preserve the existing architecture
+
+The application already uses:
+
+- React, TypeScript and Vite.
+- Firebase Authentication.
+- Firestore.
+- Netlify serverless functions.
+- Existing Admin RBAC.
+- Existing school programme entitlement logic.
+- Existing subscription and billing infrastructure.
+- Existing programme enrolment records.
+- Existing manual payment recording.
+- Existing coding lab services and APIs.
+
+Extend these systems. Do not introduce another billing ledger, a competing authentication system, or a separate programme entitlement architecture.
+
+Do not change unrelated parts of the application.
+
+## 3. Security requirements
+
+All privileged changes must be validated on the server.
+
+Do not rely on hiding buttons in React to enforce administrator permissions.
+
+Do not allow ordinary Firestore clients to directly modify privileged access grants, payment records, verified payment status, or administrative audit fields.
+
+Do not weaken security rules merely to make tests pass.
+
+---
+
+# PART B — FIX EXISTING CI AND DEPENDENCY FAILURES
+
+## 4. Resolve the Blockly lockfile mismatch
+
+The latest GitHub workflows failed because:
+
+`npm ci` reports that `blockly@13.5.1` is missing from `package-lock.json`.
+
+The package manifest currently declares:
+
+`blockly: ^13.5.0`
+
+Inspect:
+
+- `package.json`
+- `package-lock.json`
+- `bun.lock`
+- `.npmrc`
+- `.github/workflows/assessment-quality.yml`
+- `.github/workflows/student-login-compat.yml`
+- `.github/workflows/firestore-rules.yml`
+- All other workflows that install dependencies.
+
+Regenerate the authoritative npm lockfile using a clean Linux environment with the agreed Node/npm versions:
+
+- Node.js `24.24.0`
+- npm `11.21.3`
+
+Ensure `blockly@13.5.1` and its complete dependency graph are represented correctly.
+
+Preserve optional dependencies.
+
+Do not solve this by:
+
+- Removing Blockly.
+- Downgrading dependencies without a demonstrated compatibility issue.
+- Replacing `npm ci` with a non-reproducible installation command.
+- Deleting optional dependencies.
+- Suppressing lockfile errors.
+- Committing a lockfile generated from an incompatible or incomplete dependency tree.
+
+Run a genuine clean `npm ci` after regenerating the lockfile.
+
+Align the relevant GitHub Actions workflows with the same Node version. Keep lockfile-based installation reproducible.
+
+If both `package-lock.json` and `bun.lock` are maintained, ensure they represent the intended dependency versions rather than leaving them contradictory.
+
+## 5. Make every relevant CI workflow meaningful
+
+Verify that the following workflows execute successfully:
+
+- Quality Gate.
+- Firestore Rules Tests.
+- Student Login Compatibility Tests.
+- Assessment Quality Gate.
+- Ecosystem integration tests.
+- Schedule tests.
+- Functions type checks.
+- Production build.
+
+Do not mark a workflow successful by skipping its actual test suite.
+
+Do not remove important test jobs, narrow workflow paths to conceal failures, or add `continue-on-error` to failing security checks.
+
+---
+
+# PART C — REPAIR FIRESTORE SECURITY RULES PROPERLY
+
+## 6. Resolve the six Firestore emulator failures
+
+The latest Firestore emulator run had:
+
+- 17 tests.
+- 11 passed.
+- 6 failed.
+
+The known failure locations include:
+
+`tests/firestore.rules.test.mjs`
+
+- Around line 148: unscoped broadcast notifications.
+- Around line 159: private JDI notifications.
+- Around line 167: recipient modification of notification read state.
+- Around line 215: server-only exam records and passcode-related collections.
+- Around line 230: school users accessing legacy passcode documents.
+- Around line 239: class schedule authorisation.
+
+The class schedule test also reached the Firestore maximum of 1,000 expressions at approximately:
+
+`firestore.rules:1034`
+
+Investigate the actual rule evaluation traces and overlapping match blocks.
+
+### What must be preserved
+
+- Unscoped broadcasts must not become readable by arbitrary users.
+- Private JDI notifications must not become visible to unrelated users or administrators without an explicit permission.
+- A recipient must not modify protected notification fields.
+- Exam answers, attempts, question banks, limits, and passcode throttles must remain server-authoritative.
+- School users must not directly read or mutate legacy passcode documents.
+- Class schedule access must remain restricted to the appropriate school, tutor, student, parent, and administrator permissions.
+
+Remember that overlapping Firestore `match` rules are additive. A restrictive match does not cancel a permissive overlapping match.
+
+Check broad wildcard rules and parent collection matches carefully.
+
+Where a test fails because the rule is genuinely permissive, fix the rule.
+
+Where a fixture is demonstrably inconsistent with the intended application model, correct the fixture without weakening the security assertion.
+
+### Class schedule expression optimisation
+
+Refactor the class schedule rules around line 1034 to reduce expression evaluation.
+
+Look for:
+
+- Repeated document lookups.
+- Repeated calls to complex helper functions.
+- Duplicate school-membership checks.
+- Repeated schedule payload validation.
+- Expensive nested conditions.
+- Unnecessary role or ownership checks being calculated multiple times.
+
+Use appropriately factored helper functions and reusable local values where supported by Firestore Rules.
+
+**Do not achieve the expression reduction by removing access checks.**
+
+The final implementation must pass the full emulator test suite, not merely static rule assertions.
+
+---
+
+# PART D — RECONCILE THE JAYSTARBLISS / BUILD BUDS WEBHOOK CONTRACT
+
+## 7. Fix the missing event ID header
+
+Inspect:
+
+`api/_lib/ecosystem/schools-sync.ts`
+
+The existing dispatcher signs the six-line webhook canonical payload but sends `X-JBS-Delivery-Id` without the required `X-JBS-Event-Id`.
+
+The Build Buds receiver requires:
+
+- `X-JBS-API-Version`
+- `X-JBS-Service-Id`
+- `X-JBS-Key-Id`
+- `X-JBS-Event`
+- `X-JBS-Event-Id`
+- `X-JBS-Delivery-Id`
+- `X-JBS-Timestamp`
+- `X-JBS-Nonce`
+- `X-JBS-Signature`
+
+Add:
+
+`X-JBS-Event-Id: envelope.eventId`
+
+The header value must be exactly the event ID used in:
+
+1. The webhook envelope.
+2. The six-line canonical HMAC payload.
+3. The Build Buds receiver's event ID comparison.
+
+Keep `X-JBS-Delivery-Id` and its documented semantics. Do not silently substitute one header for the other.
+
+Preserve:
+
+- Exact raw JSON body signing.
+- Timestamp validation.
+- Nonce validation.
+- Current and previous key rotation.
+- Idempotency.
+- Replay protection.
+- HTTPS/SSRF validation.
+- Event deduplication.
+
+Add or update integration tests that exercise the actual dispatcher-to-receiver header contract, not just isolated signature helper functions.
+
+## 8. Verify directional HMAC credentials across both repositories
+
+Use the agreed mapping:
+
+| Direction | Jaystarbliss variable | Matching Build Buds variable |
+|---|---|---|
+| Build Buds → Jaystarbliss API | `BUILD_BUDS_API_KEY` | `JBS_OUTBOUND_HMAC_SECRET` |
+| Outbound key ID | `BUILD_BUDS_KEY_ID` | `JBS_OUTBOUND_KEY_ID` |
+| Jaystarbliss → Build Buds webhook | `BUILD_BUDS_WEBHOOK_SECRET` | `JBS_INBOUND_WEBHOOK_HMAC_SECRET` |
+| Webhook key ID | `BUILD_BUDS_WEBHOOK_KEY_ID` | `JBS_INBOUND_WEBHOOK_KEY_ID` |
+
+Preserve the established key IDs:
+
+- `jbs-bb-k1`
+- `jbs-wh-k1`
+
+Previous keys must match their corresponding previous secrets. Do not permit cross-direction fallback.
+
+Verify the Build Buds community statistics endpoint separately. If it uses a distinct inbound service-request credential, define and document the correct matching credential on both sides. Do not silently reuse an unrelated HMAC secret simply because it makes the test pass.
+
+Never invent real production secret values. Use placeholders in documentation and local test vectors.
+
+---
+
+# PART E — NEW SUPER ADMIN CODING LAB ACCESS CONTROL
+
+## 9. The new requirement
+
+I need the Super Admin to control which partner schools receive open Coding Lab access, and which individual students receive open Coding Lab access.
+
+This should be available through the existing Jaystarbliss Studios Admin interface.
+
+The two controls must be independent:
+
+**A. School-wide Coding Lab access**
+
+The Super Admin can choose a school and open Coding Lab access for all eligible active students belonging to that school.
+
+**B. Individual student Coding Lab access**
+
+The Super Admin can choose one student and explicitly open Coding Lab access for that student, even when the student's school does not have the school-wide setting enabled.
+
+The individual student setting must not accidentally grant access to other students.
+
+The Super Admin must also be able to revoke these grants.
+
+## 10. Inspect and extend the existing Coding Lab entitlement system
+
+Important existing implementation:
+
+- `src/pages/admin/AdminSchools.tsx`
+- `src/pages/admin/AdminStudents.tsx`
+- `src/lib/schoolProgrammeEntitlement.ts`
+- `src/config/codingLabConfig.ts`
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- `src/pages/CodingLabAssessmentPage.tsx`
+- `src/pages/portal/CodingLabStudioPage.tsx`
+- `api/_lib/school-programme-entitlement.ts`
+- Coding Lab-related Netlify functions and server-side validation.
+- Existing Firestore security rules.
+
+The existing school programme model already supports `hasCodingLab`.
+
+The existing resolver, `resolveSchoolCodingLabEligibility()`, currently considers:
+
+- School identity.
+- School billing entitlement.
+- Active school programmes.
+- Programme payment or complimentary entitlement.
+- Whether a programme explicitly has `hasCodingLab === true`.
+- Programme class coverage.
+- Student programme assignment.
+
+Preserve this existing programme-based entitlement system as the default.
+
+### Critical financial distinction
+
+**Opening Coding Lab access must not automatically make the entire school programme permanently free.**
+
+Do not solve this new requirement by setting:
+
+- `paymentRequirement: 'FREE'`
+- `paymentStatus: 'PAID'`
+- `amountPaid` to the full fee.
+- `remainingBalance` to zero.
+
+That would corrupt the actual billing records and may grant unrelated programme services.
+
+Instead, implement an explicit Coding Lab access override that grants the Coding Lab feature only.
+
+The grant must not change the student's programme fee, school subscription, payment history, or entitlement to unrelated services.
+
+## 11. Design the access override carefully
+
+Prefer storing the access policy on the existing authoritative school and student documents, provided this fits the current architecture and security model.
+
+Suggested structure, to be adapted after inspecting the existing records:
+
+**School document:**
+
+`schools/{schoolId}.codingLabAccessOverride`
+
+Possible fields:
+
+- `mode`: `DEFAULT` or `OPEN`
+- `status`: `ACTIVE` or `REVOKED`
+- `reason`
+- `grantedAt`
+- `grantedByUid`
+- `grantedByName`
+- `expiresAt`
+- `updatedAt`
+- `updatedByUid`
+
+**Student document:**
+
+`students/{studentDocId}` or `individualStudents/{studentDocId}` using the existing authoritative record:
+
+`codingLabAccessOverride`
+
+Possible modes:
+
+- `DEFAULT`
+- `GRANT`
+- `REVOKE`
+
+Include the reason, granting administrator, timestamps, and optional expiry.
+
+This is a proposed model, not permission to duplicate records blindly. Inspect which document is authoritative for each student type and use that one as the source of truth.
+
+Avoid a new collection that must be queried for every student or every Coding Lab launch unless a documented architectural requirement makes it unavoidable.
+
+### Required access precedence
+
+Implement and test a clear precedence model:
+
+1. Suspended, disabled, banned, or otherwise blocked student accounts must not receive access.
+2. An explicit student-level REVOKE must override a school-wide OPEN grant.
+3. An active student-level GRANT must open Coding Lab for that student.
+4. An active school-wide OPEN grant must open Coding Lab for eligible active students at that school.
+5. When no override applies, the existing paid/complimentary school programme entitlement logic must continue to determine access.
+6. Expired grants must stop granting access automatically.
+
+The grant should use the existing application date utilities and Lagos time conventions where date-only expiry is required.
+
+A grant must never silently reactivate a suspended account.
+
+## 12. Build the Super Admin interface
+
+### In Admin Schools
+
+Add a clear Coding Lab Access Control area to the selected school's workspace.
+
+The Super Admin should see:
+
+- School name.
+- Current school-wide Coding Lab access status.
+- Whether access comes from normal programme entitlement or an administrator grant.
+- Number of eligible students if the existing roster data already provides it.
+- An option to open Coding Lab for the whole school.
+- An option to return the school to normal programme-based entitlement.
+- Optional expiration date or permanent access.
+- A required reason or administrative note.
+- Who granted the access and when.
+- A revoke control.
+
+Do not introduce a large, separate dashboard full of duplicated school records.
+
+Reuse the existing school selection and cached school document.
+
+### In Admin Students
+
+Add a Coding Lab Access Control section to the existing student detail/management workspace.
+
+Display:
+
+- Student name.
+- Student type.
+- School, if applicable.
+- Current effective Coding Lab access.
+- Whether access comes from the school, a programme, or an individual grant.
+- Whether an administrator has explicitly revoked access.
+- An option to grant the selected student open Coding Lab access.
+- An option to revoke the individual grant.
+- Optional expiry.
+- Reason.
+- Granting administrator and date.
+
+For students inheriting access from a school-wide grant, clearly identify that the access is inherited.
+
+The Super Admin must be able to manage one student without changing the school's global setting.
+
+### Role restrictions
+
+Show these controls only to the actual Super Admin.
+
+Do not grant the ability to modify Coding Lab access overrides to school administrators, tutors, ordinary staff, finance sub-admins, or students.
+
+The backend must repeat the Super Admin authorization check.
+
+Use the application's established trusted administrator-role resolution. Do not trust client-supplied role values.
+
+## 13. Make entitlement checks authoritative
+
+The new override must affect actual Coding Lab access, not merely the dashboard's appearance.
+
+Audit all relevant entry points:
+
+- Coding Lab playground.
+- Coding Lab Studio.
+- Coding Lab game endpoints.
+- Assessments.
+- Submission endpoints.
+- Server-side grading or validation endpoints.
+
+Update the appropriate shared entitlement resolver so that both frontend gates and server-side checks evaluate the same access policy.
+
+A student must not gain Coding Lab access simply by manually changing a browser value, URL, local storage record, React state, or Firestore document.
+
+Do not duplicate entitlement logic in multiple components.
+
+---
+
+# PART F — NEW STUDENT PROGRAMME PAYMENT MANAGEMENT
+
+## 14. The requirement
+
+I also need the Super Admin to manage whether an individual student has paid for a particular programme.
+
+For example:
+
+- Student A is enrolled in Programme X.
+- Student A has paid the full amount manually.
+- Student B is enrolled in the same programme but has not paid.
+- Student C has paid part of the fee.
+
+I need to see and manage these payment states from the Admin section.
+
+The status must be per student and per programme, not a single general `hasPaid` flag on the student's profile.
+
+A student's payment for one programme must not automatically mark another programme as paid.
+
+## 15. Reuse the existing programme enrolment and payment architecture
+
+Inspect:
+
+- `src/lib/programmeEnrollments.ts`
+- `src/lib/billing.ts`
+- `api/_lib/billing.ts`
+- `api/_lib/manual-payment-core.ts`
+- `netlify/functions/billing-admin.ts`
+- `src/pages/admin/AdminBilling.tsx`
+- `src/pages/admin/AdminStudents.tsx`
+- `src/pages/portal/BillingCenter.tsx`
+- `tests/integrated-programme-billing.test.mjs`
+- `tests/programme-progression-billing-entitlement.test.mjs`
+
+Important existing infrastructure already exists:
+
+- `programme_enrollments`
+- `billingSubscriptions`
+- `payments`
+- `paymentHistory`
+- `billing-admin` action `record_manual_payment`
+- `ManualPaymentTargetType.PROGRAMME_ENROLLMENT`
+- `computeManualPaymentRecordAndTransition()`
+
+The existing `record_manual_payment` handler already supports programme-enrollment transactions, duplicate-reference checking, manual payment records, balance recalculation, and programme activation.
+
+**Reuse and extend this implementation. Do not build a second manual payment system.**
+
+## 16. Add programme payment visibility to Admin Students
+
+When the Super Admin opens a student record, provide an on-demand Programme Payments section.
+
+For every relevant enrolled programme, show:
+
+| Field | Required display |
+|---|---|
+| Programme | Programme title |
+| Programme ID | Canonical programme ID |
+| Billing responsibility | Student, parent, or school |
+| Approved fee | NGN amount |
+| Amount paid | NGN amount |
+| Remaining balance | NGN amount |
+| Payment status | Unpaid, partially paid, paid, or renewal due |
+| Enrollment status | Current authoritative status |
+| Payment source | Paystack, manual admin, complimentary, or other valid source |
+| Last payment | Date |
+| Reference | Payment reference where available |
+
+Show the payment state of each programme independently.
+
+The UI must not infer payment from a student's general account status.
+
+## 17. Record verified manual payments
+
+For eligible student-funded programme enrolments, use the existing:
+
+`billing-admin`
+
+Action:
+
+`record_manual_payment`
+
+With:
+
+`targetType: 'PROGRAMME_ENROLLMENT'`
+
+Pass the canonical programme enrollment ID as the target.
+
+The Super Admin should be able to record:
+
+- Payment amount.
+- Payment date.
+- Payment method.
+- Transaction/reference number.
+- Optional proof URL.
+- Administrative notes.
+
+Support the existing payment methods where applicable:
+
+- Bank transfer.
+- Cash.
+- POS.
+- Cheque.
+- Other.
+
+Use the existing server-side transaction.
+
+Maintain:
+
+- Unique payment references.
+- Duplicate payment protection.
+- `MANUAL_ADMIN` payment source.
+- `ADMIN_VERIFIED` verification status.
+- Verified-by administrator identity.
+- Timestamp.
+- Payment history.
+- Amount paid.
+- Remaining balance.
+- Correct subscription state.
+- Correct programme enrollment state.
+
+Do not mark the record as a Paystack transaction.
+
+### Respect billing responsibility
+
+A programme may be funded by:
+
+- The student.
+- A parent.
+- The school.
+
+Do not record a school-funded payment as though the student personally paid.
+
+For school-funded programmes, reuse the existing school-level programme billing and manual payment workflow. The student should display the school-funded coverage accurately.
+
+For parent-funded programmes, respect the existing parent subscription or programme enrollment responsibility.
+
+Avoid charging the student twice or creating two separate payments for the same obligation.
+
+The UI must explain whether a programme is student-paid, parent-paid, school-covered, complimentary, or not yet paid.
+
+## 18. Paid and unpaid correction handling
+
+The Super Admin needs a truthful way to correct payment statuses.
+
+Do not implement a direct frontend toggle that simply changes `paymentStatus` from `PAID` to `UNPAID`.
+
+That would destroy the connection between payment records and billing balances.
+
+Use these rules:
+
+- An unpaid programme naturally remains `UNPAID` with the correct outstanding balance.
+- Recording a verified manual payment updates the canonical payment record and programme enrollment.
+- Partial payments remain `PARTIALLY_PAID`.
+- Full payment becomes `PAID` only when the authoritative backend calculation confirms that the obligation is settled.
+- Complimentary or free access must be labelled as complimentary/free, not represented as money paid.
+
+If an administrator needs to correct a wrongly recorded manual payment, implement an auditable reversal process.
+
+A reversal must:
+
+- Require an explanation.
+- Identify the payment being reversed.
+- Preserve the original payment record.
+- Record the reversing administrator and timestamp.
+- Prevent a reversal from happening twice.
+- Recalculate the programme's actual paid amount and balance.
+- Restore the correct unpaid/partial/paid enrollment status.
+- Update relevant subscription records and access restrictions atomically.
+
+Do not reverse a Paystack payment using the manual-payment reversal mechanism. Follow the existing Paystack/refund process.
+
+## 19. Efficient data fetching for student programme payments
+
+This requirement must not increase Firestore costs unnecessarily.
+
+Do not load all `programme_enrollments` when Admin Students loads.
+
+Instead:
+
+1. Continue using the existing unified student directory loader.
+2. When a selected student's detail workspace is opened, retrieve that student's relevant programme enrollment records through targeted queries.
+3. Use `studentDocId` and `studentUid` where appropriate.
+4. Apply sensible limits, for example 50 records.
+5. Deduplicate the results where both identifiers resolve to the same enrollment.
+6. Cache the loaded enrollment data while the detail workspace remains open.
+7. Refresh only the selected student's payment records after an administrative payment action.
+
+Do not create a payment query for every student row.
+
+Avoid continuous listeners for records that do not need real-time updates.
+
+If a query needs a new Firestore index, document why it is required and add the smallest useful index.
+
+---
+
+# PART G — AUDIT LOGGING AND DATA GOVERNANCE
+
+## 20. Audit every privileged action
+
+For Coding Lab access grants, Coding Lab revocations, manual payment recording, and manual payment reversal, preserve an audit trail.
+
+Use the existing administrative audit infrastructure where appropriate.
+
+Record:
+
+- Action.
+- Target school or student.
+- Programme or enrollment ID where applicable.
+- Previous state.
+- New state.
+- Reason or notes.
+- Administrator UID.
+- Administrator name.
+- Timestamp.
+- Payment reference where applicable.
+
+Avoid exposing private proof URLs, personal information, or financial metadata unnecessarily.
+
+## 21. Firestore and API security
+
+The new Coding Lab override and payment controls must be server-authoritative.
+
+Use the appropriate Admin SDK endpoint or a carefully validated existing administrative endpoint.
+
+Ordinary clients must not be able to:
+
+- Grant themselves Coding Lab access.
+- Grant another student access.
+- Change a school's Coding Lab access policy.
+- Change `amountPaid` or `remainingBalance`.
+- Mark an enrolment as paid.
+- Insert a verified manual payment record.
+- Reverse a manual payment.
+- Modify administrative audit fields.
+
+Add or update Firestore Rules tests to prove these restrictions.
+
+---
+
+# PART H — REQUIRED TESTS
+
+## 22. Coding Lab access tests
+
+Add automated tests for:
+
+1. A school with an active school-wide OPEN grant.
+2. A school without a school-wide grant.
+3. One student with a direct grant while other students at the same school remain restricted.
+4. A student-level REVOKE overriding a school-wide OPEN grant.
+5. An expired school grant.
+6. An expired student grant.
+7. A suspended student with an otherwise valid grant.
+8. A student whose normal paid programme already provides Coding Lab access.
+9. A student with no entitlement and no grant.
+10. A grant affecting Coding Lab only, without changing programme fees or payment balances.
+
+Test both direct student grants and school-wide grants.
+
+## 23. Programme payment tests
+
+Add tests for:
+
+1. A student with an unpaid programme.
+2. Full manual payment.
+3. Partial manual payment.
+4. Remaining balance calculations.
+5. Duplicate reference rejection.
+6. Incorrect payment reversal.
+7. Reversal of a partial payment.
+8. Two different programmes belonging to the same student.
+9. Parent-funded programme handling.
+10. School-funded programme handling.
+11. Complimentary programme versus genuinely paid programme.
+12. Prevention of client-side payment status manipulation.
+
+The tests must prove that paying for one programme does not settle another programme.
+
+## 24. Firestore Rules tests
+
+The complete emulator suite must pass.
+
+Add tests proving that ordinary users cannot directly change the new Coding Lab grant fields or payment records.
+
+Do not merely add static string assertions.
+
+Run actual Firestore emulator operations.
+
+---
+
+# PART I — FINAL VERIFICATION AND DELIVERY
+
+## 25. Run the complete validation sequence
+
+Use the exact repository package scripts where appropriate.
+
+At minimum:
+
+- `npm ci`
+- `npm run lint`
+- `npm run test:ecosystem`
+- `npm run test:assessment`
+- `npm run test:portal-login`
+- `npm run test:admin`
+- `npm run test:friendly-errors`
+- `npm run test:schedules`
+- `npm run test:rules-static`
+- Full Firestore Rules Emulator suite
+- `npm run typecheck:functions`
+- `npm run build`
+
+Do not claim a test passed unless it actually ran and passed.
+
+If any test is skipped, state exactly why.
+
+## 26. Update the technical documentation
+
+Document:
+
+- The Coding Lab school-wide grant model.
+- The student-level grant model.
+- Access precedence.
+- Expiration and revocation behaviour.
+- Super Admin restrictions.
+- Programme payment responsibilities.
+- Manual payment recording.
+- Manual payment reversal.
+- Firestore read optimisation.
+- Any required indexes.
+- The corrected webhook contract.
+- The final CI verification results.
+
+## 27. Git and delivery rules
+
+Work on:
+
+`fix/super-admin-codinglab-billing-ecosystem`
+
+Do not overwrite unrelated work on `main`.
+
+Do not deploy to production.
+
+Do not claim cross-repository integration is complete unless the matching Build Buds receiver has also been verified.
+
+Once all implementation checks pass, prepare the changes on the working branch and provide:
+
+1. Summary of changed files.
+2. Commit SHA, if a commit was created.
+3. Test results with pass/fail/skip counts.
+4. Firestore query impact.
+5. Any required Firestore index changes.
+6. Any manual environment configuration.
+7. Any remaining blockers.
+
+**Final acceptance condition:** All existing security behaviour remains intact, the new Super Admin controls work, programme payment records remain financially accurate, the webhook contract is compatible, and the project passes its actual CI and emulator tests.

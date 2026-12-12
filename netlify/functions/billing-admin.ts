@@ -37,6 +37,8 @@ import {
 } from "../../api/_lib/restriction-core";
 import {
   computeManualPaymentRecordAndTransition,
+  computeManualPaymentReversalAndTransition,
+  validateProgrammeEnrollmentManualPaymentEligibility,
   type ManualPaymentTargetType,
 } from "../../api/_lib/manual-payment-core";
 import {
@@ -1454,6 +1456,11 @@ export const handler: Handler = async event => {
             stdRef ? transaction.get(stdRef) : Promise.resolve(null),
           ]);
 
+          const eligibility = validateProgrammeEnrollmentManualPaymentEligibility(eData);
+          if (!eligibility.eligible) {
+            throw new Error(eligibility.code || "COMPLIMENTARY_OR_FREE_PROGRAMME_NO_PAYMENT");
+          }
+
           const contractAmount = Number(body.contractAmount || eData.approvedFee || existingSub?.amount || payAmount);
           const priorPaid = Number(eData.amountPaid || existingSub?.amountPaid || 0);
           const durationWeeks = resolvePlanDurationWeeks({
@@ -1461,6 +1468,10 @@ export const handler: Handler = async event => {
             cycle: eData.billingCycle,
             fallbackWeeks: 8,
           });
+          const resolvedBillingResponsibility =
+            eligibility.billingResponsibility === "PARENT"
+              ? "PARENT"
+              : "STUDENT_SELF_FUNDED";
 
           const computed = computeManualPaymentRecordAndTransition({
             targetType: "PROGRAMME_ENROLLMENT",
@@ -1475,7 +1486,7 @@ export const handler: Handler = async event => {
             subscriptionId: subId,
             feeItemId,
             billingCycleId,
-            billingResponsibility: "STUDENT_SELF_FUNDED",
+            billingResponsibility: resolvedBillingResponsibility,
             accountType: "STUDENT_SELF_FUNDED_PROGRAMME",
             planId: `prog_enr_${programId || targetId}`,
             planName: programTitle,
@@ -1497,7 +1508,14 @@ export const handler: Handler = async event => {
             verifiedByUid: decoded.uid,
             verifiedByName: actorName,
             verifiedByEmail: email,
+            rejectOverpayment: true,
           });
+
+          const nextEnrollStatus = computed.accessUnlocked
+            ? "ACTIVE"
+            : computed.isPartial
+            ? "PARTIALLY_PAID"
+            : "APPROVED_AWAITING_PAYMENT";
 
           transaction.create(paymentRef, computed.paymentRecord);
           transaction.set(
@@ -1506,19 +1524,26 @@ export const handler: Handler = async event => {
               amountPaid: computed.cumulativePaid,
               remainingBalance: computed.remainingBalance,
               paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
-              enrollmentStatus: computed.accessUnlocked ? "ACTIVE" : "APPROVED_AWAITING_PAYMENT",
+              enrollmentStatus: nextEnrollStatus,
               paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
               nextDueDate: computed.subscriptionPatch.nextDueAt,
               lastPaymentReference: reference,
+              lastPaymentSource: "MANUAL_ADMIN",
               lastPaidAt: paymentDateIso,
               paymentHistory: FieldValue.arrayUnion({
                 reference,
                 amount: payAmount,
+                baseAmount: payAmount,
+                transactionFee: 0,
                 paymentSource: "MANUAL_ADMIN",
                 verificationStatus: "ADMIN_VERIFIED",
                 verifiedBy: decoded.uid,
+                verifiedByName: actorName,
                 paidAt: paymentDateIso,
                 channel: paymentMethod,
+                method: paymentMethod,
+                notes,
+                reversed: false,
                 status: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
               }),
               updatedAt: new Date().toISOString(),
@@ -1536,7 +1561,7 @@ export const handler: Handler = async event => {
               studentId: studentDocId,
               studentName,
               programmeEnrollmentId: targetId,
-              billingResponsibility: "STUDENT_SELF_FUNDED",
+              billingResponsibility: resolvedBillingResponsibility,
               status: computed.subscriptionPatch.status,
               planId: `prog_enr_${programId || targetId}`,
               planName: programTitle,
@@ -1578,8 +1603,14 @@ export const handler: Handler = async event => {
           notifyBody = `Your manual payment of ₦${payAmount.toLocaleString()} for ${programTitle} (ref: ${reference}) has been verified.`;
           resultSummary = {
             reference,
+            programmeEnrollmentId: targetId,
+            programId,
+            programTitle,
             subscriptionId: subId,
             status: computed.subscriptionPatch.status,
+            enrollmentStatus: nextEnrollStatus,
+            paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+            amountPaid: computed.cumulativePaid,
             accessUnlocked: computed.accessUnlocked,
             remainingBalance: computed.remainingBalance,
             nextDueAt: computed.subscriptionPatch.nextDueAt,
@@ -1928,6 +1959,174 @@ export const handler: Handler = async event => {
       }
 
       return response(200, { recorded: true, ...resultSummary });
+    }
+
+    // =========================================================================
+    // PART 6B: AUDITABLE MANUAL PAYMENT REVERSAL (Super Admin Only, Atomic)
+    // =========================================================================
+    if (action === "reverse_manual_payment") {
+      if (!isSuperAdmin) {
+        return response(403, {
+          error: "Only a Super Admin can reverse a recorded manual payment.",
+        });
+      }
+
+      const reference = String(body.reference || body.paymentReference || "").trim();
+      const reason = String(body.reason || body.notes || "").trim();
+      const requestedEnrollmentId = String(body.programmeEnrollmentId || "").trim();
+      if (!reference) {
+        return response(400, { error: "Payment reference is required to reverse a manual payment." });
+      }
+      if (!reason) {
+        return response(400, { error: "An explanation/reason is required to reverse a manual payment." });
+      }
+
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Super Admin");
+      const paymentRef = adminDb.collection("payments").doc(reference);
+      const auditRef = adminDb.collection("adminAuditLogs").doc();
+
+      let reversalSummary: Record<string, any> = {};
+
+      await adminDb.runTransaction(async (transaction) => {
+        const paySnap = await transaction.get(paymentRef);
+        if (!paySnap.exists) {
+          throw new Error("PAYMENT_NOT_FOUND");
+        }
+        const payData = { id: paySnap.id, ...(paySnap.data() || {}) } as Record<string, any>;
+        const enrollmentId = requestedEnrollmentId || String(payData.programmeEnrollmentId || "").trim();
+        const subId = String(
+          payData.subscriptionId || (enrollmentId ? `prog_enr_${enrollmentId}` : "")
+        ).trim();
+
+        const enrollRef = enrollmentId
+          ? adminDb.collection("programme_enrollments").doc(enrollmentId)
+          : null;
+        const subRef = subId
+          ? adminDb.collection("billingSubscriptions").doc(subId)
+          : null;
+
+        const [enrollSnap, subSnap] = await Promise.all([
+          enrollRef ? transaction.get(enrollRef) : Promise.resolve(null),
+          subRef ? transaction.get(subRef) : Promise.resolve(null),
+        ]);
+
+        const enrollData = enrollSnap?.exists ? enrollSnap.data() || {} : null;
+        const subData = subSnap?.exists ? subSnap.data() || {} : null;
+
+        const contractAmount = Number(
+          enrollData?.approvedFee ??
+            subData?.amount ??
+            payData.fullContractAmount ??
+            payData.baseAmount ??
+            payData.amount ??
+            0
+        );
+        const priorAmountPaid = Number(
+          enrollData?.amountPaid ?? subData?.amountPaid ?? payData.cumulativeAmountPaid ?? payData.amount ?? 0
+        );
+        const existingHistory = Array.isArray(enrollData?.paymentHistory)
+          ? enrollData.paymentHistory
+          : [];
+
+        const reversal = computeManualPaymentReversalAndTransition({
+          paymentRecord: payData,
+          contractAmount,
+          priorAmountPaid,
+          paymentHistory: existingHistory,
+          allowDepositAccess: Boolean(enrollData?.allowDepositAccess ?? subData?.allowDepositAccess),
+          depositAmount: Number(enrollData?.depositAmount ?? subData?.depositAmount ?? 0),
+          reason,
+          reversedByUid: decoded.uid,
+          reversedByName: actorName,
+          reversedByEmail: email,
+          reversalAuditId: auditRef.id,
+        });
+
+        const previousState = {
+          paymentStatus: enrollData?.paymentStatus ?? subData?.status ?? payData.status ?? null,
+          enrollmentStatus: enrollData?.enrollmentStatus ?? null,
+          amountPaid: priorAmountPaid,
+          remainingBalance: Number(
+            enrollData?.remainingBalance ?? subData?.remainingBalance ?? Math.max(0, contractAmount - priorAmountPaid)
+          ),
+        };
+
+        // Preserve original payment record and append reversal metadata (never delete)
+        transaction.set(paymentRef, reversal.paymentPatch, { merge: true });
+
+        if (enrollRef && enrollSnap?.exists) {
+          transaction.set(
+            enrollRef,
+            {
+              amountPaid: reversal.nextAmountPaid,
+              remainingBalance: reversal.nextRemainingBalance,
+              paymentStatus: reversal.nextPaymentStatus,
+              enrollmentStatus: reversal.nextEnrollmentStatus,
+              lastPaymentReference: reversal.lastActivePaymentReference,
+              lastPaidAt: reversal.lastActivePaidAt,
+              paymentHistory: reversal.updatedPaymentHistory,
+              updatedAt: reversal.paymentPatch.reversedAt,
+            },
+            { merge: true }
+          );
+        }
+
+        if (subRef && subSnap?.exists) {
+          transaction.set(
+            subRef,
+            {
+              status: reversal.nextSubscriptionStatus,
+              amountPaid: reversal.nextAmountPaid,
+              remainingBalance: reversal.nextRemainingBalance,
+              lastPaymentReference: reversal.lastActivePaymentReference,
+              lastSuccessfulPaymentAt: reversal.lastActivePaidAt,
+              updatedAt: reversal.paymentPatch.reversedAt,
+            },
+            { merge: true }
+          );
+        }
+
+        const newState = {
+          paymentStatus: reversal.nextPaymentStatus,
+          enrollmentStatus: reversal.nextEnrollmentStatus,
+          subscriptionStatus: reversal.nextSubscriptionStatus,
+          amountPaid: reversal.nextAmountPaid,
+          remainingBalance: reversal.nextRemainingBalance,
+        };
+
+        transaction.set(auditRef, {
+          action: "REVERSE_MANUAL_PAYMENT",
+          actorUid: decoded.uid,
+          actorEmail: email,
+          actorName,
+          targetType: payData.targetType || (enrollmentId ? "PROGRAMME_ENROLLMENT" : "PAYMENT"),
+          targetId: enrollmentId || String(payData.studentId || payData.userId || reference),
+          programmeEnrollmentId: enrollmentId || null,
+          programId: String(enrollData?.programId || payData.programId || "") || null,
+          programTitle: String(enrollData?.programTitle || payData.programTitle || "") || null,
+          paymentReference: reference,
+          reversedAmount: reversal.reversedAmount,
+          previousState,
+          newState,
+          reason,
+          createdAt: reversal.paymentPatch.reversedAt,
+        });
+
+        reversalSummary = {
+          reversed: true,
+          auditId: auditRef.id,
+          paymentReference: reference,
+          programmeEnrollmentId: enrollmentId || null,
+          reversedAmount: reversal.reversedAmount,
+          amountPaid: reversal.nextAmountPaid,
+          remainingBalance: reversal.nextRemainingBalance,
+          paymentStatus: reversal.nextPaymentStatus,
+          enrollmentStatus: reversal.nextEnrollmentStatus,
+          subscriptionStatus: reversal.nextSubscriptionStatus,
+        };
+      });
+
+      return response(200, reversalSummary);
     }
 
     // =========================================================================
@@ -2583,8 +2782,23 @@ export const handler: Handler = async event => {
     if (code === "SCHOOL_PROGRAMME_NOT_FOUND") {
       return response(404, { error: "Selected school programme was not found." });
     }
-    if (code === "CANNOT_RECORD_PAYMENT_FOR_FREE_PROGRAMME" || code === "CANNOT_RECORD_PAYMENT_FOR_COMPLIMENTARY_PROGRAMME") {
-      return response(400, { error: "Payments cannot be recorded against permanently free or actively complimentary school programmes." });
+    if (code === "CANNOT_RECORD_PAYMENT_FOR_FREE_PROGRAMME" || code === "CANNOT_RECORD_PAYMENT_FOR_COMPLIMENTARY_PROGRAMME" || code === "COMPLIMENTARY_OR_FREE_PROGRAMME_NO_PAYMENT") {
+      return response(400, { error: "Payments cannot be recorded against permanently free or actively complimentary programmes." });
+    }
+    if (code === "SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING") {
+      return response(400, { error: "This programme is school-funded. Record payments at the partner school level rather than as a personal student payment." });
+    }
+    if (code === "MANUAL_PAYMENT_EXCEEDS_BALANCE") {
+      return response(400, { error: "Manual payment amount exceeds the remaining balance due for this programme." });
+    }
+    if (code === "REVERSAL_REASON_REQUIRED") {
+      return response(400, { error: "An administrative explanation is required to reverse a manual payment." });
+    }
+    if (code === "CANNOT_REVERSE_PAYSTACK_PAYMENT") {
+      return response(400, { error: "Paystack payments cannot be reversed with the manual-payment reversal tool. Use the Paystack refund process." });
+    }
+    if (code === "PAYMENT_ALREADY_REVERSED") {
+      return response(409, { error: "This manual payment has already been reversed." });
     }
     if (code === "PREVIOUS_TUTOR_INSUFFICIENT_BALANCE_FOR_REASSIGNMENT") {
       return response(409, { error: "Cannot reassign tutor wallet allocation because the previous tutor has already withdrawn those funds." });

@@ -377,6 +377,7 @@ export async function dispatchSyncEventRecord(params: {
         "X-JBS-Service-Id": ECOSYSTEM_SOURCE_SYSTEM,
         "X-JBS-Key-Id": webhookKey.keyId,
         "X-JBS-Event": params.record.eventType,
+        "X-JBS-Event-Id": envelope.eventId,
         "X-JBS-Delivery-Id": params.record.eventId,
         "X-JBS-Timestamp": timestamp,
         "X-JBS-Nonce": nonce,

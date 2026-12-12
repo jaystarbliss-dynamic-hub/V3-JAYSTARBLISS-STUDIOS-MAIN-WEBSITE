@@ -93,6 +93,7 @@ Every server-to-server call between Build Buds and Jaystarbliss Studios MUST use
 | `X-JBS-Key-Id` | Active webhook key ID (`BUILD_BUDS_WEBHOOK_KEY_ID`, default `jbs-wh-k1`) |
 | `X-JBS-Event` | Exact canonical event name (see list below) |
 | `X-JBS-Delivery-Id` | Unique `eventId` |
+| `X-JBS-Event-Id` | Unique `eventId` (paired with `X-JBS-Delivery-Id` for receiver compatibility) |
 | `X-JBS-Timestamp` | Unix epoch seconds (`±300` seconds window) |
 | `X-JBS-Nonce` | Random 32-char hex nonce for receiver replay protection |
 | `X-JBS-Signature` | `v1=<lowercase_hex_hmac_sha256>` |

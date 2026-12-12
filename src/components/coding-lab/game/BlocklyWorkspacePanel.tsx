@@ -4,7 +4,8 @@ import { Undo2, Redo2, Trash2, RotateCcw, Blocks } from 'lucide-react';
 import type { CodingLabBlockType } from '../../../../api/_lib/coding-lab-game/types';
 
 let blocksRegistered = false;
-let jaystarblissTheme: Blockly.Theme | null = null;
+let jaystarblissLightTheme: Blockly.Theme | null = null;
+let jaystarblissDarkTheme: Blockly.Theme | null = null;
 
 function ensureJaystarblissBlocksRegistered() {
   if (blocksRegistered) return;
@@ -235,7 +236,7 @@ function ensureJaystarblissBlocksRegistered() {
     },
   ]);
 
-  jaystarblissTheme = Blockly.Theme.defineTheme('jaystarbliss_kids_pastel', {
+  jaystarblissLightTheme = Blockly.Theme.defineTheme('jaystarbliss_kids_pastel', {
     name: 'jaystarbliss_kids_pastel',
     base: Blockly.Themes.Classic,
     componentStyles: {
@@ -249,6 +250,28 @@ function ensureJaystarblissBlocksRegistered() {
       insertionMarkerColour: '#0284C7',
       insertionMarkerOpacity: 0.5,
       cursorColour: '#0EA5E9',
+    },
+    fontStyle: {
+      family: 'Plus Jakarta Sans, system-ui, sans-serif',
+      weight: '700',
+      size: 12,
+    },
+  });
+
+  jaystarblissDarkTheme = Blockly.Theme.defineTheme('jaystarbliss_kids_night', {
+    name: 'jaystarbliss_kids_night',
+    base: Blockly.Themes.Classic,
+    componentStyles: {
+      workspaceBackgroundColour: '#0B1324',
+      toolboxBackgroundColour: '#111A2E',
+      toolboxForegroundColour: '#E2E8F0',
+      flyoutBackgroundColour: '#17223B',
+      flyoutForegroundColour: '#F8FAFC',
+      flyoutOpacity: 0.98,
+      scrollbarColour: '#334155',
+      insertionMarkerColour: '#38BDF8',
+      insertionMarkerOpacity: 0.55,
+      cursorColour: '#38BDF8',
     },
     fontStyle: {
       family: 'Plus Jakarta Sans, system-ui, sans-serif',
@@ -356,6 +379,7 @@ interface BlocklyWorkspacePanelProps {
   starterWorkspace?: Record<string, unknown> | null;
   highlightedBlockId?: string | null;
   readOnly?: boolean;
+  isDark?: boolean;
   onChange?: (workspaceJson: Record<string, unknown>) => void;
 }
 
@@ -368,12 +392,15 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
   starterWorkspace,
   highlightedBlockId,
   readOnly = false,
+  isDark = false,
   onChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const workspaceRef = useRef<Blockly.WorkspaceSvg | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const isDarkRef = useRef(isDark);
+  isDarkRef.current = isDark;
 
   const toolboxKey = useMemo(() => `${levelId}::${allowedBlocks.join(',')}::${readOnly}`, [
     levelId,
@@ -386,10 +413,11 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
+    const initialTheme = isDarkRef.current ? jaystarblissDarkTheme : jaystarblissLightTheme;
     const toolbox = readOnly ? undefined : buildToolboxConfig(allowedBlocks);
     const workspace = Blockly.inject(container, {
       toolbox: toolbox as any,
-      theme: jaystarblissTheme || undefined,
+      theme: initialTheme || undefined,
       renderer: 'zelos',
       readOnly,
       trashcan: !readOnly,
@@ -401,14 +429,14 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
       zoom: {
         controls: true,
         wheel: false,
-        startScale: typeof window !== 'undefined' && window.innerWidth < 640 ? 0.78 : 0.92,
+        startScale: typeof window !== 'undefined' && window.innerWidth < 640 ? 0.8 : 0.92,
         maxScale: 1.5,
         minScale: 0.5,
       },
       grid: {
         spacing: 22,
         length: 3,
-        colour: '#DBEAFE',
+        colour: isDarkRef.current ? '#1E293B' : '#DBEAFE',
         snap: true,
       },
     });
@@ -462,6 +490,21 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
     };
   }, [toolboxKey]);
 
+  // Live switch Blockly canvas between Bright and Dark without wiping user blocks
+  useEffect(() => {
+    const ws = workspaceRef.current;
+    if (!ws) return;
+    ensureJaystarblissBlocksRegistered();
+    const targetTheme = isDark ? jaystarblissDarkTheme : jaystarblissLightTheme;
+    if (targetTheme) {
+      try {
+        ws.setTheme(targetTheme);
+      } catch {
+        // Ignore transient theme update errors
+      }
+    }
+  }, [isDark]);
+
   // Highlight active execution block during 3D replay
   useEffect(() => {
     const ws = workspaceRef.current;
@@ -488,15 +531,33 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
   const overBudget = usedBlocks > maxBlocks;
 
   return (
-    <div className="flex flex-col h-full min-h-[300px] sm:min-h-[340px] rounded-2xl border border-sky-200/90 bg-white shadow-xs overflow-hidden">
+    <div
+      className={`flex flex-col h-full min-h-[320px] sm:min-h-[360px] rounded-2xl border shadow-xs overflow-hidden transition-colors ${
+        isDark ? 'border-slate-800 bg-[#0B1324]' : 'border-sky-200/90 bg-white'
+      }`}
+    >
       {/* Compact Mobile-Responsive Workspace Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2 bg-sky-50/80 border-b border-sky-100">
-        <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-extrabold text-slate-800">
-          <Blocks className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-sky-600 shrink-0" />
+      <div
+        className={`flex items-center justify-between gap-2 px-3 py-1.5 sm:py-2 border-b ${
+          isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-sky-50/80 border-sky-100'
+        }`}
+      >
+        <div
+          className={`flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-extrabold ${
+            isDark ? 'text-slate-100' : 'text-slate-800'
+          }`}
+        >
+          <Blocks className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
           <span className="truncate">{readOnly ? 'Submitted Blocks' : 'Code Blocks'}</span>
           <span
             className={`ml-1 text-[11px] font-bold tabular-nums ${
-              overBudget ? 'text-rose-600' : 'text-sky-700'
+              overBudget
+                ? isDark
+                  ? 'text-rose-400'
+                  : 'text-rose-600'
+                : isDark
+                  ? 'text-sky-300'
+                  : 'text-sky-700'
             }`}
           >
             · {usedBlocks}/{maxBlocks}
@@ -508,7 +569,9 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
             <button
               type="button"
               onClick={handleUndo}
-              className="p-1 sm:p-1.5 rounded-full text-sky-700 hover:bg-sky-100 transition-colors cursor-pointer"
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                isDark ? 'text-sky-300 hover:bg-slate-800' : 'text-sky-700 hover:bg-sky-100'
+              }`}
               title="Undo"
             >
               <Undo2 className="w-3.5 h-3.5" />
@@ -516,7 +579,9 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
             <button
               type="button"
               onClick={handleRedo}
-              className="p-1 sm:p-1.5 rounded-full text-sky-700 hover:bg-sky-100 transition-colors cursor-pointer"
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                isDark ? 'text-sky-300 hover:bg-slate-800' : 'text-sky-700 hover:bg-sky-100'
+              }`}
               title="Redo"
             >
               <Redo2 className="w-3.5 h-3.5" />
@@ -524,7 +589,9 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
             <button
               type="button"
               onClick={handleResetWorkspace}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-bold text-sky-700 hover:bg-sky-100 transition-colors cursor-pointer"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                isDark ? 'text-sky-300 hover:bg-slate-800' : 'text-sky-700 hover:bg-sky-100'
+              }`}
               title={starterWorkspace ? 'Reset starter puzzle blocks' : 'Clear workspace'}
             >
               {starterWorkspace ? (
@@ -544,7 +611,7 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
       </div>
 
       {/* Blockly Injection Canvas */}
-      <div ref={containerRef} className="flex-1 w-full min-h-[260px] sm:min-h-[290px]" />
+      <div ref={containerRef} className="flex-1 w-full min-h-[280px] sm:min-h-[310px]" />
     </div>
   );
 };

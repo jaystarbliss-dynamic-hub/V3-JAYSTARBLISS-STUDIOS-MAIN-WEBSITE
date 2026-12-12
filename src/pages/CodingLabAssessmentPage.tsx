@@ -12,6 +12,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { auth, db, getAllClientDatabases } from '../lib/firebase';
+import { useTheme } from '../contexts/ThemeContext';
 import SEO from '../components/ui/SEO';
 import CodingLabEditorHost from '../components/coding-lab/CodingLabEditorHost';
 import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
@@ -31,6 +32,7 @@ import {
   buildAssessmentProjectId,
   loadAssessmentProjectFromFirestore,
 } from '../services/codingLab/CodingLabProjectService';
+import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
 
 interface LoadedAssessmentAttempt {
   attemptId: string;
@@ -66,6 +68,7 @@ interface LoadedAssessmentAttempt {
 const CodingLabAssessmentPage: React.FC = () => {
   const { attemptId } = useParams<{ attemptId: string }>();
   const navigate = useNavigate();
+  const { isDark } = useTheme();
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -161,6 +164,43 @@ const CodingLabAssessmentPage: React.FC = () => {
             navigate(`/portal/student/exams/${encodeURIComponent(attemptId)}`, { replace: true });
           }
           return;
+        }
+
+        // Enforce shared Coding Lab access policy for active (in-progress) student assessment attempts
+        const attemptStatusLower = String(attemptData.status || 'in_progress').toLowerCase();
+        if (attemptStatusLower === 'in_progress') {
+          const portalEntitlement = await evaluatePortalEntitlementFromFirestore('student').catch(
+            () => null
+          );
+          const codingLabDecision = portalEntitlement?.effectiveCapabilities?.codingLabAccess;
+          const isExplicitlyBlocked =
+            codingLabDecision?.source === 'STUDENT_REVOKE_OVERRIDE' ||
+            codingLabDecision?.source === 'ACCOUNT_BLOCKED' ||
+            Boolean(portalEntitlement?.hasNonPaymentRestriction || portalEntitlement?.isManuallyLocked);
+          const hasActiveOverride =
+            codingLabDecision?.allowed === true &&
+            (codingLabDecision.source === 'STUDENT_GRANT_OVERRIDE' ||
+              codingLabDecision.source === 'SCHOOL_OPEN_OVERRIDE');
+
+          if (
+            isExplicitlyBlocked ||
+            (!hasActiveOverride &&
+              portalEntitlement &&
+              (portalEntitlement.isLocked ||
+                (portalEntitlement.effectiveCapabilities &&
+                  !portalEntitlement.effectiveCapabilities.hasCodingLab &&
+                  !portalEntitlement.effectiveCapabilities.hasAssessments)))
+          ) {
+            if (active) {
+              setError(
+                codingLabDecision?.reason ||
+                  portalEntitlement?.message ||
+                  'Coding Lab assessment access is currently restricted for your account.'
+              );
+              setLoading(false);
+            }
+            return;
+          }
         }
 
         const isGameV2 =
@@ -268,16 +308,22 @@ const CodingLabAssessmentPage: React.FC = () => {
 
   if (!CODING_LAB_CONFIG.enabled) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+      <div
+        className={`min-h-screen flex items-center justify-center p-6 ${
+          isDark ? 'bg-[#070D19] text-slate-100' : 'bg-slate-50 text-slate-900'
+        }`}
+      >
         <div className="max-w-md text-center space-y-3">
-          <h1 className="text-xl font-bold text-slate-900">Coding Lab Unavailable</h1>
-          <p className="text-sm text-slate-600">
+          <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            Coding Lab Unavailable
+          </h1>
+          <p className={`text-sm ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
             Coding Lab is currently disabled by platform configuration.
           </p>
           <button
             type="button"
             onClick={() => navigate('/portal/student/exams')}
-            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-sm font-semibold cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold cursor-pointer"
           >
             Back to Assessments
           </button>
@@ -288,11 +334,19 @@ const CodingLabAssessmentPage: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="h-[100dvh] w-full flex flex-col items-center justify-center bg-[#EEF7FF] text-slate-700 gap-3 p-6">
-        <div className="w-14 h-14 rounded-3xl bg-white border-2 border-sky-100 shadow-lg flex items-center justify-center">
+      <div
+        className={`h-[100dvh] w-full flex flex-col items-center justify-center gap-3 p-6 ${
+          isDark ? 'bg-[#070D19] text-slate-200' : 'bg-[#EEF7FF] text-slate-700'
+        }`}
+      >
+        <div
+          className={`w-14 h-14 rounded-3xl border-2 shadow-lg flex items-center justify-center ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+          }`}
+        >
           <Loader2 size={28} className="animate-spin text-sky-500" />
         </div>
-        <div className="text-sm font-extrabold text-slate-800">
+        <div className={`text-sm font-extrabold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
           Preparing Coding Lab Assessment Workspace...
         </div>
       </div>
@@ -301,13 +355,29 @@ const CodingLabAssessmentPage: React.FC = () => {
 
   if (error || !loaded) {
     return (
-      <div className="h-[100dvh] w-full flex items-center justify-center bg-[#EEF7FF] p-6">
-        <div className="max-w-md w-full rounded-3xl bg-white border-2 border-sky-100 p-7 shadow-2xl space-y-4 text-center">
-          <div className="mx-auto w-14 h-14 rounded-3xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center">
+      <div
+        className={`h-[100dvh] w-full flex items-center justify-center p-6 ${
+          isDark ? 'bg-[#070D19]' : 'bg-[#EEF7FF]'
+        }`}
+      >
+        <div
+          className={`max-w-md w-full rounded-3xl border-2 p-7 shadow-2xl space-y-4 text-center ${
+            isDark
+              ? 'bg-slate-900 border-slate-800 text-slate-100'
+              : 'bg-white border-sky-100 text-slate-900'
+          }`}
+        >
+          <div
+            className={`mx-auto w-14 h-14 rounded-3xl border text-rose-500 flex items-center justify-center ${
+              isDark ? 'bg-rose-950/60 border-rose-800' : 'bg-rose-50 border-rose-200'
+            }`}
+          >
             <AlertCircle size={26} />
           </div>
-          <h1 className="text-xl font-black text-slate-900">Unable to Open Assessment</h1>
-          <p className="text-sm font-medium text-slate-600 leading-relaxed">
+          <h1 className={`text-xl font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            Unable to Open Assessment
+          </h1>
+          <p className={`text-sm font-medium leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
             {error || 'Assessment session not found.'}
           </p>
           <button
@@ -339,60 +409,90 @@ const CodingLabAssessmentPage: React.FC = () => {
     );
 
     return (
-      <div className="min-h-[100dvh] w-full flex items-center justify-center bg-[#EEF7FF] p-4 sm:p-6">
+      <div
+        className={`min-h-[100dvh] w-full flex items-center justify-center p-4 sm:p-6 ${
+          isDark ? 'bg-[#070D19]' : 'bg-[#EEF7FF]'
+        }`}
+      >
         <SEO
           title={`${loaded.title} | Coding Lab Assessment`}
           description="Your Coding Lab assessment submission has been saved and locked."
         />
-        <div className="max-w-lg w-full rounded-3xl bg-white border-2 border-sky-100 shadow-2xl overflow-hidden">
+        <div
+          className={`max-w-lg w-full rounded-3xl border-2 shadow-2xl overflow-hidden ${
+            isDark
+              ? 'bg-slate-900 border-slate-800 text-slate-100'
+              : 'bg-white border-sky-100 text-slate-900'
+          }`}
+        >
           <div className="h-3 bg-gradient-to-r from-sky-400 via-emerald-400 to-teal-400" />
           <div className="p-6 sm:p-8 space-y-5">
             <div className="flex items-start gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-50 border-2 border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0 shadow-sm">
+              <div
+                className={`w-12 h-12 rounded-2xl border-2 text-emerald-500 flex items-center justify-center shrink-0 shadow-sm ${
+                  isDark ? 'bg-emerald-950/60 border-emerald-800' : 'bg-emerald-50 border-emerald-200'
+                }`}
+              >
                 <CheckCircle2 size={24} />
               </div>
               <div>
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-extrabold text-emerald-700 uppercase tracking-wider">
+                <div
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold uppercase tracking-wider ${
+                    isDark
+                      ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  }`}
+                >
                   <Lock size={11} />
                   Submitted &amp; Locked
                 </div>
-                <h1 className="text-xl sm:text-2xl font-black text-slate-900 mt-1.5">
+                <h1 className={`text-xl sm:text-2xl font-black mt-1.5 ${isDark ? 'text-white' : 'text-slate-900'}`}>
                   {loaded.title}
                 </h1>
-                <p className="text-xs font-semibold text-slate-500 mt-0.5">
+                <p className={`text-xs font-semibold mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                   {loaded.subject} •{' '}
                   {loaded.engineVersion === 'game-v2' ? '3D Coding Lab' : 'Legacy Scratch Archive'}
                 </p>
               </div>
             </div>
 
-            <p className="text-xs sm:text-sm font-medium text-slate-600 leading-relaxed">
+            <p className={`text-xs sm:text-sm font-medium leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
               Your Coding Lab assessment submission has been verified and locked securely in the LMS.
             </p>
 
             {isReleased && finalScore !== undefined && finalScore !== null ? (
-              <div className="rounded-2xl bg-sky-50/80 border border-sky-100 p-4 flex items-center justify-between">
+              <div
+                className={`rounded-2xl border p-4 flex items-center justify-between ${
+                  isDark ? 'bg-slate-800/80 border-slate-700' : 'bg-sky-50/80 border-sky-100'
+                }`}
+              >
                 <div>
-                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                  <div className={`text-[11px] font-extrabold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                     Released Score
                   </div>
-                  <div className="text-2xl font-black text-slate-900 tabular-nums mt-0.5">
+                  <div className={`text-2xl font-black tabular-nums mt-0.5 ${isDark ? 'text-white' : 'text-slate-900'}`}>
                     {finalScore} / {loaded.maxScore}
                   </div>
                 </div>
                 {finalPercentage !== undefined && finalPercentage !== null && (
                   <div className="text-right">
-                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                    <div className={`text-[11px] font-extrabold uppercase tracking-wider ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
                       Percentage
                     </div>
-                    <div className="text-2xl font-black text-emerald-600 tabular-nums mt-0.5">
+                    <div className="text-2xl font-black text-emerald-500 tabular-nums mt-0.5">
                       {Math.round(finalPercentage)}%
                     </div>
                   </div>
                 )}
               </div>
             ) : (
-              <div className="rounded-2xl bg-sky-50/80 border border-sky-100 p-4 text-xs sm:text-sm font-semibold text-slate-700">
+              <div
+                className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold ${
+                  isDark
+                    ? 'bg-slate-800/80 border-slate-700 text-slate-200'
+                    : 'bg-sky-50/80 border-sky-100 text-slate-700'
+                }`}
+              >
                 Your submission is locked and awaiting tutor review / result release.
               </div>
             )}
@@ -411,7 +511,11 @@ const CodingLabAssessmentPage: React.FC = () => {
                   type="button"
                   onClick={() => void handleDownloadBackup()}
                   disabled={downloadingSb3}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full border text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50 ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                  }`}
                 >
                   {downloadingSb3 ? (
                     <Loader2 size={14} className="animate-spin" />
@@ -424,7 +528,11 @@ const CodingLabAssessmentPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => navigate('/portal/student/exams')}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-xs sm:text-sm font-bold cursor-pointer"
+                className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full border text-xs sm:text-sm font-bold cursor-pointer ${
+                  isDark
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
+                }`}
               >
                 <ArrowLeft size={14} />
                 Back to Assessments
@@ -444,7 +552,11 @@ const CodingLabAssessmentPage: React.FC = () => {
       ALL_BUILTIN_CODING_LAB_LEVELS[0];
 
     return (
-      <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#EEF7FF]">
+      <div
+        className={`h-[100dvh] w-full flex flex-col overflow-hidden ${
+          isDark ? 'bg-[#070D19]' : 'bg-[#EEF7FF]'
+        }`}
+      >
         <SEO
           title={`${loaded.title} | Coding Lab Assessment`}
           description="Dedicated full-screen 3D Coding Lab assessment workspace."
@@ -464,6 +576,12 @@ const CodingLabAssessmentPage: React.FC = () => {
               ? `Attempt ${loaded.attemptNumber}/${loaded.maxAttempts}`
               : 'Assessment'
           }
+          accountOwner={{
+            name: loaded.learnerName,
+            roleLabel: 'Student · Official Assessment',
+            onPortal: () => navigate('/portal/student/exams'),
+            portalLabel: 'Back to Assessments',
+          }}
           backLabel="Back to Assessments"
           onBack={() => navigate('/portal/student/exams')}
           onSubmitOfficialWork={async ({ workspaceJson, compiledAst, heroStyle, reason }) => {

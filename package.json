@@ -15,7 +15,9 @@
     "test:friendly-errors": "node --experimental-strip-types --test tests/friendly-errors.test.mjs",
     "test:ecosystem": "node --experimental-strip-types --test tests/ecosystem-build-buds.test.mjs",
     "test:schedules": "node --experimental-strip-types --test tests/unified-class-schedules-calendar.test.mjs",
-    "test:rules-static": "node --test tests/firestore-rules-static.test.mjs"
+    "test:rules-static": "node --test tests/firestore-rules-static.test.mjs",
+    "test:coding-lab-access": "node --experimental-strip-types --test tests/coding-lab-access-override.test.mjs",
+    "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

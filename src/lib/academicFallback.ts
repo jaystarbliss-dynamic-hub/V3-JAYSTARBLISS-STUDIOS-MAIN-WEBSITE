@@ -476,20 +476,23 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
 export async function fetchAcademicStudentsFallback(options?: {
   scope?: string;
   schoolId?: string;
+  forceRefresh?: boolean;
 }): Promise<AcademicStudentRecord[]> {
   const effective = getEffectiveAuth();
   const currentUser = auth.currentUser;
   if (!currentUser && !effective.isMasquerading) return [];
 
   const cacheKey = `academic_students_${options?.scope || 'auto'}_${options?.schoolId || 'all'}`;
-  const cachedStudents = getPortalCache<AcademicStudentRecord[]>(
-    cacheKey,
-    undefined,
-    PORTAL_CACHE_TTL.OPERATIONAL_FRESH_MS,
-    { allowStale: false }
-  );
-  if (cachedStudents?.data) {
-    return cachedStudents.data;
+  if (!options?.forceRefresh) {
+    const cachedStudents = getPortalCache<AcademicStudentRecord[]>(
+      cacheKey,
+      undefined,
+      PORTAL_CACHE_TTL.OPERATIONAL_FRESH_MS,
+      { allowStale: false }
+    );
+    if (cachedStudents?.data) {
+      return cachedStudents.data;
+    }
   }
 
   return deduplicatePendingRequest(
@@ -591,7 +594,7 @@ export async function fetchAcademicStudentsFallback(options?: {
           });
 
           tutorIdBatches.forEach((batch) => {
-            for (const field of ['tutorId', 'staffId', 'assignedTutorId'] as const) {
+            for (const field of ['tutorId', 'staffId', 'assignedTutorId', 'assignedStaffId', 'instructorId'] as const) {
               stdQueries.push(
                 getDocs(query(collection(db, 'students'), where(field, 'in', batch), limit(120))).catch(
                   () => ({ docs: [] })
@@ -603,6 +606,20 @@ export async function fetchAcademicStudentsFallback(options?: {
                 )
               );
             }
+            stdQueries.push(
+              getDocs(
+                query(collection(db, 'students'), where('assignedTutorIds', 'array-contains-any', batch), limit(120))
+              ).catch(() => ({ docs: [] }))
+            );
+            indQueries.push(
+              getDocs(
+                query(
+                  collection(db, 'individualStudents'),
+                  where('assignedTutorIds', 'array-contains-any', batch),
+                  limit(120)
+                )
+              ).catch(() => ({ docs: [] }))
+            );
             enrollQueries.push(
               getDocs(query(collection(db, 'enrollment_requests'), where('tutorId', 'in', batch), limit(100))).catch(
                 () => ({ docs: [] })
@@ -614,11 +631,21 @@ export async function fetchAcademicStudentsFallback(options?: {
             stdQueries.push(
               getDocs(query(collection(db, 'students'), where('tutorEmail', '==', ctx.email), limit(80))).catch(
                 () => ({ docs: [] })
-              )
+              ),
+              getDocs(
+                query(collection(db, 'students'), where('assignedTutorEmails', 'array-contains', ctx.email), limit(80))
+              ).catch(() => ({ docs: [] }))
             );
             indQueries.push(
               getDocs(
                 query(collection(db, 'individualStudents'), where('tutorEmail', '==', ctx.email), limit(80))
+              ).catch(() => ({ docs: [] })),
+              getDocs(
+                query(
+                  collection(db, 'individualStudents'),
+                  where('assignedTutorEmails', 'array-contains', ctx.email),
+                  limit(80)
+                )
               ).catch(() => ({ docs: [] }))
             );
           }
@@ -708,6 +735,18 @@ export async function fetchAcademicStudentsFallback(options?: {
 
           if (ctx.email && normLower(s.tutorEmail) === ctx.email) return true;
           if (nameLower && normLower(s.tutorName || s.assignedTutorName) === nameLower) return true;
+
+          if (Array.isArray(s.assignedTutorIds)) {
+            if (s.assignedTutorIds.some((id: any) => ctx.aliasTutorIds.has(String(id || '').trim()))) {
+              return true;
+            }
+          }
+
+          if (ctx.email && Array.isArray(s.assignedTutorEmails)) {
+            if (s.assignedTutorEmails.some((em: any) => normLower(em) === ctx.email)) {
+              return true;
+            }
+          }
 
           if (Array.isArray(s.assignedTutors)) {
             const matchedInArray = s.assignedTutors.some((at: any) => {

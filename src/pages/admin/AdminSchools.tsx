@@ -38,6 +38,8 @@ import {
 import {
   normalizeSchoolProgrammeRecord,
 } from '../../lib/schoolProgrammeEntitlement';
+import { SchoolCodingLabAccessPanel } from '../../components/admin/SchoolCodingLabAccessPanel';
+import type { SchoolCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
 
 /**
  * Recursively removes `undefined` properties and array entries before writing to Firestore.
@@ -177,6 +179,7 @@ export interface SchoolData {
   createdBy?: string;
   createdByEmail?: string;
   adminUid?: string;
+  codingLabAccessOverride?: SchoolCodingLabAccessOverride | null;
 }
 
 interface ExamPasscode {
@@ -226,6 +229,9 @@ const labelClass = 'block text-[11px] font-black uppercase tracking-wider text-s
 const AdminSchools: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
+  const isSuperAdmin =
+    ['super_admin', 'superadmin'].includes(String(sessionStorage.getItem('userRole') || '').toLowerCase()) ||
+    String(auth.currentUser?.email || sessionStorage.getItem('userEmail') || '').toLowerCase() === 'johnrufai242@gmail.com';
   
   // State
   const [schools, setSchools] = useState<SchoolData[]>(DEFAULT_SCHOOLS);
@@ -1706,6 +1712,42 @@ const AdminSchools: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                {isSuperAdmin && selectedSchool && (
+                  <SchoolCodingLabAccessPanel
+                    school={{
+                      id: selectedSchool.id,
+                      name: selectedSchool.name,
+                      status: selectedSchool.status || selectedSchool.accountStatus,
+                      codingLabAccessOverride: selectedSchool.codingLabAccessOverride || null,
+                      programs: programsList,
+                    }}
+                    eligibleActiveStudentCount={
+                      cadets.filter(
+                        (c) =>
+                          !['SUSPENDED', 'DISABLED', 'BANNED', 'BLOCKED'].includes(
+                            String(c.status || 'ACTIVE').toUpperCase()
+                          )
+                      ).length
+                    }
+                    programmeCodingLabCount={
+                      programsList.filter(
+                        (p) =>
+                          p.hasCodingLab === true &&
+                          String(p.status || 'ACTIVE').toUpperCase() === 'ACTIVE'
+                      ).length
+                    }
+                    onOverrideUpdated={(nextOverride) => {
+                      setSchools((prev) =>
+                        prev.map((sc) =>
+                          sc.id === selectedSchool.id
+                            ? { ...sc, codingLabAccessOverride: nextOverride }
+                            : sc
+                        )
+                      );
+                    }}
+                  />
+                )}
               </div>
             </div>
           )}

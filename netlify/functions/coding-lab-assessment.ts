@@ -160,6 +160,45 @@ export const handler: Handler = async (event) => {
   const checkCodingAssessmentEntitlement = async () => {
     if (isTutorRole(caller.role) || isPlatformAdminRole(caller.role)) return null;
     const entitlement = await resolveEntitlementForUser({ uid, email });
+    const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
+    const hasExplicitRevokeOrBlock =
+      codingLabDecision?.source === 'STUDENT_REVOKE_OVERRIDE' ||
+      codingLabDecision?.source === 'ACCOUNT_BLOCKED';
+    const hasActiveCodingLabOverride =
+      codingLabDecision?.allowed === true &&
+      (codingLabDecision.source === 'STUDENT_GRANT_OVERRIDE' ||
+        codingLabDecision.source === 'SCHOOL_OPEN_OVERRIDE');
+
+    if (hasExplicitRevokeOrBlock) {
+      return {
+        statusCode: 403,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: false,
+          code: codingLabDecision?.source === 'ACCOUNT_BLOCKED' ? 'PORTAL_LOCKED' : 'CAPABILITY_RESTRICTED',
+          error:
+            codingLabDecision?.reason ||
+            'Coding Lab assessment access has been restricted for your account.',
+        }),
+      };
+    }
+
+    if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
+      return {
+        statusCode: 423,
+        headers: HEADERS,
+        body: JSON.stringify({
+          ok: false,
+          code: 'PORTAL_LOCKED',
+          error: entitlement.message || 'Portal access is restricted. Coding Lab assessments cannot be submitted.',
+        }),
+      };
+    }
+
+    if (hasActiveCodingLabOverride) {
+      return null;
+    }
+
     if (entitlement.isLocked) {
       return {
         statusCode: 423,
@@ -182,7 +221,9 @@ export const handler: Handler = async (event) => {
         body: JSON.stringify({
           ok: false,
           code: 'CAPABILITY_RESTRICTED',
-          error: 'Your currently active programme(s) do not include Coding Lab or Assessment access.',
+          error:
+            codingLabDecision?.reason ||
+            'Your currently active programme(s) do not include Coding Lab or Assessment access.',
         }),
       };
     }

@@ -240,7 +240,7 @@ const StaffDashboard: React.FC = () => {
           // 1. Fetch Assigned Students, Assigned Schools, Tutor Profile & Tutor Alias Context concurrently
           const targetUid = effective.effectiveUid || currentUser?.uid || '';
           const [loadedStudents, loadedSchools, tutorCtx, tutorDocSnap, userDocSnap] = await Promise.all([
-            fetchAcademicStudentsFallback().catch(() => []),
+            fetchAcademicStudentsFallback({ forceRefresh }).catch(() => []),
             fetchAcademicSchoolsFallback().catch(() => []),
             resolveTutorAssignedContext().catch(() => null),
             targetUid ? getDoc(doc(db, 'tutors', targetUid)).catch(() => null) : Promise.resolve(null),

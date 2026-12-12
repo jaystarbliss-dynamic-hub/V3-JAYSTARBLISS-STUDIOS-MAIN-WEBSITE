@@ -10,7 +10,7 @@
  * - Deterministic notification deduplication keys
  */
 
-import { formatLagosDate, parseDateSafe } from "./subscription-core";
+import { formatLagosDate, parseDateSafe } from "./subscription-core.ts";
 
 export type LockReasonCode =
   | "PAYMENT_OVERDUE"

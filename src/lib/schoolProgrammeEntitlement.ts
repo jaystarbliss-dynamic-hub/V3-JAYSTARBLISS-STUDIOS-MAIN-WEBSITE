@@ -10,6 +10,39 @@ import {
   type ProgramLifecyclePolicy,
   type ProgramRenewalMethod,
 } from './programHierarchy.js';
+import {
+  evaluateSchoolCodingLabOverrideStatus,
+  isCodingLabOverrideExpired,
+  isStudentAccountBlockedForCodingLab,
+  normalizeSchoolCodingLabOverride,
+  normalizeStudentCodingLabOverride,
+  resolveEffectiveCodingLabAccess,
+  type CodingLabAccessSource,
+  type CodingLabOverrideStatus,
+  type EffectiveCodingLabAccessResult,
+  type SchoolCodingLabAccessOverride,
+  type SchoolCodingLabOverrideMode,
+  type SchoolCodingLabOverrideSummary,
+  type StudentCodingLabAccessOverride,
+  type StudentCodingLabOverrideMode,
+} from './codingLabAccessOverride.js';
+
+export {
+  evaluateSchoolCodingLabOverrideStatus,
+  isCodingLabOverrideExpired,
+  isStudentAccountBlockedForCodingLab,
+  normalizeSchoolCodingLabOverride,
+  normalizeStudentCodingLabOverride,
+  resolveEffectiveCodingLabAccess,
+  type CodingLabAccessSource,
+  type CodingLabOverrideStatus,
+  type EffectiveCodingLabAccessResult,
+  type SchoolCodingLabAccessOverride,
+  type SchoolCodingLabOverrideMode,
+  type SchoolCodingLabOverrideSummary,
+  type StudentCodingLabAccessOverride,
+  type StudentCodingLabOverrideMode,
+};
 
 export const CANONICAL_CLASSES: string[] = RAW_CANONICAL_CLASSES.filter(
   (c: string) => c && c.toLowerCase() !== 'all'
@@ -1187,11 +1220,14 @@ export function resolveSchoolCodingLabEligibility(params: {
   targetClasses?: string[] | null;
   programmeId?: string | null;
   studentDoc?: Record<string, any> | null;
+  userDoc?: Record<string, any> | null;
   now?: Date;
 }): {
   eligible: boolean;
   reason: string;
+  source: CodingLabAccessSource;
   qualifyingProgrammes: NormalizedSchoolProgramme[];
+  overrideDecision: EffectiveCodingLabAccessResult;
 } {
   const {
     schoolDoc,
@@ -1201,32 +1237,53 @@ export function resolveSchoolCodingLabEligibility(params: {
     targetClasses,
     programmeId,
     studentDoc,
+    userDoc,
     now = new Date(),
   } = params;
 
-  if (!schoolDoc) {
+  const finalize = (
+    programmeHasCodingLab: boolean,
+    programmeEligibleReason: string,
+    qualifyingProgrammes: NormalizedSchoolProgramme[]
+  ) => {
+    const decision = resolveEffectiveCodingLabAccess({
+      studentDoc,
+      userDoc,
+      schoolDoc,
+      schoolId: schoolDoc?.id || schoolDoc?.schoolId || studentDoc?.schoolId || null,
+      programmeHasCodingLab,
+      programmeEligibleReason,
+      hasNonPaymentAccountLock: false,
+      now,
+    });
     return {
-      eligible: false,
-      reason: 'Coding Lab is only available to partner schools with an approved Coding Lab programme.',
-      qualifyingProgrammes: [],
+      eligible: decision.allowed,
+      reason: decision.reason,
+      source: decision.source,
+      qualifyingProgrammes: decision.allowed ? qualifyingProgrammes : [],
+      overrideDecision: decision,
     };
+  };
+
+  if (!schoolDoc) {
+    return finalize(
+      false,
+      'Coding Lab is only available to partner schools with an approved Coding Lab programme.',
+      []
+    );
   }
 
   const schoolId = String(schoolDoc.id || schoolDoc.schoolId || '').trim();
   if (!schoolId || schoolId === 'PRIVATE_LEARNERS' || schoolId.toLowerCase() === 'private' || schoolId.toLowerCase() === 'individual') {
-    return {
-      eligible: false,
-      reason: 'Coding Lab is not available for private or unassigned learners.',
-      qualifyingProgrammes: [],
-    };
+    return finalize(false, 'Coding Lab is not available for private or unassigned learners.', []);
   }
 
   if (!isSchoolBillingEntitledForOperations({ schoolDoc, subscriptionDoc, isLocked, now })) {
-    return {
-      eligible: false,
-      reason: 'School programme payment activation is required before Coding Lab can be accessed.',
-      qualifyingProgrammes: [],
-    };
+    return finalize(
+      false,
+      'School programme payment activation is required before Coding Lab can be accessed.',
+      []
+    );
   }
 
   const rawPrograms = Array.isArray(schoolDoc.programs) ? schoolDoc.programs : [];
@@ -1253,11 +1310,11 @@ export function resolveSchoolCodingLabEligibility(params: {
   });
 
   if (activeCodingLabProgs.length === 0) {
-    return {
-      eligible: false,
-      reason: 'No active paid or complimentary programme with Coding Lab enabled is configured for this school.',
-      qualifyingProgrammes: [],
-    };
+    return finalize(
+      false,
+      'No active paid or complimentary programme with Coding Lab enabled is configured for this school.',
+      []
+    );
   }
 
   // Filter by requested programmeId if provided
@@ -1268,11 +1325,11 @@ export function resolveSchoolCodingLabEligibility(params: {
       (p) => p.id.toLowerCase() === reqId || p.name.toLowerCase() === reqId
     );
     if (candidateProgs.length === 0) {
-      return {
-        eligible: false,
-        reason: 'The selected school programme does not have Coding Lab enabled or is not active.',
-        qualifyingProgrammes: [],
-      };
+      return finalize(
+        false,
+        'The selected school programme does not have Coding Lab enabled or is not active.',
+        []
+      );
     }
   }
 
@@ -1298,11 +1355,11 @@ export function resolveSchoolCodingLabEligibility(params: {
       classesToCheck.some((cls) => doesProgrammeCoverClass(prog, cls))
     );
     if (candidateProgs.length === 0) {
-      return {
-        eligible: false,
-        reason: 'No active Coding Lab programme covers the selected class/grade at this school.',
-        qualifyingProgrammes: [],
-      };
+      return finalize(
+        false,
+        'No active Coding Lab programme covers the selected class/grade at this school.',
+        []
+      );
     }
   }
 
@@ -1352,19 +1409,19 @@ export function resolveSchoolCodingLabEligibility(params: {
             Boolean(p.isGeneralProgram)
         );
         if (candidateProgs.length === 0) {
-          return {
-            eligible: false,
-            reason: 'Learner is enrolled in a school programme that does not include Coding Lab or whose Coding Lab programme has expired.',
-            qualifyingProgrammes: [],
-          };
+          return finalize(
+            false,
+            'Learner is enrolled in a school programme that does not include Coding Lab or whose Coding Lab programme has expired.',
+            []
+          );
         }
       }
     }
   }
 
-  return {
-    eligible: true,
-    reason: 'Qualifies for Coding Lab under active paid or complimentary school programme.',
-    qualifyingProgrammes: candidateProgs,
-  };
+  return finalize(
+    true,
+    'Qualifies for Coding Lab under active paid or complimentary school programme.',
+    candidateProgs
+  );
 }
