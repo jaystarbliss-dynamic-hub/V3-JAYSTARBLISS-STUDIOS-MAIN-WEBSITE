@@ -8,9 +8,13 @@ import {
   isPortalRouteAllowedByCapabilities,
   isPortalRouteAllowedDuringLockdown,
 } from '../../api/_lib/subscription-core';
-import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
-import { getEffectiveAuth, isMasqueradingActive } from '../utils/impersonation';
+import { getEffectiveAuth } from '../utils/impersonation';
 import { getPortalCache, setPortalCache } from '../lib/portalDataCache';
+import {
+  buildEntitlementSnapshotFingerprint,
+  invalidateStudentDashboardCache,
+  resolveAuthoritativePortalEntitlement,
+} from '../lib/authoritativeEntitlement';
 
 export const ENTITLEMENT_REFRESH_EVENT = 'jaystarbliss:entitlement-refresh';
 const ENTITLEMENT_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours per login session
@@ -67,7 +71,17 @@ export const SubscriptionEntitlementProvider: React.FC<{
 
   const persistEntitlement = useCallback(
     (result: PortalEntitlementResult | null) => {
-      setEntitlement(result);
+      setEntitlement((prev) => {
+        if (
+          normalizedRole === 'student' &&
+          result &&
+          buildEntitlementSnapshotFingerprint(prev) !==
+            buildEntitlementSnapshotFingerprint(result)
+        ) {
+          invalidateStudentDashboardCache();
+        }
+        return result;
+      });
       if (result && isManagedRole) {
         setPortalCache('entitlement', result, { roleHint: normalizedRole, sessionOnly: true });
       }
@@ -82,58 +96,23 @@ export const SubscriptionEntitlementProvider: React.FC<{
       return null;
     }
 
-    const user = auth.currentUser;
-    if (!user) {
-      setLoading(false);
-      return null;
-    }
-
-    const resolveViaFirestore = async (): Promise<PortalEntitlementResult | null> => {
-      try {
-        const clientResult = await evaluatePortalEntitlementFromFirestore(normalizedRole);
-        if (clientResult) {
-          persistEntitlement(clientResult);
-          setError(null);
-          return clientResult;
-        }
-      } catch (fallbackErr) {
-        setError(fallbackErr instanceof Error ? fallbackErr.message : 'Unable to verify subscription status.');
-      }
-      return null;
-    };
-
     try {
-      // When a platform administrator is impersonating/viewing a school, parent, or student account,
-      // evaluate the target account's actual entitlement from Firestore so restricted states are faithfully shown.
-      if (isMasqueradingActive()) {
-        return await resolveViaFirestore();
-      }
-
-      const token = await user.getIdToken();
-      const response = await fetch('/api/subscription-status', {
-        method: 'GET',
-        cache: 'no-store',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Cache-Control': 'no-cache',
-        },
-      });
-      const contentType = response.headers.get('content-type') || '';
-      const payload = contentType.includes('application/json')
-        ? await response.json().catch(() => ({}))
-        : {};
-
-      if ((response.ok || response.status === 423) && payload?.entitlement) {
-        const resolved = payload.entitlement as PortalEntitlementResult;
-        persistEntitlement(resolved);
+      const resolution = await resolveAuthoritativePortalEntitlement(normalizedRole);
+      if (resolution.status === 'ok') {
+        persistEntitlement(resolution.entitlement);
         setError(null);
-        return resolved;
+        return resolution.entitlement;
       }
-
-      // Preview / Vite dev fallback (`{ ok: true, fallback: true }`) or unavailable serverless function
-      return await resolveViaFirestore();
-    } catch {
-      return await resolveViaFirestore();
+      if (resolution.status === 'unauthenticated') {
+        setEntitlement(null);
+        setError(null);
+        return null;
+      }
+      setError(resolution.message);
+      return null;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify subscription status.');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -275,16 +254,31 @@ export const SubscriptionEntitlementProvider: React.FC<{
       unsubs.push(unsub);
     };
 
+    const sessionStudentDocId =
+      normalizedRole === 'student' && !effective.isMasquerading && typeof sessionStorage !== 'undefined'
+        ? String(sessionStorage.getItem('studentDocId') || '').trim()
+        : '';
+
     if (targetUid) {
       subscribeDoc(doc(db, 'users', targetUid));
       if (normalizedRole === 'student') {
         subscribeQuery(query(collection(db, 'students'), where('firebaseUid', '==', targetUid), limit(5)));
         subscribeQuery(query(collection(db, 'individualStudents'), where('firebaseUid', '==', targetUid), limit(5)));
+        subscribeQuery(query(collection(db, 'students'), where('userId', '==', targetUid), limit(5)));
+        subscribeQuery(query(collection(db, 'individualStudents'), where('userId', '==', targetUid), limit(5)));
       }
     }
-    if (normalizedRole === 'student' && activeAccountId && activeAccountId !== targetUid) {
-      subscribeDoc(doc(db, 'students', activeAccountId));
-      subscribeDoc(doc(db, 'individualStudents', activeAccountId));
+    const extraStudentDocId =
+      normalizedRole === 'student'
+        ? (activeAccountId && activeAccountId !== targetUid
+            ? activeAccountId
+            : sessionStudentDocId && sessionStudentDocId !== targetUid
+            ? sessionStudentDocId
+            : '')
+        : '';
+    if (extraStudentDocId) {
+      subscribeDoc(doc(db, 'students', extraStudentDocId));
+      subscribeDoc(doc(db, 'individualStudents', extraStudentDocId));
     }
     if (targetSchoolId) {
       subscribeDoc(doc(db, 'schools', targetSchoolId));

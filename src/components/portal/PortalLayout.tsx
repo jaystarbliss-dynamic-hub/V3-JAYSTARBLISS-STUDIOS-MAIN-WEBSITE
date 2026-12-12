@@ -459,7 +459,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
     const hydrateStudentState = async () => {
       try {
-        const [studentSnap, indStudentSnap, userSnap] = await Promise.all([
+        let [studentSnap, indStudentSnap, userSnap] = await Promise.all([
           studentDocId ? getDoc(doc(db, 'students', studentDocId)).catch(() => null) : Promise.resolve(null),
           studentDocId ? getDoc(doc(db, 'individualStudents', studentDocId)).catch(() => null) : Promise.resolve(null),
           uid && (!isMasqueradingStudent || uid !== auth.currentUser?.uid)
@@ -469,11 +469,46 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
         if (!active) return;
 
-        const studentData = studentSnap?.exists()
-          ? (studentSnap.data() as any)
+        let resolvedDocId = studentSnap?.exists()
+          ? studentSnap.id
           : indStudentSnap?.exists()
-          ? (indStudentSnap.data() as any)
+          ? indStudentSnap.id
+          : '';
+        let studentData: any = studentSnap?.exists()
+          ? { ...(indStudentSnap?.exists() ? indStudentSnap.data() : {}), ...studentSnap.data() }
+          : indStudentSnap?.exists()
+          ? { ...indStudentSnap.data() }
           : null;
+
+        if (!studentData && uid && (!isMasqueradingStudent || uid !== auth.currentUser?.uid)) {
+          const [stdByFbUid, indByFbUid, stdByUserId, indByUserId] = await Promise.all([
+            getDocs(query(collection(db, 'students'), where('firebaseUid', '==', uid), limit(1))).catch(() => null),
+            getDocs(query(collection(db, 'individualStudents'), where('firebaseUid', '==', uid), limit(1))).catch(() => null),
+            getDocs(query(collection(db, 'students'), where('userId', '==', uid), limit(1))).catch(() => null),
+            getDocs(query(collection(db, 'individualStudents'), where('userId', '==', uid), limit(1))).catch(() => null),
+          ]);
+          if (!active) return;
+          const matchedStd = stdByFbUid?.docs?.[0] || stdByUserId?.docs?.[0] || null;
+          const matchedInd = indByFbUid?.docs?.[0] || indByUserId?.docs?.[0] || null;
+          if (matchedStd || matchedInd) {
+            resolvedDocId = matchedStd?.id || matchedInd?.id || '';
+            studentData = {
+              ...(matchedInd ? matchedInd.data() : {}),
+              ...(matchedStd ? matchedStd.data() : {}),
+            };
+          }
+        }
+
+        if (resolvedDocId && !isMasqueradingStudent) {
+          try {
+            if (!sessionStorage.getItem('studentDocId')) {
+              sessionStorage.setItem('studentDocId', resolvedDocId);
+            }
+          } catch {
+            // ignore storage errors
+          }
+        }
+
         const userData = userSnap?.exists() ? (userSnap.data() as any) : null;
 
         if (studentData) {
@@ -483,11 +518,19 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
             sessionStorage.setItem('userName', realStudentName);
           }
           const featureAccess = studentData.featureAccess || {};
+          const userFeatureAccess = userData?.featureAccess || {};
           const deliveryMode = normalizeMode(studentData.deliveryMode || studentData.classScheduleDetails?.deliveryMode);
           const registrationSource = normalizeMode(studentData.registrationSource);
           const next = {
             assessments: featureAccess.assessments === true,
-            edClub: featureAccess.edClub === true || studentData.edClubEnabled === true,
+            edClub:
+              featureAccess.edClub === true ||
+              featureAccess.edclub === true ||
+              studentData.edClubEnabled === true ||
+              studentData.edclubEnabled === true ||
+              userFeatureAccess.edClub === true ||
+              userFeatureAccess.edclub === true ||
+              userData?.edClubEnabled === true,
             deliveryMode,
             registrationSource
           };
@@ -778,7 +821,11 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         entitlement.effectiveCapabilities.hasOnlyExpiredProgrammes)
   );
   const showEdClubNav = hasProgrammeCaps
-    ? Boolean(entitlement?.effectiveCapabilities?.hasEdclub && !entitlement?.basicHistoricalOnlyMode)
+    ? Boolean(
+        entitlement?.effectiveCapabilities?.hasEdclub &&
+          !entitlement?.basicHistoricalOnlyMode &&
+          !entitlement?.isLocked
+      )
     : Boolean(studentFeatures.edClub);
   const showCodingLabTour =
     CODING_LAB_CONFIG.enabled &&

@@ -41,6 +41,7 @@ import type {
   StudentCodingLabProgressSummary,
 } from '../../api/_lib/coding-lab-game/types';
 import { isPlatformAdminRole, isTutorRole } from '../../api/_lib/jdi-assessment.js';
+import { evaluateCodingLabLaunchEligibility } from '../../api/_lib/subscription-core';
 import { resolveEntitlementForUser } from '../../api/_lib/subscription-service';
 
 const HEADERS = {
@@ -88,74 +89,23 @@ async function verifyStudentCodingLabEntitlement(params: {
     uid: params.uid,
     email: params.email,
   });
-  const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
-  const hasExplicitRevokeOrBlock =
-    codingLabDecision?.source === 'STUDENT_REVOKE_OVERRIDE' ||
-    codingLabDecision?.source === 'ACCOUNT_BLOCKED';
-  const hasActiveCodingLabOverride =
-    codingLabDecision?.allowed === true &&
-    (codingLabDecision.source === 'STUDENT_GRANT_OVERRIDE' ||
-      codingLabDecision.source === 'SCHOOL_OPEN_OVERRIDE');
-
-  if (hasExplicitRevokeOrBlock) {
-    return json(403, {
-      ok: false,
-      code: codingLabDecision?.source === 'ACCOUNT_BLOCKED' ? 'PORTAL_LOCKED' : 'CAPABILITY_RESTRICTED',
-      error:
-        codingLabDecision?.reason ||
-        'Coding Lab access is currently restricted for your account.',
-    });
-  }
-
   const isRestrictedOnboarding =
     String(params.caller.userData?.portalAccessStatus || '').toLowerCase() === 'restricted';
 
-  if (isRestrictedOnboarding) {
-    if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
-      return json(423, {
-        ok: false,
-        code: 'PORTAL_LOCKED',
-        error: entitlement.message || 'Your account access is currently restricted.',
-      });
-    }
-    return null;
-  }
+  const eligibility = evaluateCodingLabLaunchEligibility(entitlement, {
+    isRestrictedOnboarding,
+    isTutorOrAdmin: false,
+  });
 
-  if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
-    return json(423, {
+  if (!eligibility.allowed) {
+    const isPortalLock = eligibility.reasonCode === 'PORTAL_LOCKED' || eligibility.reasonCode === 'ACCOUNT_BLOCKED';
+    return json(isPortalLock ? 423 : 403, {
       ok: false,
-      code: 'PORTAL_LOCKED',
-      error:
-        entitlement.message ||
-        'Portal access is currently locked due to an active account restriction.',
-    });
-  }
-
-  // An active Super Admin Coding Lab override unlocks Coding Lab without altering financial/billing state
-  if (hasActiveCodingLabOverride) {
-    return null;
-  }
-
-  if (entitlement.isLocked) {
-    return json(423, {
-      ok: false,
-      code: 'PORTAL_LOCKED',
-      error:
-        entitlement.message ||
-        'Portal access is currently locked due to an active billing or account restriction.',
-    });
-  }
-
-  if (
-    entitlement.basicHistoricalOnlyMode ||
-    (entitlement.effectiveCapabilities && !entitlement.effectiveCapabilities.hasCodingLab)
-  ) {
-    return json(403, {
-      ok: false,
-      code: 'CAPABILITY_RESTRICTED',
-      error:
-        codingLabDecision?.reason ||
-        'Coding Lab is not enabled for your currently active programme(s). Please enrol in or renew a programme with Coding Lab access.',
+      code: isPortalLock ? 'PORTAL_LOCKED' : 'CAPABILITY_RESTRICTED',
+      reasonCode: eligibility.reasonCode,
+      basicHistoricalOnlyMode: Boolean(entitlement.basicHistoricalOnlyMode),
+      hasCodingLab: Boolean(entitlement.effectiveCapabilities?.hasCodingLab),
+      error: eligibility.message,
     });
   }
 

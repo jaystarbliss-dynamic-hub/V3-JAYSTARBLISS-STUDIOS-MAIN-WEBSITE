@@ -111,6 +111,7 @@ export interface SchoolProgram {
 
   costPerStudent?: number;
   hasEdclub?: boolean;
+  hasEdclubCustomized?: boolean;
   hasResources?: boolean;
   hasAssessments?: boolean;
   hasLiveClasses?: boolean;
@@ -2063,7 +2064,9 @@ const AdminSchools: React.FC = () => {
                                                   description: cat.description,
                                                   level: cat.level || 'All Grades',
                                                   hasCodingLab: Boolean(cat.hasCodingLab),
+                                                  hasCodingLabCustomized: false,
                                                   hasEdclub: Boolean(cat.hasEdclub),
+                                                  hasEdclubCustomized: false,
                                                   hasResources: cat.hasResources !== false,
                                                   hasAssessments: cat.hasAssessments !== false,
                                                   hasLiveClasses: cat.hasLiveClasses !== false,
@@ -2901,7 +2904,9 @@ const AdminSchools: React.FC = () => {
                                     icon: <Keyboard size={14} />,
                                     checked: Boolean(editingProgram.hasEdclub),
                                     onChange: (checked: boolean) =>
-                                      setEditingProgram((p) => (p ? { ...p, hasEdclub: checked } : null)),
+                                      setEditingProgram((p) =>
+                                        p ? { ...p, hasEdclub: checked, hasEdclubCustomized: !checked } : null
+                                      ),
                                   },
                                   {
                                     key: 'hasResources',

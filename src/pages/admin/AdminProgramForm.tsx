@@ -225,10 +225,28 @@ const AdminProgramForm: React.FC = () => {
                 (rawData.renewalMethod as ProgramRenewalMethod) ||
                 norm?.renewalMethod ||
                 (rawData.pricingConfig?.billingType === 'RECURRING' ? 'AUTOMATIC' : 'MANUAL'),
+              hasEdclub:
+                typeof rawData.hasEdclub === 'boolean'
+                  ? rawData.hasEdclub
+                  : typeof (rawData as Record<string, any>).hasEdClub === 'boolean'
+                  ? Boolean((rawData as Record<string, any>).hasEdClub)
+                  : Boolean(norm?.hasEdclub ?? false),
               hasCodingLab:
                 typeof rawData.hasCodingLab === 'boolean'
                   ? rawData.hasCodingLab
                   : norm?.hasCodingLab ?? true,
+              hasResources:
+                typeof rawData.hasResources === 'boolean'
+                  ? rawData.hasResources
+                  : true,
+              hasAssessments:
+                typeof rawData.hasAssessments === 'boolean'
+                  ? rawData.hasAssessments
+                  : true,
+              hasLiveClasses:
+                typeof rawData.hasLiveClasses === 'boolean'
+                  ? rawData.hasLiveClasses
+                  : true,
               complimentaryOfferEnabled: Boolean(
                 rawData.complimentaryOffer?.enabled ?? norm?.complimentaryOffer?.enabled ?? false
               ),
@@ -526,6 +544,12 @@ const AdminProgramForm: React.FC = () => {
             ? formData.renewalMethod || 'AUTOMATIC'
             : 'MANUAL',
         hasCodingLab: Boolean(formData.hasCodingLab),
+        hasEdclub: Boolean(formData.hasEdclub),
+        hasEdClub: Boolean(formData.hasEdclub),
+        hasResources: Boolean(formData.hasResources),
+        hasAssessments: Boolean(formData.hasAssessments),
+        hasLiveClasses: Boolean(formData.hasLiveClasses),
+        isGeneralProgram: Boolean(formData.isGeneralProgram),
         complimentaryOffer: formData.complimentaryOfferEnabled
           ? {
               enabled: true,

@@ -1,0 +1,1008 @@
+# MASTER ENGINEERING PROMPT: FIX STUDENT CODING LAB AND ED CLUB ACCESS ACROSS JAYSTARBLISS STUDIOS
+
+## PROJECT
+
+**Repository:** `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+**Production hosting:** Netlify
+
+**Technology stack:** React, TypeScript, Vite, Firebase Authentication, Firestore, Firebase Admin SDK, Netlify Functions.
+
+**Main objective:** Correct the student programme-entitlement system so that students who are legitimately entitled to Coding Lab and Ed Club can see and use both services consistently in Google AI Studio preview and the actual deployed production website.
+
+This is an implementation task, not merely an audit or recommendation exercise.
+
+You must investigate the existing implementation, identify the actual causes of the failures, make the necessary code changes, run the relevant tests, and provide evidence that the complete access flow works.
+
+Do not stop after explaining the problem. Implement the fixes.
+
+---
+
+# 1. UNDERSTAND THE REPORTED PROBLEM
+
+The following issues have been reported in the student portal.
+
+### A. Coding Lab access is incorrectly denied
+
+A student has been assigned access to:
+
+- Ed Club
+- Coding Lab
+
+The student should legitimately have access to both.
+
+When the same student is inspected in Google AI Studio preview, the programme configuration and access information appear correct.
+
+However, when the student opens the normal deployed website:
+
+- Coding Lab reports that the student does not have access.
+- The student cannot use the Coding Lab.
+- The portal behaves as though the entitlement does not exist.
+- In some cases, the student appears to have a valid access grant in the administration interface, but the actual learner experience still denies access.
+
+This must be resolved across the entire access chain.
+
+### B. Ed Club is missing from the deployed portal
+
+The Ed Club feature is not appearing as expected.
+
+Specifically:
+
+- The student's dashboard does not consistently show Ed Club.
+- The Ed Club navigation item may be missing.
+- Opening the Ed Club section can produce an empty or blank page.
+- The dashboard and dedicated Ed Club page appear to use different access checks.
+
+### C. The AI Studio preview and deployed application behave differently
+
+The preview appears to resolve the student's programme information correctly, while production does not consistently recognise the same entitlements.
+
+There are two Firestore database environments involved in the workflow:
+
+1. The Google AI Studio shared-quota database environment.
+2. The normal default Firestore database used by the deployed application.
+
+**Important update:** The two databases have already been synchronised/mirrored. Data was pulled from both to ensure that the records are updated.
+
+Do not assume that the current problem is simply caused by one database being out of date.
+
+Instead:
+
+- Verify that the relevant student, user, school, programme and override records have equivalent values in both environments.
+- Confirm which database the deployed backend actually reads.
+- Confirm which database the Google AI Studio preview uses.
+- Determine whether the same logical student and programme records are being resolved in both environments.
+- Investigate whether the difference is caused by application logic, field mapping, document identification, caching, database selection or a combination of these.
+
+Do not initiate another bulk database synchronisation.
+Do not overwrite either database.
+Do not introduce automatic dual-database reads into normal student entitlement resolution just to conceal a data-mapping problem.
+
+The objective is to establish one reliable source of truth for each production request.
+
+---
+
+# 2. IMPORTANT EXISTING CODEBASE FINDINGS
+
+The following files and existing behaviours require particular attention.
+
+Do not assume that these observations are the complete explanation. Verify them against the current repository before implementing changes.
+
+### Student entitlement and subscription resolution
+
+- `api/_lib/subscription-service.ts`
+- `api/_lib/subscription-core.ts`
+- `api/_lib/school-programme-entitlement.ts`
+- `src/lib/subscriptionEntitlementFallback.ts`
+- `src/contexts/SubscriptionEntitlementContext.tsx`
+- `netlify/functions/subscription-status.ts`
+
+The production subscription endpoint is:
+
+`GET /api/subscription-status`
+
+It calls `resolveEntitlementForUser()` in `api/_lib/subscription-service.ts`.
+
+This backend resolver handles different student funding categories, including:
+
+- `SCHOOL_FUNDED`
+- `PARENT_FUNDED`
+- `INDIVIDUAL_SELF_FUNDED`
+
+It also resolves programme references, student documents, programme enrolments, school programmes, billing subscriptions, restrictions and Coding Lab overrides.
+
+Inspect all three student funding branches.
+
+Do not fix only the school-funded branch and assume the other student types are working.
+
+### Coding Lab
+
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- `src/services/codingLab/CodingLabGameService.ts`
+- `src/lib/codingLabAccessOverride.ts`
+- `src/components/portal/RestrictedStudentRouteGuard.tsx`
+- `src/App.tsx`
+- `api/_lib/subscription-core.ts`
+
+The main `/coding-lab` route is a standalone route in `src/App.tsx`.
+
+It is not sufficient to correct the navigation or dashboard. The actual Coding Lab page performs its own entitlement checks.
+
+In the current implementation, `CodingLabPlaygroundPage.tsx` uses `evaluatePortalEntitlementFromFirestore()` to obtain an entitlement decision.
+
+It then checks:
+
+- Explicit student revoke.
+- Blocked account.
+- Active individual Coding Lab override.
+- Active school-wide override.
+- Manual administrative restrictions.
+- Non-payment restrictions.
+- Overall locked status.
+- Historical-only mode.
+- The `hasCodingLab` capability.
+
+Investigate whether this client-side resolution agrees with the authoritative backend response from `/api/subscription-status`.
+
+**A student must not receive conflicting access decisions from the portal, Coding Lab page and backend.**
+
+### Student dashboard and Ed Club
+
+- `src/pages/portal/StudentDashboard.tsx`
+- `src/components/portal/PortalLayout.tsx`
+- `src/components/portal/TypingMastersAcademyCard.tsx`
+- `src/components/portal/EdClubLaunchBanner.tsx`
+- `src/pages/portal/StudentEdgeClub.tsx`
+
+The current dashboard maintains a separate `isEdclubAllowed` state.
+
+The portal navigation checks `entitlement.effectiveCapabilities.hasEdclub`.
+
+The dashboard Ed Club card checks both its locally resolved `isEdclubAllowed` value and the subscription capability.
+
+The dedicated Ed Club page currently renders `EdClubLaunchBanner` alone.
+
+The banner performs its own student-record and school-settings lookup. It can return `null` when its own access check fails.
+
+These independent access checks are a major area of concern.
+
+---
+
+# 3. CREATE ONE CONSISTENT ENTITLEMENT RESOLUTION SYSTEM
+
+This is the most important architectural requirement.
+
+The application must have one consistent way to determine whether a student is entitled to:
+
+- Coding Lab
+- Ed Club
+- Learning resources
+- Assessments
+- Live classes
+
+For this task, concentrate on Coding Lab and Ed Club without breaking the remaining capabilities.
+
+### Required implementation
+
+Inspect the existing authoritative subscription resolver and make it the primary source of student entitlement decisions.
+
+Where a client needs the entitlement:
+
+1. Resolve the authenticated user's identity.
+2. Request the authoritative entitlement from `/api/subscription-status`.
+3. Use the existing client-side Firestore fallback only as a controlled fallback when the server is genuinely unavailable.
+4. Ensure both paths use identical programme matching and override rules.
+5. Make the result available through the existing `SubscriptionEntitlementContext`.
+6. Ensure individual pages consume the same resolved decision instead of implementing separate interpretations.
+
+Do not create another competing entitlement context.
+
+Do not introduce a second unrelated billing or access service.
+
+### Capability data must be explicit
+
+The effective student entitlement should consistently expose:
+
+- `hasEdclub`
+- `hasCodingLab`
+- `hasActiveProgrammes`
+- `hasOnlyExpiredProgrammes`
+- `basicHistoricalOnlyMode`
+- `codingLabAccess`
+
+The existing `codingLabAccess` decision must retain its source, allowed status, reason, override information and restriction information.
+
+For Ed Club, introduce an equally clear, traceable access decision where appropriate, while retaining the existing capability interface for compatibility.
+
+Where an access decision is false, the system should be able to explain why.
+
+Avoid a generic failure that simply says the student has no access when the real problem is a missing document, unmatched programme reference or restricted Firestore read.
+
+---
+
+# 4. REPAIR STUDENT AND PROGRAMME IDENTITY MATCHING
+
+This area needs particular care.
+
+A recurring source of entitlement errors is that the system may identify the same learner differently in different collections.
+
+A student can have:
+
+- Firebase Authentication UID.
+- `users/{uid}`.
+- `students/{studentDocId}`.
+- `individualStudents/{studentDocId}`.
+- `firebaseUid`.
+- `userId`.
+- `studentDocId`.
+- `individualStudentId`.
+- Other existing linked-record references.
+
+These identifiers must be resolved consistently.
+
+### Required work
+
+Inspect and improve the existing student-document resolver in `api/_lib/subscription-service.ts`.
+
+It must correctly identify and merge the relevant linked student information without accidentally combining unrelated students.
+
+Preserve the existing preference for the correct authoritative student record and its programme/funding information.
+
+Where multiple documents represent the same learner:
+
+- Resolve the authenticated Firebase UID.
+- Discover the corresponding student document.
+- Merge programme assignments safely.
+- Merge the latest valid Coding Lab override.
+- Preserve school and parent relationships.
+- Preserve account status and onboarding restrictions.
+- Avoid discarding valid information merely because one linked record has fewer fields.
+
+The system must not mistake the Firebase Auth UID for the student document ID.
+
+The same identity-resolution principles must be used in the Coding Lab page and Ed Club page.
+
+### Programme reference extraction
+
+Review:
+
+`extractStudentAssignedProgramRefs()` in `api/_lib/subscription-core.ts`.
+
+It already recognises a number of programme ID and title fields.
+
+However, the local dashboard also recognises fields such as `programs` and `plans`.
+
+Review the actual data model and bring the extraction logic into alignment.
+
+Support the legitimate existing formats, including:
+
+- `programId`
+- `assignedProgramId`
+- `approvedProgramId`
+- `programmeId`
+- `selectedProgramIds`
+- `assignedProgramIds`
+- `assignedTrackIds`
+- `enrolledProgramIds`
+- `enrolledPrograms`
+- `enrolledProgramsMetadata`
+- `programName`
+- `programTitle`
+- `approvedProgramTitle`
+- `programmeName`
+- `plan`
+- `track`
+- Existing `programs` and `plans` formats where they genuinely represent programme assignments.
+
+Handle arrays containing strings and objects correctly.
+
+Normalize IDs, names and case consistently.
+
+Do not mistake ordinary subjects or unrelated text for programme entitlements.
+
+Add tests for every supported assignment format.
+
+---
+
+# 5. REPAIR PROGRAMME CATALOGUE AND SCHOOL PROGRAMME CAPABILITY MAPPING
+
+Inspect:
+
+- `loadProgramsCatalogMapAdmin()`
+- `findProgramDocInMap()`
+- `enrichRawSchoolProgrammeFromCatalog()`
+- `resolveAssignedCatalogCapabilities()`
+- Their client-side equivalents.
+- `normalizeSchoolProgrammeRecord()`.
+
+A programme may have its capability configuration in the central `programs` catalogue while the school's copy contains only part of the programme information.
+
+The application must match the school's programme to the correct catalogue programme.
+
+### Required behaviour
+
+Support:
+
+- Exact programme document ID.
+- `catalogProgramId`.
+- `programId`.
+- Slug.
+- Exact programme title.
+- Exact programme name.
+
+Normalize matching consistently.
+
+Inspect the existing 250-document catalogue limit. Do not assume that every relevant programme is always among the first 250 documents.
+
+Use efficient targeted lookups where possible rather than increasing the limit indefinitely or downloading the entire collection on every entitlement resolution.
+
+### Capability inheritance
+
+A school programme should inherit catalogue capabilities when those capabilities have not been explicitly customized for that school programme.
+
+Pay particular attention to:
+
+- `hasCodingLab`
+- `hasEdclub`
+- `hasEdClub`
+- `hasResources`
+- `hasAssessments`
+- `hasLiveClasses`
+
+Support the existing capitalization variations safely.
+
+An explicit administrative customization should remain respected.
+
+However, an omitted field should not accidentally become an explicit denial.
+
+Where the data model supports an explicit override/customization indicator, use it consistently.
+
+Do not turn an ordinary missing field into `false` when the correct behaviour is to inherit the catalogue setting.
+
+Do not allow an unrelated programme to confer access to Coding Lab or Ed Club.
+
+Only the student's assigned, enrolled or legitimately applicable school programmes may contribute their capabilities.
+
+---
+
+# 6. REPAIR CODING LAB ACCESS END TO END
+
+This must be a complete fix, not just a navigation change.
+
+### A. Preserve the existing Super Admin override system
+
+The existing system supports:
+
+- Individual student `GRANT`.
+- Individual student `REVOKE`.
+- School-wide `OPEN`.
+- Expiry.
+- Reason.
+- Audit metadata.
+- Granting administrator identity.
+- Restriction and blocked-account checks.
+
+Preserve the existing precedence.
+
+The expected behaviour is:
+
+1. Suspended, disabled, banned or otherwise blocked accounts remain blocked.
+2. Explicit active student `REVOKE` takes precedence over a school-wide grant and programme entitlement.
+3. An active, unexpired student `GRANT` grants Coding Lab access to that student, provided there is no prohibited administrative/non-payment restriction.
+4. An active, unexpired school-wide `OPEN` grants Coding Lab access to eligible students at that school, subject to student-level revocation and restrictions.
+5. Otherwise, normal paid or complimentary programme entitlement determines access.
+6. Expired overrides must not be treated as active.
+
+Do not remove these safeguards to make the reported student work.
+
+Do not change a school's entire programme payment status to FREE merely to enable Coding Lab.
+
+A Coding Lab-only access grant must remain independent of the school's overall programme billing.
+
+### B. Verify persistence and identity consistency
+
+When an administrator grants access, verify that:
+
+- The correct student document is updated.
+- The correct linked identity is discoverable by the backend.
+- The latest override wins when linked records contain different historical values.
+- A newer `DEFAULT` or cleared override does not accidentally resurrect an older grant.
+- The current user receives the correct entitlement after the update.
+
+If the administrative operation succeeds but the student entitlement resolver cannot see the grant, correct the persistence and resolution flow.
+
+### C. Repair the actual Coding Lab launch gate
+
+Inspect the entire flow in `CodingLabPlaygroundPage.tsx`.
+
+The application must not have one decision in `PortalLayout`, another in the page, and another in a server endpoint.
+
+Use a shared entitlement decision.
+
+The main Coding Lab page must recognise an eligible Coding Lab override even when normal programme capabilities are false.
+
+However, existing explicit revoke, blocked-account and prohibited non-payment restrictions must still prevent access.
+
+Payment restrictions and non-payment administrative restrictions must not be treated as interchangeable.
+
+An administrator's Coding Lab-only grant must not unlock unrelated restricted portal functions.
+
+### D. Preserve the actual Coding Lab workspace
+
+Do not damage or simplify the current Coding Lab experience.
+
+Keep:
+
+- Existing learning worlds.
+- Built-in curriculum.
+- Published custom levels.
+- Learning paths.
+- Assignments.
+- Student progress.
+- Completion records.
+- Hero selection.
+- Game execution.
+- XP and rewards.
+- Existing curriculum progression.
+
+The task is to fix entitlement, not rebuild the Coding Lab.
+
+Ensure an entitled student can reach the real Coding Lab interface and retrieve the correct student progress.
+
+Do not reset existing progress.
+
+---
+
+# 7. REPAIR ED CLUB ACCESS END TO END
+
+Ed Club needs the same level of consistency.
+
+### A. Dashboard navigation
+
+The Ed Club menu must appear for a student with valid Ed Club entitlement.
+
+It must not disappear because of a conflicting local check when the authoritative entitlement grants access.
+
+Inspect the `showEdClubNav` calculation in `PortalLayout.tsx`.
+
+Make sure it respects:
+
+- Valid programme entitlement.
+- Explicit student Ed Club feature assignment, where supported by the authoritative data model.
+- Programme catalogue inheritance.
+- School programme configuration.
+- Legitimate individual or parent-funded enrolment.
+- Existing expiry and restriction rules.
+
+An active Coding Lab grant does not automatically grant Ed Club.
+
+Likewise, Ed Club entitlement must not automatically grant Coding Lab.
+
+They must remain separate capabilities.
+
+### B. Student dashboard
+
+Inspect the separate `isEdclubAllowed` calculation and `capEdclub` condition in `StudentDashboard.tsx`.
+
+Remove conflicting or redundant entitlement decisions.
+
+The dashboard should consume the resolved capability consistently.
+
+Do not maintain a stale Ed Club access result in `student_dashboard_snapshot` that can keep the dashboard in a previous entitlement state after an administrator changes the student's programme or access.
+
+Preserve useful dashboard caching for unrelated student information, but ensure entitlement changes invalidate or refresh the relevant access state.
+
+### C. Dedicated Ed Club page
+
+Repair:
+
+- `src/pages/portal/StudentEdgeClub.tsx`
+- `src/components/portal/EdClubLaunchBanner.tsx`
+
+The current dedicated page is only a compatibility entry that renders `EdClubLaunchBanner`.
+
+The banner currently has a narrow student lookup and access check. It may return `null` when it cannot establish permission.
+
+This is unacceptable user experience.
+
+The page must always render an appropriate state:
+
+- Loading.
+- Access granted.
+- Access restricted.
+- Temporary verification failure.
+- No assigned Ed Club activities.
+
+A student who has valid access must see the Ed Club workspace.
+
+A student without entitlement must receive a clear explanation rather than a blank page.
+
+A temporary Firestore read failure must not silently transform the page into an empty screen.
+
+### D. Ed Club workspace
+
+The dedicated page should become the proper Ed Club student workspace.
+
+Reuse and improve the existing `TypingMastersAcademyCard` functionality instead of creating duplicate systems.
+
+At minimum, provide:
+
+- Ed Club introduction and student context.
+- Correct Ed Club portal launch button.
+- Configured portal URL.
+- School-specific or global banner settings.
+- Relevant typing assignments.
+- Assignment instructions.
+- Due dates.
+- Target typing speed and accuracy, where available.
+- Assignment status.
+- Drill launch links.
+- Clear loading, empty, restricted and error states.
+
+The existing assignments may come from:
+
+- `assignments`
+- `academicAssignments`
+- `schoolResources`
+
+Inspect the actual schemas and preserve existing matching rules for student, school and class assignments.
+
+Do not invent external Ed Club API functionality or fabricate typing progress from Ed Club's external platform.
+
+The existing Ed Club portal launch must continue working.
+
+Use targeted, bounded queries and deduplicate assignment results.
+
+Do not introduce unbounded full-collection reads or one query per assignment.
+
+### E. Settings must not silently revoke programme entitlement
+
+Review how `settings/edclub` and `settings/edclub_{schoolId}` work.
+
+Separate:
+
+1. Whether the student is entitled to Ed Club.
+2. Whether the Ed Club portal integration is configured.
+3. Whether the external portal is operational.
+4. Whether an administrator has explicitly disabled the Ed Club integration.
+
+A missing settings document should not automatically deny an otherwise valid programme entitlement.
+
+An integration configuration issue should display an informative message rather than hide the entire Ed Club feature.
+
+An explicit administrative restriction should still be respected according to a clearly defined policy.
+
+---
+
+# 8. DATABASE CONSISTENCY AND ENVIRONMENT VERIFICATION
+
+Both the AI Studio shared-quota and production default databases have already been mirrored.
+
+The system must not assume this process failed.
+
+Verify it carefully.
+
+### Inspect the database implementation
+
+Review:
+
+- `src/lib/firebase.ts`
+- `api/_lib/firebase-admin.ts`
+- `ACTIVE_DATABASE_ID`
+- `DEFAULT_DATABASE_ID`
+- `LEGACY_NAMED_DATABASE_ID`
+- `getAllClientDatabases()`
+- `getAdminDb()`
+- `normalizeDatabaseId()`
+- Netlify Firebase environment configuration.
+
+The current audited production source resolves its active Firestore database to the default database; do not assume that the old `FIREBASE_DATABASE_ID` variable changes that behaviour.
+
+Verify the current implementation rather than relying on old assumptions.
+
+### Compare only relevant records
+
+Where safe tooling permits, compare anonymised data fingerprints or field-presence diagnostics for the relevant logical records across both databases.
+
+The comparison should cover:
+
+- Student document existence.
+- Linked Firebase UID.
+- School ID.
+- Parent relationship.
+- Programme IDs.
+- Programme names.
+- Feature access fields.
+- Coding Lab overrides.
+- School programme capability fields.
+- Catalogue programme records.
+- Relevant subscription and enrolment status.
+
+Do not print student names, emails, UIDs, access codes, passcodes, tokens or personal data in logs or reports.
+
+Do not perform another bulk sync.
+
+Do not modify either database's records as part of this code implementation.
+
+If the records are equivalent, record that and move on to the application logic.
+
+The production resolver should remain predictable and efficient; do not add unnecessary reads across both databases for every student request.
+
+---
+
+# 9. FIX STALE ACCESS CACHING AND LIVE REFRESH
+
+Inspect:
+
+- `src/contexts/SubscriptionEntitlementContext.tsx`
+- `src/lib/portalDataCache.ts`
+- `src/pages/portal/StudentDashboard.tsx`
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- Existing entitlement refresh events.
+
+The application has multiple caches, including subscription entitlement and student dashboard snapshots.
+
+An access grant may be saved successfully while a previously cached denial is still displayed.
+
+Implement a coherent refresh mechanism.
+
+Requirements:
+
+1. When a Super Admin changes a student's Coding Lab override, the affected student's next entitlement resolution must return the latest value.
+2. Relevant Firestore document listeners must refresh the entitlement when access-related fields change.
+3. School-level changes must refresh eligible school students.
+4. Programme assignment or capability changes must refresh entitlement.
+5. A stale dashboard snapshot must not retain an old Ed Club entitlement.
+6. The Coding Lab page must not remain locked after a confirmed grant.
+7. A full logout/login should not be required to activate an ordinary access change.
+8. Refreshing entitlement must not cause a burst of unnecessary Firestore reads.
+9. Use targeted invalidation rather than indiscriminately clearing all portal caches.
+
+Preserve existing sensible caching for unrelated dashboard information.
+
+Do not introduce polling on every tab switch or listener-per-student patterns.
+
+---
+
+# 10. SECURITY AND BILLING RULES
+
+This section is mandatory.
+
+Do not solve the access problem by weakening security.
+
+Preserve:
+
+- Authentication.
+- Role-based access.
+- Super Admin-only override management.
+- Firebase Admin SDK verification.
+- Firestore security rules.
+- Account restrictions.
+- School and parent funding relationships.
+- Payment verification.
+- Billing subscriptions.
+- Programme enrolments.
+- Override expiry.
+- Audit history.
+
+Students must not be able to grant themselves Coding Lab or Ed Club access by editing browser state, localStorage, sessionStorage or a Firestore document they should not control.
+
+The client must never become the authority for privileged access grants.
+
+Never use a broad rule such as:
+
+`allow read, write: if true`
+
+Never hide an access denial by allowing every authenticated student into the platform.
+
+Do not convert restricted accounts into paid, exempt, free or complimentary accounts merely to unlock one feature.
+
+Do not let a Coding Lab-only grant unlock Ed Club or the entire academic portal.
+
+Do not let Ed Club entitlement automatically unlock Coding Lab.
+
+Keep the two capabilities independent.
+
+---
+
+# 11. PERFORMANCE AND FIRESTORE COST REQUIREMENTS
+
+The existing project has already received significant Firestore optimisation work.
+
+Do not reverse that progress.
+
+In particular:
+
+- No unbounded collection reads.
+- No full student-directory reload just to verify one student's entitlement.
+- No N+1 reads for programme assignments.
+- No unnecessary duplicate Firestore listeners.
+- No repeated full `programs` catalogue downloads per page.
+- No listener per item in a student or assignment list.
+- No new collections unless an existing model genuinely cannot support the feature.
+- No additional writes to every linked student document on every access request.
+- No aggressive polling.
+- No unnecessary real-time listeners that remain active after the student leaves the page.
+
+Use targeted document reads, bounded queries, existing caches and server-side resolution where possible.
+
+Keep Netlify functions efficient.
+
+Avoid introducing expensive entitlement reads into every page render.
+
+---
+
+# 12. REQUIRED TESTING
+
+Do not declare this fixed merely because the Vite build succeeds.
+
+Implement automated tests for the entitlement logic and verify the actual access flow.
+
+### A. Student identity tests
+
+Test:
+
+- Firebase UID equals student document ID.
+- Firebase UID differs from student document ID.
+- Student exists in `students`.
+- Student exists in `individualStudents`.
+- Linked records exist in both collections.
+- Programme references are on the user document.
+- Programme references are on the student document.
+- Conflicting historical override values exist across linked documents.
+
+### B. Funding category tests
+
+Test all three:
+
+| Funding category | Required outcome |
+|---|---|
+| SCHOOL_FUNDED | Correct school programme entitlements and Coding Lab override |
+| PARENT_FUNDED | Correct child programme entitlements and parent restrictions |
+| INDIVIDUAL_SELF_FUNDED | Correct individual programme and enrolment entitlements |
+
+### C. Coding Lab access tests
+
+Test at least these scenarios:
+
+1. Active programme with `hasCodingLab: true`.
+2. Active individual student grant.
+3. Active school-wide grant.
+4. Expired student grant.
+5. Expired school grant.
+6. Explicit student revoke despite school-wide grant.
+7. Suspended student.
+8. Disabled student.
+9. Manual administrative restriction.
+10. Non-payment restriction.
+11. Payment-locked student with a valid Coding Lab-only grant, according to the established policy.
+12. Student with valid Ed Club entitlement but no Coding Lab entitlement.
+13. Student with Coding Lab entitlement but no Ed Club entitlement.
+14. No programme entitlement and no override.
+15. Student whose Auth UID differs from the student document ID.
+
+### D. Ed Club tests
+
+Test:
+
+1. Programme catalogue grants Ed Club.
+2. School programme inherits Ed Club from the catalogue.
+3. Explicit school programme customization is respected.
+4. Student has legitimate explicit Ed Club feature access under the existing model.
+5. School-specific Ed Club settings exist.
+6. Only global Ed Club settings exist.
+7. No Ed Club settings document exists.
+8. Ed Club settings explicitly disable the integration.
+9. Firestore settings read is temporarily denied.
+10. Student document ID differs from Firebase UID.
+11. Student has Ed Club access but no assigned typing tasks.
+12. Student has Ed Club access with assigned typing tasks.
+13. Student without Ed Club entitlement receives an informative restricted state instead of a blank page.
+
+### E. Browser and route integration
+
+Test:
+
+- Student dashboard.
+- Student portal sidebar.
+- Direct `/portal/student/edge-club` navigation.
+- Direct `/coding-lab` navigation.
+- Coding Lab after an administrator grants access.
+- Coding Lab after an administrator revokes access.
+- Page refresh after an access change.
+- Re-login after an access change.
+- No stale entitlement after a confirmed successful refresh.
+
+Ensure that client-side guards and server-side decisions agree.
+
+### F. Regression tests
+
+Preserve:
+
+- Parent portal.
+- School portal.
+- Admin portal.
+- Tutor portal.
+- Billing.
+- Programme enrolment.
+- Student onboarding restrictions.
+- Existing Coding Lab progress.
+- Existing Ed Club settings.
+- Existing Firestore security tests.
+
+---
+
+# 13. PRODUCTION DIAGNOSTICS AND ERROR HANDLING
+
+Add safe, structured diagnostic information around entitlement resolution.
+
+For a resolved access decision, the system should be able to identify:
+
+- Student record resolution succeeded or failed.
+- Funding category.
+- Programme reference matching succeeded or failed.
+- Matched programme capability source.
+- Coding Lab decision source.
+- Ed Club decision source.
+- Blocking restriction category, where applicable.
+- Whether the decision came from the authoritative server or controlled client fallback.
+
+Do not expose raw student data or secrets.
+
+Use stable reason codes and safe messages.
+
+Examples include:
+
+- `STUDENT_RECORD_NOT_FOUND`
+- `PROGRAMME_REFERENCE_NOT_MATCHED`
+- `PROGRAMME_NOT_ENTITLED`
+- `CODING_LAB_GRANT_ACTIVE`
+- `CODING_LAB_REVOKED`
+- `ACCOUNT_RESTRICTED`
+- `EDCLUB_ENTITLEMENT_ACTIVE`
+- `EDCLUB_INTEGRATION_NOT_CONFIGURED`
+- `ENTITLEMENT_VERIFICATION_UNAVAILABLE`
+
+These codes are examples; reuse existing conventions where available.
+
+A temporary backend failure should not silently appear as a permanent lack of entitlement.
+
+Show an understandable retry state.
+
+Do not fail open on administrative revocations or blocked accounts.
+
+---
+
+# 14. IMPLEMENTATION AND REPOSITORY WORKFLOW
+
+Carry out the following sequence.
+
+**Phase 1 — Inspect**
+
+Inspect the current `main` branch and verify the current source before editing.
+
+Do not assume the earlier audited commit is still the latest.
+
+Map every relevant route, entitlement function and capability source.
+
+**Phase 2 — Implement**
+
+Make the required changes to:
+
+- Identity resolution.
+- Programme-reference extraction.
+- Programme catalogue matching.
+- School programme capability inheritance.
+- Subscription entitlement resolution.
+- Coding Lab access decisions.
+- Ed Club access decisions.
+- Dashboard and navigation gates.
+- Dedicated Ed Club workspace.
+- Cache invalidation and refresh.
+- Safe diagnostics.
+
+Keep the implementation consistent with the existing architecture.
+
+**Phase 3 — Test**
+
+Run the actual available test suite.
+
+Run TypeScript checks.
+
+Run production build.
+
+Run Firestore emulator/security tests.
+
+Run entitlement and override tests.
+
+Add tests for the new regression scenarios.
+
+Resolve failures instead of suppressing them.
+
+**Phase 4 — Verify production-equivalent behaviour**
+
+Use the same default Firestore database selection and server-side entitlement route that production uses.
+
+Do not rely exclusively on Google AI Studio preview.
+
+Verify that the client, backend, Coding Lab page, Ed Club page and portal navigation all agree.
+
+**Phase 5 — Report**
+
+Provide:
+
+1. The actual root causes discovered.
+2. Every file modified.
+3. The precise behaviour corrected.
+4. Tests executed and their results.
+5. Any remaining issues.
+6. Any environment variables that genuinely need changing.
+7. A clear production deployment checklist.
+
+Work on a separate fix branch.
+
+Do not directly overwrite `main`.
+
+Do not deploy to production without explicit approval.
+
+Do not change live Firestore student records as part of the implementation.
+
+---
+
+# 15. ACCEPTANCE CRITERIA
+
+The task is complete only when all the following are true.
+
+<acceptance criteria>
+
+1. A student with legitimate Coding Lab entitlement can open and use Coding Lab in the deployed application.
+
+2. A student with an active Super Admin Coding Lab grant can use Coding Lab even when the programme does not itself include Coding Lab, subject to the existing administrative and account-restriction policy.
+
+3. An active student-level revoke still blocks access.
+
+4. A valid school-wide Coding Lab grant works for eligible students at that school.
+
+5. A student's Coding Lab entitlement is correctly resolved even when their Firebase UID and student document ID differ.
+
+6. Ed Club appears in the student portal navigation whenever the student has valid Ed Club entitlement.
+
+7. Ed Club appears on the student dashboard consistently with the dedicated Ed Club page.
+
+8. The dedicated Ed Club page no longer renders a blank screen for an entitled student.
+
+9. The dedicated Ed Club page provides the launch button and internal typing assignment workspace.
+
+10. Students without Ed Club entitlement receive a clear access explanation.
+
+11. A missing or temporarily unavailable Ed Club settings document does not silently destroy an otherwise valid programme entitlement.
+
+12. The dashboard and portal do not continue displaying outdated feature access after an administrator changes an entitlement.
+
+13. The production subscription endpoint and the client-facing access decisions agree.
+
+14. Both the shared-quota preview and the normal deployed environment produce consistent results when their corresponding logical records are equivalent.
+
+15. Existing billing, onboarding, account restrictions, Firestore security rules and Coding Lab student progress remain intact.
+
+16. No unbounded Firestore reads, unnecessary collections or excessive listeners have been introduced.
+
+17. All relevant automated tests, TypeScript checks and production builds pass.
+
+</acceptance criteria>
+
+## FINAL INSTRUCTION
+
+Do not implement a superficial visual fix.
+
+Do not simply force `hasCodingLab` to `true`.
+
+Do not simply force `hasEdclub` to `true`.
+
+Do not bypass subscription verification.
+
+Do not create a global student access exception.
+
+The real objective is to make the existing entitlement architecture correctly recognise legitimate student access, preserve all the existing security and billing rules, and ensure every part of the deployed student portal respects the same decision.
+
+**Fix the source of the inconsistency, implement the complete corrections, test the affected student journeys, and return evidence of what actually works.**

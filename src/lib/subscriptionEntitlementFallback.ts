@@ -16,6 +16,7 @@ import {
   type BillingSubscriptionRecord,
   type ChildEntitlementSummary,
   type EffectivePortalCapabilities,
+  type EntitlementDiagnostics,
   type LearnerProgrammeCapabilitySource,
   type PortalEntitlementResult,
   type SelfFundedProgrammeEntitlement,
@@ -463,6 +464,29 @@ async function loadSchoolSubscriptionClient(
   });
 }
 
+function indexCatalogProgramDocClient(
+  map: Map<string, Record<string, any>>,
+  docId: string,
+  data: Record<string, any>
+) {
+  const entry = { id: docId, ...data };
+  if (!map.has(docId)) map.set(docId, entry);
+  const lowerId = docId.toLowerCase();
+  if (!map.has(lowerId)) map.set(lowerId, entry);
+  const innerId = asString(data.id);
+  if (innerId && !map.has(innerId)) map.set(innerId, entry);
+  const slugKey = asString(data.slug);
+  if (slugKey) {
+    if (!map.has(slugKey)) map.set(slugKey, entry);
+    const slugLower = slugKey.toLowerCase();
+    if (!map.has(slugLower)) map.set(slugLower, entry);
+  }
+  const titleKey = asLower(data.title);
+  if (titleKey && !map.has(titleKey)) map.set(titleKey, entry);
+  const nameKey = asLower(data.name);
+  if (nameKey && !map.has(nameKey)) map.set(nameKey, entry);
+}
+
 async function loadProgramsCatalogMapClient(): Promise<Map<string, Record<string, any>>> {
   const map = new Map<string, Record<string, any>>();
   const dbs = getAllClientDatabases();
@@ -472,26 +496,36 @@ async function loadProgramsCatalogMapClient(): Promise<Map<string, Record<string
   for (const snap of snaps) {
     if (!snap?.docs) continue;
     for (const d of snap.docs) {
-      const data = d.data() || {};
-      const entry = { id: d.id, ...data };
-      if (!map.has(d.id)) map.set(d.id, entry);
-      const lowerId = d.id.toLowerCase();
-      if (!map.has(lowerId)) map.set(lowerId, entry);
-      const innerId = asString(data.id);
-      if (innerId && !map.has(innerId)) map.set(innerId, entry);
-      const slugKey = asString(data.slug);
-      if (slugKey) {
-        if (!map.has(slugKey)) map.set(slugKey, entry);
-        const slugLower = slugKey.toLowerCase();
-        if (!map.has(slugLower)) map.set(slugLower, entry);
-      }
-      const titleKey = asLower(data.title);
-      if (titleKey && !map.has(titleKey)) map.set(titleKey, entry);
-      const nameKey = asLower(data.name);
-      if (nameKey && !map.has(nameKey)) map.set(nameKey, entry);
+      indexCatalogProgramDocClient(map, d.id, d.data() || {});
     }
   }
   return map;
+}
+
+async function ensureCatalogProgramsPresentClient(
+  programsMap: Map<string, Record<string, any>>,
+  candidateIds: Array<unknown>
+): Promise<void> {
+  const missingIds = Array.from(
+    new Set(
+      candidateIds
+        .map((id) => asString(id))
+        .filter((id) => id && !programsMap.has(id) && !programsMap.has(id.toLowerCase()))
+    )
+  ).slice(0, 30);
+  if (missingIds.length === 0) return;
+
+  const dbs = getAllClientDatabases();
+  const snaps = await Promise.all(
+    missingIds.flatMap((id) =>
+      dbs.map((targetDb) => getDoc(doc(targetDb, 'programs', id)).catch(() => null))
+    )
+  );
+  for (const snap of snaps) {
+    if (snap?.exists?.()) {
+      indexCatalogProgramDocClient(programsMap, snap.id, snap.data() || {});
+    }
+  }
 }
 
 function findProgramDocInMapClient(
@@ -526,11 +560,33 @@ function enrichRawSchoolProgrammeFromCatalogClient(
   const inheritFlag = (
     flagKey: 'hasCodingLab' | 'hasEdclub' | 'hasResources' | 'hasAssessments' | 'hasLiveClasses'
   ): boolean | undefined => {
-    const rawVal = rawProg[flagKey];
-    const catVal = catalogProg[flagKey];
+    const rawVal =
+      flagKey === 'hasEdclub'
+        ? typeof rawProg.hasEdclub === 'boolean'
+          ? rawProg.hasEdclub
+          : typeof rawProg.hasEdClub === 'boolean'
+          ? rawProg.hasEdClub
+          : undefined
+        : rawProg[flagKey];
+    const catVal =
+      flagKey === 'hasEdclub'
+        ? typeof catalogProg.hasEdclub === 'boolean'
+          ? catalogProg.hasEdclub
+          : typeof catalogProg.hasEdClub === 'boolean'
+          ? catalogProg.hasEdClub
+          : undefined
+        : catalogProg[flagKey];
     if (flagKey === 'hasCodingLab') {
       if (rawVal === true) return true;
       if (rawProg.hasCodingLabCustomized === true) return Boolean(rawVal === true);
+      if (typeof catVal === 'boolean') return catVal;
+      return typeof rawVal === 'boolean' ? rawVal : undefined;
+    }
+    if (flagKey === 'hasEdclub') {
+      if (rawVal === true) return true;
+      if (rawProg.hasEdclubCustomized === true || rawProg.hasEdClubCustomized === true) {
+        return Boolean(rawVal === true);
+      }
       if (typeof catVal === 'boolean') return catVal;
       return typeof rawVal === 'boolean' ? rawVal : undefined;
     }
@@ -819,9 +875,16 @@ async function resolveStudentDocumentsClient(
       track: asString(data.track || merged.track),
       plan: asString(data.plan || merged.plan),
       class: asString(data.class || data.grade || data.classLevel || merged.class),
+      featureAccess: {
+        ...(typeof userRecord.featureAccess === 'object' && userRecord.featureAccess ? userRecord.featureAccess : {}),
+        ...(typeof merged.featureAccess === 'object' && merged.featureAccess ? merged.featureAccess : {}),
+        ...(typeof data.featureAccess === 'object' && data.featureAccess ? data.featureAccess : {}),
+      },
+      edClubEnabled: data.edClubEnabled ?? merged.edClubEnabled ?? userRecord.edClubEnabled,
     };
 
     for (const arrField of [
+      'programIds',
       'selectedProgramIds',
       'assignedProgramIds',
       'assignedTrackIds',
@@ -829,6 +892,8 @@ async function resolveStudentDocumentsClient(
       'enrolledRootProgramIds',
       'enrolledPrograms',
       'enrolledProgramsMetadata',
+      'programs',
+      'plans',
     ]) {
       const unionArr = mergeArrayFieldClient(merged[arrField], data[arrField]);
       if (unionArr) next[arrField] = unionArr;
@@ -1724,7 +1789,7 @@ export async function evaluatePortalEntitlementFromFirestore(
   }
 
   // 3. STUDENT
-  const [{ studentDocId, studentDoc }, selfFundedSnap, programsMap] = await Promise.all([
+  const [{ studentDocId, studentDoc, matchedStudentDocs }, selfFundedSnap, programsMap] = await Promise.all([
     resolveStudentDocumentsClient(
       targetUid,
       userRecord,
@@ -1736,6 +1801,21 @@ export async function evaluatePortalEntitlementFromFirestore(
     ).catch(() => null),
     loadProgramsCatalogMapClient(),
   ]);
+  const studentDocFound = matchedStudentDocs.length > 0;
+  const directRefsForLookup = extractStudentAssignedProgramRefs(studentDoc, userRecord);
+  const enrollmentProgramIds = (selfFundedSnap?.docs || []).map((d) => asString(d.data()?.programId)).filter(Boolean);
+  await ensureCatalogProgramsPresentClient(programsMap, [...directRefsForLookup.programIds, ...enrollmentProgramIds]);
+
+  const explicitStudentEdClubGrant = Boolean(
+    studentDoc.featureAccess?.edClub === true ||
+      studentDoc.featureAccess?.edclub === true ||
+      studentDoc.edClubEnabled === true ||
+      studentDoc.edclubEnabled === true ||
+      userRecord.featureAccess?.edClub === true ||
+      userRecord.featureAccess?.edclub === true ||
+      userRecord.edClubEnabled === true ||
+      userRecord.edclubEnabled === true
+  );
   const schoolId = asString(
     studentDoc.schoolId ||
       userRecord.schoolId ||
@@ -1882,6 +1962,13 @@ export async function evaluatePortalEntitlementFromFirestore(
     const evaluated = evaluateSubscriptionState({ subscription: schoolSub, activeRestrictions, now });
 
     const rawSchoolProgs: any[] = Array.isArray(schoolDoc?.programs) ? schoolDoc.programs : [];
+    const schoolCatIds = rawSchoolProgs
+      .filter((rp: any) => rp && typeof rp === 'object')
+      .map((rp: any) => asString(rp.catalogProgramId || rp.programId || rp.id))
+      .filter(Boolean);
+    if (schoolCatIds.length > 0) {
+      await ensureCatalogProgramsPresentClient(programsMap, schoolCatIds);
+    }
     const studentClass = asString(
       studentDoc.class || studentDoc.grade || studentDoc.classLevel || userRecord.educationLevel
     );
@@ -1984,6 +2071,15 @@ export async function evaluatePortalEntitlementFromFirestore(
       ...schoolCapEntries,
       ...selfFundedCapabilityEntries,
     ]);
+    if (
+      explicitStudentEdClubGrant &&
+      effectiveCapabilities.hasActiveProgrammes &&
+      !effectiveCapabilities.basicHistoricalOnlyMode &&
+      !evaluated.isManuallyLocked &&
+      !evaluated.hasNonPaymentRestriction
+    ) {
+      effectiveCapabilities.hasEdclub = true;
+    }
     const codingLabDecision = resolveEffectiveCodingLabAccess({
       studentDoc,
       userDoc: userRecord,
@@ -2078,6 +2174,22 @@ export async function evaluatePortalEntitlementFromFirestore(
       hasActiveProgrammes: effectiveCapabilities.hasActiveProgrammes,
       hasOnlyExpiredProgrammes: effectiveCapabilities.hasOnlyExpiredProgrammes,
       effectiveCapabilities,
+      diagnostics: {
+        resolutionSource: 'client_fallback',
+        studentDocFound,
+        matchedProgrammeIds: effectiveCapabilities.activeProgrammeIds,
+        reasonCodes: Array.from(
+          new Set(
+            [
+              codingLabDecision.source,
+              effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+              evaluated.lockReasonCode,
+            ].filter(Boolean) as string[]
+          )
+        ),
+        codingLabReasonCode: codingLabDecision.source,
+        edClubReasonCode: effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+      },
       evaluatedAtIso: now.toISOString(),
     };
   }
@@ -2153,6 +2265,15 @@ export async function evaluatePortalEntitlementFromFirestore(
       ...primaryCapEntries,
       ...selfFundedCapabilityEntries,
     ]);
+    if (
+      explicitStudentEdClubGrant &&
+      effectiveCapabilities.hasActiveProgrammes &&
+      !effectiveCapabilities.basicHistoricalOnlyMode &&
+      !evaluated.isManuallyLocked &&
+      !evaluated.hasNonPaymentRestriction
+    ) {
+      effectiveCapabilities.hasEdclub = true;
+    }
     const codingLabDecision = resolveEffectiveCodingLabAccess({
       studentDoc,
       userDoc: userRecord,
@@ -2244,6 +2365,22 @@ export async function evaluatePortalEntitlementFromFirestore(
       hasActiveProgrammes: effectiveCapabilities.hasActiveProgrammes,
       hasOnlyExpiredProgrammes: effectiveCapabilities.hasOnlyExpiredProgrammes,
       effectiveCapabilities,
+      diagnostics: {
+        resolutionSource: 'client_fallback',
+        studentDocFound,
+        matchedProgrammeIds: effectiveCapabilities.activeProgrammeIds,
+        reasonCodes: Array.from(
+          new Set(
+            [
+              codingLabDecision.source,
+              effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+              evaluated.lockReasonCode,
+            ].filter(Boolean) as string[]
+          )
+        ),
+        codingLabReasonCode: codingLabDecision.source,
+        edClubReasonCode: effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+      },
       evaluatedAtIso: now.toISOString(),
     };
   }
@@ -2321,6 +2458,15 @@ export async function evaluatePortalEntitlementFromFirestore(
     ...primaryCapEntries,
     ...selfFundedCapabilityEntries,
   ]);
+  if (
+    explicitStudentEdClubGrant &&
+    effectiveCapabilities.hasActiveProgrammes &&
+    !effectiveCapabilities.basicHistoricalOnlyMode &&
+    !evaluated.isManuallyLocked &&
+    !evaluated.hasNonPaymentRestriction
+  ) {
+    effectiveCapabilities.hasEdclub = true;
+  }
   const codingLabDecision = resolveEffectiveCodingLabAccess({
     studentDoc,
     userDoc: userRecord,
@@ -2418,6 +2564,22 @@ export async function evaluatePortalEntitlementFromFirestore(
     hasActiveProgrammes: effectiveCapabilities.hasActiveProgrammes,
     hasOnlyExpiredProgrammes: effectiveCapabilities.hasOnlyExpiredProgrammes,
     effectiveCapabilities,
+    diagnostics: {
+      resolutionSource: 'client_fallback',
+      studentDocFound,
+      matchedProgrammeIds: effectiveCapabilities.activeProgrammeIds,
+      reasonCodes: Array.from(
+        new Set(
+          [
+            codingLabDecision.source,
+            effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+            evaluated.lockReasonCode,
+          ].filter(Boolean) as string[]
+        )
+      ),
+      codingLabReasonCode: codingLabDecision.source,
+      edClubReasonCode: effectiveCapabilities.hasEdclub ? 'EDCLUB_ENTITLED' : 'EDCLUB_NOT_ENTITLED',
+    },
     evaluatedAtIso: now.toISOString(),
   };
 }

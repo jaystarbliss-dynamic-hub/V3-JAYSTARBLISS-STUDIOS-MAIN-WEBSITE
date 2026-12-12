@@ -247,7 +247,43 @@ export interface PortalEntitlementResult {
   hasActiveProgrammes?: boolean;
   hasOnlyExpiredProgrammes?: boolean;
   effectiveCapabilities?: EffectivePortalCapabilities;
+  diagnostics?: EntitlementDiagnostics;
   evaluatedAtIso: string;
+}
+
+export interface EntitlementDiagnostics {
+  resolutionSource: "server" | "client_fallback";
+  studentDocFound: boolean;
+  matchedProgrammeIds: string[];
+  reasonCodes: string[];
+  codingLabReasonCode?: string;
+  edClubReasonCode?: string;
+}
+
+export interface CodingLabLaunchEligibilityResult {
+  allowed: boolean;
+  status: "allowed" | "denied";
+  reasonCode: string;
+  message: string;
+}
+
+export interface EdClubAccessDecision {
+  allowed: boolean;
+  programmeEntitled: boolean;
+  integrationConfigured: boolean;
+  status:
+    | "ACTIVE"
+    | "ACCOUNT_LOCKED"
+    | "NOT_INCLUDED_IN_PROGRAMME"
+    | "HISTORICAL_ONLY"
+    | "INTEGRATION_DISABLED"
+    | "MISSING_LAUNCH_CONFIG";
+  reasonCode: string;
+  message: string;
+  portalUrl: string;
+  bannerUrl: string;
+  title: string;
+  subtitle: string;
 }
 
 export function parseDateSafe(value: unknown): Date | null {
@@ -1074,13 +1110,24 @@ export function resolveProgrammeCapabilityFlags(input: {
       : typeof enr.hasLiveClasses === "boolean"
       ? enr.hasLiveClasses
       : true;
+  const studentEdclubGrant =
+    enr.featureAccess?.edClub === true ||
+    enr.featureAccess?.edclub === true ||
+    enr.edClubEnabled === true ||
+    enr.edclubEnabled === true ||
+    enr.edClub === true ||
+    enr.hasEdclub === true ||
+    enr.hasEdClub === true;
   const hasEdclub = Boolean(
-    prog.hasEdclub ??
-      prog.hasEdClub ??
-      enr.hasEdclub ??
-      enr.hasEdClub ??
-      enr.edClub ??
-      /\b(digital\s*literacy|typing|keyboard|ed\s*club|edclub)\b/i.test(title)
+    prog.hasEdclub === true ||
+      prog.hasEdClub === true ||
+      studentEdclubGrant ||
+      (prog.hasEdclub === undefined &&
+        prog.hasEdClub === undefined &&
+        (enr.hasEdclub ??
+          enr.hasEdClub ??
+          enr.edClub ??
+          /\b(digital\s*literacy|typing|keyboard|ed\s*club|edclub)\b/i.test(title)))
   );
 
   let hasCodingLab: boolean;
@@ -1293,7 +1340,7 @@ export function extractStudentAssignedProgramRefs(
   };
   const addTitle = (val: unknown) => {
     const s = String(val ?? "").trim();
-    if (!s || /^pending programme/i.test(s)) return;
+    if (!s || /^pending programme/i.test(s) || /^none$/i.test(s)) return;
     titleSet.add(s);
   };
   const addFromArray = (arr: unknown, treatStringsAsTitles = false) => {
@@ -1301,7 +1348,7 @@ export function extractStudentAssignedProgramRefs(
     for (const item of arr) {
       if (typeof item === "string") {
         const trimmed = item.trim();
-        if (!trimmed) continue;
+        if (!trimmed || /^pending programme/i.test(trimmed) || /^none$/i.test(trimmed)) continue;
         if (treatStringsAsTitles && trimmed.includes(" ")) {
           addTitle(trimmed);
         } else {
@@ -1309,7 +1356,7 @@ export function extractStudentAssignedProgramRefs(
         }
       } else if (item && typeof item === "object") {
         const obj = item as Record<string, any>;
-        addId(obj.programId || obj.id || obj.programmeId);
+        addId(obj.programId || obj.id || obj.programmeId || obj.catalogProgramId);
         addTitle(obj.title || obj.name || obj.programTitle || obj.programmeName);
       }
     }
@@ -1321,13 +1368,17 @@ export function extractStudentAssignedProgramRefs(
     addId(rec.assignedProgramId);
     addId(rec.approvedProgramId);
     addId(rec.programmeId);
+    addFromArray(rec.programIds);
     addFromArray(rec.selectedProgramIds);
     addFromArray(rec.assignedProgramIds);
     addFromArray(rec.assignedTrackIds);
     addFromArray(rec.enrolledProgramIds);
     addFromArray(rec.enrolledProgramsMetadata);
     addFromArray(rec.enrolledPrograms, true);
+    addFromArray(rec.programs, true);
+    addFromArray(rec.plans, true);
 
+    addTitle(rec.program);
     addTitle(rec.programTitle);
     addTitle(rec.programName);
     addTitle(rec.approvedProgramTitle);
@@ -1347,6 +1398,313 @@ export function extractStudentAssignedProgramRefs(
   return {
     programIds: Array.from(idSet),
     programTitles: Array.from(titleSet),
+  };
+}
+
+export function evaluateCodingLabLaunchEligibility(
+  entitlement: PortalEntitlementResult | null | undefined,
+  options?: {
+    isRestrictedOnboarding?: boolean;
+    isTutorOrAdmin?: boolean;
+  }
+): CodingLabLaunchEligibilityResult {
+  if (options?.isTutorOrAdmin) {
+    return {
+      allowed: true,
+      status: "allowed",
+      reasonCode: "STAFF_OR_ADMIN",
+      message: "Coding Lab access enabled for tutor/administrator role.",
+    };
+  }
+
+  if (!entitlement) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: "ENTITLEMENT_UNAVAILABLE",
+      message: "Unable to verify Coding Lab access for this account right now.",
+    };
+  }
+
+  const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
+  if (
+    codingLabDecision?.source === "STUDENT_REVOKE_OVERRIDE" ||
+    codingLabDecision?.source === "ACCOUNT_BLOCKED"
+  ) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: codingLabDecision.source,
+      message:
+        codingLabDecision.reason ||
+        "Coding Lab access is currently restricted for your account.",
+    };
+  }
+
+  if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: "PORTAL_LOCKED",
+      message:
+        entitlement.message ||
+        "Portal access is currently locked due to an active account restriction.",
+    };
+  }
+
+  if (hasActiveCodingLabOverrideGrant(entitlement)) {
+    return {
+      allowed: true,
+      status: "allowed",
+      reasonCode: codingLabDecision?.source || "STUDENT_GRANT_OVERRIDE",
+      message:
+        codingLabDecision?.reason ||
+        "Coding Lab access unlocked via active administrative grant.",
+    };
+  }
+
+  if (options?.isRestrictedOnboarding) {
+    return {
+      allowed: true,
+      status: "allowed",
+      reasonCode: "RESTRICTED_ONBOARDING",
+      message: "Coding Lab trial access active during student onboarding.",
+    };
+  }
+
+  if (entitlement.isLocked) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: "PORTAL_LOCKED",
+      message:
+        entitlement.message ||
+        "Portal access is currently locked due to an active billing or account restriction.",
+    };
+  }
+
+  if (entitlement.basicHistoricalOnlyMode) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: "HISTORICAL_ONLY",
+      message:
+        codingLabDecision?.reason ||
+        "Coding Lab is paused because your previous programme has ended. Your completed learning history and certificates remain accessible.",
+    };
+  }
+
+  const caps = entitlement.effectiveCapabilities;
+  if (caps && !caps.hasCodingLab) {
+    return {
+      allowed: false,
+      status: "denied",
+      reasonCode: codingLabDecision?.source || "NO_CODING_LAB_PROGRAMME",
+      message:
+        codingLabDecision?.reason ||
+        "Coding Lab is not enabled in your currently active programme(s). Enrol in a STEM/Coding programme or ask an administrator for access.",
+    };
+  }
+
+  return {
+    allowed: true,
+    status: "allowed",
+    reasonCode: codingLabDecision?.source || "PROGRAMME_ENTITLED",
+    message: codingLabDecision?.reason || "Coding Lab access enabled by active programme.",
+  };
+}
+
+export const DEFAULT_EDCLUB_PORTAL_URL = "https://jaystarbliss-studios.edclub.com";
+
+export function normalizeEdClubPortalUrl(rawUrl: unknown, fallback = DEFAULT_EDCLUB_PORTAL_URL): string {
+  const cleaned = String(rawUrl ?? "").trim();
+  if (!cleaned) return fallback;
+  if (/^(javascript|data|vbscript):/i.test(cleaned)) {
+    return fallback;
+  }
+  const withScheme =
+    /^https?:\/\//i.test(cleaned)
+      ? cleaned
+      : !cleaned.includes(":") && cleaned.includes(".")
+      ? `https://${cleaned}`
+      : cleaned;
+  if (!/^https?:\/\//i.test(withScheme)) {
+    return fallback;
+  }
+  if (withScheme === "https://www.edclub.com" || withScheme === "http://www.edclub.com") {
+    return DEFAULT_EDCLUB_PORTAL_URL;
+  }
+  return withScheme;
+}
+
+export function evaluateEdClubAccess(input: {
+  entitlement?: PortalEntitlementResult | null;
+  studentDoc?: Record<string, any> | null;
+  userDoc?: Record<string, any> | null;
+  edclubSettings?: Record<string, any> | null;
+  programConfig?: Record<string, any> | null;
+  isRestrictedOnboarding?: boolean;
+  isTutorOrAdmin?: boolean;
+}): EdClubAccessDecision {
+  const settings = input.edclubSettings || null;
+  const prog = input.programConfig || null;
+  const rawConfiguredUrl =
+    prog?.edclubUrl || prog?.edClubUrl || settings?.portalUrl || prog?.portalUrl;
+  const hasExplicitEmptyUrl =
+    settings !== null &&
+    settings !== undefined &&
+    Object.prototype.hasOwnProperty.call(settings, "portalUrl") &&
+    !String(settings.portalUrl ?? "").trim() &&
+    !prog?.edclubUrl &&
+    !prog?.edClubUrl;
+
+  const portalUrl = hasExplicitEmptyUrl
+    ? ""
+    : rawConfiguredUrl
+    ? normalizeEdClubPortalUrl(rawConfiguredUrl, "")
+    : DEFAULT_EDCLUB_PORTAL_URL;
+  const bannerUrl = String(
+    prog?.edclubBannerUrl || prog?.edClubBannerUrl || settings?.bannerUrl || ""
+  ).trim();
+  const title = String(settings?.title || "Typing Masters Academy").trim();
+  const subtitle = String(
+    settings?.subtitle || "In collaboration with Edclub • Keyboarding & Speed Typing Club"
+  ).trim();
+
+  if (input.isTutorOrAdmin) {
+    return {
+      allowed: true,
+      programmeEntitled: true,
+      integrationConfigured: Boolean(portalUrl),
+      status: portalUrl ? "ACTIVE" : "MISSING_LAUNCH_CONFIG",
+      reasonCode: "STAFF_OR_ADMIN",
+      message: "Ed Club workspace available for faculty preview.",
+      portalUrl: portalUrl || DEFAULT_EDCLUB_PORTAL_URL,
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  const ent = input.entitlement;
+  if (ent?.hasNonPaymentRestriction || ent?.isManuallyLocked || ent?.isLocked) {
+    return {
+      allowed: false,
+      programmeEntitled: false,
+      integrationConfigured: false,
+      status: "ACCOUNT_LOCKED",
+      reasonCode: "PORTAL_LOCKED",
+      message:
+        ent.message ||
+        "Ed Club access is currently paused due to an active portal restriction.",
+      portalUrl: "",
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  if (ent?.basicHistoricalOnlyMode || ent?.effectiveCapabilities?.basicHistoricalOnlyMode) {
+    return {
+      allowed: false,
+      programmeEntitled: false,
+      integrationConfigured: false,
+      status: "HISTORICAL_ONLY",
+      reasonCode: "HISTORICAL_ONLY",
+      message:
+        "Ed Club typing access is paused because your previous programme has ended. Renew or enrol in an active Digital Literacy or Ed Club programme to continue.",
+      portalUrl: "",
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  const caps = ent?.effectiveCapabilities;
+  const hasEvaluatedProgrammeCaps = Boolean(
+    caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)
+  );
+  const studentDoc = input.studentDoc || {};
+  const userDoc = input.userDoc || {};
+  const studentFlagGrant = Boolean(
+    studentDoc.featureAccess?.edClub === true ||
+      studentDoc.featureAccess?.edclub === true ||
+      studentDoc.edClubEnabled === true ||
+      studentDoc.edclubEnabled === true ||
+      studentDoc.hasEdclub === true ||
+      studentDoc.hasEdClub === true ||
+      userDoc.featureAccess?.edClub === true ||
+      userDoc.featureAccess?.edclub === true ||
+      userDoc.edClubEnabled === true ||
+      userDoc.edclubEnabled === true ||
+      userDoc.hasEdclub === true ||
+      userDoc.hasEdClub === true
+  );
+
+  const programmeEntitled = hasEvaluatedProgrammeCaps
+    ? Boolean(caps?.hasEdclub)
+    : studentFlagGrant || Boolean(prog?.hasEdclub === true || prog?.hasEdClub === true);
+
+  if (!programmeEntitled) {
+    return {
+      allowed: false,
+      programmeEntitled: false,
+      integrationConfigured: false,
+      status: "NOT_INCLUDED_IN_PROGRAMME",
+      reasonCode: "NO_EDCLUB_PROGRAMME",
+      message:
+        "Ed Club Typing & Keyboarding is not included in your currently active programme(s). Contact your school administrator or enrol in a Digital Literacy programme to unlock it.",
+      portalUrl: "",
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  const configuredEnabled = settings ? settings.enabled ?? settings.isEnabled : undefined;
+  if (configuredEnabled === false) {
+    return {
+      allowed: false,
+      programmeEntitled: true,
+      integrationConfigured: false,
+      status: "INTEGRATION_DISABLED",
+      reasonCode: "EDCLUB_INTEGRATION_DISABLED",
+      message:
+        "Your programme includes Ed Club, but your school or academy Ed Club integration is currently paused by an administrator.",
+      portalUrl: "",
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  if (!portalUrl) {
+    return {
+      allowed: false,
+      programmeEntitled: true,
+      integrationConfigured: false,
+      status: "MISSING_LAUNCH_CONFIG",
+      reasonCode: "EDCLUB_URL_MISSING",
+      message:
+        "Your programme includes Ed Club, but the Ed Club launch link has not been configured yet. Please contact your school administrator.",
+      portalUrl: "",
+      bannerUrl,
+      title,
+      subtitle,
+    };
+  }
+
+  return {
+    allowed: true,
+    programmeEntitled: true,
+    integrationConfigured: true,
+    status: "ACTIVE",
+    reasonCode: "PROGRAMME_ENTITLED",
+    message: "Ed Club Typing & Keyboarding workspace is active.",
+    portalUrl,
+    bannerUrl,
+    title,
+    subtitle,
   };
 }
 

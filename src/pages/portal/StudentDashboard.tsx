@@ -60,6 +60,7 @@ import {
   getPortalCache,
   setPortalCache,
 } from '../../lib/portalDataCache';
+import { buildEntitlementSnapshotFingerprint } from '../../lib/authoritativeEntitlement';
 import { usePortalScrollRestoration } from '../../hooks/usePortalPageState';
 import { getActiveImpersonation, getEffectiveAuth } from '../../utils/impersonation';
 import {
@@ -304,9 +305,12 @@ export const StudentDashboard: React.FC = () => {
 
   usePortalScrollRestoration('student_dashboard', 'student');
 
+  const currentEntitlementFingerprint = buildEntitlementSnapshotFingerprint(entitlement);
+
   const fetchStudentData = async (forceRefresh = false) => {
     const cachedSnapshot = !forceRefresh
       ? getPortalCache<{
+          entitlementFingerprint?: string;
           student: StudentInfo | null;
           modules: ProgramModule[];
           exams: ExamItem[];
@@ -337,6 +341,10 @@ export const StudentDashboard: React.FC = () => {
         })
       : null;
 
+    const snapshotMatchesEntitlement =
+      Boolean(cachedSnapshot?.data?.student) &&
+      cachedSnapshot?.data?.entitlementFingerprint === currentEntitlementFingerprint;
+
     if (cachedSnapshot?.data?.student) {
       const snap = cachedSnapshot.data;
       setStudent(snap.student);
@@ -352,8 +360,8 @@ export const StudentDashboard: React.FC = () => {
       setIsEdclubAllowed(Boolean(snap.isEdclubAllowed));
       if (snap.programDetails) setProgramDetails(snap.programDetails);
       setLoading(false);
-      // Fresh cache hit: restore instantaneously with 0 Firestore reads
-      if (cachedSnapshot.isFresh) {
+      // Fresh cache hit only skips re-fetch when authoritative entitlement matches the snapshot
+      if (cachedSnapshot.isFresh && snapshotMatchesEntitlement) {
         return;
       }
     } else {
@@ -1438,6 +1446,7 @@ export const StudentDashboard: React.FC = () => {
       setPortalCache(
         'student_dashboard_snapshot',
         {
+          entitlementFingerprint: currentEntitlementFingerprint,
           student: studentRecord,
           modules: resolvedModulesList,
           exams: resolvedExamsList,
@@ -1472,7 +1481,7 @@ export const StudentDashboard: React.FC = () => {
       return;
     }
     fetchStudentData();
-  }, [entitlementLoading, entitlement?.isLocked]);
+  }, [entitlementLoading, entitlement?.isLocked, currentEntitlementFingerprint]);
 
   // Real Dynamic Milestone Calculations
   const completedMilestonesCount = useMemo(() => {
@@ -1730,6 +1739,9 @@ export const StudentDashboard: React.FC = () => {
   const capEdclub = hasProgrammeCapabilities
     ? Boolean(entitlement?.effectiveCapabilities?.hasEdclub) && !inHistoricalMode
     : true;
+  const effectiveEdclubAllowed = hasProgrammeCapabilities
+    ? capEdclub && !entitlement?.isLocked
+    : isEdclubAllowed;
 
   if (entitlement?.isLocked) {
     return <PortalLockdownView entitlement={entitlement} />;
@@ -2351,13 +2363,13 @@ export const StudentDashboard: React.FC = () => {
           )}
 
           {/* Typing Masters Academy Workspace */}
-          {isEdclubAllowed && capEdclub && (
+          {effectiveEdclubAllowed && (
             <TypingMastersAcademyCard
               studentName={student.fullName || student.name || 'Student'}
               studentClass={student.class || student.grade}
               schoolId={student.schoolId}
-              isAllowed={true}
-              enrolledProgramName={enrolledProgramName || student.plan || 'Digital Literacy Junior'}
+              isAllowed={effectiveEdclubAllowed}
+              enrolledProgramName={enrolledProgramName || student.plan || 'Digital Literacy'}
             />
           )}
 

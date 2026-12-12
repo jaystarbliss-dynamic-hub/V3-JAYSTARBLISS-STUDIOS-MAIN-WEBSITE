@@ -127,8 +127,7 @@ const AdminEcosystem = lazy(() => import("./pages/admin/AdminEcosystem"));
 const AdminShowcaseSubmissions = lazy(() => import("./pages/admin/AdminShowcaseSubmissions"));
 const BuildBudsSsoStart = lazy(() => import("./pages/BuildBudsSsoStart"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
-import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
-import { getPortalCache, setPortalCache } from "./lib/portalDataCache";
+import { getPortalCache } from "./lib/portalDataCache";
 import { isMasqueradingActive } from "./utils/impersonation";
 import { hasActiveCodingLabOverrideGrant, type PortalEntitlementResult } from "../api/_lib/subscription-core";
 
@@ -278,52 +277,18 @@ const StudentCapabilityGuard: React.FC<{
     let active = true;
     const verify = async () => {
       try {
-        if (typeof (auth as any).authStateReady === "function") {
-          await (auth as any).authStateReady().catch(() => undefined);
-        }
+        const { resolveAuthoritativePortalEntitlement } = await import(
+          "./lib/authoritativeEntitlement"
+        );
+        const res = await resolveAuthoritativePortalEntitlement("student");
         if (!active) return;
-
-        // 1. Query authoritative server entitlement endpoint (/api/subscription-status) so stale cache never traps a student
-        const user = auth.currentUser;
-        if (user && !isMasqueradingActive()) {
-          try {
-            const token = await user.getIdToken();
-            const response = await fetch("/api/subscription-status", {
-              method: "GET",
-              cache: "no-store",
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Cache-Control": "no-cache",
-              },
-            });
-            const contentType = response.headers.get("content-type") || "";
-            const payload = contentType.includes("application/json")
-              ? await response.json().catch(() => ({}))
-              : {};
-            if ((response.ok || response.status === 423) && payload?.entitlement) {
-              const resolved = payload.entitlement as PortalEntitlementResult;
-              setPortalCache("entitlement", resolved, {
-                roleHint: "student",
-                sessionOnly: true,
-              });
-              if (active) setStatus(evaluateDecision(resolved, false));
-              return;
-            }
-          } catch {
-            // Fall through to client-side fallback
-          }
+        if (res.status === "ok") {
+          setStatus(
+            evaluateDecision(res.entitlement, res.source === "client_fallback")
+          );
+          return;
         }
-
-        // 2. Client-side Firestore fallback
-        const entitlement = await evaluatePortalEntitlementFromFirestore("student");
-        if (!active) return;
-        if (entitlement && !isMasqueradingActive()) {
-          setPortalCache("entitlement", entitlement, {
-            roleHint: "student",
-            sessionOnly: true,
-          });
-        }
-        setStatus(evaluateDecision(entitlement, !entitlement));
+        setStatus("allow");
       } catch {
         if (active) setStatus("allow");
       }

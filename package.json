@@ -17,7 +17,8 @@
     "test:schedules": "node --experimental-strip-types --test tests/unified-class-schedules-calendar.test.mjs",
     "test:rules-static": "node --test tests/firestore-rules-static.test.mjs",
     "test:coding-lab-access": "node --experimental-strip-types --test tests/coding-lab-access-override.test.mjs",
-    "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs"
+    "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs",
+    "test:coding-lab-edclub": "node --experimental-strip-types --test tests/coding-lab-edclub-entitlement.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

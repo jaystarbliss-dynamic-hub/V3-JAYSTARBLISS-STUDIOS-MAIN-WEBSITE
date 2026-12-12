@@ -67,9 +67,10 @@ import {
 } from '../services/codingLab/CodingLabGameService';
 import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
 import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
-import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
-import { setPortalCache } from '../lib/portalDataCache';
-import { isMasqueradingActive } from '../utils/impersonation';
+import {
+  evaluateCodingLabLaunchEligibility,
+  resolveAuthoritativePortalEntitlement,
+} from '../lib/authoritativeEntitlement';
 
 import {
   ARENA_ILLUSTRATIONS,
@@ -268,6 +269,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [accessDeniedMessage, setAccessDeniedMessage] = useState<string | null>(null);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [authRetryNonce, setAuthRetryNonce] = useState(0);
   const [userProfile, setUserProfile] = useState<{
     uid: string;
     name: string;
@@ -361,7 +364,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
       }
 
       try {
-        const cachedStudentId = sessionStorage.getItem('studentId') || '';
+        setAccessDeniedMessage(null);
+        setVerificationError(null);
+        const cachedStudentId =
+          sessionStorage.getItem('studentDocId') || sessionStorage.getItem('studentId') || '';
         const sessionStudentName =
           sessionStorage.getItem('studentName') || sessionStorage.getItem('userName') || '';
 
@@ -381,6 +387,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
           await Promise.all(directFetches);
 
         const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : {};
+        let resolvedStudentDocId = String(
+          userDoc.studentDocId ||
+            userDoc.individualStudentId ||
+            cachedStudentId ||
+            (studentSnap?.exists() ? studentSnap.id : indivSnap?.exists() ? indivSnap.id : '') ||
+            ''
+        ).trim();
         let studentDoc: Record<string, any> = {
           ...(cachedIndivSnap?.exists() ? (cachedIndivSnap.data() as Record<string, any>) : {}),
           ...(indivSnap?.exists() ? (indivSnap.data() as Record<string, any>) : {}),
@@ -388,8 +401,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
           ...(studentSnap?.exists() ? (studentSnap.data() as Record<string, any>) : {}),
         };
 
-        // If student profile doc ID differs from auth uid and wasn't cached, query by firebaseUid/userId
-        if (!studentDoc.firstName && !studentDoc.fullName && !studentDoc.name) {
+        // Always query linked student docs by firebaseUid / userId when doc ID differs or profile fields are incomplete
+        const needsLinkedLookup =
+          !resolvedStudentDocId ||
+          !studentDoc.schoolId ||
+          (!studentDoc.firstName && !studentDoc.fullName && !studentDoc.name);
+        if (needsLinkedLookup) {
           const fallbackQueries = await Promise.all([
             getDocs(query(collection(db, 'students'), where('firebaseUid', '==', uid), limit(1))).catch(
               () => null
@@ -406,8 +423,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
           ]);
           for (const snap of fallbackQueries) {
             if (snap && !snap.empty) {
-              studentDoc = { ...studentDoc, ...(snap.docs[0].data() as Record<string, any>) };
-              break;
+              const matched = snap.docs[0];
+              if (!resolvedStudentDocId) resolvedStudentDocId = matched.id;
+              studentDoc = {
+                ...studentDoc,
+                ...(matched.data() as Record<string, any>),
+              };
             }
           }
         }
@@ -445,98 +466,38 @@ const CodingLabPlaygroundPage: React.FC = () => {
         ].includes(role);
 
         if (!isTutorOrAdminRole) {
-          const portalEntitlement = await evaluatePortalEntitlementFromFirestore(
+          const entResolution = await resolveAuthoritativePortalEntitlement(
             role === 'parent' ? 'parent' : 'student'
-          ).catch(() => null);
-          if (portalEntitlement && !isMasqueradingActive()) {
-            setPortalCache('entitlement', portalEntitlement, {
-              roleHint: role === 'parent' ? 'parent' : 'student',
-              sessionOnly: true,
-            });
+          );
+          if (!active) return;
+
+          if (entResolution.status !== 'ok') {
+            setVerificationError(
+              entResolution.status === 'error'
+                ? entResolution.message
+                : 'Unable to verify Coding Lab access right now. Please retry.'
+            );
+            setCheckingAuth(false);
+            return;
           }
+
+          const portalEntitlement = entResolution.entitlement;
           const isRestrictedOnboarding =
             String(userDoc.portalAccessStatus || studentDoc.portalAccessStatus || '')
               .trim()
               .toLowerCase() === 'restricted';
 
-          const codingLabDecision = portalEntitlement?.effectiveCapabilities?.codingLabAccess;
-          const hasExplicitRevokeOrBlock =
-            codingLabDecision?.source === 'STUDENT_REVOKE_OVERRIDE' ||
-            codingLabDecision?.source === 'ACCOUNT_BLOCKED';
-          const hasActiveCodingLabOverride =
-            codingLabDecision?.allowed === true &&
-            (codingLabDecision.source === 'STUDENT_GRANT_OVERRIDE' ||
-              codingLabDecision.source === 'SCHOOL_OPEN_OVERRIDE');
+          const launchEligibility = evaluateCodingLabLaunchEligibility(portalEntitlement, {
+            isRestrictedOnboarding,
+            isTutorOrAdmin: false,
+          });
 
-          if (hasExplicitRevokeOrBlock) {
+          if (!launchEligibility.allowed) {
             if (active) {
-              setAccessDeniedMessage(
-                codingLabDecision?.reason ||
-                  'Coding Lab access is currently restricted for your account.'
-              );
+              setAccessDeniedMessage(launchEligibility.message);
               setCheckingAuth(false);
             }
             return;
-          }
-
-          if (
-            isRestrictedOnboarding &&
-            (portalEntitlement?.hasNonPaymentRestriction || portalEntitlement?.isManuallyLocked)
-          ) {
-            if (active) {
-              setAccessDeniedMessage(
-                portalEntitlement?.message ||
-                  'Your account currently has a portal access restriction.'
-              );
-              setCheckingAuth(false);
-            }
-            return;
-          }
-
-          if (
-            portalEntitlement?.hasNonPaymentRestriction ||
-            portalEntitlement?.isManuallyLocked
-          ) {
-            if (active) {
-              setAccessDeniedMessage(
-                portalEntitlement.message ||
-                  'Your portal access is currently restricted.'
-              );
-              setCheckingAuth(false);
-            }
-            return;
-          }
-
-          if (!hasActiveCodingLabOverride) {
-            if (!isRestrictedOnboarding && portalEntitlement?.isLocked) {
-              if (active) {
-                setAccessDeniedMessage(
-                  portalEntitlement.message ||
-                    'Your portal access is currently restricted.'
-                );
-                setCheckingAuth(false);
-              }
-              return;
-            }
-
-            if (
-              !isRestrictedOnboarding &&
-              portalEntitlement &&
-              (portalEntitlement.basicHistoricalOnlyMode ||
-                (portalEntitlement.effectiveCapabilities &&
-                  !portalEntitlement.effectiveCapabilities.hasCodingLab))
-            ) {
-              if (active) {
-                setAccessDeniedMessage(
-                  codingLabDecision?.reason ||
-                    (portalEntitlement.basicHistoricalOnlyMode
-                      ? 'Coding Lab is paused because your previous programme has ended. Your completed learning history and certificates remain accessible.'
-                      : 'Coding Lab is not enabled in your currently active programme(s).')
-                );
-                setCheckingAuth(false);
-              }
-              return;
-            }
           }
         }
 
@@ -581,6 +542,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
             uid,
             schoolId,
             studentClass,
+            studentDocId: resolvedStudentDocId || undefined,
           }),
           role === 'staff' ||
           role === 'tutor' ||
@@ -690,7 +652,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
       active = false;
       unsub();
     };
-  }, [navigate, searchParams]);
+  }, [navigate, searchParams, authRetryNonce]);
 
   const isGuestTrial =
     !userProfile?.uid || userProfile.uid === 'guest_trial' || userProfile.role === 'guest';
@@ -1104,7 +1066,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
     );
   }
 
-  if (accessDeniedMessage) {
+  if (verificationError) {
+    const roleBackPath =
+      sessionStorage.getItem('userRole')?.toLowerCase() === 'parent'
+        ? '/portal/parent'
+        : '/portal/student';
     return (
       <div
         className={`min-h-[100dvh] flex items-center justify-center p-6 ${
@@ -1112,21 +1078,69 @@ const CodingLabPlaygroundPage: React.FC = () => {
         }`}
       >
         <div
-          className={`max-w-md text-center space-y-4 rounded-3xl border shadow-sm p-8 ${
+          className={`max-w-md text-center space-y-4 rounded-2xl border shadow-sm p-8 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+          }`}
+        >
+          <ShieldCheck className="w-10 h-10 text-amber-500 mx-auto" />
+          <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
+            Unable to Verify Coding Lab Access
+          </h1>
+          <p className={`text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            {verificationError}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setCheckingAuth(true);
+                setVerificationError(null);
+                setAuthRetryNonce((n) => n + 1);
+              }}
+              className="px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-sm font-bold cursor-pointer"
+            >
+              Retry Verification
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate(roleBackPath)}
+              className="px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-bold cursor-pointer"
+            >
+              Back to Portal
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (accessDeniedMessage) {
+    const roleBackPath =
+      sessionStorage.getItem('userRole')?.toLowerCase() === 'parent'
+        ? '/portal/parent'
+        : '/portal/student';
+    return (
+      <div
+        className={`min-h-[100dvh] flex items-center justify-center p-6 ${
+          isDark ? 'bg-[#070D19] text-slate-100' : 'bg-[#EEF7FF] text-slate-800'
+        }`}
+      >
+        <div
+          className={`max-w-md text-center space-y-4 rounded-2xl border shadow-sm p-8 ${
             isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
           }`}
         >
           <Lock className="w-10 h-10 text-rose-500 mx-auto" />
           <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
-            Account Restricted
+            Coding Lab Access Restricted
           </h1>
           <p className={`text-sm ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
             {accessDeniedMessage}
           </p>
           <button
             type="button"
-            onClick={() => navigate('/portal')}
-            className="px-5 py-2.5 rounded-full bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
+            onClick={() => navigate(roleBackPath)}
+            className="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
           >
             Back to Portal
           </button>

@@ -103,6 +103,17 @@ function assertOnline() {
   }
 }
 
+export class CodingLabServerDeniedError extends Error {
+  status: number;
+  code: string;
+  constructor(message: string, status: number, code: string = 'CAPABILITY_RESTRICTED') {
+    super(message);
+    this.name = 'CodingLabServerDeniedError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function callCodingLabGameFunction<T = Record<string, any>>(
   action: string,
   payload: Record<string, unknown>
@@ -121,6 +132,16 @@ async function callCodingLabGameFunction<T = Record<string, any>>(
     );
   }
   const data = await res.json().catch(() => null);
+  if (res.status === 401 || res.status === 403 || res.status === 423) {
+    throw new CodingLabServerDeniedError(
+      String(data?.error || data?.message || 'Coding Lab access is restricted for your account.'),
+      res.status,
+      String(data?.code || 'CAPABILITY_RESTRICTED')
+    );
+  }
+  if (data && data.fallback === true) {
+    return data as T;
+  }
   if (!res.ok || !data || data.ok !== true) {
     throw new Error(
       String(data?.error || data?.message || `Coding Lab request failed (${res.status}).`)
@@ -156,7 +177,7 @@ export async function fetchStudentCodingLabHubData(params: {
   studentClass?: string;
   studentDocId?: string;
 }): Promise<CodingLabStudentHubData> {
-  const { uid, schoolId, studentClass } = params;
+  const { uid, schoolId, studentClass, studentDocId } = params;
 
   const isGuest = !uid || uid === 'guest_trial';
   const [progressSnap, completedSnap, importedLevelsSnap, customChallengesSnap, pathsSnap] =
@@ -221,7 +242,9 @@ export async function fetchStudentCodingLabHubData(params: {
     for (const d of pathsSnap.docs) {
       const data = d.data() as CodingLabLearningPath;
       const matchesStudent =
-        Array.isArray(data.studentIds) && data.studentIds.includes(uid);
+        Array.isArray(data.studentIds) &&
+        (data.studentIds.includes(uid) ||
+          (studentDocId ? data.studentIds.includes(studentDocId) : false));
       const matchesSchool = !data.schoolId || (schoolId && data.schoolId === schoolId);
       const matchesClass =
         !data.targetClass ||
@@ -402,16 +425,27 @@ export async function fetchStudentCodingLabHubData(params: {
     }
   }
 
-  // Load Coding Lab assigned tasks from `assignments`
+  // Load Coding Lab assigned tasks from `assignments` (by both auth uid and studentDocId)
   const assignedTasks: CodingLabStudentHubData['assignedTasks'] = [];
-  const assignmentsSnap = isGuest
-    ? null
-    : await getDocs(
-        query(collection(db, 'assignments'), where('studentId', '==', uid), limit(40))
-      ).catch(() => null);
+  const seenAssignmentIds = new Set<string>();
+  const assignmentSnaps = isGuest
+    ? []
+    : await Promise.all([
+        getDocs(query(collection(db, 'assignments'), where('studentId', '==', uid), limit(40))).catch(
+          () => null
+        ),
+        studentDocId && studentDocId !== uid
+          ? getDocs(
+              query(collection(db, 'assignments'), where('studentId', '==', studentDocId), limit(40))
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
-  if (assignmentsSnap) {
-    for (const d of assignmentsSnap.docs) {
+  for (const snap of assignmentSnaps) {
+    if (!snap) continue;
+    for (const d of snap.docs) {
+      if (seenAssignmentIds.has(d.id)) continue;
+      seenAssignmentIds.add(d.id);
       const a = d.data() as Record<string, any>;
       if (a.codingLabTask?.engineVersion === 'game-v2') {
         assignedTasks.push({
@@ -625,15 +659,13 @@ export async function verifyAndRecordGameRun(params: {
 
   const deterministicExecution = executeCodingLabProgram(levelDef, params.compiledAst);
 
-  // Persist directly to Firestore + localStorage first so student/teacher progress is guaranteed saved
-  const clientSaved = await persistVerifiedRunClientSide({
-    uid,
-    level: levelDef,
-    execution: deterministicExecution,
-    heroStyle: params.heroStyle,
-  });
-
   if (uid === 'guest_trial') {
+    const clientSaved = await persistVerifiedRunClientSide({
+      uid,
+      level: levelDef,
+      execution: deterministicExecution,
+      heroStyle: params.heroStyle,
+    });
     return {
       runId: clientSaved.runId,
       integrityHash: `guest_${clientSaved.runId}`,
@@ -643,6 +675,7 @@ export async function verifyAndRecordGameRun(params: {
     };
   }
 
+  let serverFailedWithDenial = false;
   try {
     const resp = await callCodingLabGameFunction<{
       runId?: string;
@@ -650,26 +683,40 @@ export async function verifyAndRecordGameRun(params: {
       execution?: ExecutionResult;
       xpAwarded?: number;
       progress?: StudentCodingLabProgressSummary;
+      fallback?: boolean;
     }>('verify_and_record_run', params);
     if (resp && resp.execution && resp.progress) {
-      if (uid) {
-        const existingLocal = readLocalCodingLabBackup(uid);
-        writeLocalCodingLabBackup(uid, {
-          progress: resp.progress,
-          completedMap: existingLocal?.completedMap || {},
-        });
-      }
+      const existingLocal = readLocalCodingLabBackup(uid);
+      writeLocalCodingLabBackup(uid, {
+        progress: resp.progress,
+        completedMap: existingLocal?.completedMap || {},
+      });
       return {
-        runId: String(resp.runId || clientSaved?.runId || ''),
-        integrityHash: String(resp.integrityHash || 'verified-client-ast'),
+        runId: String(resp.runId || ''),
+        integrityHash: String(resp.integrityHash || 'verified-server-ast'),
         execution: resp.execution,
-        xpAwarded: Number(resp.xpAwarded ?? clientSaved?.xpAwarded ?? 0),
+        xpAwarded: Number(resp.xpAwarded ?? 0),
         progress: resp.progress,
       };
     }
-  } catch {
-    // Fallback to deterministic client + Firestore persistence when serverless function is offline
+  } catch (err) {
+    if (err instanceof CodingLabServerDeniedError) {
+      serverFailedWithDenial = true;
+      throw err;
+    }
+    // Fallback to deterministic client + Firestore persistence when serverless function is offline or Vite preview
   }
+
+  if (serverFailedWithDenial) {
+    throw new Error('Coding Lab access is restricted for your account.');
+  }
+
+  const clientSaved = await persistVerifiedRunClientSide({
+    uid,
+    level: levelDef,
+    execution: deterministicExecution,
+    heroStyle: params.heroStyle,
+  });
 
   if (clientSaved) {
     return {
