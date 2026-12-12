@@ -1,0 +1,1377 @@
+4:14:36 PM: build-image version: fe7780cae067a45661887bf559c80c3ca16bbafe (noble-new-builds)
+4:14:36 PM: buildbot version: cd21d6214c76be87cccdccfe0238443d0e7ddda0
+4:14:36 PM: Fetching cached dependencies
+4:14:36 PM: Starting to download cache of 327.9MB (Last modified: 2026-12-11 19:49:03 +0000 UTC)
+4:14:37 PM: Downloaded cache in 900ms
+4:14:40 PM: Extracted cache in 2.958s
+4:14:40 PM: Fetched cache in 3.935s
+4:14:40 PM: Starting to prepare the repo for build
+4:14:40 PM: Preparing Git Reference refs/heads/main
+4:14:42 PM: Custom edge functions path detected. Proceeding with the specified path: 'netlify/edge-functions'
+4:14:42 PM: Installing dependencies
+4:14:42 PM: mise by @jdx – installing 1 tool
+4:14:42 PM: mise ⇢ python@3.14.3  9ms · already installed
+4:14:42 PM: mise ████████████████ 1/1 · installed 0 tools · 1 already installed in 11ms
+4:14:42 PM: mise ~/.config/mise/config.toml tools: python@3.14.3
+4:14:42 PM: mise by @jdx – installing 1 tool
+4:14:42 PM: mise ⇢ ruby@3.4.13  4ms · already installed
+4:14:42 PM: mise ████████████████ 1/1 · installed 0 tools · 1 already installed in 5ms
+4:14:42 PM: mise ~/.config/mise/config.toml tools: ruby@3.4.13
+4:14:43 PM: mise by @jdx – installing 1 tool
+4:14:43 PM: mise ⇢ go@1.26.2  3ms · already installed
+4:14:43 PM: mise ████████████████ 1/1 · installed 0 tools · 1 already installed in 4ms
+4:14:43 PM: mise ~/.config/mise/config.toml tools: go@1.26.2
+4:14:43 PM: Downloading and installing node v22.23.2...
+4:14:43 PM: Downloading https://nodejs.org/dist/v22.23.2/node-v22.23.2-linux-x64.tar.xz...
+4:14:43 PM: Computing checksum with sha256sum
+4:14:43 PM: Checksums matched!
+4:14:46 PM: Now using node v22.23.2 (npm v10.9.8)
+4:14:46 PM: Enabling Node.js Corepack
+4:14:46 PM: No npm workspaces detected
+4:14:46 PM: Installing npm packages using npm version 10.9.8
+4:15:00 PM: up to date, audited 1141 packages in 14s
+4:15:00 PM: 319 packages are looking for funding
+4:15:00 PM:   run `npm fund` for details
+4:15:00 PM: 31 vulnerabilities (2 low, 13 moderate, 14 high, 2 critical)
+4:15:00 PM: To address issues that do not require attention, run:
+4:15:00 PM:   npm audit fix
+4:15:00 PM: To address all issues (including breaking changes), run:
+4:15:00 PM:   npm audit fix --force
+4:15:00 PM: Run `npm audit` for details.
+4:15:00 PM: npm packages installed
+4:15:01 PM: Successfully installed dependencies
+4:15:01 PM: Detected 1 framework(s)
+4:15:01 PM: "vite" at version "8.2.1"
+4:15:01 PM: Starting build script
+4:15:02 PM: Section completed: initializing
+4:15:03 PM: ​
+4:15:03 PM: Netlify Build                                                 
+4:15:03 PM: ────────────────────────────────────────────────────────────────
+4:15:03 PM: ​
+4:15:03 PM: ❯ Version
+4:15:03 PM:   @netlify/build 37.11.0
+4:15:03 PM: ​
+4:15:03 PM: ❯ Flags
+4:15:03 PM:   accountId: 67aab2bf9b7670c2d543e877
+4:15:03 PM:   baseRelDir: true
+4:15:03 PM:   buildId: 6b1d64db9808c309d27ba05e
+4:15:03 PM:   deployId: 6b1d64db9808c309d27ba060
+4:15:03 PM:   serverDistDir: /tmp/server-6b1d64db9808c309d27ba060
+4:15:03 PM: ​
+4:15:03 PM: ❯ Current directory
+4:15:03 PM:   /opt/build/repo
+4:15:03 PM: ​
+4:15:03 PM: ❯ Config file
+4:15:03 PM:   /opt/build/repo/netlify.toml
+4:15:03 PM: ​
+4:15:03 PM: ❯ Context
+4:15:03 PM:   production
+4:15:03 PM: ​
+4:15:03 PM: build.command from netlify.toml                               
+4:15:03 PM: ────────────────────────────────────────────────────────────────
+4:15:03 PM: ​
+4:15:03 PM: $ npm run build
+4:15:03 PM: > jaystarbliss-studios-react@0.0.0 build
+4:15:03 PM: > tsc -b && vite build
+4:15:39 PM: vite v8.2.1 building client environment for production...
+4:15:39 PM: 
+4:15:43 PM: transforming...✓ 4698 modules transformed.
+4:15:43 PM: rendering chunks...
+4:15:44 PM: computing gzip size...
+4:15:44 PM: dist/index.html                                                        13.14 kB │ gzip:   3.51 kB
+4:15:44 PM: dist/assets/FINAL_LOGO_JDI-removebg-preview-tHA8eIlj.png               39.89 kB
+4:15:44 PM: dist/assets/logo-BzyVVge8.png                                         154.02 kB
+4:15:44 PM: dist/assets/billing_fees_editorial_3d_1795295812678-CxvY4vlQ.jpg      459.93 kB
+4:15:44 PM: dist/assets/support_center_editorial_3d_1795295814643-P4Ml_LX8.jpg    485.21 kB
+4:15:44 PM: dist/assets/billing_fees_obsidian_3d_1795350258348-BOlFVe26.jpg       534.71 kB
+4:15:44 PM: dist/assets/learning_journey_hero_1795350254449-BDLfO9ZW.jpg          548.80 kB
+4:15:44 PM: dist/assets/champions_trophy_cup_1796671769224-Cy_muQaI.jpg           582.24 kB
+4:15:44 PM: dist/assets/portal_abstract_banner_1795284961979-CES6Z-X8.jpg         584.65 kB
+4:15:44 PM: dist/assets/container_academics_1795178515384-CGDo9AYm.jpg            761.20 kB
+4:15:44 PM: dist/assets/container_technology_1795178515854-CPuEmPt9.jpg           774.45 kB
+4:15:44 PM: dist/assets/container_design_graphics_1795178514978-C0BlRkV0.jpg      791.37 kB
+4:15:44 PM: dist/assets/container_music_1795178513565-BuowvxSB.jpg                791.96 kB
+4:15:44 PM: dist/assets/jdi login bg-DXu7IsEO.png                               1,364.46 kB
+4:15:44 PM: dist/assets/portal-polish-DeoYzJzq.css                                  6.30 kB │ gzip:   1.23 kB
+4:15:44 PM: dist/assets/editor-DVB7LGv8.css                                        24.36 kB │ gzip:   3.70 kB
+4:15:44 PM: dist/assets/SecurePortalTheme-CXp1Eeus.css                             39.38 kB │ gzip:   6.71 kB
+4:15:44 PM: dist/assets/index-BsMaM6WE.css                                        288.34 kB │ gzip:  42.07 kB
+4:15:44 PM: dist/assets/SecurePortalTheme-YRKSO1-g.js                               0.06 kB │ gzip:   0.08 kB
+4:15:44 PM: dist/assets/learning_journey_hero_1795350254449-CMHyo3h9.js             0.08 kB │ gzip:   0.10 kB
+4:15:44 PM: dist/assets/portal_abstract_banner_1795284961979-CR6_0_ty.js            0.08 kB │ gzip:   0.09 kB
+4:15:44 PM: dist/assets/support_center_editorial_3d_1795295814643-CZUxE472.js       0.08 kB │ gzip:   0.10 kB
+4:15:44 PM: dist/assets/chevron-up-Xwz4X-AM.js                                      0.12 kB │ gzip:   0.14 kB
+4:15:44 PM: dist/assets/chevron-right-MyYXE9Iu.js                                   0.13 kB │ gzip:   0.14 kB
+4:15:44 PM: dist/assets/billing_fees_obsidian_3d_1795350258348-F_QpQjC3.js          0.15 kB │ gzip:   0.14 kB
+4:15:44 PM: dist/assets/plus-DzaH-3qJ.js                                            0.15 kB │ gzip:   0.15 kB
+4:15:44 PM: dist/assets/cloud-_b_f1Hg_.js                                           0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/arrow-up-ChWQhvMs.js                                        0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/terminal-CjivV1d2.js                                        0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/arrow-down-Dw2txp7c.js                                      0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/arrow-up-right-DWf1kA1k.js                                  0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/clock-3-BKXO0VFw.js                                         0.16 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/chevrons-up-down-uvRo6nqQ.js                                0.17 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/trending-up-9axAlgxk.js                                     0.17 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/user-round-B0rsPNsn.js                                      0.18 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/SchoolExaminationOverview-D7TtYM6B.js                       0.18 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/square-minus-BeDXhbDl.js                                    0.18 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/play-BfeFTzc3.js                                            0.19 kB │ gzip:   0.18 kB
+4:15:44 PM: dist/assets/smartphone-uP9g6jVs.js                                      0.19 kB │ gzip:   0.18 kB
+4:15:44 PM: dist/assets/lock-C73nTEqO.js                                            0.20 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/circle-plus-gx97016L.js                                     0.20 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/circle-x-8UgFth65.js                                        0.20 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/code-xml-B9jHCc79.js                                        0.20 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/lock-open-buNJTVm7.js                                       0.21 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/pause-Eo6oCvhw.js                                           0.21 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/briefcase-CwxVYnhh.js                                       0.22 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/square-plus-DOlLxdvm.js                                     0.22 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/ellipsis-C3DNyG52.js                                        0.22 kB │ gzip:   0.16 kB
+4:15:44 PM: dist/assets/folder-D80WWACc.js                                          0.22 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/git-branch-C5cAmtEg.js                                      0.22 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/square-check-big-Bv8rcMWl.js                                0.22 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/upload-DyUjvhGp.js                                          0.23 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/download-CuQt33bK.js                                        0.23 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/message-square-VV6gRivz.js                                  0.23 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/activity-BnAwY3HY.js                                        0.23 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/ellipsis-vertical-BgBB9FY1.js                               0.23 kB │ gzip:   0.17 kB
+4:15:44 PM: dist/assets/headphones-BE_FLRum.js                                      0.23 kB │ gzip:   0.18 kB
+4:15:44 PM: dist/assets/maximize-2-CJI87Dzy.js                                      0.23 kB │ gzip:   0.18 kB
+4:15:44 PM: dist/assets/minimize-2-ZMcb-BK9.js                                      0.24 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/AdminParents-uF1x3moj.js                                    0.24 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/message-circle-CKAa42Hp.js                                  0.24 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/link-2-BMpE_jba.js                                          0.24 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/user-check-BOgcZ-4n.js                                      0.24 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/arrow-up-down-DzWlEhhR.js                                   0.24 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/rotate-ccw-clock-DzEj-3yC.js                                0.24 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/circle-question-mark-03zm7mZz.js                            0.24 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/video-CfAb_Q_B.js                                           0.24 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/circle-alert-663_oD2l.js                                    0.25 kB │ gzip:   0.18 kB
+4:15:44 PM: dist/assets/chart-column-B_0xn2Ry.js                                    0.25 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/cloud-upload-FpKIwhLM.js                                    0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/compass-LOhp1WmR.js                                         0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/archive-CqzEXnPV.js                                         0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/flag-CjmDVu13.js                                            0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/calendar-BaMwysa3.js                                        0.25 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/circle-play-9q47CHos.js                                     0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/eye-DD2BrP0v.js                                             0.25 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/funnel-CLBSNROa.js                                          0.25 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/link-5vJCCFSS.js                                            0.25 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/DashboardGreeting-DG65kafq.js                               0.26 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/key-D1UkUOcp.js                                             0.26 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/image-CjnT5XeV.js                                           0.26 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/repeat-B21ZAksa.js                                          0.27 kB │ gzip:   0.20 kB
+4:15:44 PM: dist/assets/shield-Zq9FK49g.js                                          0.27 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/award-RByTSVUB.js                                           0.27 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/container_technology_1795178515854-6_I_7eMK.js              0.27 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/pencil-BEhk5yOS.js                                          0.27 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/pen-line-B4iXeSSX.js                                        0.27 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/TutorSubjects-XcfGKp_q.js                                   0.28 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/book-open-CrLPZF6x.js                                       0.28 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/send-JrlXP1mv.js                                            0.29 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/list-BK5G6SMo.js                                            0.30 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/calendar-check-Bfzkgn7q.js                                  0.30 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/clipboard-check-WAEqzWik.js                                 0.30 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/user-x-DtsqpmCu.js                                          0.30 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/user-plus-CNvmkxtI.js                                       0.31 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/file-check-corner-B7jlxXPA.js                               0.31 kB │ gzip:   0.24 kB
+4:15:44 PM: dist/assets/printer-DF7zzHqq.js                                         0.31 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/tag-CIFQfHyL.js                                             0.32 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/save-DrUsk2Dk.js                                            0.32 kB │ gzip:   0.22 kB
+4:15:44 PM: dist/assets/trash-2-DgjbvgPl.js                                         0.32 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/camera-DyXDlF8u.js                                          0.33 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/book-open-check-SDJeJLm7.js                                 0.34 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/layout-dashboard-Ck9ELs6P.js                                0.35 kB │ gzip:   0.21 kB
+4:15:44 PM: dist/assets/key-round-LGah-Dlh.js                                       0.35 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/share-2-C2wiTPDK.js                                         0.35 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/file-code-corner-BuZut4FO.js                                0.36 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/undo-2-CiLTNimF.js                                          0.36 kB │ gzip:   0.23 kB
+4:15:44 PM: dist/assets/grip-vertical-DQt8roYD.js                                   0.37 kB │ gzip:   0.19 kB
+4:15:44 PM: dist/assets/file-search-2VKxHjRo.js                                     0.37 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/calendar-clock-DJ22qqjW.js                                  0.38 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/file-text-Pi6LL_Ce.js                                       0.38 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/file-chart-column-CyHoteAj.js                               0.39 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/clipboard-list-BGbX_Gbj.js                                  0.41 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/layers-C0eACImF.js                                          0.42 kB │ gzip:   0.24 kB
+4:15:44 PM: dist/assets/sliders-vertical-B6JxHv08.js                                0.42 kB │ gzip:   0.24 kB
+4:15:44 PM: dist/assets/sliders-horizontal-Ho0PUQ0y.js                              0.42 kB │ gzip:   0.24 kB
+4:15:44 PM: dist/assets/file-spreadsheet-Cuo-oZfz.js                                0.42 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/eye-off-aexyxSUD.js                                         0.43 kB │ gzip:   0.27 kB
+4:15:44 PM: dist/assets/portalRoutes-Cs8gvY3r.js                                    0.44 kB │ gzip:   0.27 kB
+4:15:44 PM: dist/assets/keyboard-BLzQ_AvL.js                                        0.45 kB │ gzip:   0.25 kB
+4:15:44 PM: dist/assets/file-pen-line-D2g9s26O.js                                   0.46 kB │ gzip:   0.30 kB
+4:15:44 PM: dist/assets/image-off-C6w3alXE.js                                       0.47 kB │ gzip:   0.29 kB
+4:15:44 PM: dist/assets/pen-tool-DIwTbbTF.js                                        0.47 kB │ gzip:   0.30 kB
+4:15:44 PM: dist/assets/star-C6Ue3gTp.js                                            0.47 kB │ gzip:   0.29 kB
+4:15:44 PM: dist/assets/folder-tree-DOJiCFm6.js                                     0.47 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/settings-BHeAP2bm.js                                        0.48 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/calendar-days-DY5chU8i.js                                   0.49 kB │ gzip:   0.26 kB
+4:15:44 PM: dist/assets/sparkles-Bc5fUow2.js                                        0.49 kB │ gzip:   0.28 kB
+4:15:44 PM: dist/assets/trophy-B11XIj3Q.js                                          0.50 kB │ gzip:   0.28 kB
+4:15:44 PM: dist/assets/StudentEdgeClub-CKoK5dIX.js                                 0.53 kB │ gzip:   0.30 kB
+4:15:44 PM: dist/assets/gamepad-2-Bugpmrty.js                                       0.62 kB │ gzip:   0.38 kB
+4:15:44 PM: dist/assets/message-square-warning-Dj5rWZV-.js                          0.68 kB │ gzip:   0.39 kB
+4:15:44 PM: dist/assets/RichTextEditor-DEVwNXtG.js                                  0.73 kB │ gzip:   0.46 kB
+4:15:44 PM: dist/assets/cloudinary-BKvops_D.js                                      0.76 kB │ gzip:   0.47 kB
+4:15:44 PM: dist/assets/programMedia-2jNoU1kl.js                                    0.93 kB │ gzip:   0.47 kB
+4:15:44 PM: dist/assets/rolldown-runtime-Dd_uD5pT.js                                1.10 kB │ gzip:   0.62 kB
+4:15:44 PM: dist/assets/usePortalPageState-CGcsODFZ.js                              1.23 kB │ gzip:   0.60 kB
+4:15:44 PM: dist/assets/EmptyState-d4Pkq0JF.js                                      1.27 kB │ gzip:   0.66 kB
+4:15:44 PM: dist/assets/createLucideIcon-DPT5_cEc.js                                1.42 kB │ gzip:   0.80 kB
+4:15:44 PM: dist/assets/resourcePermissions-sbyo4Jwv.js                             1.46 kB │ gzip:   0.63 kB
+4:15:44 PM: dist/assets/PageHeader-CA9lYJSJ.js                                      1.48 kB │ gzip:   0.72 kB
+4:15:44 PM: dist/assets/classMatching-BElEfg6q.js                                   1.68 kB │ gzip:   0.72 kB
+4:15:44 PM: dist/assets/firebase-DsZNNJXv.js                                        1.78 kB │ gzip:   0.90 kB
+4:15:44 PM: dist/assets/ecosystemService-D29K2Lbx.js                                1.97 kB │ gzip:   0.81 kB
+4:15:44 PM: dist/assets/userNames-DDB-TUcx.js                                       2.35 kB │ gzip:   1.01 kB
+4:15:44 PM: dist/assets/FormPrivacyNotice-C0mnzuyl.js                               2.40 kB │ gzip:   1.12 kB
+4:15:44 PM: dist/assets/classMigration-CXELSi1_.js                                  2.48 kB │ gzip:   1.11 kB
+4:15:44 PM: dist/assets/LogoGlobe-CUD2eSWh.js                                       2.54 kB │ gzip:   1.28 kB
+4:15:44 PM: dist/assets/Bar3DShape-CJXzNk64.js                                      2.63 kB │ gzip:   0.99 kB
+4:15:44 PM: dist/assets/Button-Dw6Cw3Jn.js                                          2.69 kB │ gzip:   1.19 kB
+4:15:44 PM: dist/assets/codingLabMedia-DKUVOeve.js                                  2.73 kB │ gzip:   1.04 kB
+4:15:44 PM: dist/assets/ReferenceVerificationCenter-OqLf16QZ.js                     2.74 kB │ gzip:   1.18 kB
+4:15:44 PM: dist/assets/classes-BLZLAoBJ.js                                         2.92 kB │ gzip:   1.12 kB
+4:15:44 PM: dist/assets/codingLabConfig-hxAs0DtN.js                                 2.99 kB │ gzip:   1.39 kB
+4:15:44 PM: dist/assets/Tooltip-Dwsx15Dy.js                                         3.15 kB │ gzip:   1.33 kB
+4:15:44 PM: dist/assets/assessmentOrdering-CaNx_53C.js                              3.27 kB │ gzip:   1.35 kB
+4:15:44 PM: dist/assets/SubscriptionEntitlementContext-Bi7WfR2Z.js                  3.37 kB │ gzip:   1.54 kB
+4:15:44 PM: dist/assets/sharing-DG1QVQsW.js                                         3.56 kB │ gzip:   1.34 kB
+4:15:44 PM: dist/assets/ParentLearningTracksPage-BgrmJGRd.js                        3.91 kB │ gzip:   1.59 kB
+4:15:44 PM: dist/assets/BuildBudsSsoStart-Bli_XpeU.js                               3.94 kB │ gzip:   1.59 kB
+4:15:44 PM: dist/assets/RefundPolicy-QEmOqnra.js                                    4.02 kB │ gzip:   1.38 kB
+4:15:44 PM: dist/assets/AdminServices-skRFXq_H.js                                   4.06 kB │ gzip:   1.36 kB
+4:15:44 PM: dist/assets/CloudinaryImageUpload-BWGTR_XR.js                           4.14 kB │ gzip:   1.67 kB
+4:15:44 PM: dist/assets/PrivacyPolicy-BA-b4Dsa.js                                   4.19 kB │ gzip:   1.57 kB
+4:15:44 PM: dist/assets/EdClubLaunchBanner-DQcpdb_N.js                              4.19 kB │ gzip:   1.87 kB
+4:15:44 PM: dist/assets/AssessmentContentBlocks-VK5vJOVm.js                         4.42 kB │ gzip:   1.45 kB
+4:15:44 PM: dist/assets/tutorDirectory-Bv20DEXk.js                                  4.43 kB │ gzip:   1.78 kB
+4:15:44 PM: dist/assets/studentAccessIndex-BCvPEddA.js                              4.56 kB │ gzip:   1.95 kB
+4:15:44 PM: dist/assets/FAQ-DsxUZYnZ.js                                             4.71 kB │ gzip:   2.02 kB
+4:15:44 PM: dist/assets/CodingLabAmbientShader-DZ993T09.js                          4.77 kB │ gzip:   2.25 kB
+4:15:44 PM: dist/assets/Unsubscribe-Cpg4Sl9m.js                                     4.79 kB │ gzip:   2.04 kB
+4:15:44 PM: dist/assets/SyllabusTopicsList-CJ_03llk.js                              4.97 kB │ gzip:   1.84 kB
+4:15:44 PM: dist/assets/TermsOfService-DOaobTxn.js                                  5.07 kB │ gzip:   1.78 kB
+4:15:44 PM: dist/assets/Resources-DhK3CMKs.js                                       5.12 kB │ gzip:   2.04 kB
+4:15:44 PM: dist/assets/EmbeddedLearningMedia-zo_sCJFr.js                           5.29 kB │ gzip:   1.97 kB
+4:15:44 PM: dist/assets/BlogPostDetails-D8jxMITt.js                                 5.31 kB │ gzip:   1.73 kB
+4:15:44 PM: dist/assets/usernameRegistry-_8dmdYaQ.js                                5.61 kB │ gzip:   2.02 kB
+4:15:44 PM: dist/assets/CodingLandBackdrop-O-jK1yLP.js                              5.61 kB │ gzip:   1.83 kB
+4:15:44 PM: dist/assets/StageArchitectureBanner-DnCxkrbh.js                         5.72 kB │ gzip:   2.20 kB
+4:15:44 PM: dist/assets/PhotoUpload-DCSvZfpr.js                                     5.75 kB │ gzip:   2.09 kB
+4:15:44 PM: dist/assets/CookiePolicy-9oUf1cyA.js                                    5.94 kB │ gzip:   2.04 kB
+4:15:44 PM: dist/assets/assessmentNotificationHelpers-DrPfQAQF.js                   6.02 kB │ gzip:   2.29 kB
+4:15:44 PM: dist/assets/Services-CdiUmRM7.js                                        6.04 kB │ gzip:   2.50 kB
+4:15:44 PM: dist/assets/WizardActionFooter-DjWB0Cbi.js                              6.08 kB │ gzip:   2.11 kB
+4:15:44 PM: dist/assets/AdminServiceForm-hp_xTbCJ.js                                6.68 kB │ gzip:   2.14 kB
+4:15:44 PM: dist/assets/RowActionMenu-DcKb-M3h.js                                   6.86 kB │ gzip:   2.51 kB
+4:15:44 PM: dist/assets/StudentEnrollmentApprovalModal-CryNyHLH.js                  6.93 kB │ gzip:   2.67 kB
+4:15:44 PM: dist/assets/AdminBlog-G_V-al2I.js                                       7.30 kB │ gzip:   2.22 kB
+4:15:44 PM: dist/assets/Skeleton-Cwo5xA2W.js                                        7.90 kB │ gzip:   1.41 kB
+4:15:44 PM: dist/assets/ServiceDetails-XU-AxhnS.js                                  8.66 kB │ gzip:   2.66 kB
+4:15:44 PM: dist/assets/accessPassPdfGenerator-DIVS8LVE.js                          8.92 kB │ gzip:   3.24 kB
+4:15:44 PM: dist/assets/AdminPages-BMc5DSwR.js                                      8.94 kB │ gzip:   3.02 kB
+4:15:44 PM: dist/assets/AdminPageForm-BxBaQhhL.js                                   9.17 kB │ gzip:   2.88 kB
+4:15:44 PM: dist/assets/SchoolSupportAccessModal-CbfaZSdX.js                        9.42 kB │ gzip:   3.12 kB
+4:15:44 PM: dist/assets/AdminBlogForm-BRisrKpG.js                                   9.64 kB │ gzip:   2.81 kB
+4:15:44 PM: dist/assets/ProgramHierarchySelector-DGvylqhn.js                        9.76 kB │ gzip:   3.09 kB
+4:15:44 PM: dist/assets/portal-polish-BtAEIHMP.js                                   9.91 kB │ gzip:   3.52 kB
+4:15:44 PM: dist/assets/AdminPortfolio-GwGinbQZ.js                                  9.95 kB │ gzip:   2.85 kB
+4:15:44 PM: dist/assets/About-BXm5UfDQ.js                                          10.09 kB │ gzip:   3.08 kB
+4:15:44 PM: dist/assets/tutorProgressReportsService-Bm2BDubK.js                    10.18 kB │ gzip:   3.18 kB
+4:15:44 PM: dist/assets/ReleasedOfficialReportsSection-BBbMpeAy.js                 10.60 kB │ gzip:   2.78 kB
+4:15:44 PM: dist/assets/examReportPdfGenerator-CCDzfnYT.js                         11.27 kB │ gzip:   4.58 kB
+4:15:44 PM: dist/assets/AdminActivityLogs-DGJvL8Y0.js                              11.47 kB │ gzip:   3.68 kB
+4:15:44 PM: dist/assets/StudentLiveClassrooms-VYsOIVl2.js                          11.48 kB │ gzip:   3.80 kB
+4:15:44 PM: dist/assets/PortalLiveClasses-CL4n5yfB.js                              11.63 kB │ gzip:   3.55 kB
+4:15:44 PM: dist/assets/PrivacyRequest-ClHVU0In.js                                 11.65 kB │ gzip:   3.45 kB
+4:15:44 PM: dist/assets/AdminSchoolOnboarding-DUXwePXu.js                          11.78 kB │ gzip:   3.27 kB
+4:15:44 PM: dist/assets/LegalDocumentShell-ZKn7kJGF.js                             11.86 kB │ gzip:   3.36 kB
+4:15:44 PM: dist/assets/ParentExaminationResults-qM7Vsbhw.js                       11.98 kB │ gzip:   3.85 kB
+4:15:44 PM: dist/assets/pdf-CtP63GXe.js                                            12.01 kB │ gzip:   4.60 kB
+4:15:44 PM: dist/assets/MilestoneCenter-7wA5quEE.js                                12.56 kB │ gzip:   3.54 kB
+4:15:44 PM: dist/assets/ProjectRequest-DCme_hvf.js                                 12.86 kB │ gzip:   3.33 kB
+4:15:44 PM: dist/assets/Contact-DyBhvIOg.js                                        13.02 kB │ gzip:   3.55 kB
+4:15:44 PM: dist/assets/AdminReports-daWibQ2L.js                                   13.59 kB │ gzip:   3.49 kB
+4:15:44 PM: dist/assets/StudentAchievements-BV93r1a_.js                            13.73 kB │ gzip:   4.10 kB
+4:15:44 PM: dist/assets/CodingLabAssessmentPage-B8hDm7BS.js                        13.79 kB │ gzip:   4.21 kB
+4:15:44 PM: dist/assets/ProtectedRoute-CtC6s0m7.js                                 14.45 kB │ gzip:   4.38 kB
+4:15:44 PM: dist/assets/AdminTutorSubjects-CuVyllVM.js                             14.66 kB │ gzip:   4.52 kB
+4:15:44 PM: dist/assets/ChangePasswordModal-BxaqQCoz.js                            15.11 kB │ gzip:   4.70 kB
+4:15:44 PM: dist/assets/TutorApplication-QUf6CMEV.js                               15.80 kB │ gzip:   4.06 kB
+4:15:44 PM: dist/assets/AdminKidsProjects-BCsesFt0.js                              15.89 kB │ gzip:   4.29 kB
+4:15:44 PM: dist/assets/ParentLearningTracks-Bpj6oKLs.js                           16.75 kB │ gzip:   4.81 kB
+4:15:44 PM: dist/assets/AdminPortfolioForm-NavNMstX.js                             17.92 kB │ gzip:   4.35 kB
+4:15:44 PM: dist/assets/Blog-CX9e9uZw.js                                           18.67 kB │ gzip:   4.82 kB
+4:15:44 PM: dist/assets/FindTutor-t3UFjgLb.js                                      18.74 kB │ gzip:   5.15 kB
+4:15:44 PM: dist/assets/AdminNotifications-C2katYky.js                             18.80 kB │ gzip:   4.57 kB
+4:15:44 PM: dist/assets/ReferenceLookupPanel-DZpJEfqs.js                           19.28 kB │ gzip:   4.75 kB
+4:15:44 PM: dist/assets/PortalLockdownView-lOYR2ryw.js                             20.46 kB │ gzip:   4.94 kB
+4:15:44 PM: dist/assets/CodingLabGameService-CHbA5brO.js                           20.82 kB │ gzip:   6.38 kB
+4:15:44 PM: dist/assets/AssessmentCenter-v1Spi4r0.js                               21.45 kB │ gzip:   5.83 kB
+4:15:44 PM: dist/assets/AdminShowcaseSubmissions-CV0kK2TX.js                       22.07 kB │ gzip:   5.22 kB
+4:15:44 PM: dist/assets/academicFallback-CnaaMxbp.js                               23.30 kB │ gzip:   6.43 kB
+4:15:44 PM: dist/assets/UnifiedMonthlyCalendar-Dmm_-5RK.js                         24.55 kB │ gzip:   5.72 kB
+4:15:44 PM: dist/assets/PortalCalendar-pamqE9dm.js                                 24.70 kB │ gzip:   6.71 kB
+4:15:44 PM: dist/assets/learningPathwayEngine-rfr_sK-J.js                          25.24 kB │ gzip:   7.34 kB
+4:15:44 PM: dist/assets/PortalProgramExplorer-C9hlF1MQ.js                          25.50 kB │ gzip:   7.39 kB
+4:15:44 PM: dist/assets/AdminEcosystem-apI5PNjZ.js                                 26.19 kB │ gzip:   6.02 kB
+4:15:44 PM: dist/assets/SchoolStudentOnboardingV2-FiwAkKNG.js                      27.65 kB │ gzip:   7.44 kB
+4:15:44 PM: dist/assets/AdminSupportCenter-BISmKaZE.js                             28.06 kB │ gzip:   7.51 kB
+4:15:44 PM: dist/assets/AdminUsers-CpbGFZaf.js                                     28.29 kB │ gzip:   8.03 kB
+4:15:44 PM: dist/assets/ResourceListView-Dpm6uIas.js                               28.38 kB │ gzip:   7.79 kB
+4:15:44 PM: dist/assets/AdminRestrictionModals-BQVlxCj8.js                         28.99 kB │ gzip:   6.36 kB
+4:15:44 PM: dist/assets/scheduleEngine-DUHL5J-f.js                                 29.25 kB │ gzip:   8.55 kB
+4:15:44 PM: dist/assets/PortalSupport-lWW2Df7E.js                                  30.45 kB │ gzip:   8.35 kB
+4:15:44 PM: dist/assets/SchoolPartnershipV2-pWxr3_Gt.js                            32.17 kB │ gzip:   7.74 kB
+4:15:44 PM: dist/assets/SchoolLearnerInsights-DNuQu1Vd.js                          34.05 kB │ gzip:   8.85 kB
+4:15:44 PM: dist/assets/AdminPromotions-Ch-1yzm8.js                                34.72 kB │ gzip:   8.08 kB
+4:15:44 PM: dist/assets/FintechTransactionDetailsModal-nXijWEel.js                 37.74 kB │ gzip:  11.08 kB
+4:15:44 PM: dist/assets/CodingLabGamePlayer-B5WzlHOh.js                            37.98 kB │ gzip:   9.79 kB
+4:15:44 PM: dist/assets/StudentCredentialCenter-rNBQwFnT.js                        38.34 kB │ gzip:   9.42 kB
+4:15:44 PM: dist/assets/AgreementsCenter-3emVGe5M.js                               40.79 kB │ gzip:  10.59 kB
+4:15:44 PM: dist/assets/AdminResources-CwzGiOSr.js                                 42.29 kB │ gzip:   7.28 kB
+4:15:44 PM: dist/assets/programHierarchy-Ck_MngOm.js                               43.04 kB │ gzip:  13.30 kB
+4:15:44 PM: dist/assets/academicSyncEngine-CK7fASDU.js                             43.93 kB │ gzip:  11.48 kB
+4:15:44 PM: dist/assets/AdminLayout-CTSHSnWJ.js                                    44.10 kB │ gzip:  10.83 kB
+4:15:44 PM: dist/assets/SchoolRoster-DHVCFufC.js                                   45.93 kB │ gzip:  10.94 kB
+4:15:44 PM: dist/assets/ResourceLibrary-I9iRAKxm.js                                48.09 kB │ gzip:  10.92 kB
+4:15:44 PM: dist/assets/Portfolio-DnAwidRt.js                                      48.57 kB │ gzip:  11.06 kB
+4:15:44 PM: dist/assets/CodingLabEditorHost-rAY28FKU.js                            50.36 kB │ gzip:  13.16 kB
+4:15:44 PM: dist/assets/SecurePortalLogin-CJjsD4dw.js                              50.43 kB │ gzip:  13.70 kB
+4:15:44 PM: dist/assets/AssignmentCenter-CLvo6CJt.js                               50.70 kB │ gzip:  12.28 kB
+4:15:44 PM: dist/assets/PortalSettings-CAdjP8eX.js                                 53.64 kB │ gzip:  11.95 kB
+4:15:44 PM: dist/assets/AdminInquiries-D9oWmLii.js                                 54.23 kB │ gzip:  12.65 kB
+4:15:44 PM: dist/assets/jdi-assessment-Dob-nN5G.js                                 54.79 kB │ gzip:  16.12 kB
+4:15:44 PM: dist/assets/CodingLabStudioPage-BpI9W4Mc.js                            55.97 kB │ gzip:  12.58 kB
+4:15:44 PM: dist/assets/AdminDashboard-BIPHWEVF.js                                 56.87 kB │ gzip:  13.88 kB
+4:15:44 PM: dist/assets/Register-Bsl9KiVX.js                                       56.97 kB │ gzip:  13.51 kB
+4:15:44 PM: dist/assets/StudentExaminations-Dlc83Sp3.js                            57.57 kB │ gzip:  15.20 kB
+4:15:44 PM: dist/assets/AdminSettings-KZuJ715Y.js                                  57.88 kB │ gzip:  12.68 kB
+4:15:44 PM: dist/assets/PortalCourses-C_rfp_Ex.js                                  60.36 kB │ gzip:  14.11 kB
+4:15:44 PM: dist/assets/ProgramDetails-Db4J65lO.js                                 62.21 kB │ gzip:  20.02 kB
+4:15:44 PM: dist/assets/AdminProgramForm-BSWAA1o6.js                               64.27 kB │ gzip:  12.46 kB
+4:15:44 PM: dist/assets/AdminApprovals-Dd_5B9k-.js                                 65.83 kB │ gzip:  13.43 kB
+4:15:44 PM: dist/assets/CodingLabPlaygroundPage-Dc26ycQu.js                        65.92 kB │ gzip:  15.45 kB
+4:15:44 PM: dist/assets/StaffStudentWorkspace-Bo-cwjib.js                          67.78 kB │ gzip:  14.95 kB
+4:15:44 PM: dist/assets/AdminStaff-Cx1bm0Xj.js                                     69.55 kB │ gzip:  14.53 kB
+4:15:44 PM: dist/assets/PaystackPaymentReviewModal-DCkQ1DEd.js                     72.11 kB │ gzip:  15.02 kB
+4:15:44 PM: dist/assets/AdminClassSchedules-DJ1mo3kp.js                            75.02 kB │ gzip:  16.26 kB
+4:15:44 PM: dist/assets/SchoolDashboard-CaEuyoAF.js                                75.63 kB │ gzip:  17.12 kB
+4:15:44 PM: dist/assets/PortalLayout-CZeC1Jqe.js                                   79.91 kB │ gzip:  21.41 kB
+4:15:44 PM: dist/assets/academic-reporting-h0JJu7Ya.js                             88.28 kB │ gzip:  24.11 kB
+4:15:44 PM: dist/assets/StaffClassSchedulesManager-BwcJerfN.js                     94.71 kB │ gzip:  18.72 kB
+4:15:44 PM: dist/assets/StudentExamAttempt-D62Wi_l5.js                            107.33 kB │ gzip:  22.56 kB
+4:15:44 PM: dist/assets/AcademicReportingCenter-B_lnQfoc.js                       118.18 kB │ gzip:  22.84 kB
+4:15:44 PM: dist/assets/ExaminationHistory-CAyAUIvP.js                            125.37 kB │ gzip:  27.40 kB
+4:15:44 PM: dist/assets/Programs-BmMDTgpE.js                                      129.81 kB │ gzip:  37.18 kB
+4:15:44 PM: dist/assets/AdminStudents-S2rxScMl.js                                 132.62 kB │ gzip:  26.85 kB
+4:15:44 PM: dist/assets/CodingLabSubmissionService-DugPzM8J.js                    139.33 kB │ gzip:  41.85 kB
+4:15:44 PM: dist/assets/AdminSchools-sNdLO8q9.js                                  140.37 kB │ gzip:  28.27 kB
+4:15:44 PM: dist/assets/BillingCenter-CBV2lo_5.js                                 147.23 kB │ gzip:  32.16 kB
+4:15:44 PM: dist/assets/index.es-B-1ABdeB.js                                      151.43 kB │ gzip:  48.91 kB
+4:15:44 PM: dist/assets/AdminBilling-BChkNB1Q.js                                  187.74 kB │ gzip:  35.88 kB
+4:15:44 PM: dist/assets/html2canvas-CI5GuChk.js                                   199.50 kB │ gzip:  46.78 kB
+4:15:44 PM: dist/assets/AdminPrograms-COQXKXDS.js                                 201.58 kB │ gzip:  40.87 kB
+4:15:44 PM: dist/assets/curriculum-Cg8C_HZS.js                                    203.65 kB │ gzip:  55.02 kB
+4:15:44 PM: dist/assets/editor-KFjZBU1F.js                                        206.29 kB │ gzip:  60.76 kB
+4:15:44 PM: dist/assets/PortalHomeWithBilling-CB_-d3iJ.js                         225.53 kB │ gzip:  49.37 kB
+4:15:44 PM: dist/assets/FullPagePreviewModal-Bdnv2IJp.js                          260.58 kB │ gzip:  78.46 kB
+4:15:44 PM: dist/assets/TutorExaminations-DT0Cl2h9.js                             383.98 kB │ gzip:  83.11 kB
+4:15:44 PM: dist/assets/pdf-SZ3fvjDq.js                                           400.93 kB │ gzip: 130.53 kB
+4:15:44 PM: dist/assets/charts-BV8YGDrC.js                                        429.03 kB │ gzip: 121.02 kB
+4:15:44 PM: dist/assets/DocumentStudio-BJVTJvqz.js                                543.76 kB │ gzip: 165.95 kB
+4:15:44 PM: dist/assets/firebase-BKt0JiT0.js                                      643.85 kB │ gzip: 189.69 kB
+4:15:44 PM: dist/assets/BlocklyWorkspacePanel-BcU4otlz.js                         802.76 kB │ gzip: 217.29 kB
+4:15:44 PM: dist/assets/three-CPwVLq0s.js                                         900.21 kB │ gzip: 240.00 kB
+4:15:44 PM: dist/assets/index-BdXu1_TD.js                                         924.81 kB │ gzip: 269.54 kB
+4:15:44 PM: ✓ built in 4.84s
+4:15:44 PM: [plugin builtin:vite-reporter] 
+4:15:44 PM: (!) Some chunks are larger than 500 kB after minification. Consider:
+4:15:44 PM: - Using dynamic import() to code-split the application
+4:15:44 PM: - Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+4:15:44 PM: - Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+4:15:44 PM: ​
+4:15:44 PM: (build.command completed in 40.9s)
+4:15:44 PM: ​
+4:15:44 PM: Functions bundling                                            
+4:15:44 PM: ────────────────────────────────────────────────────────────────
+4:15:44 PM: ​
+4:15:44 PM: Packaging Functions from netlify/functions directory:
+4:15:44 PM:  - academic-assessments.ts
+4:15:44 PM:  - academic-assignments.ts
+4:15:44 PM:  - academic-attendance.ts
+4:15:44 PM:  - academic-milestones.ts
+4:15:44 PM:  - academic-schools.ts
+4:15:44 PM:  - academic-students.ts
+4:15:44 PM:  - admin-account-status.ts
+4:15:44 PM:  - admin-approve-school-partnership.ts
+4:15:44 PM:  - admin-auth-sync.ts
+4:15:44 PM:  - admin-coding-lab-access.ts
+4:15:44 PM:  - admin-financial-reset.ts
+4:15:44 PM:  - admin-google-login.ts
+4:15:44 PM:  - admin-onboard.ts
+4:15:44 PM:  - admin-parent-family.ts
+4:15:44 PM:  - admin-registration-notification.ts
+4:15:44 PM:  - admin-resource-delete.ts
+4:15:44 PM:  - admin-role-change.ts
+4:15:44 PM:  - admin-school-access-code.ts
+4:15:44 PM:  - admin-school-admin-sync.ts
+4:15:44 PM:  - admin-school-onboard.ts
+4:15:44 PM:  - admin-school-temp-password.ts
+4:15:44 PM:  - admin-student-onboard.ts
+4:15:44 PM:  - admin-students-directory.ts
+4:15:44 PM:  - admin-user-delete.ts
+4:15:44 PM:  - agreements.ts
+4:15:44 PM:  - audit-log.ts
+4:15:44 PM:  - auth-password-reset.ts
+4:15:44 PM:  - billing-admin.ts
+4:15:44 PM:  - billing-data.ts
+4:15:44 PM:  - class-schedule-status.ts
+4:15:44 PM:  - class-schedules.ts
+4:15:44 PM:  - coding-lab-assessment.ts
+4:15:44 PM:  - coding-lab-game.ts
+4:15:44 PM:  - coding-lab-media.ts
+4:15:44 PM:  - compliance-center.ts
+4:15:44 PM:  - ecosystem-admin.ts
+4:15:44 PM:  - ecosystem-build-buds.ts
+4:15:44 PM:  - examination-attempt.ts
+4:15:44 PM:  - examination-passcode.ts
+4:15:44 PM:  - individual-student-admin.ts
+4:15:44 PM:  - jdi-exam-management.ts
+4:15:44 PM:  - jdi-examinations.ts
+4:15:44 PM:  - jdi-expire-exams.ts
+4:15:44 PM:  - jdi-question-bank.ts
+4:15:44 PM:  - parent-enrollment-request.ts
+4:15:44 PM:  - parent-examination-results.ts
+4:15:44 PM:  - payment-config.ts
+4:15:44 PM:  - payment-due-reminders.mts
+4:15:44 PM:  - paystack-banks.ts
+4:15:44 PM:  - paystack-initialize.ts
+4:15:44 PM:  - paystack-subscription.ts
+4:15:44 PM:  - paystack-verify.ts
+4:15:44 PM:  - paystack-webhook.ts
+4:15:44 PM:  - portal-access-login.ts
+4:15:44 PM:  - programme-enrollment-admin.ts
+4:15:44 PM:  - school-admin.ts
+4:15:44 PM:  - school-learner-insights.ts
+4:15:44 PM:  - school-partnership-submit.ts
+4:15:44 PM:  - school-student-onboard.ts
+4:15:44 PM:  - school-student-status.ts
+4:15:44 PM:  - school-students.ts
+4:15:44 PM:  - send-client-email.ts
+4:15:44 PM:  - staff-register.ts
+4:15:44 PM:  - student-change-password.ts
+4:15:44 PM:  - student-credential-issue.ts
+4:15:44 PM:  - student-examinations.ts
+4:15:44 PM:  - subscription-status.ts
+4:15:44 PM:  - tutor-examinations.ts
+4:15:44 PM:  - tutor-progression.ts
+4:15:44 PM:  - tutor-subject-review.ts
+4:15:44 PM:  - wallet-withdraw.ts
+4:15:44 PM: ​
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:23:
+4:15:44 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:44 PM:          ╵                        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:54:
+4:15:44 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:44 PM:          ╵                              ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:90:9:
+4:15:44 PM:       90 │   typeof import.meta !== "undefined"
+4:15:44 PM:          ╵          ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:91:7:
+4:15:44 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:44 PM:          ╵        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:23:
+4:15:44 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:44 PM:          ╵                        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:54:
+4:15:44 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:44 PM:          ╵                              ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:90:9:
+4:15:44 PM:       90 │   typeof import.meta !== "undefined"
+4:15:44 PM:          ╵          ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:91:7:
+4:15:44 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:44 PM:          ╵        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:23:
+4:15:44 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:44 PM:          ╵                        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:54:
+4:15:44 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:44 PM:          ╵                              ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:90:9:
+4:15:44 PM:       90 │   typeof import.meta !== "undefined"
+4:15:44 PM:          ╵          ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:91:7:
+4:15:44 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:44 PM:          ╵        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:23:
+4:15:44 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:44 PM:          ╵                        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:54:
+4:15:44 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:44 PM:          ╵                              ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:90:9:
+4:15:44 PM:       90 │   typeof import.meta !== "undefined"
+4:15:44 PM:          ╵          ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:91:7:
+4:15:44 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:44 PM:          ╵        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:23:
+4:15:44 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:44 PM:          ╵                        ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:29:54:
+4:15:44 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:44 PM:          ╵                              ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:44 PM:     src/lib/firebase.ts:90:9:
+4:15:44 PM:       90 │   typeof import.meta !== "undefined"
+4:15:44 PM:          ╵          ~~~~~~~~~~~
+4:15:44 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:44 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:45 PM:     src/lib/firebase.ts:91:7:
+4:15:45 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:45 PM:          ╵        ~~~~~~~~~~~
+4:15:45 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:23:
+4:15:47 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:47 PM:          ╵                        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:54:
+4:15:47 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:47 PM:          ╵                              ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:90:9:
+4:15:47 PM:       90 │   typeof import.meta !== "undefined"
+4:15:47 PM:          ╵          ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:91:7:
+4:15:47 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:47 PM:          ╵        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:23:
+4:15:47 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:47 PM:          ╵                        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:54:
+4:15:47 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:47 PM:          ╵                              ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:90:9:
+4:15:47 PM:       90 │   typeof import.meta !== "undefined"
+4:15:47 PM:          ╵          ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:91:7:
+4:15:47 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:47 PM:          ╵        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:23:
+4:15:47 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:47 PM:          ╵                        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:29:54:
+4:15:47 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:47 PM:          ╵                              ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:90:9:
+4:15:47 PM:       90 │   typeof import.meta !== "undefined"
+4:15:47 PM:          ╵          ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:47 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:47 PM:     src/lib/firebase.ts:91:7:
+4:15:47 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:47 PM:          ╵        ~~~~~~~~~~~
+4:15:47 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:51 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:51 PM:     src/lib/firebase.ts:29:23:
+4:15:51 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:51 PM:          ╵                        ~~~~~~~~~~~
+4:15:51 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:51 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:51 PM:     src/lib/firebase.ts:29:54:
+4:15:51 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:51 PM:          ╵                              ~~~~~~~~~~~
+4:15:51 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:51 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:51 PM:     src/lib/firebase.ts:90:9:
+4:15:51 PM:       90 │   typeof import.meta !== "undefined"
+4:15:51 PM:          ╵          ~~~~~~~~~~~
+4:15:51 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:51 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:51 PM:     src/lib/firebase.ts:91:7:
+4:15:51 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:51 PM:          ╵        ~~~~~~~~~~~
+4:15:51 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:23:
+4:15:54 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:54 PM:          ╵                        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:54:
+4:15:54 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:54 PM:          ╵                              ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:90:9:
+4:15:54 PM:       90 │   typeof import.meta !== "undefined"
+4:15:54 PM:          ╵          ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:91:7:
+4:15:54 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:54 PM:          ╵        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:23:
+4:15:54 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:54 PM:          ╵                        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:54:
+4:15:54 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:54 PM:          ╵                              ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:90:9:
+4:15:54 PM:       90 │   typeof import.meta !== "undefined"
+4:15:54 PM:          ╵          ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:91:7:
+4:15:54 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:54 PM:          ╵        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:23:
+4:15:54 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:54 PM:          ╵                        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:54:
+4:15:54 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:54 PM:          ╵                              ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:90:9:
+4:15:54 PM:       90 │   typeof import.meta !== "undefined"
+4:15:54 PM:          ╵          ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:91:7:
+4:15:54 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:54 PM:          ╵        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:23:
+4:15:54 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:54 PM:          ╵                        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:29:54:
+4:15:54 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:54 PM:          ╵                              ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:90:9:
+4:15:54 PM:       90 │   typeof import.meta !== "undefined"
+4:15:54 PM:          ╵          ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:54 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:54 PM:     src/lib/firebase.ts:91:7:
+4:15:54 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:54 PM:          ╵        ~~~~~~~~~~~
+4:15:54 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:55 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:55 PM:     src/lib/firebase.ts:29:23:
+4:15:55 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:55 PM:          ╵                        ~~~~~~~~~~~
+4:15:55 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:55 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:55 PM:     src/lib/firebase.ts:29:54:
+4:15:55 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:55 PM:          ╵                              ~~~~~~~~~~~
+4:15:55 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:55 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:55 PM:     src/lib/firebase.ts:90:9:
+4:15:55 PM:       90 │   typeof import.meta !== "undefined"
+4:15:55 PM:          ╵          ~~~~~~~~~~~
+4:15:55 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:55 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:55 PM:     src/lib/firebase.ts:91:7:
+4:15:55 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:55 PM:          ╵        ~~~~~~~~~~~
+4:15:55 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:56 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:56 PM:     src/lib/firebase.ts:29:23:
+4:15:56 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:56 PM:          ╵                        ~~~~~~~~~~~
+4:15:56 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:56 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:56 PM:     src/lib/firebase.ts:29:54:
+4:15:56 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:56 PM:          ╵                              ~~~~~~~~~~~
+4:15:56 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:56 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:56 PM:     src/lib/firebase.ts:90:9:
+4:15:56 PM:       90 │   typeof import.meta !== "undefined"
+4:15:56 PM:          ╵          ~~~~~~~~~~~
+4:15:56 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:56 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:56 PM:     src/lib/firebase.ts:91:7:
+4:15:56 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:56 PM:          ╵        ~~~~~~~~~~~
+4:15:56 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:29:23:
+4:15:57 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:57 PM:          ╵                        ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:29:54:
+4:15:57 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:57 PM:          ╵                              ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:90:9:
+4:15:57 PM:       90 │   typeof import.meta !== "undefined"
+4:15:57 PM:          ╵          ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:91:7:
+4:15:57 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:57 PM:          ╵        ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:29:23:
+4:15:57 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:57 PM:          ╵                        ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:29:54:
+4:15:57 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:57 PM:          ╵                              ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:90:9:
+4:15:57 PM:       90 │   typeof import.meta !== "undefined"
+4:15:57 PM:          ╵          ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:57 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:57 PM:     src/lib/firebase.ts:91:7:
+4:15:57 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:57 PM:          ╵        ~~~~~~~~~~~
+4:15:57 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:58 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:58 PM:     src/lib/firebase.ts:29:23:
+4:15:58 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:58 PM:          ╵                        ~~~~~~~~~~~
+4:15:58 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:58 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:58 PM:     src/lib/firebase.ts:29:54:
+4:15:58 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:58 PM:          ╵                              ~~~~~~~~~~~
+4:15:58 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:58 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:58 PM:     src/lib/firebase.ts:90:9:
+4:15:58 PM:       90 │   typeof import.meta !== "undefined"
+4:15:58 PM:          ╵          ~~~~~~~~~~~
+4:15:58 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:58 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:58 PM:     src/lib/firebase.ts:91:7:
+4:15:58 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:58 PM:          ╵        ~~~~~~~~~~~
+4:15:58 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:29:23:
+4:15:59 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:59 PM:          ╵                        ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:29:54:
+4:15:59 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:59 PM:          ╵                              ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:90:9:
+4:15:59 PM:       90 │   typeof import.meta !== "undefined"
+4:15:59 PM:          ╵          ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:91:7:
+4:15:59 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:59 PM:          ╵        ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:29:23:
+4:15:59 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:15:59 PM:          ╵                        ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:29:54:
+4:15:59 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:15:59 PM:          ╵                              ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:90:9:
+4:15:59 PM:       90 │   typeof import.meta !== "undefined"
+4:15:59 PM:          ╵          ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:15:59 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:15:59 PM:     src/lib/firebase.ts:91:7:
+4:15:59 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:15:59 PM:          ╵        ~~~~~~~~~~~
+4:15:59 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:00 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:00 PM:     src/lib/firebase.ts:29:23:
+4:16:00 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:00 PM:          ╵                        ~~~~~~~~~~~
+4:16:00 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:00 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:00 PM:     src/lib/firebase.ts:29:54:
+4:16:00 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:00 PM:          ╵                              ~~~~~~~~~~~
+4:16:00 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:00 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:00 PM:     src/lib/firebase.ts:90:9:
+4:16:00 PM:       90 │   typeof import.meta !== "undefined"
+4:16:00 PM:          ╵          ~~~~~~~~~~~
+4:16:00 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:00 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:00 PM:     src/lib/firebase.ts:91:7:
+4:16:00 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:00 PM:          ╵        ~~~~~~~~~~~
+4:16:00 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:01 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:01 PM:     src/lib/firebase.ts:29:23:
+4:16:01 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:01 PM:          ╵                        ~~~~~~~~~~~
+4:16:01 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:01 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:01 PM:     src/lib/firebase.ts:29:54:
+4:16:01 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:01 PM:          ╵                              ~~~~~~~~~~~
+4:16:01 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:01 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:01 PM:     src/lib/firebase.ts:90:9:
+4:16:01 PM:       90 │   typeof import.meta !== "undefined"
+4:16:01 PM:          ╵          ~~~~~~~~~~~
+4:16:01 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:01 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:01 PM:     src/lib/firebase.ts:91:7:
+4:16:01 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:01 PM:          ╵        ~~~~~~~~~~~
+4:16:01 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:29:23:
+4:16:09 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:09 PM:          ╵                        ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:29:54:
+4:16:09 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:09 PM:          ╵                              ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:90:9:
+4:16:09 PM:       90 │   typeof import.meta !== "undefined"
+4:16:09 PM:          ╵          ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:91:7:
+4:16:09 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:09 PM:          ╵        ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:29:23:
+4:16:09 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:09 PM:          ╵                        ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:29:54:
+4:16:09 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:09 PM:          ╵                              ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:90:9:
+4:16:09 PM:       90 │   typeof import.meta !== "undefined"
+4:16:09 PM:          ╵          ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:09 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:09 PM:     src/lib/firebase.ts:91:7:
+4:16:09 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:09 PM:          ╵        ~~~~~~~~~~~
+4:16:09 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:10 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:10 PM:     src/lib/firebase.ts:29:23:
+4:16:10 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:10 PM:          ╵                        ~~~~~~~~~~~
+4:16:10 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:10 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:10 PM:     src/lib/firebase.ts:29:54:
+4:16:10 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:10 PM:          ╵                              ~~~~~~~~~~~
+4:16:10 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:10 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:10 PM:     src/lib/firebase.ts:90:9:
+4:16:10 PM:       90 │   typeof import.meta !== "undefined"
+4:16:10 PM:          ╵          ~~~~~~~~~~~
+4:16:10 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:10 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:10 PM:     src/lib/firebase.ts:91:7:
+4:16:10 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:10 PM:          ╵        ~~~~~~~~~~~
+4:16:10 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:11 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:11 PM:     src/lib/firebase.ts:29:23:
+4:16:11 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:11 PM:          ╵                        ~~~~~~~~~~~
+4:16:11 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:11 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:11 PM:     src/lib/firebase.ts:29:54:
+4:16:11 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:11 PM:          ╵                              ~~~~~~~~~~~
+4:16:11 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:11 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:11 PM:     src/lib/firebase.ts:90:9:
+4:16:11 PM:       90 │   typeof import.meta !== "undefined"
+4:16:11 PM:          ╵          ~~~~~~~~~~~
+4:16:11 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:11 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:11 PM:     src/lib/firebase.ts:91:7:
+4:16:11 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:11 PM:          ╵        ~~~~~~~~~~~
+4:16:11 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:23:
+4:16:12 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:12 PM:          ╵                        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:54:
+4:16:12 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:12 PM:          ╵                              ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:90:9:
+4:16:12 PM:       90 │   typeof import.meta !== "undefined"
+4:16:12 PM:          ╵          ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:91:7:
+4:16:12 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:12 PM:          ╵        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:23:
+4:16:12 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:12 PM:          ╵                        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:54:
+4:16:12 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:12 PM:          ╵                              ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:90:9:
+4:16:12 PM:       90 │   typeof import.meta !== "undefined"
+4:16:12 PM:          ╵          ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:91:7:
+4:16:12 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:12 PM:          ╵        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:23:
+4:16:12 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:12 PM:          ╵                        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:29:54:
+4:16:12 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:12 PM:          ╵                              ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:90:9:
+4:16:12 PM:       90 │   typeof import.meta !== "undefined"
+4:16:12 PM:          ╵          ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:12 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:12 PM:     src/lib/firebase.ts:91:7:
+4:16:12 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:12 PM:          ╵        ~~~~~~~~~~~
+4:16:12 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:29:23:
+4:16:14 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:14 PM:          ╵                        ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:29:54:
+4:16:14 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:14 PM:          ╵                              ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:90:9:
+4:16:14 PM:       90 │   typeof import.meta !== "undefined"
+4:16:14 PM:          ╵          ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:91:7:
+4:16:14 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:14 PM:          ╵        ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:29:23:
+4:16:14 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:14 PM:          ╵                        ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:29:54:
+4:16:14 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:14 PM:          ╵                              ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:90:9:
+4:16:14 PM:       90 │   typeof import.meta !== "undefined"
+4:16:14 PM:          ╵          ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:14 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:14 PM:     src/lib/firebase.ts:91:7:
+4:16:14 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:14 PM:          ╵        ~~~~~~~~~~~
+4:16:14 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:15 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:15 PM:     src/lib/firebase.ts:29:23:
+4:16:15 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:15 PM:          ╵                        ~~~~~~~~~~~
+4:16:15 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:15 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:15 PM:     src/lib/firebase.ts:29:54:
+4:16:15 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:15 PM:          ╵                              ~~~~~~~~~~~
+4:16:15 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:15 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:15 PM:     src/lib/firebase.ts:90:9:
+4:16:15 PM:       90 │   typeof import.meta !== "undefined"
+4:16:15 PM:          ╵          ~~~~~~~~~~~
+4:16:15 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:15 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:15 PM:     src/lib/firebase.ts:91:7:
+4:16:15 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:15 PM:          ╵        ~~~~~~~~~~~
+4:16:15 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:23:
+4:16:16 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:16 PM:          ╵                        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:54:
+4:16:16 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:16 PM:          ╵                              ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:90:9:
+4:16:16 PM:       90 │   typeof import.meta !== "undefined"
+4:16:16 PM:          ╵          ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:91:7:
+4:16:16 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:16 PM:          ╵        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:23:
+4:16:16 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:16 PM:          ╵                        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:54:
+4:16:16 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:16 PM:          ╵                              ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:90:9:
+4:16:16 PM:       90 │   typeof import.meta !== "undefined"
+4:16:16 PM:          ╵          ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:91:7:
+4:16:16 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:16 PM:          ╵        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:23:
+4:16:16 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:16 PM:          ╵                        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:54:
+4:16:16 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:16 PM:          ╵                              ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:90:9:
+4:16:16 PM:       90 │   typeof import.meta !== "undefined"
+4:16:16 PM:          ╵          ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:91:7:
+4:16:16 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:16 PM:          ╵        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:23:
+4:16:16 PM:       29 │ const envDbId = typeof import.meta !== "undefined" ? (import.meta ...
+4:16:16 PM:          ╵                        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:29:54:
+4:16:16 PM:       29 │ ...t.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBAS...
+4:16:16 PM:          ╵                              ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:90:9:
+4:16:16 PM:       90 │   typeof import.meta !== "undefined"
+4:16:16 PM:          ╵          ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:16 PM: ▲ [WARNING] "import.meta" is not available with the "cjs" output format and will be empty [empty-import-meta]
+4:16:16 PM:     src/lib/firebase.ts:91:7:
+4:16:16 PM:       91 │     ? (import.meta as any).env?.VITE_FIREBASE_AUTH_DOMAIN
+4:16:16 PM:          ╵        ~~~~~~~~~~~
+4:16:16 PM:   You need to set the output format to "esm" for "import.meta" to work correctly.
+4:16:19 PM: ​
+4:16:19 PM: ❯ Functions bundled with warnings:
+4:16:19 PM:    - academic-assessments.zip
+4:16:19 PM:    - academic-assignments.zip
+4:16:19 PM:    - academic-attendance.zip
+4:16:19 PM:    - academic-milestones.zip
+4:16:19 PM:    - academic-schools.zip
+4:16:19 PM:    - academic-students.zip
+4:16:19 PM:    - admin-account-status.zip
+4:16:19 PM:    - admin-approve-school-partnership.zip
+4:16:19 PM:    - admin-school-onboard.zip
+4:16:19 PM:    - billing-admin.zip
+4:16:19 PM:    - billing-data.zip
+4:16:19 PM:    - class-schedule-status.zip
+4:16:19 PM:    - class-schedules.zip
+4:16:19 PM:    - coding-lab-assessment.zip
+4:16:19 PM:    - coding-lab-game.zip
+4:16:19 PM:    - ecosystem-admin.zip
+4:16:19 PM:    - ecosystem-build-buds.zip
+4:16:19 PM:    - examination-attempt.zip
+4:16:19 PM:    - examination-passcode.zip
+4:16:19 PM:    - jdi-exam-management.zip
+4:16:19 PM:    - jdi-examinations.zip
+4:16:19 PM:    - parent-examination-results.zip
+4:16:19 PM:    - paystack-initialize.zip
+4:16:19 PM:    - paystack-verify.zip
+4:16:19 PM:    - paystack-webhook.zip
+4:16:19 PM:    - school-admin.zip
+4:16:19 PM:    - school-learner-insights.zip
+4:16:19 PM:    - school-partnership-submit.zip
+4:16:19 PM:    - school-student-onboard.zip
+4:16:19 PM:    - school-student-status.zip
+4:16:19 PM:    - school-students.zip
+4:16:19 PM:    - student-credential-issue.zip
+4:16:19 PM:    - student-examinations.zip
+4:16:19 PM:    - subscription-status.zip
+4:16:19 PM:    - tutor-examinations.zip
+4:16:19 PM:    - tutor-progression.zip
+4:16:19 PM: ​
+4:16:19 PM: (Functions bundling completed in 34.5s)
+4:16:19 PM: ​
+4:16:19 PM: Edge Functions bundling                                       
+4:16:19 PM: ────────────────────────────────────────────────────────────────
+4:16:19 PM: ​
+4:16:19 PM: Packaging Edge Functions from netlify/edge-functions directory:
+4:16:19 PM:  - social-meta
+4:16:19 PM: ​
+4:16:19 PM: (Edge Functions bundling completed in 539ms)
+4:16:19 PM: ​
+4:16:19 PM: Scanning for secrets in code and build output.                
+4:16:19 PM: ────────────────────────────────────────────────────────────────
+4:16:19 PM: ​
+4:16:19 PM: SECRETS_SCAN_OMIT_KEYS override option set to: FIREBASE_PROJECT_ID,FIREBASE_DATABASE_ID,VITE_FIREBASE_AUTH_DOMAIN,VITE_CLOUDINARY_CLOUD_NAME,VITE_CLOUDINARY_UPLOAD_PRESET,PUBLIC_APP_URL
+4:16:19 PM: ​
+4:16:21 PM: Failed during stage 'building site': Build script returned non-zero exit code: 2 (https://ntl.fyi/exit-code-2)
+4:16:21 PM: ​
+4:16:21 PM: ❯ Scanning complete. 1193 file(s) scanned. Secrets scanning found 2 instance(s) of secrets in build output or repo code.
+4:16:21 PM: ​
+4:16:21 PM: Secret env var "BUILD_BUDS_WEBHOOK_KEY_ID"'s value detected:
+4:16:21 PM:   found value at line 48 in .env.example
+4:16:21 PM:   found value at line 303 in api/_lib/ecosystem/security.ts
+4:16:21 PM:   found value at line 93 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 120 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 320 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 115 in docs/SUPER-ADMIN-CODING-LAB-BILLING-AND-ECOSYSTEM.md
+4:16:21 PM:   found value at line 124 in docs/SUPER-ADMIN-CODING-LAB-BILLING-AND-ECOSYSTEM.md
+4:16:21 PM:   found value at line 279 in public/assets/aistudio/Paste_December_12__2026_-_2_38PM_fbfe182a
+4:16:21 PM:   found value at line 50 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 321 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 335 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 337 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 1409 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM: Secret env var "BUILD_BUDS_KEY_ID"'s value detected:
+4:16:21 PM:   found value at line 44 in .env.example
+4:16:21 PM:   found value at line 275 in api/_lib/ecosystem/security.ts
+4:16:21 PM:   found value at line 33 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 61 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 318 in docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md
+4:16:21 PM:   found value at line 123 in docs/SUPER-ADMIN-CODING-LAB-BILLING-AND-ECOSYSTEM.md
+4:16:21 PM:   found value at line 278 in public/assets/aistudio/Paste_December_12__2026_-_2_38PM_fbfe182a
+4:16:21 PM:   found value at line 46 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 301 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM:   found value at line 1168 in tests/ecosystem-build-buds.test.mjs
+4:16:21 PM: ​
+4:16:21 PM: To prevent exposing secrets, the build will fail until these secret values are not found in build output or repo files.
+4:16:21 PM: ​
+4:16:21 PM: If these are expected, use SECRETS_SCAN_OMIT_PATHS, SECRETS_SCAN_OMIT_KEYS, or SECRETS_SCAN_ENABLED to prevent detecting.
+4:16:21 PM: ​
+4:16:21 PM: For more information on secrets scanning, see the Netlify Docs: https://ntl.fyi/configure-secrets-scanning
+4:16:21 PM: ​
+4:16:21 PM: Secrets scanning detected secrets in files during build.      
+4:16:21 PM: ────────────────────────────────────────────────────────────────
+4:16:21 PM: ​
+4:16:21 PM:   Error message
+4:16:21 PM:   Secrets scanning found secrets in build.
+4:16:21 PM: ​
+4:16:21 PM:   Resolved config
+4:16:21 PM:   build:
+4:16:21 PM:     command: npm run build
+4:16:21 PM:     commandOrigin: config
+4:16:21 PM:     edge_functions: /opt/build/repo/netlify/edge-functions
+4:16:21 PM:     environment:
+4:16:21 PM:       - BUILD_BUDS_API_KEY
+4:16:21 PM:       - BUILD_BUDS_KEY_ID
+4:16:21 PM:       - BUILD_BUDS_WEBHOOK_KEY_ID
+4:16:21 PM:       - BUILD_BUDS_WEBHOOK_SECRET
+4:16:21 PM:       - ECOSYSTEM_PSEUDONYM_SALT
+4:16:21 PM:       - FIREBASE_CLIENT_EMAIL
+4:16:21 PM:       - FIREBASE_DATABASE_ID
+4:16:21 PM:       - FIREBASE_PRIVATE_KEY
+4:16:21 PM:       - FIREBASE_PROJECT_ID
+4:16:21 PM:       - PAYSTACK_PUBLIC_KEY
+4:16:21 PM:       - PAYSTACK_SECRET_KEY
+4:16:21 PM:       - PUBLIC_APP_URL
+4:16:21 PM:       - RESEND_API_KEY
+4:16:21 PM:       - RESEND_FROM_EMAIL
+4:16:21 PM:       - VITE_CLOUDINARY_CLOUD_NAME
+4:16:21 PM:       - VITE_CLOUDINARY_UPLOAD_PRESET
+4:16:21 PM:       - VITE_FIREBASE_AUTH_DOMAIN
+4:16:21 PM:       - NPM_FLAGS
+4:16:21 PM:       - NODE_VERSION
+4:16:21 PM:       - SECRETS_SCAN_OMIT_KEYS
+4:16:21 PM:     publish: /opt/build/repo/dist
+4:16:21 PM:     publishOrigin: config
+4:16:21 PM:   functionsDirectory: /opt/build/repo/netlify/functions
+4:16:21 PM:   headers:
+4:16:21 PM:     - for: /*
+4:16:21 PM:       values:
+4:16:21 PM:         Cross-Origin-Opener-Policy: same-origin-allow-popups
+4:16:21 PM:   headersOrigin: config
+4:16:21 PM:   redirects:
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: ****/index.html
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: http://jaystarbliss-studios.name.ng/index.html
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: https://www.jaystarbliss-studios.name.ng/index.html
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: http://www.jaystarbliss-studios.name.ng/index.html
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: ****/*
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: http://jaystarbliss-studios.name.ng/*
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: https://www.jaystarbliss-studios.name.ng/*
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: http://www.jaystarbliss-studios.name.ng/*
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: https://jaystarblissstudios.com/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: /index.html
+4:16:21 PM:       status: 301
+4:16:21 PM:       to: /
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: /api/v1/integrations/build-buds/*
+4:16:21 PM:       status: 200
+4:16:21 PM:       to: /.netlify/functions/ecosystem-build-buds/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: /api/*
+4:16:21 PM:       status: 200
+4:16:21 PM:       to: /.netlify/functions/:splat
+4:16:21 PM:     - force: true
+4:16:21 PM:       from: /__/auth/*
+4:16:21 PM:       status: 200
+4:16:21 PM:       to: https://jaystarbliss-studios.firebaseapp.com/__/auth/:splat
+4:16:21 PM:     - from: /*
+4:16:21 PM:       status: 200
+4:16:21 PM:       to: /index.html
+4:16:21 PM:   redirectsOrigin: config
+4:16:21 PM: Build failed due to a user error: Build script returned non-zero exit code: 2
+4:16:21 PM: Failing build: Failed to build site
+4:16:22 PM: Finished processing build request in 1m45.292s
