@@ -115,6 +115,8 @@ export interface SchoolProgram {
   hasAssessments?: boolean;
   hasLiveClasses?: boolean;
   hasCodingLab?: boolean;
+  hasCodingLabCustomized?: boolean;
+  catalogProgramId?: string;
   isGeneralProgram?: boolean;
   sessionsPerWeek?: number;
   sessionDuration?: string;
@@ -284,7 +286,17 @@ const AdminSchools: React.FC = () => {
   const [declareCompleteTarget, setDeclareCompleteTarget] = useState<SchoolProgram | null>(null);
   const [declareCompleteDate, setDeclareCompleteDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [staffList, setStaffList] = useState<{ id: string; name: string; email: string; role?: string }[]>([]);
-  const [catalogPrograms, setCatalogPrograms] = useState<{ id: string; name: string; description: string; level?: string }[]>([]);
+  const [catalogPrograms, setCatalogPrograms] = useState<{
+    id: string;
+    name: string;
+    description: string;
+    level?: string;
+    hasCodingLab?: boolean;
+    hasEdclub?: boolean;
+    hasResources?: boolean;
+    hasAssessments?: boolean;
+    hasLiveClasses?: boolean;
+  }[]>([]);
 
   // New Passcode Form
   const [passcodeForm, setPasscodeForm] = useState({
@@ -357,7 +369,12 @@ const AdminSchools: React.FC = () => {
             id: d.id,
             name: p.title || p.name || 'Technology Programme',
             description: p.shortDescription || p.description || '',
-            level: p.targetAudience || p.level || p.grade || 'All Grades'
+            level: p.targetAudience || p.level || p.grade || 'All Grades',
+            hasCodingLab: p.hasCodingLab === true,
+            hasEdclub: p.hasEdclub === true,
+            hasResources: p.hasResources !== false,
+            hasAssessments: p.hasAssessments !== false,
+            hasLiveClasses: p.hasLiveClasses !== false,
           };
         });
         setCatalogPrograms(catProgs);
@@ -2041,9 +2058,15 @@ const AdminSchools: React.FC = () => {
                                             prev
                                               ? {
                                                   ...prev,
+                                                  catalogProgramId: cat.id,
                                                   name: cat.name,
                                                   description: cat.description,
                                                   level: cat.level || 'All Grades',
+                                                  hasCodingLab: Boolean(cat.hasCodingLab),
+                                                  hasEdclub: Boolean(cat.hasEdclub),
+                                                  hasResources: cat.hasResources !== false,
+                                                  hasAssessments: cat.hasAssessments !== false,
+                                                  hasLiveClasses: cat.hasLiveClasses !== false,
                                                 }
                                               : null
                                           );
@@ -2910,7 +2933,9 @@ const AdminSchools: React.FC = () => {
                                     icon: <Code size={14} />,
                                     checked: Boolean(editingProgram.hasCodingLab === true),
                                     onChange: (checked: boolean) =>
-                                      setEditingProgram((p) => (p ? { ...p, hasCodingLab: checked } : null)),
+                                      setEditingProgram((p) =>
+                                        p ? { ...p, hasCodingLab: checked, hasCodingLabCustomized: !checked } : null
+                                      ),
                                   },
                                 ].map((mod) => (
                                   <label

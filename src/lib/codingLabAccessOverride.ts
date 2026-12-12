@@ -215,6 +215,33 @@ export function normalizeStudentCodingLabOverride(
   };
 }
 
+/**
+ * Picks the most authoritative non-null Coding Lab override across linked student/user documents
+ * using the latest `updatedAt` (or `grantedAt`/`revokedAt`) timestamp so missing fields on a
+ * sibling document never clobber an active Super Admin grant or revoke.
+ */
+export function pickLatestStudentCodingLabOverride(
+  ...candidates: unknown[]
+): StudentCodingLabAccessOverride | null {
+  let winner: StudentCodingLabAccessOverride | null = null;
+  let winnerTs = -1;
+
+  for (const raw of candidates) {
+    const normalized = normalizeStudentCodingLabOverride(raw);
+    if (!normalized) continue;
+    const rawTs = Date.parse(
+      normalized.updatedAt || normalized.revokedAt || normalized.grantedAt || ''
+    );
+    const ts = Number.isFinite(rawTs) ? rawTs : 0;
+    if (!winner || ts > winnerTs || (ts === winnerTs && normalized.mode !== 'DEFAULT' && winner.mode === 'DEFAULT')) {
+      winner = normalized;
+      winnerTs = ts;
+    }
+  }
+
+  return winner;
+}
+
 export function evaluateSchoolCodingLabOverrideStatus(
   schoolDoc: Record<string, any> | null | undefined,
   now: Date = new Date()

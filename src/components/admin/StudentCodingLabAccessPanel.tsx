@@ -9,7 +9,7 @@ import {
   ShieldAlert,
   Unlock,
 } from 'lucide-react';
-import { collection, doc, getDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where, writeBatch } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
 import { auth, db } from '../../lib/firebase';
 import {
@@ -23,6 +23,8 @@ import { resolveSchoolCodingLabEligibility } from '../../lib/schoolProgrammeEnti
 interface StudentCodingLabAccessPanelProps {
   student: {
     id: string;
+    firebaseUid?: string;
+    email?: string;
     studentsDocId?: string;
     individualStudentDocId?: string;
     docSource?: 'students' | 'individualStudents' | 'users';
@@ -33,6 +35,9 @@ interface StudentCodingLabAccessPanelProps {
     accountStatus: string;
     class?: string;
     programId?: string;
+    selectedProgramIds?: string[];
+    assignedProgramIds?: string[];
+    assignedProgrammeHasCodingLab?: boolean;
     codingLabAccessOverride?: StudentCodingLabAccessOverride | null;
   };
   schoolDoc?: Record<string, any> | null;
@@ -71,7 +76,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
       studentDoc: student,
       schoolDoc: schoolDoc || null,
       schoolId: student.schoolId || null,
-      programmeHasCodingLab: baseSchoolProgramme,
+      programmeHasCodingLab: baseSchoolProgramme || Boolean(student.assignedProgrammeHasCodingLab),
     });
   }, [student, schoolDoc]);
 
@@ -131,14 +136,50 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
       previousOverride: student.codingLabAccessOverride || null,
     });
 
-    const primaryStdId = String(student.studentsDocId || student.id || '').trim();
-    const primaryIndId = String(student.individualStudentDocId || student.id || '').trim();
-    const [stdSnap, indSnap] = await Promise.all([
-      primaryStdId ? getDoc(doc(db, 'students', primaryStdId)).catch(() => null) : Promise.resolve(null),
-      primaryIndId ? getDoc(doc(db, 'individualStudents', primaryIndId)).catch(() => null) : Promise.resolve(null),
-    ]);
+    const targetDocMap = new Map<string, any>();
+    const addSnap = (snap: any) => {
+      if (snap?.exists?.()) {
+        targetDocMap.set(`${snap.ref.parent.id}/${snap.id}`, snap);
+      }
+    };
 
-    if (!stdSnap?.exists() && !indSnap?.exists()) {
+    const candidateStdIds = Array.from(
+      new Set([student.studentsDocId, student.id, student.firebaseUid].map((s) => String(s || '').trim()).filter(Boolean))
+    );
+    const candidateIndIds = Array.from(
+      new Set([student.individualStudentDocId, student.id, student.firebaseUid].map((s) => String(s || '').trim()).filter(Boolean))
+    );
+    const candidateUserIds = Array.from(
+      new Set([student.firebaseUid, student.docSource === 'users' ? student.id : ''].map((s) => String(s || '').trim()).filter(Boolean))
+    );
+
+    const lookupPromises: Promise<any>[] = [
+      ...candidateStdIds.map((id) => getDoc(doc(db, 'students', id)).catch(() => null)),
+      ...candidateIndIds.map((id) => getDoc(doc(db, 'individualStudents', id)).catch(() => null)),
+      ...candidateUserIds.map((id) => getDoc(doc(db, 'users', id)).catch(() => null)),
+    ];
+
+    const uid = String(student.firebaseUid || '').trim();
+    if (uid) {
+      lookupPromises.push(
+        getDocs(query(collection(db, 'students'), where('firebaseUid', '==', uid), limit(5))).catch(() => null),
+        getDocs(query(collection(db, 'students'), where('userId', '==', uid), limit(5))).catch(() => null),
+        getDocs(query(collection(db, 'individualStudents'), where('firebaseUid', '==', uid), limit(5))).catch(() => null),
+        getDocs(query(collection(db, 'individualStudents'), where('userId', '==', uid), limit(5))).catch(() => null)
+      );
+    }
+
+    const snaps = await Promise.all(lookupPromises);
+    for (const res of snaps) {
+      if (!res) continue;
+      if (Array.isArray(res.docs)) {
+        res.docs.forEach((d: any) => addSnap(d));
+      } else {
+        addSnap(res);
+      }
+    }
+
+    if (targetDocMap.size === 0) {
       throw new Error('Authoritative student record was not found.');
     }
 
@@ -148,13 +189,11 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
     };
 
     const batch = writeBatch(db);
-    if (stdSnap?.exists()) {
-      batch.set(stdSnap.ref, docPatch, { merge: true });
-    }
-    if (indSnap?.exists()) {
-      batch.set(indSnap.ref, docPatch, { merge: true });
-    }
+    targetDocMap.forEach((snap) => {
+      batch.set(snap.ref, docPatch, { merge: true });
+    });
 
+    const primarySnap = Array.from(targetDocMap.values())[0];
     const auditRef = doc(collection(db, 'adminAuditLogs'));
     batch.set(auditRef, {
       action:
@@ -164,7 +203,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
           ? 'REVOKE_STUDENT_CODING_LAB_ACCESS'
           : 'RESET_STUDENT_CODING_LAB_ACCESS',
       targetType: 'STUDENT',
-      targetId: stdSnap?.exists() ? stdSnap.id : indSnap!.id,
+      targetId: primarySnap.id,
       targetName: student.fullName || student.id,
       schoolId: student.schoolId || null,
       previousState: student.codingLabAccessOverride || null,
@@ -214,6 +253,8 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
           body: JSON.stringify({
             action: 'set_student_coding_lab_override',
             studentId: student.id,
+            firebaseUid: student.firebaseUid || '',
+            email: student.email || '',
             studentsDocId: student.studentsDocId || '',
             individualStudentDocId: student.individualStudentDocId || '',
             docSource: student.docSource || '',

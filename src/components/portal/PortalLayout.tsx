@@ -19,6 +19,7 @@ import {
   SubscriptionEntitlementProvider,
   useSubscriptionEntitlement,
 } from '../../contexts/SubscriptionEntitlementContext';
+import { hasActiveCodingLabOverrideGrant } from '../../../api/_lib/subscription-core';
 import { PortalSubscriptionBanner, PortalLockdownView } from './PortalLockdownView';
 import { Tooltip } from '../ui/Tooltip';
 import { JaystarblissIcon } from '../common/JaystarblissLogo';
@@ -781,7 +782,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     : Boolean(studentFeatures.edClub);
   const showCodingLabTour =
     CODING_LAB_CONFIG.enabled &&
-    (!hasProgrammeCaps ||
+    (hasActiveCodingLabOverrideGrant(entitlement) ||
+      !hasProgrammeCaps ||
       Boolean(entitlement?.effectiveCapabilities?.hasCodingLab && !entitlement?.basicHistoricalOnlyMode));
 
   // Navigation Groups structured by task

@@ -22,6 +22,7 @@ import {
   buildRoleLockdownCopy,
   computeLockdownAt,
   evaluateSubscriptionState,
+  extractStudentAssignedProgramRefs,
   formatLagosDate,
   parseDateSafe,
   resolveLearnerCapabilityUnion,
@@ -36,6 +37,7 @@ import {
   isSpecificSchoolProgrammeEntitled,
   loadSchoolRosterCountAndProgrammeSubs,
   normalizeSchoolProgrammeRecord,
+  pickLatestStudentCodingLabOverride,
   resolveEffectiveCodingLabAccess,
   type NormalizedSchoolProgramme,
 } from "./school-programme-entitlement";
@@ -495,16 +497,25 @@ async function loadSchoolSubscription(schoolId: string, schoolDoc: Record<string
 
 async function loadProgramsCatalogMapAdmin(): Promise<Map<string, Record<string, any>>> {
   const map = new Map<string, Record<string, any>>();
-  const snap = await adminDb.collection("programs").limit(200).get().catch(() => null);
+  const snap = await adminDb.collection("programs").limit(250).get().catch(() => null);
   if (!snap?.docs) return map;
   for (const d of snap.docs) {
     const data = d.data() || {};
     const entry = { id: d.id, ...data };
     map.set(d.id, entry);
-    const titleKey = asLower(data.title || data.name);
-    if (titleKey && !map.has(titleKey)) {
-      map.set(titleKey, entry);
+    map.set(d.id.toLowerCase(), entry);
+    const innerId = asString(data.id);
+    if (innerId && !map.has(innerId)) map.set(innerId, entry);
+    const slugKey = asString(data.slug);
+    if (slugKey) {
+      if (!map.has(slugKey)) map.set(slugKey, entry);
+      const slugLower = slugKey.toLowerCase();
+      if (!map.has(slugLower)) map.set(slugLower, entry);
     }
+    const titleKey = asLower(data.title);
+    if (titleKey && !map.has(titleKey)) map.set(titleKey, entry);
+    const nameKey = asLower(data.name);
+    if (nameKey && !map.has(nameKey)) map.set(nameKey, entry);
   }
   return map;
 }
@@ -515,10 +526,161 @@ function findProgramDocInMap(
   programmeName?: unknown
 ): Record<string, any> | null {
   const pid = asString(programmeId);
-  if (pid && programsMap.has(pid)) return programsMap.get(pid) || null;
+  if (pid) {
+    const byExactId = programsMap.get(pid);
+    if (byExactId) return byExactId;
+    const byLowerId = programsMap.get(pid.toLowerCase());
+    if (byLowerId) return byLowerId;
+  }
   const pname = asLower(programmeName);
   if (pname && programsMap.has(pname)) return programsMap.get(pname) || null;
   return null;
+}
+
+function enrichRawSchoolProgrammeFromCatalog(
+  rawProg: Record<string, any>,
+  programsMap: Map<string, Record<string, any>>
+): Record<string, any> {
+  if (!rawProg || typeof rawProg !== "object") return rawProg;
+  const catalogProg = findProgramDocInMap(
+    programsMap,
+    rawProg.catalogProgramId || rawProg.programId || rawProg.id,
+    rawProg.name || rawProg.title
+  );
+  if (!catalogProg) return rawProg;
+
+  const inheritFlag = (
+    flagKey: "hasCodingLab" | "hasEdclub" | "hasResources" | "hasAssessments" | "hasLiveClasses"
+  ): boolean | undefined => {
+    const rawVal = rawProg[flagKey];
+    const catVal = catalogProg[flagKey];
+    if (flagKey === "hasCodingLab") {
+      if (rawVal === true) return true;
+      if (rawProg.hasCodingLabCustomized === true) return Boolean(rawVal === true);
+      if (typeof catVal === "boolean") return catVal;
+      return typeof rawVal === "boolean" ? rawVal : undefined;
+    }
+    if (typeof rawVal === "boolean") return rawVal;
+    return typeof catVal === "boolean" ? catVal : undefined;
+  };
+
+  return {
+    ...rawProg,
+    catalogProgramId: asString(rawProg.catalogProgramId || catalogProg.id),
+    hasCodingLab: inheritFlag("hasCodingLab"),
+    hasEdclub: inheritFlag("hasEdclub"),
+    hasResources: inheritFlag("hasResources"),
+    hasAssessments: inheritFlag("hasAssessments"),
+    hasLiveClasses: inheritFlag("hasLiveClasses"),
+  };
+}
+
+function resolveAssignedCatalogCapabilities(params: {
+  studentDoc: Record<string, any>;
+  userRecord?: Record<string, any> | null;
+  programsMap: Map<string, Record<string, any>>;
+  subscription?: Partial<BillingSubscriptionRecord> | null;
+  evaluated?: Parameters<typeof resolveLearnerProgrammeCapabilityEntry>[0]["evaluated"];
+  skipProgramIds?: Set<string>;
+  extraEnrollments?: Array<{ programmeId?: string; programmeName?: string; enrollmentDoc?: Record<string, any> }>;
+  fallbackId: string;
+  fallbackName: string;
+  includeFallbackWhenEmpty?: boolean;
+  now: Date;
+}): LearnerProgrammeCapabilitySource[] {
+  const refs = extractStudentAssignedProgramRefs(params.studentDoc, params.userRecord);
+  const subProgId = asString(params.subscription?.programmeId);
+  const subProgName = asString(params.subscription?.programmeName || params.subscription?.planName);
+  const idList = Array.from(new Set([...refs.programIds, ...(subProgId ? [subProgId] : [])].filter(Boolean)));
+  const titleList = Array.from(new Set([...refs.programTitles, ...(subProgName ? [subProgName] : [])].filter(Boolean)));
+
+  const entries: LearnerProgrammeCapabilitySource[] = [];
+  const seenCanonicalIds = new Set<string>();
+
+  const pushMatchedDoc = (progDoc: Record<string, any>, enrollmentDoc?: Record<string, any>) => {
+    const canonicalId = asString(progDoc.id);
+    if (!canonicalId || seenCanonicalIds.has(canonicalId) || params.skipProgramIds?.has(canonicalId)) {
+      return;
+    }
+    seenCanonicalIds.add(canonicalId);
+    entries.push(
+      resolveLearnerProgrammeCapabilityEntry({
+        programmeId: canonicalId,
+        programmeName: asString(progDoc.title || progDoc.name || params.fallbackName),
+        programDoc: progDoc,
+        enrollmentDoc: enrollmentDoc || params.studentDoc,
+        subscription: params.subscription,
+        evaluated: params.evaluated,
+        now: params.now,
+      })
+    );
+  };
+
+  for (const extra of params.extraEnrollments || []) {
+    const matched = findProgramDocInMap(params.programsMap, extra.programmeId, extra.programmeName);
+    if (matched) {
+      pushMatchedDoc(matched, extra.enrollmentDoc);
+    } else if (extra.programmeId && !seenCanonicalIds.has(extra.programmeId) && !params.skipProgramIds?.has(extra.programmeId)) {
+      seenCanonicalIds.add(extra.programmeId);
+      entries.push(
+        resolveLearnerProgrammeCapabilityEntry({
+          programmeId: extra.programmeId,
+          programmeName: extra.programmeName || params.fallbackName,
+          programDoc: null,
+          enrollmentDoc: extra.enrollmentDoc || params.studentDoc,
+          subscription: params.subscription,
+          evaluated: params.evaluated,
+          now: params.now,
+        })
+      );
+    }
+  }
+
+  for (const pid of idList) {
+    const matched = findProgramDocInMap(params.programsMap, pid, undefined);
+    if (matched) pushMatchedDoc(matched);
+  }
+  for (const title of titleList) {
+    const matched = findProgramDocInMap(params.programsMap, undefined, title);
+    if (matched) pushMatchedDoc(matched);
+  }
+
+  if (entries.length === 0 && params.includeFallbackWhenEmpty) {
+    const primaryProgId = asString(
+      params.studentDoc.programId ||
+        params.studentDoc.assignedProgramId ||
+        params.studentDoc.approvedProgramId ||
+        params.userRecord?.programId ||
+        params.subscription?.programmeId ||
+        params.fallbackId
+    );
+    const primaryProgName = asString(
+      params.studentDoc.programTitle ||
+        params.studentDoc.programName ||
+        params.studentDoc.approvedProgramTitle ||
+        params.studentDoc.plan ||
+        params.userRecord?.plan ||
+        params.subscription?.programmeName ||
+        params.subscription?.planName ||
+        params.fallbackName
+    );
+    if (!params.skipProgramIds?.has(primaryProgId)) {
+      const matched = findProgramDocInMap(params.programsMap, primaryProgId, primaryProgName);
+      entries.push(
+        resolveLearnerProgrammeCapabilityEntry({
+          programmeId: primaryProgId || params.fallbackId,
+          programmeName: primaryProgName || params.fallbackName,
+          programDoc: matched,
+          enrollmentDoc: params.studentDoc,
+          subscription: params.subscription,
+          evaluated: params.evaluated,
+          now: params.now,
+        })
+      );
+    }
+  }
+
+  return entries;
 }
 
 async function resolveLinkedChildrenForParent(parentUid: string, parentEmail: string, userRecord: Record<string, any>) {
@@ -542,7 +704,16 @@ async function resolveLinkedChildrenForParent(parentUid: string, parentEmail: st
     if (!docSnap?.exists) return;
     const data = docSnap.data() || {};
     const existing = childrenMap.get(docSnap.id) || {};
-    childrenMap.set(docSnap.id, { ...existing, ...data, id: docSnap.id });
+    const mergedOverride = pickLatestStudentCodingLabOverride(
+      existing.codingLabAccessOverride,
+      data.codingLabAccessOverride
+    );
+    childrenMap.set(docSnap.id, {
+      ...existing,
+      ...data,
+      id: docSnap.id,
+      ...(mergedOverride ? { codingLabAccessOverride: mergedOverride } : {}),
+    });
   };
 
   for (const res of results) {
@@ -582,52 +753,142 @@ async function resolveLinkedChildrenForParent(parentUid: string, parentEmail: st
   return Array.from(childrenMap.values());
 }
 
+function mergeArrayField(existing: unknown, incoming: unknown): any[] | undefined {
+  const listA = Array.isArray(existing) ? existing : [];
+  const listB = Array.isArray(incoming) ? incoming : [];
+  if (listA.length === 0 && listB.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const item of [...listA, ...listB]) {
+    const key = typeof item === "string" ? item.trim() : JSON.stringify(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
 async function resolveStudentDocuments(uid: string, userRecord: Record<string, any>, email: string) {
   const directId = asString(userRecord.studentDocId || userRecord.individualStudentId || userRecord.studentRecordId);
   let merged: Record<string, any> = {};
   let resolvedDocId = directId;
+  const seenDocKeys = new Set<string>();
+  const matchedStudentDocs: Array<{ collection: "students" | "individualStudents"; id: string }> = [];
 
-  const absorb = (id: string, data: Record<string, any>) => {
+  const absorb = (col: "students" | "individualStudents", id: string, data: Record<string, any>) => {
+    const docKey = `${col}:${id}`;
+    if (seenDocKeys.has(docKey)) return;
+    seenDocKeys.add(docKey);
+    matchedStudentDocs.push({ collection: col, id });
     if (!resolvedDocId) resolvedDocId = id;
-    merged = {
+
+    const mergedOverride = pickLatestStudentCodingLabOverride(
+      merged.codingLabAccessOverride,
+      data.codingLabAccessOverride,
+      userRecord.codingLabAccessOverride
+    );
+
+    const next: Record<string, any> = {
       ...merged,
       ...data,
       id: resolvedDocId,
       schoolId: asString(data.schoolId || merged.schoolId),
       parentId: asString(data.parentId || data.parentUid || merged.parentId),
       parentEmail: asString(data.parentEmail || data.guardianEmail || merged.parentEmail),
+      programId: asString(data.programId || merged.programId),
+      assignedProgramId: asString(data.assignedProgramId || merged.assignedProgramId),
+      approvedProgramId: asString(data.approvedProgramId || merged.approvedProgramId),
+      programTitle: asString(data.programTitle || merged.programTitle),
+      programName: asString(data.programName || merged.programName),
+      track: asString(data.track || merged.track),
+      plan: asString(data.plan || merged.plan),
+      class: asString(data.class || data.grade || data.classLevel || merged.class),
     };
+
+    for (const arrField of [
+      "selectedProgramIds",
+      "assignedProgramIds",
+      "assignedTrackIds",
+      "enrolledProgramIds",
+      "enrolledRootProgramIds",
+      "enrolledPrograms",
+      "enrolledProgramsMetadata",
+    ]) {
+      const unionArr = mergeArrayField(merged[arrField], data[arrField]);
+      if (unionArr) next[arrField] = unionArr;
+    }
+
+    if (mergedOverride) {
+      next.codingLabAccessOverride = mergedOverride;
+    }
+    merged = next;
   };
 
+  const idLookups: Promise<any>[] = [];
   if (directId) {
-    const [indSnap, stdSnap] = await Promise.all([
+    idLookups.push(
       adminDb.collection("individualStudents").doc(directId).get().catch(() => null),
-      adminDb.collection("students").doc(directId).get().catch(() => null),
-    ]);
-    if (indSnap?.exists) absorb(indSnap.id, indSnap.data() || {});
-    if (stdSnap?.exists) absorb(stdSnap.id, stdSnap.data() || {});
+      adminDb.collection("students").doc(directId).get().catch(() => null)
+    );
+  } else {
+    idLookups.push(Promise.resolve(null), Promise.resolve(null));
   }
 
-  if (!Object.keys(merged).length) {
-    const [byUidInd, byUidStd] = await Promise.all([
-      adminDb.collection("individualStudents").where("firebaseUid", "==", uid).limit(2).get().catch(() => null),
-      adminDb.collection("students").where("firebaseUid", "==", uid).limit(2).get().catch(() => null),
-    ]);
-    byUidInd?.docs.forEach((d) => absorb(d.id, d.data() || {}));
-    byUidStd?.docs.forEach((d) => absorb(d.id, d.data() || {}));
+  if (uid && uid !== directId) {
+    idLookups.push(
+      adminDb.collection("individualStudents").doc(uid).get().catch(() => null),
+      adminDb.collection("students").doc(uid).get().catch(() => null)
+    );
+  } else {
+    idLookups.push(Promise.resolve(null), Promise.resolve(null));
   }
+
+  idLookups.push(
+    adminDb.collection("individualStudents").where("firebaseUid", "==", uid).limit(5).get().catch(() => null),
+    adminDb.collection("students").where("firebaseUid", "==", uid).limit(5).get().catch(() => null),
+    adminDb.collection("individualStudents").where("userId", "==", uid).limit(5).get().catch(() => null),
+    adminDb.collection("students").where("userId", "==", uid).limit(5).get().catch(() => null)
+  );
+
+  const [
+    directInd,
+    directStd,
+    uidInd,
+    uidStd,
+    byFbUidInd,
+    byFbUidStd,
+    byUserIdInd,
+    byUserIdStd,
+  ] = await Promise.all(idLookups);
+
+  if (directInd?.exists) absorb("individualStudents", directInd.id, directInd.data() || {});
+  if (directStd?.exists) absorb("students", directStd.id, directStd.data() || {});
+  if (uidInd?.exists) absorb("individualStudents", uidInd.id, uidInd.data() || {});
+  if (uidStd?.exists) absorb("students", uidStd.id, uidStd.data() || {});
+  byFbUidInd?.docs?.forEach((d: any) => absorb("individualStudents", d.id, d.data() || {}));
+  byFbUidStd?.docs?.forEach((d: any) => absorb("students", d.id, d.data() || {}));
+  byUserIdInd?.docs?.forEach((d: any) => absorb("individualStudents", d.id, d.data() || {}));
+  byUserIdStd?.docs?.forEach((d: any) => absorb("students", d.id, d.data() || {}));
 
   const emailLower = asLower(email || userRecord.email);
-  if (!Object.keys(merged).length && emailLower) {
+  if (matchedStudentDocs.length === 0 && emailLower) {
     const [byEmailInd, byEmailStd] = await Promise.all([
-      adminDb.collection("individualStudents").where("email", "==", emailLower).limit(2).get().catch(() => null),
-      adminDb.collection("students").where("email", "==", emailLower).limit(2).get().catch(() => null),
+      adminDb.collection("individualStudents").where("email", "==", emailLower).limit(5).get().catch(() => null),
+      adminDb.collection("students").where("email", "==", emailLower).limit(5).get().catch(() => null),
     ]);
-    byEmailInd?.docs.forEach((d) => absorb(d.id, d.data() || {}));
-    byEmailStd?.docs.forEach((d) => absorb(d.id, d.data() || {}));
+    byEmailInd?.docs.forEach((d) => absorb("individualStudents", d.id, d.data() || {}));
+    byEmailStd?.docs.forEach((d) => absorb("students", d.id, d.data() || {}));
   }
 
-  return { studentDocId: resolvedDocId || uid, studentDoc: merged };
+  const finalOverride = pickLatestStudentCodingLabOverride(
+    merged.codingLabAccessOverride,
+    userRecord.codingLabAccessOverride
+  );
+  if (finalOverride) {
+    merged.codingLabAccessOverride = finalOverride;
+  }
+
+  return { studentDocId: resolvedDocId || uid, studentDoc: merged, matchedStudentDocs };
 }
 
 /**
@@ -1049,22 +1310,22 @@ export async function resolveEntitlementForUser(params: {
 
         const rawSchoolProgs = Array.isArray(schoolDocData?.programs) ? schoolDocData.programs : [];
         const childClass = asString(child.class || child.grade || child.classLevel);
-        const childSelectedIds = new Set(
-          [programmeId, ...(Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : [])]
-            .map(asString)
-            .filter(Boolean)
-        );
-        const normalizedSchoolProgs: Array<{ raw: any; norm: NormalizedSchoolProgramme }> = rawSchoolProgs
+        const childRefs = extractStudentAssignedProgramRefs(child, null);
+        const childSelectedIds = new Set(childRefs.programIds);
+        const childSelectedTitlesLower = new Set(childRefs.programTitles.map((t) => t.toLowerCase()));
+        const normalizedSchoolProgs: Array<{ raw: any; studentIds: string[]; norm: NormalizedSchoolProgramme }> = rawSchoolProgs
           .filter((rp: any) => rp && typeof rp === "object")
           .map((rp: any, idx: number) => {
-            const pid = asString(rp?.id || rp?.programId || `prog-${idx + 1}`);
+            const enrichedRp = enrichRawSchoolProgrammeFromCatalog(rp, programsMap);
+            const pid = asString(enrichedRp?.id || enrichedRp?.programId || `prog-${idx + 1}`);
             const subDoc =
               (pid ? rosterAndSubs.subscriptionDocsByProgramId.get(pid) : undefined) ||
               rosterAndSubs.subscriptionDocsByProgramId.get(`school_${childSchoolId}_programme_${pid}`) ||
               null;
             return {
-              raw: rp,
-              norm: normalizeSchoolProgrammeRecord(rp, idx, {
+              raw: enrichedRp,
+              studentIds: Array.isArray(enrichedRp?.studentIds) ? enrichedRp.studentIds.map(asString) : [],
+              norm: normalizeSchoolProgrammeRecord(enrichedRp, idx, {
                 schoolId: childSchoolId,
                 billableStudentCount: rosterAndSubs.rosterStudentCount,
                 canonicalSubDoc: subDoc,
@@ -1072,12 +1333,21 @@ export async function resolveEntitlementForUser(params: {
               }),
             };
           });
-        const matchingSchoolProgs = normalizedSchoolProgs.filter(({ norm }) => {
-          const idMatch = childSelectedIds.size > 0 && childSelectedIds.has(norm.id);
-          const classMatch = doesProgrammeCoverClass(norm, childClass);
-          return idMatch || (childSelectedIds.size === 0 && classMatch);
+        const explicitSchoolProgs = normalizedSchoolProgs.filter(({ raw, norm, studentIds }) => {
+          const idMatch =
+            childSelectedIds.has(norm.id) ||
+            (raw?.catalogProgramId && childSelectedIds.has(asString(raw.catalogProgramId)));
+          const titleMatch = childSelectedTitlesLower.has(norm.name.toLowerCase());
+          const explicitMatch = studentIds.includes(child.id);
+          return idMatch || titleMatch || explicitMatch;
         });
-        const scSourceProgs = matchingSchoolProgs.length > 0 ? matchingSchoolProgs : normalizedSchoolProgs;
+        const classSchoolProgs = normalizedSchoolProgs.filter(({ norm }) => doesProgrammeCoverClass(norm, childClass));
+        const scSourceProgs =
+          explicitSchoolProgs.length > 0
+            ? explicitSchoolProgs
+            : classSchoolProgs.length > 0
+            ? classSchoolProgs
+            : normalizedSchoolProgs;
         const childCapEntries: LearnerProgrammeCapabilitySource[] = scSourceProgs.map(({ raw, norm }) => {
           const entitled = isSpecificSchoolProgrammeEntitled({
             programme: norm,
@@ -1100,6 +1370,32 @@ export async function resolveEntitlementForUser(params: {
             hasEdclub: norm.hasEdclub,
           };
         });
+        // Also merge assigned catalog programmes not duplicated in schoolDoc.programs when school is not manually locked
+        if (!schoolEval.isManuallyLocked && !schoolEval.hasNonPaymentRestriction && !schoolEval.isLocked) {
+          const matchedSchoolProgKeys = new Set<string>();
+          for (const { raw, norm } of normalizedSchoolProgs) {
+            if (norm.id) matchedSchoolProgKeys.add(norm.id);
+            if (raw?.catalogProgramId) matchedSchoolProgKeys.add(asString(raw.catalogProgramId));
+            if (norm.name) matchedSchoolProgKeys.add(norm.name.toLowerCase());
+          }
+          const extraCatalogEntries = resolveAssignedCatalogCapabilities({
+            studentDoc: child,
+            userRecord: null,
+            programsMap,
+            subscription: schoolSub,
+            evaluated: schoolEval,
+            skipProgramIds: matchedSchoolProgKeys,
+            fallbackId: child.id,
+            fallbackName: programmeName,
+            includeFallbackWhenEmpty: false,
+            now,
+          }).filter(
+            (entry) =>
+              !matchedSchoolProgKeys.has(entry.programmeId) &&
+              !matchedSchoolProgKeys.has(entry.programmeName.toLowerCase())
+          );
+          childCapEntries.push(...extraCatalogEntries);
+        }
         const childCaps = resolveLearnerCapabilityUnion(childCapEntries);
         const childCodingLabDecision = resolveEffectiveCodingLabAccess({
           studentDoc: child,
@@ -1201,25 +1497,28 @@ export async function resolveEntitlementForUser(params: {
         now,
       });
 
-      const matchedProgramDoc = findProgramDocInMap(programsMap, programmeId, programmeName);
-      const childCapEntry = resolveLearnerProgrammeCapabilityEntry({
-        programmeId: programmeId || child.id,
-        programmeName,
-        programDoc: matchedProgramDoc,
-        enrollmentDoc: child,
+      const childCapEntries = resolveAssignedCatalogCapabilities({
+        studentDoc: child,
+        userRecord: null,
+        programsMap,
         subscription: childSub,
         evaluated: childEval,
+        fallbackId: programmeId || child.id,
+        fallbackName: programmeName,
+        includeFallbackWhenEmpty: true,
         now,
       });
-      const childCaps = resolveLearnerCapabilityUnion([childCapEntry]);
+      const childCapEntry = childCapEntries[0];
+      const childCaps = resolveLearnerCapabilityUnion(childCapEntries);
+      const allExpiredOneOff = childCapEntries.length > 0 && childCapEntries.every((e) => e.isExpiredOneOff);
       const childLocked =
-        childCapEntry.isExpiredOneOff && !childEval.hasNonPaymentRestriction && !childEval.hasPaymentRestriction
+        allExpiredOneOff && !childEval.hasNonPaymentRestriction && !childEval.hasPaymentRestriction
           ? false
           : childEval.isLocked;
       if (childLocked) {
         childActiveRestrictions.push(...childEval.activeRestrictionRecords);
       } else {
-        activeParentCapabilitySources.push(childCapEntry);
+        activeParentCapabilitySources.push(...childCapEntries);
       }
 
       childSummaries.push({
@@ -1408,10 +1707,27 @@ export async function resolveEntitlementForUser(params: {
 
   const selfFundedProgrammes: SelfFundedProgrammeEntitlement[] = [];
   const selfFundedCapabilityEntries: LearnerProgrammeCapabilitySource[] = [];
+  const selfFundedProgramIds = new Set<string>();
+  const nonSelfFundedEnrollmentEntries: Array<{
+    programmeId?: string;
+    programmeName?: string;
+    enrollmentDoc?: Record<string, any>;
+  }> = [];
   if (selfFundedSnap?.docs) {
     for (const docSnap of selfFundedSnap.docs) {
       const d = docSnap.data() || {};
-      if (asString(d.billingResponsibility) !== "STUDENT_SELF_FUNDED") continue;
+      if (asString(d.billingResponsibility) !== "STUDENT_SELF_FUNDED") {
+        const st = asUpper(d.enrollmentStatus || d.status);
+        if (st !== "REJECTED" && st !== "CANCELLED") {
+          nonSelfFundedEnrollmentEntries.push({
+            programmeId: asString(d.programId),
+            programmeName: asString(d.programTitle),
+            enrollmentDoc: d,
+          });
+        }
+        continue;
+      }
+      if (asString(d.programId)) selfFundedProgramIds.add(asString(d.programId));
       const progSubId = `prog_enr_${docSnap.id}`;
       const [progSubSnap, progRestrictions] = await Promise.all([
         adminDb.collection("billingSubscriptions").doc(progSubId).get().catch(() => null),
@@ -1511,27 +1827,22 @@ export async function resolveEntitlementForUser(params: {
 
     const rawSchoolProgs = Array.isArray(schoolDoc?.programs) ? schoolDoc.programs : [];
     const studentClass = asString(studentDoc.class || studentDoc.grade || studentDoc.classLevel || userRecord.educationLevel);
-    const studentSelectedIds = new Set(
-      [
-        studentDoc.programId,
-        studentDoc.assignedProgramId,
-        ...(Array.isArray(studentDoc.selectedProgramIds) ? studentDoc.selectedProgramIds : []),
-      ]
-        .map(asString)
-        .filter(Boolean)
-    );
+    const studentRefs = extractStudentAssignedProgramRefs(studentDoc, userRecord);
+    const studentSelectedIds = new Set(studentRefs.programIds);
+    const studentSelectedTitlesLower = new Set(studentRefs.programTitles.map((t) => t.toLowerCase()));
     const normalizedSchoolProgs: Array<{ raw: any; studentIds: string[]; norm: NormalizedSchoolProgramme }> = rawSchoolProgs
       .filter((rp: any) => rp && typeof rp === "object")
       .map((rp: any, idx: number) => {
-        const pid = asString(rp?.id || rp?.programId || `prog-${idx + 1}`);
+        const enrichedRp = enrichRawSchoolProgrammeFromCatalog(rp, programsMap);
+        const pid = asString(enrichedRp?.id || enrichedRp?.programId || `prog-${idx + 1}`);
         const subDoc =
           (pid ? rosterAndSubs.subscriptionDocsByProgramId.get(pid) : undefined) ||
           rosterAndSubs.subscriptionDocsByProgramId.get(`school_${schoolId}_programme_${pid}`) ||
           null;
         return {
-          raw: rp,
-          studentIds: Array.isArray(rp?.studentIds) ? rp.studentIds.map(asString) : [],
-          norm: normalizeSchoolProgrammeRecord(rp, idx, {
+          raw: enrichedRp,
+          studentIds: Array.isArray(enrichedRp?.studentIds) ? enrichedRp.studentIds.map(asString) : [],
+          norm: normalizeSchoolProgrammeRecord(enrichedRp, idx, {
             schoolId,
             billableStudentCount: rosterAndSubs.rosterStudentCount,
             canonicalSubDoc: subDoc,
@@ -1539,13 +1850,21 @@ export async function resolveEntitlementForUser(params: {
           }),
         };
       });
-    const matchingSchoolProgs = normalizedSchoolProgs.filter(({ norm, studentIds }) => {
-      const idMatch = studentSelectedIds.size > 0 && studentSelectedIds.has(norm.id);
-      const classMatch = doesProgrammeCoverClass(norm, studentClass);
+    const explicitSchoolProgs = normalizedSchoolProgs.filter(({ raw, norm, studentIds }) => {
+      const idMatch =
+        studentSelectedIds.has(norm.id) ||
+        (raw?.catalogProgramId && studentSelectedIds.has(asString(raw.catalogProgramId)));
+      const titleMatch = studentSelectedTitlesLower.has(norm.name.toLowerCase());
       const explicitStudentMatch = studentIds.includes(studentDocId) || studentIds.includes(params.uid);
-      return idMatch || explicitStudentMatch || (studentSelectedIds.size === 0 && classMatch);
+      return idMatch || titleMatch || explicitStudentMatch;
     });
-    const studentSchoolSources = matchingSchoolProgs.length > 0 ? matchingSchoolProgs : normalizedSchoolProgs;
+    const classSchoolProgs = normalizedSchoolProgs.filter(({ norm }) => doesProgrammeCoverClass(norm, studentClass));
+    const studentSchoolSources =
+      explicitSchoolProgs.length > 0
+        ? explicitSchoolProgs
+        : classSchoolProgs.length > 0
+        ? classSchoolProgs
+        : normalizedSchoolProgs;
     const schoolCapEntries: LearnerProgrammeCapabilitySource[] = studentSchoolSources.map(({ raw, norm }) => {
       const entitled = isSpecificSchoolProgrammeEntitled({
         programme: norm,
@@ -1572,6 +1891,33 @@ export async function resolveEntitlementForUser(params: {
         hasEdclub: norm.hasEdclub,
       };
     });
+    // Also honor catalog programmes explicitly assigned on the student record or enrollments when the school is entitled
+    if (!evaluated.isManuallyLocked && !evaluated.hasNonPaymentRestriction && (!evaluated.isLocked || schoolCapEntries.some((e) => e.isActive))) {
+      const matchedSchoolProgKeys = new Set<string>();
+      for (const { raw, norm } of normalizedSchoolProgs) {
+        if (norm.id) matchedSchoolProgKeys.add(norm.id);
+        if (raw?.catalogProgramId) matchedSchoolProgKeys.add(asString(raw.catalogProgramId));
+        if (norm.name) matchedSchoolProgKeys.add(norm.name.toLowerCase());
+      }
+      const assignedCatalogEntries = resolveAssignedCatalogCapabilities({
+        studentDoc,
+        userRecord,
+        programsMap,
+        subscription: schoolSub,
+        evaluated: { ...evaluated, isLocked: false },
+        skipProgramIds: new Set([...selfFundedProgramIds, ...Array.from(matchedSchoolProgKeys)]),
+        extraEnrollments: nonSelfFundedEnrollmentEntries,
+        fallbackId: studentDocId,
+        fallbackName: "Learning Programme",
+        includeFallbackWhenEmpty: false,
+        now,
+      }).filter(
+        (entry) =>
+          !matchedSchoolProgKeys.has(entry.programmeId) &&
+          !matchedSchoolProgKeys.has(entry.programmeName.toLowerCase())
+      );
+      schoolCapEntries.push(...assignedCatalogEntries);
+    }
 
     const effectiveCapabilities = resolveLearnerCapabilityUnion([
       ...schoolCapEntries,
@@ -1722,20 +2068,21 @@ export async function resolveEntitlementForUser(params: {
     });
 
     const evaluated = evaluateSubscriptionState({ subscription: sub, activeRestrictions, now });
-    const primaryProgId = asString(studentDoc.programId || studentDoc.assignedProgramId || sub.programmeId || "primary");
-    const primaryProgName = asString(studentDoc.programTitle || studentDoc.programName || studentDoc.plan || sub.programmeName || "Learning Programme");
-    const primaryProgDoc = findProgramDocInMap(programsMap, primaryProgId, primaryProgName);
-    const primaryCapEntry = resolveLearnerProgrammeCapabilityEntry({
-      programmeId: primaryProgId,
-      programmeName: primaryProgName,
-      programDoc: primaryProgDoc,
-      enrollmentDoc: studentDoc,
+    const primaryCapEntries = resolveAssignedCatalogCapabilities({
+      studentDoc,
+      userRecord,
+      programsMap,
       subscription: sub,
       evaluated,
+      skipProgramIds: selfFundedProgramIds,
+      extraEnrollments: nonSelfFundedEnrollmentEntries,
+      fallbackId: asString(studentDoc.programId || studentDoc.assignedProgramId || sub.programmeId || "primary"),
+      fallbackName: asString(studentDoc.programTitle || studentDoc.programName || studentDoc.plan || sub.programmeName || "Learning Programme"),
+      includeFallbackWhenEmpty: true,
       now,
     });
     const effectiveCapabilities = resolveLearnerCapabilityUnion([
-      primaryCapEntry,
+      ...primaryCapEntries,
       ...selfFundedCapabilityEntries,
     ]);
     const codingLabDecision = resolveEffectiveCodingLabAccess({
@@ -1874,23 +2221,19 @@ export async function resolveEntitlementForUser(params: {
   });
 
   const evaluated = evaluateSubscriptionState({ subscription: indSub, activeRestrictions, now });
-  const primaryProgId = asString(studentDoc.programId || studentDoc.assignedProgramId || userRecord.programId || indSub.programmeId);
-  const primaryProgName = asString(studentDoc.programTitle || studentDoc.programName || studentDoc.plan || userRecord.plan || indSub.programmeName || indSub.planName);
-  const primaryProgDoc = findProgramDocInMap(programsMap, primaryProgId, primaryProgName);
-  const primaryCapEntries: LearnerProgrammeCapabilitySource[] = [];
-  if (primaryProgDoc || primaryProgId || primaryProgName || selfFundedCapabilityEntries.length === 0) {
-    primaryCapEntries.push(
-      resolveLearnerProgrammeCapabilityEntry({
-        programmeId: primaryProgId || indSubId,
-        programmeName: primaryProgName || "Individual Learning Programme",
-        programDoc: primaryProgDoc,
-        enrollmentDoc: studentDoc,
-        subscription: indSub,
-        evaluated,
-        now,
-      })
-    );
-  }
+  const primaryCapEntries = resolveAssignedCatalogCapabilities({
+    studentDoc,
+    userRecord,
+    programsMap,
+    subscription: indSub,
+    evaluated,
+    skipProgramIds: selfFundedProgramIds,
+    extraEnrollments: nonSelfFundedEnrollmentEntries,
+    fallbackId: asString(studentDoc.programId || studentDoc.assignedProgramId || userRecord.programId || indSub.programmeId || indSubId),
+    fallbackName: asString(studentDoc.programTitle || studentDoc.programName || studentDoc.plan || userRecord.plan || indSub.programmeName || indSub.planName || "Individual Learning Programme"),
+    includeFallbackWhenEmpty: selfFundedCapabilityEntries.length === 0,
+    now,
+  });
   const effectiveCapabilities = resolveLearnerCapabilityUnion([
     ...primaryCapEntries,
     ...selfFundedCapabilityEntries,

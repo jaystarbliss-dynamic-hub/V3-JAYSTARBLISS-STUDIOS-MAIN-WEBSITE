@@ -1278,12 +1278,111 @@ export function resolveLearnerCapabilityUnion(
 }
 
 /**
+ * Extracts all assigned/enrolled programme IDs and titles stored on a student or user document.
+ */
+export function extractStudentAssignedProgramRefs(
+  studentDoc?: Record<string, any> | null,
+  userRecord?: Record<string, any> | null
+): { programIds: string[]; programTitles: string[] } {
+  const idSet = new Set<string>();
+  const titleSet = new Set<string>();
+
+  const addId = (val: unknown) => {
+    const s = String(val ?? "").trim();
+    if (s) idSet.add(s);
+  };
+  const addTitle = (val: unknown) => {
+    const s = String(val ?? "").trim();
+    if (!s || /^pending programme/i.test(s)) return;
+    titleSet.add(s);
+  };
+  const addFromArray = (arr: unknown, treatStringsAsTitles = false) => {
+    if (!Array.isArray(arr)) return;
+    for (const item of arr) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (!trimmed) continue;
+        if (treatStringsAsTitles && trimmed.includes(" ")) {
+          addTitle(trimmed);
+        } else {
+          addId(trimmed);
+        }
+      } else if (item && typeof item === "object") {
+        const obj = item as Record<string, any>;
+        addId(obj.programId || obj.id || obj.programmeId);
+        addTitle(obj.title || obj.name || obj.programTitle || obj.programmeName);
+      }
+    }
+  };
+
+  for (const rec of [studentDoc, userRecord]) {
+    if (!rec || typeof rec !== "object") continue;
+    addId(rec.programId);
+    addId(rec.assignedProgramId);
+    addId(rec.approvedProgramId);
+    addId(rec.programmeId);
+    addFromArray(rec.selectedProgramIds);
+    addFromArray(rec.assignedProgramIds);
+    addFromArray(rec.assignedTrackIds);
+    addFromArray(rec.enrolledProgramIds);
+    addFromArray(rec.enrolledProgramsMetadata);
+    addFromArray(rec.enrolledPrograms, true);
+
+    addTitle(rec.programTitle);
+    addTitle(rec.programName);
+    addTitle(rec.approvedProgramTitle);
+    addTitle(rec.programmeName);
+    addTitle(rec.plan);
+
+    const rawTrack = String(rec.track || "").trim();
+    if (rawTrack) {
+      rawTrack
+        .split(/[,;]+/)
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .forEach(addTitle);
+    }
+  }
+
+  return {
+    programIds: Array.from(idSet),
+    programTitles: Array.from(titleSet),
+  };
+}
+
+/**
+ * Returns true only when Coding Lab is unlocked by an active unexpired Super Admin override
+ * (`STUDENT_GRANT_OVERRIDE` or `SCHOOL_OPEN_OVERRIDE`) with no blocking account/revoke restriction.
+ */
+export function hasActiveCodingLabOverrideGrant(
+  entitlement: Pick<
+    Partial<PortalEntitlementResult>,
+    "hasNonPaymentRestriction" | "isManuallyLocked" | "effectiveCapabilities"
+  > | null | undefined
+): boolean {
+  if (!entitlement) return false;
+  if (entitlement.hasNonPaymentRestriction || entitlement.isManuallyLocked) {
+    return false;
+  }
+  const decision = entitlement.effectiveCapabilities?.codingLabAccess;
+  if (!decision || decision.allowed !== true) return false;
+  if (decision.source === "ACCOUNT_BLOCKED" || decision.source === "STUDENT_REVOKE_OVERRIDE") {
+    return false;
+  }
+  return decision.source === "STUDENT_GRANT_OVERRIDE" || decision.source === "SCHOOL_OPEN_OVERRIDE";
+}
+
+/**
  * Determines whether a specific route is allowed by the learner's effective programme capabilities
  * and expired-only mode (`basicHistoricalOnlyMode`).
  */
 export function isPortalRouteAllowedByCapabilities(
   pathname: string,
-  entitlement: Pick<PortalEntitlementResult, "role" | "basicHistoricalOnlyMode" | "effectiveCapabilities">
+  entitlement: Pick<
+    PortalEntitlementResult,
+    "role" | "basicHistoricalOnlyMode" | "effectiveCapabilities"
+  > &
+    Partial<Pick<PortalEntitlementResult, "hasNonPaymentRestriction" | "isManuallyLocked">>
 ): boolean {
   if (entitlement.role === "admin" || entitlement.role === "staff") {
     return true;
@@ -1291,6 +1390,23 @@ export function isPortalRouteAllowedByCapabilities(
 
   const clean = pathname.replace(/\/+$/, "").toLowerCase();
   const caps = entitlement.effectiveCapabilities;
+  const codingLabDecision = caps?.codingLabAccess;
+  const isCodingLabRoute = clean.startsWith("/coding-lab") || clean.includes("/coding-lab");
+
+  if (isCodingLabRoute) {
+    if (
+      codingLabDecision?.source === "STUDENT_REVOKE_OVERRIDE" ||
+      codingLabDecision?.source === "ACCOUNT_BLOCKED" ||
+      entitlement.hasNonPaymentRestriction ||
+      entitlement.isManuallyLocked
+    ) {
+      return false;
+    }
+    if (hasActiveCodingLabOverrideGrant(entitlement)) {
+      return true;
+    }
+  }
+
   const isBasicHistoricalOnly = Boolean(
     entitlement.basicHistoricalOnlyMode || caps?.basicHistoricalOnlyMode
   );
@@ -1337,7 +1453,7 @@ export function isPortalRouteAllowedByCapabilities(
     return true;
   }
 
-  if (clean.startsWith("/coding-lab") || clean.includes("/coding-lab")) {
+  if (isCodingLabRoute) {
     return caps.hasCodingLab;
   }
   if (clean.includes("/edge-club")) {
@@ -1378,6 +1494,15 @@ export function isPortalRouteAllowedDuringLockdown(pathname: string, entitlement
   if (entitlement.role === "admin" || entitlement.role === "staff") return true;
 
   const clean = pathname.replace(/\/+$/, "").toLowerCase();
+
+  // Super Admin Coding Lab overrides unlock /coding-lab without mutating billing/lockdown status
+  if (
+    entitlement.role === "student" &&
+    (clean.startsWith("/coding-lab") || clean.includes("/coding-lab")) &&
+    hasActiveCodingLabOverrideGrant(entitlement)
+  ) {
+    return true;
+  }
 
   // If the student is only in basicHistoricalOnlyMode (expired one-off programme, no active unpaid lock),
   // preserve completed learning history, achievements/certificates, billing center, dashboard, support, settings.

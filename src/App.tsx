@@ -130,7 +130,7 @@ import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRo
 import { evaluatePortalEntitlementFromFirestore } from "./lib/subscriptionEntitlementFallback";
 import { getPortalCache, setPortalCache } from "./lib/portalDataCache";
 import { isMasqueradingActive } from "./utils/impersonation";
-import type { PortalEntitlementResult } from "../api/_lib/subscription-core";
+import { hasActiveCodingLabOverrideGrant, type PortalEntitlementResult } from "../api/_lib/subscription-core";
 
 const StudentBillingGate = () => {
   const [decision, setDecision] = useState<"checking" | "allow" | "deny">(() => {
@@ -226,6 +226,19 @@ const StudentCapabilityGuard: React.FC<{
     isClientFallback = false
   ): "allow" | "deny" => {
     if (!entitlement) return "allow";
+    const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
+    if (
+      capability === "codingLabAssessment" &&
+      (codingLabDecision?.source === "STUDENT_REVOKE_OVERRIDE" ||
+        codingLabDecision?.source === "ACCOUNT_BLOCKED" ||
+        entitlement.hasNonPaymentRestriction ||
+        entitlement.isManuallyLocked)
+    ) {
+      return isClientFallback ? "allow" : "deny";
+    }
+    if (capability === "codingLabAssessment" && hasActiveCodingLabOverrideGrant(entitlement)) {
+      return "allow";
+    }
     // Allow viewing/interacting with assessments when in historical mode (completed assessments/reports),
     // and only hard-block when the account is genuinely locked by an authoritative entitlement check.
     if (entitlement.isLocked && !entitlement.basicHistoricalOnlyMode) {
@@ -262,7 +275,6 @@ const StudentCapabilityGuard: React.FC<{
   });
 
   useEffect(() => {
-    if (status !== "checking") return;
     let active = true;
     const verify = async () => {
       try {
@@ -271,20 +283,7 @@ const StudentCapabilityGuard: React.FC<{
         }
         if (!active) return;
 
-        // 1. Reuse the session entitlement already resolved by PortalLayout / SubscriptionEntitlementContext
-        if (!isMasqueradingActive()) {
-          const cached = getPortalCache<PortalEntitlementResult>(
-            "entitlement",
-            "student",
-            ENTITLEMENT_TTL_MS
-          );
-          if (cached?.data) {
-            if (active) setStatus(evaluateDecision(cached.data, false));
-            return;
-          }
-        }
-
-        // 2. Query authoritative server entitlement endpoint (/api/subscription-status)
+        // 1. Query authoritative server entitlement endpoint (/api/subscription-status) so stale cache never traps a student
         const user = auth.currentUser;
         if (user && !isMasqueradingActive()) {
           try {
@@ -315,10 +314,16 @@ const StudentCapabilityGuard: React.FC<{
           }
         }
 
-        // 3. Client-side Firestore fallback (soft-allow if Firestore rules restrict parent/school billing reads)
+        // 2. Client-side Firestore fallback
         const entitlement = await evaluatePortalEntitlementFromFirestore("student");
         if (!active) return;
-        setStatus(evaluateDecision(entitlement, true));
+        if (entitlement && !isMasqueradingActive()) {
+          setPortalCache("entitlement", entitlement, {
+            roleHint: "student",
+            sessionOnly: true,
+          });
+        }
+        setStatus(evaluateDecision(entitlement, !entitlement));
       } catch {
         if (active) setStatus("allow");
       }
@@ -327,7 +332,7 @@ const StudentCapabilityGuard: React.FC<{
     return () => {
       active = false;
     };
-  }, [capability, status]);
+  }, [capability]);
 
   if (status === "checking") {
     return <BrandLoader />;

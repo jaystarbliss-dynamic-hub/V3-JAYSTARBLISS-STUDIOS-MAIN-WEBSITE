@@ -1,14 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import type { EffectivePortalCapabilities, PortalEntitlementResult } from '../../api/_lib/subscription-core';
 import {
+  hasActiveCodingLabOverrideGrant,
   isPortalRouteAllowedByCapabilities,
   isPortalRouteAllowedDuringLockdown,
 } from '../../api/_lib/subscription-core';
 import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
-import { isMasqueradingActive } from '../utils/impersonation';
+import { getEffectiveAuth, isMasqueradingActive } from '../utils/impersonation';
 import { getPortalCache, setPortalCache } from '../lib/portalDataCache';
 
 export const ENTITLEMENT_REFRESH_EVENT = 'jaystarbliss:entitlement-refresh';
@@ -169,9 +170,9 @@ export const SubscriptionEntitlementProvider: React.FC<{
         if (sessionCached?.data) {
           setEntitlement(sessionCached.data);
           setLoading(false);
-        } else {
-          void fetchEntitlement();
         }
+        // Always revalidate in the background so fresh admin grants or programme assignments are never masked by 12h cache
+        void fetchEntitlement();
       } else {
         setEntitlement(null);
         setLoading(false);
@@ -230,6 +231,70 @@ export const SubscriptionEntitlementProvider: React.FC<{
     return () => unsub();
   }, [isManagedRole, activeAccountId, fetchEntitlement]);
 
+  // Live Firestore listeners on user, student/individualStudents, and school records so Coding Lab grants
+  // or newly assigned programmes update open portals in real time.
+  const activeSchoolId = entitlement?.schoolId || null;
+  useEffect(() => {
+    if (!isManagedRole || !auth.currentUser) return;
+    const effective = getEffectiveAuth();
+    const targetUid = effective.isMasquerading
+      ? effective.effectiveUid || effective.effectiveStudentDocId || auth.currentUser.uid
+      : auth.currentUser.uid;
+    const targetSchoolId = activeSchoolId || effective.effectiveSchoolId || '';
+    const unsubs: Array<() => void> = [];
+
+    const subscribeDoc = (ref: ReturnType<typeof doc>) => {
+      let firstSnapshot = true;
+      const unsub = onSnapshot(
+        ref,
+        () => {
+          if (firstSnapshot) {
+            firstSnapshot = false;
+            return;
+          }
+          void fetchEntitlement();
+        },
+        () => undefined
+      );
+      unsubs.push(unsub);
+    };
+
+    const subscribeQuery = (q: ReturnType<typeof query>) => {
+      let firstSnapshot = true;
+      const unsub = onSnapshot(
+        q,
+        () => {
+          if (firstSnapshot) {
+            firstSnapshot = false;
+            return;
+          }
+          void fetchEntitlement();
+        },
+        () => undefined
+      );
+      unsubs.push(unsub);
+    };
+
+    if (targetUid) {
+      subscribeDoc(doc(db, 'users', targetUid));
+      if (normalizedRole === 'student') {
+        subscribeQuery(query(collection(db, 'students'), where('firebaseUid', '==', targetUid), limit(5)));
+        subscribeQuery(query(collection(db, 'individualStudents'), where('firebaseUid', '==', targetUid), limit(5)));
+      }
+    }
+    if (normalizedRole === 'student' && activeAccountId && activeAccountId !== targetUid) {
+      subscribeDoc(doc(db, 'students', activeAccountId));
+      subscribeDoc(doc(db, 'individualStudents', activeAccountId));
+    }
+    if (targetSchoolId) {
+      subscribeDoc(doc(db, 'schools', targetSchoolId));
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [isManagedRole, normalizedRole, activeAccountId, activeSchoolId, fetchEntitlement]);
+
   const isRouteAllowed = useCallback(
     (pathname: string) => {
       if (!entitlement) return true;
@@ -271,6 +336,9 @@ export const SubscriptionEntitlementProvider: React.FC<{
   const hasCapability = useCallback(
     (key: CapabilityFlagKey) => {
       if (!entitlement || entitlement.role === 'admin' || entitlement.role === 'staff') return true;
+      if (key === 'hasCodingLab' && hasActiveCodingLabOverrideGrant(entitlement)) {
+        return true;
+      }
       if (entitlement.isLocked) return false;
       if (basicHistoricalOnlyMode) return false;
       const caps = entitlement.effectiveCapabilities;

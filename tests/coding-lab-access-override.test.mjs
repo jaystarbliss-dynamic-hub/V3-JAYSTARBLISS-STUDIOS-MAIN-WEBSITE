@@ -6,6 +6,7 @@ import {
   evaluateSchoolCodingLabOverrideStatus,
   buildSchoolCodingLabOverridePayload,
   buildStudentCodingLabOverridePayload,
+  pickLatestStudentCodingLabOverride,
 } from '../src/lib/codingLabAccessOverride.ts';
 
 import {
@@ -13,6 +14,13 @@ import {
   prepareSchoolCodingLabOverrideMutation,
   prepareStudentCodingLabOverrideMutation,
 } from '../api/_lib/coding-lab-access-admin.ts';
+
+import {
+  extractStudentAssignedProgramRefs,
+  hasActiveCodingLabOverrideGrant,
+  isPortalRouteAllowedByCapabilities,
+  isPortalRouteAllowedDuringLockdown,
+} from '../api/_lib/subscription-core.ts';
 
 const NOW = new Date('2026-12-12T12:00:00.000Z');
 const FUTURE_DATE = '2026-12-31';
@@ -435,3 +443,150 @@ test('Validation: Reason is mandatory and past expiration dates are rejected on 
   assert.equal(pastExpiry.ok, false);
   if (!pastExpiry.ok) assert.equal(pastExpiry.code, 'OVERRIDE_EXPIRY_MUST_BE_FUTURE');
 });
+
+test('Scenario 11: pickLatestStudentCodingLabOverride keeps newest grant/revoke across linked student/user docs', () => {
+  const olderRevoke = buildStudentCodingLabOverridePayload({
+    mode: 'REVOKE',
+    reason: 'Old temporary restriction',
+    actorUid: SUPER_ADMIN.uid,
+    actorName: SUPER_ADMIN.name,
+    now: new Date('2026-12-10T10:00:00.000Z'),
+  });
+  const newerGrant = buildStudentCodingLabOverridePayload({
+    mode: 'GRANT',
+    reason: 'Super Admin unlocked Coding Lab',
+    actorUid: SUPER_ADMIN.uid,
+    actorName: SUPER_ADMIN.name,
+    now: new Date('2026-12-12T10:00:00.000Z'),
+  });
+
+  // Missing on first doc, older on second, newer grant on third
+  const picked = pickLatestStudentCodingLabOverride(null, undefined, olderRevoke, newerGrant);
+  assert.ok(picked);
+  assert.equal(picked?.mode, 'GRANT');
+  assert.equal(picked?.status, 'ACTIVE');
+  assert.equal(picked?.reason, 'Super Admin unlocked Coding Lab');
+
+  // If newest has same timestamp, non-DEFAULT wins over DEFAULT
+  const sameTsDefault = buildStudentCodingLabOverridePayload({
+    mode: 'DEFAULT',
+    reason: 'Cleared',
+    actorUid: SUPER_ADMIN.uid,
+    actorName: SUPER_ADMIN.name,
+    now: new Date('2026-12-12T10:00:00.000Z'),
+  });
+  const tieBreakPicked = pickLatestStudentCodingLabOverride(sameTsDefault, newerGrant);
+  assert.equal(tieBreakPicked?.mode, 'GRANT');
+});
+
+test('Scenario 12: Active Super Admin Coding Lab override unlocks Coding Lab routes even in historical/lockdown modes while preserving non-payment & revoke blocks', () => {
+  const baseStudentEntitlement = {
+    role: 'student',
+    isLocked: false,
+    isManuallyLocked: false,
+    hasPaymentRestriction: false,
+    hasNonPaymentRestriction: false,
+    studentFundingCategory: 'SCHOOL_FUNDED',
+    basicHistoricalOnlyMode: true,
+    effectiveCapabilities: {
+      hasResources: false,
+      hasAssessments: false,
+      hasLiveClasses: false,
+      hasCodingLab: true,
+      hasEdclub: false,
+      activeProgrammeIds: [],
+      expiredProgrammeIds: ['prog-expired-1'],
+      hasActiveProgrammes: false,
+      hasOnlyExpiredProgrammes: true,
+      basicHistoricalOnlyMode: true,
+      codingLabAccess: {
+        allowed: true,
+        source: 'STUDENT_GRANT_OVERRIDE',
+        reason: 'Super Admin unlocked access',
+        isInheritedFromSchool: false,
+        isExplicitStudentGrant: true,
+        isExplicitStudentRevoke: false,
+        isExpiredOverride: false,
+        schoolOverrideActive: false,
+        studentOverrideMode: 'GRANT',
+        activeOverrideExpiresAt: null,
+        activeOverrideGrantedByName: SUPER_ADMIN.name,
+        activeOverrideGrantedAt: NOW.toISOString(),
+        activeOverrideReason: 'Super Admin unlocked access',
+      },
+    },
+  };
+
+  assert.equal(hasActiveCodingLabOverrideGrant(baseStudentEntitlement), true);
+  assert.equal(isPortalRouteAllowedByCapabilities('/coding-lab', baseStudentEntitlement), true);
+  assert.equal(isPortalRouteAllowedByCapabilities('/coding-lab/assessment/attempt-1', baseStudentEntitlement), true);
+
+  // Payment-locked student with active Super Admin override can open Coding Lab without clearing billing lock on other routes
+  const paymentLockedWithOverride = {
+    ...baseStudentEntitlement,
+    isLocked: true,
+    hasPaymentRestriction: true,
+  };
+  assert.equal(isPortalRouteAllowedDuringLockdown('/coding-lab', paymentLockedWithOverride), true);
+  assert.equal(isPortalRouteAllowedDuringLockdown('/portal/student/courses', paymentLockedWithOverride), false);
+
+  // Explicit administrative / non-payment lock STILL blocks Coding Lab
+  const adminLocked = {
+    ...baseStudentEntitlement,
+    isLocked: true,
+    isManuallyLocked: true,
+    hasNonPaymentRestriction: true,
+  };
+  assert.equal(hasActiveCodingLabOverrideGrant(adminLocked), false);
+  assert.equal(isPortalRouteAllowedByCapabilities('/coding-lab', adminLocked), false);
+  assert.equal(isPortalRouteAllowedDuringLockdown('/coding-lab', adminLocked), false);
+
+  // Explicit student REVOKE override STILL blocks Coding Lab
+  const revokedStudent = {
+    ...baseStudentEntitlement,
+    basicHistoricalOnlyMode: false,
+    effectiveCapabilities: {
+      ...baseStudentEntitlement.effectiveCapabilities,
+      hasCodingLab: false,
+      hasActiveProgrammes: true,
+      hasOnlyExpiredProgrammes: false,
+      basicHistoricalOnlyMode: false,
+      codingLabAccess: {
+        ...baseStudentEntitlement.effectiveCapabilities.codingLabAccess,
+        allowed: false,
+        source: 'STUDENT_REVOKE_OVERRIDE',
+        isExplicitStudentGrant: false,
+        isExplicitStudentRevoke: true,
+        studentOverrideMode: 'REVOKE',
+      },
+    },
+  };
+  assert.equal(hasActiveCodingLabOverrideGrant(revokedStudent), false);
+  assert.equal(isPortalRouteAllowedByCapabilities('/coding-lab', revokedStudent), false);
+});
+
+test('Scenario 13: extractStudentAssignedProgramRefs collects programme IDs and titles from all student & user fields', () => {
+  const refs = extractStudentAssignedProgramRefs(
+    {
+      selectedProgramIds: ['prog-coding-1', 'prog-robotics-2'],
+      assignedProgramIds: ['prog-robotics-2', 'prog-web-3'],
+      approvedProgramId: 'prog-approved-4',
+      enrolledPrograms: ['Scratch & Game Dev', { programId: 'prog-meta-5', title: 'Python Explorers' }],
+      track: 'Pending Programme Allocation, Robotics Club, Smart Techie',
+    },
+    {
+      programId: 'prog-user-6',
+      programTitle: 'AI & Python Track',
+    }
+  );
+
+  assert.deepEqual(
+    refs.programIds.sort(),
+    ['prog-approved-4', 'prog-coding-1', 'prog-meta-5', 'prog-robotics-2', 'prog-user-6', 'prog-web-3'].sort()
+  );
+  assert.deepEqual(
+    refs.programTitles.sort(),
+    ['AI & Python Track', 'Python Explorers', 'Robotics Club', 'Scratch & Game Dev', 'Smart Techie'].sort()
+  );
+});
+

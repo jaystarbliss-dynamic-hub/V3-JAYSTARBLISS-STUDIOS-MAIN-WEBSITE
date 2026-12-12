@@ -48,7 +48,8 @@ import {
 } from '../../components/ui/RowActionMenu';
 import { StudentCodingLabAccessPanel } from '../../components/admin/StudentCodingLabAccessPanel';
 import { StudentProgrammePaymentsPanel } from '../../components/admin/StudentProgrammePaymentsPanel';
-import type { StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
+import { pickLatestStudentCodingLabOverride, type StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
+import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 
 export interface AssignedStudentTutor {
   tutorId: string;
@@ -453,10 +454,24 @@ const AdminStudents: React.FC = () => {
           studentType,
           createdAt: data.createdAt || data.timestamp || null,
           firebaseUid: data.firebaseUid || data.userId || (defaultSource === 'users' ? id : undefined),
-          selectedProgramIds: Array.isArray(data.selectedProgramIds) ? data.selectedProgramIds : Array.isArray(data.assignedTrackIds) ? data.assignedTrackIds : data.programId ? [data.programId] : [],
+          selectedProgramIds: Array.from(
+            new Set(
+              [
+                ...(Array.isArray(data.selectedProgramIds) ? data.selectedProgramIds : []),
+                ...(Array.isArray(data.assignedTrackIds) ? data.assignedTrackIds : []),
+                ...(Array.isArray(data.assignedProgramIds) ? data.assignedProgramIds : []),
+                ...(Array.isArray(data.enrolledProgramIds) ? data.enrolledProgramIds : []),
+                data.programId,
+                data.assignedProgramId,
+                data.approvedProgramId,
+              ]
+                .map((x: unknown) => String(x || '').trim())
+                .filter(Boolean)
+            )
+          ),
           assignedProgramIds: Array.isArray(data.assignedProgramIds) ? data.assignedProgramIds : Array.isArray(data.assignedTrackIds) ? data.assignedTrackIds : [],
           optionalProgramIds: Array.isArray(data.optionalProgramIds) ? data.optionalProgramIds : [],
-          pathwayStatus: data.pathwayStatus || ((Array.isArray(data.selectedProgramIds) && data.selectedProgramIds.length > 0) || (Array.isArray(data.assignedTrackIds) && data.assignedTrackIds.length > 0) || data.programId ? 'CONFIGURED' : 'PENDING_PROGRAMME_CONFIRMATION'),
+          pathwayStatus: data.pathwayStatus || ((Array.isArray(data.selectedProgramIds) && data.selectedProgramIds.length > 0) || (Array.isArray(data.assignedTrackIds) && data.assignedTrackIds.length > 0) || data.programId || data.assignedProgramId ? 'CONFIGURED' : 'PENDING_PROGRAMME_CONFIRMATION'),
           deliveryType: data.deliveryType || 'PUBLIC_GROUP',
           agreedFee: typeof data.agreedFee === 'number' ? data.agreedFee : undefined,
           codingLabAccessOverride: data.codingLabAccessOverride || null,
@@ -538,7 +553,16 @@ const AdminStudents: React.FC = () => {
             firebaseUid: student.firebaseUid || prev.firebaseUid,
             accessCode: student.accessCode || prev.accessCode,
             email: student.email || prev.email,
-            codingLabAccessOverride: student.codingLabAccessOverride || prev.codingLabAccessOverride || null,
+            codingLabAccessOverride: pickLatestStudentCodingLabOverride(
+              prev.codingLabAccessOverride,
+              student.codingLabAccessOverride
+            ),
+            selectedProgramIds: Array.from(
+              new Set([...(prev.selectedProgramIds || []), ...(student.selectedProgramIds || [])].filter(Boolean))
+            ),
+            assignedProgramIds: Array.from(
+              new Set([...(prev.assignedProgramIds || []), ...(student.assignedProgramIds || [])].filter(Boolean))
+            ),
           });
         } else {
           studentMap.set(d.id, student);
@@ -560,6 +584,16 @@ const AdminStudents: React.FC = () => {
               email: prev.email || student.email,
               schoolId: prev.schoolId || student.schoolId,
               schoolName: prev.schoolName || student.schoolName,
+              codingLabAccessOverride: pickLatestStudentCodingLabOverride(
+                prev.codingLabAccessOverride,
+                student.codingLabAccessOverride
+              ),
+              selectedProgramIds: Array.from(
+                new Set([...(prev.selectedProgramIds || []), ...(student.selectedProgramIds || [])].filter(Boolean))
+              ),
+              assignedProgramIds: Array.from(
+                new Set([...(prev.assignedProgramIds || []), ...(student.assignedProgramIds || [])].filter(Boolean))
+              ),
             });
           } else if (u.fullName || u.studentName || u.name || u.username) {
             studentMap.set(d.id, student);
@@ -3311,41 +3345,64 @@ const AdminStudents: React.FC = () => {
                   </>
                 )}
 
-                {manageModalTab === 'coding-lab' && isSuperAdmin && (
-                  <StudentCodingLabAccessPanel
-                    student={{
-                      id: managingStudent.id,
-                      studentsDocId: managingStudent.studentsDocId,
-                      individualStudentDocId: managingStudent.individualStudentDocId,
-                      docSource: managingStudent.docSource,
-                      fullName: managingStudent.fullName,
-                      studentType: managingStudent.studentType,
-                      schoolId: managingStudent.schoolId,
-                      schoolName: managingStudent.schoolName,
-                      accountStatus: managingStudent.accountStatus,
-                      class: managingStudent.class,
-                      programId: managingStudent.selectedProgramIds?.[0],
-                      codingLabAccessOverride: managingStudent.codingLabAccessOverride || null,
-                    }}
-                    schoolDoc={
-                      managingStudent.schoolId
-                        ? schools.find((sc) => sc.id === managingStudent.schoolId)?.rawData || null
-                        : null
-                    }
-                    onOverrideUpdated={(nextOverride) => {
-                      setManagingStudent((prev) =>
-                        prev ? { ...prev, codingLabAccessOverride: nextOverride } : null
-                      );
-                      setStudents((prev) =>
-                        prev.map((st) =>
-                          st.id === managingStudent.id
-                            ? { ...st, codingLabAccessOverride: nextOverride }
-                            : st
-                        )
-                      );
-                    }}
-                  />
-                )}
+                {manageModalTab === 'coding-lab' && isSuperAdmin && (() => {
+                  const candidateIds = Array.from(
+                    new Set([
+                      ...(managingStudent.selectedProgramIds || []),
+                      ...(managingStudent.assignedProgramIds || []),
+                    ].filter(Boolean))
+                  );
+                  const trackTitles = String(managingStudent.track || '')
+                    .split(/[,;]+/)
+                    .map((s) => s.trim().toLowerCase())
+                    .filter(Boolean);
+                  const assignedProgrammeHasCodingLab =
+                    candidateIds.some((pid) => Boolean(programsMap.get(pid)?.hasCodingLab)) ||
+                    Array.from(programsMap.values()).some(
+                      (p) => trackTitles.includes(String(p.title || '').trim().toLowerCase()) && Boolean(p.hasCodingLab)
+                    );
+                  return (
+                    <StudentCodingLabAccessPanel
+                      student={{
+                        id: managingStudent.id,
+                        firebaseUid: managingStudent.firebaseUid,
+                        email: managingStudent.email,
+                        studentsDocId: managingStudent.studentsDocId,
+                        individualStudentDocId: managingStudent.individualStudentDocId,
+                        docSource: managingStudent.docSource,
+                        fullName: managingStudent.fullName,
+                        studentType: managingStudent.studentType,
+                        schoolId: managingStudent.schoolId,
+                        schoolName: managingStudent.schoolName,
+                        accountStatus: managingStudent.accountStatus,
+                        class: managingStudent.class,
+                        programId: managingStudent.selectedProgramIds?.[0],
+                        selectedProgramIds: managingStudent.selectedProgramIds,
+                        assignedProgramIds: managingStudent.assignedProgramIds,
+                        assignedProgrammeHasCodingLab,
+                        codingLabAccessOverride: managingStudent.codingLabAccessOverride || null,
+                      }}
+                      schoolDoc={
+                        managingStudent.schoolId
+                          ? schools.find((sc) => sc.id === managingStudent.schoolId)?.rawData || null
+                          : null
+                      }
+                      onOverrideUpdated={(nextOverride) => {
+                        setManagingStudent((prev) =>
+                          prev ? { ...prev, codingLabAccessOverride: nextOverride } : null
+                        );
+                        setStudents((prev) =>
+                          prev.map((st) =>
+                            st.id === managingStudent.id
+                              ? { ...st, codingLabAccessOverride: nextOverride }
+                              : st
+                          )
+                        );
+                        triggerEntitlementRefresh();
+                      }}
+                    />
+                  );
+                })()}
 
                 {manageModalTab === 'payments' && isSuperAdmin && (
                   <StudentProgrammePaymentsPanel

@@ -7,6 +7,7 @@ import {
   prepareStudentCodingLabOverrideMutation,
   type CodingLabAdminCaller,
 } from '../../api/_lib/coding-lab-access-admin';
+import { pickLatestStudentCodingLabOverride } from '../../api/_lib/school-programme-entitlement';
 
 const HEADERS = {
   'Content-Type': 'application/json',
@@ -183,49 +184,103 @@ export const handler: Handler = async (event) => {
 
     if (action === 'set_student_coding_lab_override') {
       const studentId = String(body.studentId || body.studentDocId || '').trim();
+      const firebaseUid = String(body.firebaseUid || '').trim();
       const studentsDocId = String(body.studentsDocId || '').trim();
       const individualStudentDocId = String(body.individualStudentDocId || '').trim();
       const preferredSource = String(body.docSource || '').trim();
-      if (!studentId && !studentsDocId && !individualStudentDocId) {
+      if (!studentId && !studentsDocId && !individualStudentDocId && !firebaseUid) {
         return json(400, { ok: false, error: 'Student ID is required.' });
       }
 
-      const primaryStdId = studentsDocId || studentId;
-      const primaryIndId = individualStudentDocId || studentId;
+      const targetDocMap = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+      const addSnap = (snap: FirebaseFirestore.DocumentSnapshot | null | undefined) => {
+        if (snap?.exists) {
+          targetDocMap.set(`${snap.ref.parent.id}/${snap.id}`, snap);
+        }
+      };
 
-      const [stdSnap, indSnap] = await Promise.all([
-        primaryStdId
-          ? adminDb.collection('students').doc(primaryStdId).get()
-          : Promise.resolve(null),
-        primaryIndId
-          ? adminDb.collection('individualStudents').doc(primaryIndId).get()
-          : Promise.resolve(null),
-      ]);
+      const candidateStdIds = Array.from(new Set([studentsDocId, studentId, firebaseUid].filter(Boolean)));
+      const candidateIndIds = Array.from(new Set([individualStudentDocId, studentId, firebaseUid].filter(Boolean)));
+      const candidateUidSet = new Set([firebaseUid, ...(preferredSource === 'users' && studentId ? [studentId] : [])].filter(Boolean));
 
-      const authoritativeSnap =
-        preferredSource === 'individualStudents'
-          ? indSnap?.exists
-            ? indSnap
-            : stdSnap?.exists
-            ? stdSnap
-            : null
-          : preferredSource === 'students'
-          ? stdSnap?.exists
-            ? stdSnap
-            : indSnap?.exists
-            ? indSnap
-            : null
-          : stdSnap?.exists
-          ? stdSnap
-          : indSnap?.exists
-          ? indSnap
-          : null;
+      const initialLookups: Promise<any>[] = [
+        ...candidateStdIds.map((id) => adminDb.collection('students').doc(id).get().catch(() => null)),
+        ...candidateIndIds.map((id) => adminDb.collection('individualStudents').doc(id).get().catch(() => null)),
+        ...Array.from(candidateUidSet).map((id) => adminDb.collection('users').doc(id).get().catch(() => null)),
+      ];
 
-      if (!authoritativeSnap) {
+      for (const uid of candidateUidSet) {
+        initialLookups.push(
+          adminDb.collection('students').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+          adminDb.collection('students').where('userId', '==', uid).limit(5).get().catch(() => null),
+          adminDb.collection('individualStudents').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+          adminDb.collection('individualStudents').where('userId', '==', uid).limit(5).get().catch(() => null)
+        );
+      }
+
+      const initialResults = await Promise.all(initialLookups);
+      for (const res of initialResults) {
+        if (!res) continue;
+        if (Array.isArray(res.docs)) {
+          res.docs.forEach((d: any) => addSnap(d));
+        } else {
+          addSnap(res);
+        }
+      }
+
+      // Discover linked firebaseUid/userId or studentDocId from any matched record and pull sibling records
+      const discoveredUids = new Set<string>();
+      const discoveredStudentDocIds = new Set<string>();
+      for (const snap of targetDocMap.values()) {
+        const d = snap.data() || {};
+        const linkedUid = String(d.firebaseUid || d.userId || '').trim();
+        if (linkedUid && !candidateUidSet.has(linkedUid)) discoveredUids.add(linkedUid);
+        const linkedDocId = String(d.studentDocId || d.individualStudentId || d.studentRecordId || '').trim();
+        if (linkedDocId) discoveredStudentDocIds.add(linkedDocId);
+      }
+
+      if (discoveredUids.size > 0 || discoveredStudentDocIds.size > 0) {
+        const followUp: Promise<any>[] = [];
+        for (const uid of discoveredUids) {
+          followUp.push(
+            adminDb.collection('users').doc(uid).get().catch(() => null),
+            adminDb.collection('students').where('firebaseUid', '==', uid).limit(5).get().catch(() => null),
+            adminDb.collection('individualStudents').where('firebaseUid', '==', uid).limit(5).get().catch(() => null)
+          );
+        }
+        for (const sid of discoveredStudentDocIds) {
+          followUp.push(
+            adminDb.collection('students').doc(sid).get().catch(() => null),
+            adminDb.collection('individualStudents').doc(sid).get().catch(() => null)
+          );
+        }
+        const followUpResults = await Promise.all(followUp);
+        for (const res of followUpResults) {
+          if (!res) continue;
+          if (Array.isArray(res.docs)) {
+            res.docs.forEach((d: any) => addSnap(d));
+          } else {
+            addSnap(res);
+          }
+        }
+      }
+
+      if (targetDocMap.size === 0) {
         return json(404, { ok: false, error: 'Authoritative student record was not found.' });
       }
 
+      const allSnaps = Array.from(targetDocMap.values());
+      const authoritativeSnap =
+        allSnaps.find((s) => preferredSource && s.ref.parent.id === preferredSource) ||
+        allSnaps.find((s) => s.ref.parent.id === 'students') ||
+        allSnaps.find((s) => s.ref.parent.id === 'individualStudents') ||
+        allSnaps[0];
+
       const studentData = authoritativeSnap.data() || {};
+      const previousOverride = pickLatestStudentCodingLabOverride(
+        ...allSnaps.map((s) => s.data()?.codingLabAccessOverride)
+      );
+
       const plan = prepareStudentCodingLabOverrideMutation({
         caller,
         studentId: authoritativeSnap.id,
@@ -236,7 +291,7 @@ export const handler: Handler = async (event) => {
         mode: String(body.mode || 'DEFAULT'),
         reason: String(body.reason || ''),
         expiresAt: body.expiresAt ?? null,
-        previousOverride: studentData.codingLabAccessOverride,
+        previousOverride,
       });
 
       if ('error' in plan) {
@@ -245,12 +300,8 @@ export const handler: Handler = async (event) => {
 
       const auditRef = adminDb.collection('adminAuditLogs').doc();
       const batch = adminDb.batch();
-      // Update only existing authoritative student record(s) — never create phantom docs or mutate users/billing
-      if (stdSnap?.exists) {
-        batch.set(stdSnap.ref, plan.docPatch, { merge: true });
-      }
-      if (indSnap?.exists) {
-        batch.set(indSnap.ref, plan.docPatch, { merge: true });
+      for (const snap of allSnaps) {
+        batch.set(snap.ref, plan.docPatch, { merge: true });
       }
       batch.set(auditRef, plan.auditEntry);
       await batch.commit();

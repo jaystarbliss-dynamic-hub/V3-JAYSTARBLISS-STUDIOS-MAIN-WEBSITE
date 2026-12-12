@@ -68,6 +68,8 @@ import {
 import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
 import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
 import { evaluatePortalEntitlementFromFirestore } from '../lib/subscriptionEntitlementFallback';
+import { setPortalCache } from '../lib/portalDataCache';
+import { isMasqueradingActive } from '../utils/impersonation';
 
 import {
   ARENA_ILLUSTRATIONS,
@@ -446,6 +448,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
           const portalEntitlement = await evaluatePortalEntitlementFromFirestore(
             role === 'parent' ? 'parent' : 'student'
           ).catch(() => null);
+          if (portalEntitlement && !isMasqueradingActive()) {
+            setPortalCache('entitlement', portalEntitlement, {
+              roleHint: role === 'parent' ? 'parent' : 'student',
+              sessionOnly: true,
+            });
+          }
           const isRestrictedOnboarding =
             String(userDoc.portalAccessStatus || studentDoc.portalAccessStatus || '')
               .trim()
