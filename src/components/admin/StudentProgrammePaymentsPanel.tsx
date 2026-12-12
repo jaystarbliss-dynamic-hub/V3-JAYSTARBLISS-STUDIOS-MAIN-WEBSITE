@@ -60,20 +60,20 @@ function resolveResponsibilityMeta(raw: unknown): {
     return {
       code: 'SCHOOL',
       label: 'School Covered',
-      badgeClass: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300',
+      badgeClass: 'text-slate-700 dark:text-zinc-300',
     };
   }
   if (upper === 'PARENT_FUNDED' || upper === 'PARENT') {
     return {
       code: 'PARENT',
       label: 'Parent Funded',
-      badgeClass: 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300',
+      badgeClass: 'text-slate-700 dark:text-zinc-300',
     };
   }
   return {
     code: 'STUDENT',
     label: 'Student Self-Funded',
-    badgeClass: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300',
+    badgeClass: 'text-slate-700 dark:text-zinc-300',
   };
 }
 
@@ -352,15 +352,15 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
   };
 
   return (
-    <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/25 dark:bg-emerald-950/10 p-4 space-y-3.5">
+    <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/40 p-4 space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <CreditCard size={16} className="text-emerald-600 dark:text-emerald-400" />
-          <h4 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
-            Per-Programme Payment Management
+          <CreditCard size={16} className="text-slate-700 dark:text-zinc-300" />
+          <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+            Per-Programme Payments
           </h4>
-          <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-            Super Admin
+          <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500">
+            · Super Admin
           </span>
         </div>
 
@@ -371,10 +371,10 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
             studentEnrollmentsCache.delete(cacheKey);
             void fetchEnrollmentsForStudent(true);
           }}
-          className="min-h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+          className="min-h-8 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[11px] font-bold text-slate-600 dark:text-zinc-300 inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
         >
           <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-          Refresh Student
+          Refresh
         </button>
       </div>
 
@@ -446,41 +446,41 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
                       {row.programId || row.id}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold ${resp.badgeClass}`}>
+                      <span className={`text-[11px] font-semibold ${resp.badgeClass}`}>
                         {resp.label}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
+                    <td className="px-3 py-2.5 text-right font-semibold tabular-nums whitespace-nowrap">
                       {isComp ? '₦0 (Free)' : formatNaira(row.approvedFee)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    <td className="px-3 py-2.5 text-right font-bold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                       {formatNaira(row.amountPaid)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                    <td className="px-3 py-2.5 text-right font-bold tabular-nums text-slate-900 dark:text-white whitespace-nowrap">
                       {isComp ? '₦0' : formatNaira(row.remainingBalance)}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${
+                        className={`text-[11px] font-bold uppercase ${
                           displayPayStatus === 'PAID'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : displayPayStatus === 'PARTIALLY_PAID'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                            ? 'text-amber-700 dark:text-amber-400'
                             : displayPayStatus === 'COMPLIMENTARY' || displayPayStatus === 'SCHOOL_COVERED'
-                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
-                            : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                            ? 'text-slate-600 dark:text-zinc-300'
+                            : 'text-[#B91C1C] dark:text-red-400'
                         }`}
                       >
                         {displayPayStatus.replace(/_/g, ' ')}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-slate-300 font-semibold">
+                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-zinc-300 font-semibold">
                       {row.enrollmentStatus.replace(/_/g, ' ')}
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-zinc-300">
                       {resolvePaymentSourceLabel(row)}
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-600 dark:text-zinc-300">
                       {formatShortDate(row.lastPaidAt)}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[10px] text-slate-500 whitespace-nowrap">
@@ -492,7 +492,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
                           <button
                             type="button"
                             onClick={() => openRecordModal(row)}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1"
+                            className="px-2.5 py-1 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A] text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Banknote size={11} />
                             Record Manual
@@ -502,7 +502,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
                           <button
                             type="button"
                             onClick={() => openReverseModal(row)}
-                            className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 text-rose-700 dark:text-rose-300 text-[10px] font-black inline-flex items-center gap-1"
+                            className="px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/50 dark:bg-red-950/30 hover:bg-red-100 text-[#B91C1C] dark:text-red-300 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw size={11} />
                             Reverse

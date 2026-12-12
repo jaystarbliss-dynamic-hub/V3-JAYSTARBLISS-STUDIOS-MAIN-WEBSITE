@@ -8,7 +8,6 @@ import {
   Compass,
   ExternalLink,
   ListChecks,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -470,7 +469,7 @@ const PortalOnboardingTour: React.FC<PortalOnboardingTourProps> = ({
         {showCompletionSummary ? (
           <div className="mt-4 space-y-4">
             <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
-              <Sparkles size={20} />
+              <CheckCircle2 size={20} />
             </div>
             <div>
               <h2

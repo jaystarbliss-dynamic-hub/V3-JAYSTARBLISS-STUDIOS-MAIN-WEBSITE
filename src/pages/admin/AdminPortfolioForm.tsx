@@ -9,13 +9,13 @@ import {
   Briefcase,
   GitBranch,
   Globe,
-  Sparkles,
+  SlidersHorizontal,
   GraduationCap,
 } from 'lucide-react';
 import RichTextEditor from '../../components/admin/RichTextEditor';
 import PhotoUpload from '../../components/admin/PhotoUpload';
 
-const presetIcons = ['gamepad', 'rocket', 'code', 'palette', 'cpu', 'terminal', 'sparkles'];
+const presetIcons = ['gamepad', 'rocket', 'code', 'palette', 'cpu', 'terminal', 'layers'];
 
 const AdminPortfolioForm: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -514,7 +514,7 @@ const AdminPortfolioForm: React.FC = () => {
         <div className="bg-red-50/50 dark:bg-red-950/20 p-5 rounded-2xl border border-red-200/70 dark:border-red-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-brand-red">
-              <Sparkles size={15} />
+              <SlidersHorizontal size={15} />
               <span>Top 10 Hero Slideshow Configuration</span>
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">

@@ -15,7 +15,7 @@ import {
   X,
   CheckCircle2,
   AlertCircle,
-  Sparkles,
+  Link2,
 } from 'lucide-react';
 import {
   buildMonthlyCalendarGrid,
@@ -366,7 +366,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
 
               {resolvedLink.source === 'CUSTOM_OVERRIDE' && !isPhysical && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-200">
-                  <Sparkles className="h-2.5 w-2.5" /> Custom Date Link
+                  <Link2 className="h-2.5 w-2.5" /> Custom Date Link
                 </span>
               )}
 

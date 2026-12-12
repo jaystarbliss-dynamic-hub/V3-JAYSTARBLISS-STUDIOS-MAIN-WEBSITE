@@ -10,12 +10,12 @@ import {
   Clock,
   ExternalLink,
   FileText,
+  Globe,
   Link as LinkIcon,
   Loader2,
   Lock,
   Radio,
   Send,
-  Sparkles,
   Upload,
   UserCheck,
   X,
@@ -1827,15 +1827,15 @@ export const StudentDashboard: React.FC = () => {
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
               <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-xl bg-[#1E293B] text-white flex items-center justify-center shrink-0">
-                  <Sparkles size={18} aria-hidden="true" />
+                  <Globe size={18} aria-hidden="true" />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
                       Build Buds Student Community
                     </h2>
-                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase">
-                      Jaystarbliss Verified SSO
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      · Verified SSO
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">

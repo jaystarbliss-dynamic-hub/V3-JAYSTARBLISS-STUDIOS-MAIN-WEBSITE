@@ -11,7 +11,7 @@ import { Link } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
 import { 
   collection, getDocs, query, orderBy, limit,
-  doc, getDoc, setDoc, updateDoc, serverTimestamp, where, getCountFromServer 
+  doc, getDoc, setDoc, updateDoc, serverTimestamp, where 
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -228,18 +228,18 @@ const AdminDashboard: React.FC = () => {
       const needPendingEnrollments = capabilities.canViewPendingEnrollments;
 
       const emptySnap = { size: 0, docs: [] as any[] };
-      const safeCount = (collName: string) =>
-        getCountFromServer(collection(db, collName))
-          .then((res) => res.data().count)
+      const safeBoundedCount = (collName: string, cap = 300) =>
+        getDocs(query(collection(db, collName), limit(cap)))
+          .then((snap) => snap.size)
           .catch(() => -1);
 
       const snapshot = await deduplicatePendingRequest<AdminDashboardSnapshot>(
         isManualRefresh ? `${cacheNamespace}_manual_${Date.now()}` : cacheNamespace,
         async () => {
           const [
-            usersCountExact,
             schoolsCountExact,
             servicesCountExact,
+            financeUsersCount,
             studentsCountExact,
             indStudentsCountExact,
             usersSnap,
@@ -257,16 +257,16 @@ const AdminDashboard: React.FC = () => {
             pendingStudentReqsSnap,
             schedulesOverviewList,
           ] = await Promise.all([
-            needUsers || scope === 'FINANCE_ADMIN' ? safeCount('users') : Promise.resolve(0),
-            needSchoolsCount ? safeCount('schools') : Promise.resolve(0),
-            needServices ? safeCount('services') : Promise.resolve(0),
-            scope === 'FINANCE_ADMIN' ? safeCount('students') : Promise.resolve(0),
-            scope === 'FINANCE_ADMIN' ? safeCount('individualStudents') : Promise.resolve(0),
+            needSchoolsCount ? safeBoundedCount('schools', 200) : Promise.resolve(0),
+            needServices ? safeBoundedCount('services', 100) : Promise.resolve(0),
+            scope === 'FINANCE_ADMIN' ? safeBoundedCount('users', 300) : Promise.resolve(-1),
+            scope === 'FINANCE_ADMIN' ? safeBoundedCount('students', 300) : Promise.resolve(0),
+            scope === 'FINANCE_ADMIN' ? safeBoundedCount('individualStudents', 300) : Promise.resolve(0),
             needUsers ? getDocs(query(collection(db, 'users'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needStudents ? getDocs(query(collection(db, 'students'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needStudents ? getDocs(query(collection(db, 'individualStudents'), limit(300))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needPrograms ? fetchAllProgramsMap(isManualRefresh).catch(() => new Map()) : Promise.resolve(new Map()),
-            needInquiries ? getDocs(query(collection(db, 'inquiries'), limit(200))).catch(() => emptySnap) : Promise.resolve(emptySnap),
+            needInquiries ? getDocs(query(collection(db, 'inquiries'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needResources ? getDocs(query(collection(db, 'resources'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needResources ? getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
             needExams ? getDocs(query(collection(db, 'exams'), limit(150))).catch(() => emptySnap) : Promise.resolve(emptySnap),
@@ -286,7 +286,7 @@ const AdminDashboard: React.FC = () => {
                   try {
                     const token = await auth.currentUser?.getIdToken();
                     if (token) {
-                      const r = await fetch('/.netlify/functions/class-schedules?limit=300', {
+                      const r = await fetch('/.netlify/functions/class-schedules?limit=200', {
                         headers: { Authorization: `Bearer ${token}` },
                       });
                       if (r.ok) {
@@ -297,11 +297,12 @@ const AdminDashboard: React.FC = () => {
                   } catch {
                     // Fall through to bounded query
                   }
-                  const snap = await getDocs(query(collection(db, 'classSchedules'), limit(300))).catch(() => emptySnap);
+                  const snap = await getDocs(query(collection(db, 'classSchedules'), limit(200))).catch(() => emptySnap);
                   return snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
                 })()
               : Promise.resolve([]),
           ]);
+          const usersCountExact = financeUsersCount >= 0 ? financeUsersCount : usersSnap.size;
 
           let edclubState: AdminDashboardSnapshot['edclub'] | undefined;
           if (edclubSnap && edclubSnap.exists()) {

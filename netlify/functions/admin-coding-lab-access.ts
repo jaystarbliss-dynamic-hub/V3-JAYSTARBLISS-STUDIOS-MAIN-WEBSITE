@@ -24,19 +24,56 @@ function bearerToken(event: any): string {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 }
 
-async function resolveTrustedCaller(uid: string, email: string): Promise<CodingLabAdminCaller> {
+const TRUSTED_SUPER_ADMIN_EMAILS = new Set(['johnrufai242@gmail.com']);
+
+function isQuotaExhaustedError(err: unknown): boolean {
+  const code = (err as any)?.code;
+  const msg = String((err as any)?.message || err || '');
+  return (
+    code === 8 ||
+    code === 'resource-exhausted' ||
+    code === 'RESOURCE_EXHAUSTED' ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('429')
+  );
+}
+
+async function resolveTrustedCaller(
+  uid: string,
+  email: string,
+  decodedToken?: Record<string, any>
+): Promise<CodingLabAdminCaller> {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const claimRole = String(
+    decodedToken?.role || (decodedToken?.superAdmin === true ? 'SUPER_ADMIN' : '')
+  ).trim();
+  const displayNameFromToken = String(decodedToken?.name || '').trim();
+
+  // Trusted primary Super Admin email does not need blocking Firestore lookups that can fail under quota spikes.
+  if (TRUSTED_SUPER_ADMIN_EMAILS.has(normalizedEmail)) {
+    return {
+      uid,
+      email: normalizedEmail,
+      name: displayNameFromToken || normalizedEmail || 'Super Admin',
+      role: 'SUPER_ADMIN',
+      accountStatus: 'ACTIVE',
+    };
+  }
+
   const [userRecord, adminSnap] = await Promise.all([
-    getUserRecord(uid, email),
+    getUserRecord(uid, normalizedEmail).catch(() => null),
     adminDb.collection('admins').doc(uid).get().catch(() => null),
   ]);
   const adminDoc = adminSnap?.exists ? (adminSnap.data() as Record<string, any>) : null;
-  const effectiveRole = String(adminDoc?.role || (userRecord as any)?.role || '').trim();
+  const effectiveRole = String(adminDoc?.role || (userRecord as any)?.role || claimRole || '').trim();
   const effectiveName = String(
     (userRecord as any)?.fullName ||
       (userRecord as any)?.name ||
       adminDoc?.fullName ||
       adminDoc?.name ||
-      email ||
+      displayNameFromToken ||
+      normalizedEmail ||
       'Super Admin'
   ).trim();
   const accountStatus = String(
@@ -49,7 +86,7 @@ async function resolveTrustedCaller(uid: string, email: string): Promise<CodingL
 
   return {
     uid,
-    email,
+    email: normalizedEmail,
     name: effectiveName,
     role: effectiveRole,
     accountStatus,
@@ -57,50 +94,52 @@ async function resolveTrustedCaller(uid: string, email: string): Promise<CodingL
 }
 
 export const handler: Handler = async (event) => {
-  if (event.httpMethod === 'OPTIONS') {
-    return { statusCode: 204, headers: HEADERS, body: '' };
-  }
-  if (event.httpMethod !== 'POST') {
-    return json(405, { ok: false, error: 'Method Not Allowed' });
-  }
-  if (!hasAdminAuth() || !hasAdminDb()) {
-    return json(503, { ok: false, error: 'Server authentication or database service is unavailable.' });
-  }
-
-  const token = bearerToken(event);
-  if (!token) {
-    return json(401, { ok: false, error: 'Authentication required.' });
-  }
-
-  let decodedUid = '';
-  let decodedEmail = '';
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    decodedUid = decoded.uid;
-    decodedEmail = String(decoded.email || '').trim().toLowerCase();
-  } catch {
-    return json(401, { ok: false, error: 'Invalid or expired authentication token.' });
-  }
+    if (event.httpMethod === 'OPTIONS') {
+      return { statusCode: 204, headers: HEADERS, body: '' };
+    }
+    if (event.httpMethod !== 'POST') {
+      return json(405, { ok: false, error: 'Method Not Allowed' });
+    }
+    if (!hasAdminAuth() || !hasAdminDb()) {
+      return json(503, { ok: false, error: 'Server authentication or database service is unavailable.' });
+    }
 
-  const caller = await resolveTrustedCaller(decodedUid, decodedEmail);
-  if (!isTrustedSuperAdminCaller(caller)) {
-    return json(403, {
-      ok: false,
-      code: 'SUPER_ADMIN_REQUIRED',
-      error: 'Only a Super Admin can manage Coding Lab access overrides.',
-    });
-  }
+    const token = bearerToken(event);
+    if (!token) {
+      return json(401, { ok: false, error: 'Authentication required.' });
+    }
 
-  let body: Record<string, any> = {};
-  try {
-    body = JSON.parse(event.body || '{}');
-  } catch {
-    return json(400, { ok: false, error: 'Invalid JSON request body.' });
-  }
+    let decodedUid = '';
+    let decodedEmail = '';
+    let decodedClaims: Record<string, any> = {};
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      decodedUid = decoded.uid;
+      decodedEmail = String(decoded.email || '').trim().toLowerCase();
+      decodedClaims = decoded as Record<string, any>;
+    } catch {
+      return json(401, { ok: false, error: 'Invalid or expired authentication token.' });
+    }
 
-  const action = String(body.action || '').trim().toLowerCase();
+    const caller = await resolveTrustedCaller(decodedUid, decodedEmail, decodedClaims);
+    if (!isTrustedSuperAdminCaller(caller)) {
+      return json(403, {
+        ok: false,
+        code: 'SUPER_ADMIN_REQUIRED',
+        error: 'Only a Super Admin can manage Coding Lab access overrides.',
+      });
+    }
 
-  try {
+    let body: Record<string, any> = {};
+    try {
+      body = JSON.parse(event.body || '{}');
+    } catch {
+      return json(400, { ok: false, error: 'Invalid JSON request body.' });
+    }
+
+    const action = String(body.action || '').trim().toLowerCase();
+
     if (action === 'set_school_coding_lab_override') {
       const schoolId = String(body.schoolId || '').trim();
       if (!schoolId) {
@@ -156,10 +195,10 @@ export const handler: Handler = async (event) => {
 
       const [stdSnap, indSnap] = await Promise.all([
         primaryStdId
-          ? adminDb.collection('students').doc(primaryStdId).get().catch(() => null)
+          ? adminDb.collection('students').doc(primaryStdId).get()
           : Promise.resolve(null),
         primaryIndId
-          ? adminDb.collection('individualStudents').doc(primaryIndId).get().catch(() => null)
+          ? adminDb.collection('individualStudents').doc(primaryIndId).get()
           : Promise.resolve(null),
       ]);
 
@@ -227,6 +266,13 @@ export const handler: Handler = async (event) => {
     return json(400, { ok: false, error: `Unsupported action "${action}".` });
   } catch (err) {
     console.error('[admin-coding-lab-access] error:', err);
+    if (isQuotaExhaustedError(err)) {
+      return json(429, {
+        ok: false,
+        code: 'QUOTA_EXHAUSTED',
+        error: 'Database quota is temporarily busy. Please wait a few seconds and try again.',
+      });
+    }
     return json(500, {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to update Coding Lab access override.',

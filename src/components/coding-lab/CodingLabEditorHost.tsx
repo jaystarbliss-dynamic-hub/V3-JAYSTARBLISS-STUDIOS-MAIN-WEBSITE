@@ -24,7 +24,6 @@ import {
   Minimize2,
   Sun,
   Moon,
-  Sparkles,
   RefreshCw,
   Settings,
   FileCode2,
@@ -1340,7 +1339,7 @@ export const CodingLabEditorHost: React.FC<CodingLabEditorHostProps> = ({
                   [
                     { id: 'light', label: 'Light Mode', desc: 'Crisp studio workspace', icon: Sun },
                     { id: 'dark', label: 'Matte Black', desc: 'True matte dark studio', icon: Moon },
-                    { id: 'glass', label: 'Glass Effect', desc: 'Crimson & frosted slate', icon: Sparkles },
+                    { id: 'glass', label: 'Glass Effect', desc: 'Crimson & frosted slate', icon: SlidersHorizontal },
                   ] as const
                 ).map(({ id, label, desc, icon: Icon }) => {
                   const active = labTheme === id;

@@ -474,6 +474,9 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
   const [modulesText, setModulesText] = useState(
     'Introduction to Robotics & Sensors\nMicrocontroller Logic & Actuators\nAutonomous Robot Build'
   );
+  const [hasCodingLab, setHasCodingLab] = useState(false);
+  const [hasEdclub, setHasEdclub] = useState(false);
+  const [hasLiveClasses, setHasLiveClasses] = useState(true);
   const [hasAssessments, setHasAssessments] = useState(true);
   const [hasResources, setHasResources] = useState(true);
 
@@ -481,6 +484,11 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
     if (isOpen) {
       setStep(1);
       setParentProgramId(initialParentId || 'prog-smart-techies');
+      setHasCodingLab(false);
+      setHasEdclub(false);
+      setHasLiveClasses(true);
+      setHasAssessments(true);
+      setHasResources(true);
     }
   }, [isOpen, initialParentId]);
 
@@ -527,6 +535,9 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
           .split('\n')
           .map((s) => s.trim())
           .filter(Boolean),
+        hasCodingLab,
+        hasEdclub,
+        hasLiveClasses,
         hasAssessments,
         hasResources,
       },
@@ -745,29 +756,58 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
             )}
 
             {step === 5 && (
-              <div className="space-y-3 pt-1">
-                <label className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <span className="font-bold text-slate-800">
-                    Enable CBT Assessments &amp; Grading
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={hasAssessments}
-                    onChange={(e) => setHasAssessments(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-300 text-[#B91C1C]"
-                  />
-                </label>
-                <label className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 cursor-pointer">
-                  <span className="font-bold text-slate-800">
-                    Enable Learning Resources
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={hasResources}
-                    onChange={(e) => setHasResources(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-300 text-[#B91C1C]"
-                  />
-                </label>
+              <div className="space-y-2.5 pt-1">
+                <p className="text-[11px] text-slate-500">
+                  Choose which portal modules and learning resources this programme grants to enrolled students:
+                </p>
+                {[
+                  {
+                    label: 'Coding Lab Access',
+                    desc: 'Grant access to the interactive Coding Lab studio',
+                    checked: hasCodingLab,
+                    onChange: setHasCodingLab,
+                  },
+                  {
+                    label: 'EdClub / Typing & Practice Club',
+                    desc: 'Grant access to the EdClub practice portal',
+                    checked: hasEdclub,
+                    onChange: setHasEdclub,
+                  },
+                  {
+                    label: 'Live Online Classes',
+                    desc: 'Include scheduled live virtual classes & meeting links',
+                    checked: hasLiveClasses,
+                    onChange: setHasLiveClasses,
+                  },
+                  {
+                    label: 'CBT Assessments & Grading',
+                    desc: 'Enable quizzes, exams, and progress grading',
+                    checked: hasAssessments,
+                    onChange: setHasAssessments,
+                  },
+                  {
+                    label: 'Downloadable Learning Resources',
+                    desc: 'Enable worksheets, slides, and reference files',
+                    checked: hasResources,
+                    onChange: setHasResources,
+                  },
+                ].map((item) => (
+                  <label
+                    key={item.label}
+                    className="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-800 block">{item.label}</span>
+                      <span className="text-[11px] text-slate-500 block">{item.desc}</span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={item.checked}
+                      onChange={(e) => item.onChange(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#B91C1C]"
+                    />
+                  </label>
+                ))}
               </div>
             )}
           </div>

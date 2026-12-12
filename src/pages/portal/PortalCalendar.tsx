@@ -16,7 +16,6 @@ import {
   Link2,
   Calendar as CalendarIcon,
   List,
-  Sparkles,
 } from 'lucide-react';
 import { ScheduleTimelineSkeleton } from '../../components/ui/Skeleton';
 import { auth, db } from '../../lib/firebase';
@@ -955,7 +954,7 @@ const PortalCalendar: React.FC = () => {
                                                 (resolvedLink.linkSource === 'CUSTOM' ||
                                                   resolvedLink.source === 'CUSTOM_OVERRIDE') && (
                                                   <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-400/30">
-                                                    <Sparkles size={10} /> Custom Date Link
+                                                    <Link2 size={10} /> Custom Date Link
                                                   </span>
                                                 )}
                                             </span>

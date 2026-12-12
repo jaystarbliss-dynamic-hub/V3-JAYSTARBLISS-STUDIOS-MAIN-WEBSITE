@@ -134,13 +134,13 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
   const getRootIcon = (prog: PreviewProgramRecord) => {
     const cat = (prog.categoryId || '').toUpperCase();
     if (cat.includes('TECH') || cat.includes('DIGITAL')) {
-      return <Code2 size={15} className="text-blue-600 shrink-0" />;
+      return <Code2 size={15} className="text-slate-700 shrink-0" />;
     }
     if (cat.includes('CREAT')) {
-      return <Palette size={15} className="text-indigo-600 shrink-0" />;
+      return <Palette size={15} className="text-slate-700 shrink-0" />;
     }
     if (cat.includes('MUSIC')) {
-      return <Music size={15} className="text-purple-600 shrink-0" />;
+      return <Music size={15} className="text-slate-700 shrink-0" />;
     }
     return <GraduationCap size={15} className="text-slate-700 shrink-0" />;
   };
@@ -174,7 +174,7 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
           style={{ paddingLeft: `${depth * 18 + 10}px` }}
           className={`group flex items-center justify-between gap-2 py-2 pr-3 rounded-lg cursor-pointer transition-colors text-xs sm:text-[13px] ${
             isSelected
-              ? 'bg-indigo-50/90 text-slate-950 font-bold border-l-[3px] border-indigo-600'
+              ? 'bg-red-50/50 text-slate-950 font-bold ring-1 ring-inset ring-[#B91C1C]/25'
               : 'text-slate-700 hover:bg-slate-100/80 font-medium'
           }`}
         >
@@ -209,7 +209,7 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
             <span className="truncate">{prog.title}</span>
 
             {countValue > 0 && (
-              <span className="text-xs font-semibold text-blue-600 tabular-nums shrink-0">
+              <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
                 ({countValue})
               </span>
             )}
@@ -317,7 +317,7 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                 {/* Top Programme Header */}
                 <div className="p-5 pb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="flex items-start gap-3.5">
-                    <div className="w-11 h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center font-mono font-bold text-base shrink-0 shadow-xs">
+                    <div className="w-11 h-11 rounded-xl bg-[#0F172A] text-white flex items-center justify-center font-mono font-bold text-base shrink-0 shadow-xs">
                       &lt;/&gt;
                     </div>
                     <div>

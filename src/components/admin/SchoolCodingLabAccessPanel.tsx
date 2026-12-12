@@ -9,9 +9,11 @@ import {
   ShieldCheck,
   Unlock,
 } from 'lucide-react';
+import { collection, doc, getDoc, writeBatch } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
-import { auth } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import {
+  buildSchoolCodingLabOverridePayload,
   evaluateSchoolCodingLabOverrideStatus,
   type SchoolCodingLabAccessOverride,
 } from '../../lib/codingLabAccessOverride';
@@ -65,6 +67,61 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
     ? 'Expired Grant — Normal Programme Entitlement'
     : 'Normal Programme Entitlement (Not Enabled)';
 
+  const applyDirectFirestoreOverride = async (
+    mode: 'OPEN' | 'DEFAULT',
+    trimmedReason: string,
+    expiryValue: string | null,
+    user: NonNullable<typeof auth.currentUser>
+  ): Promise<SchoolCodingLabAccessOverride> => {
+    const actorName = user.displayName || user.email || 'Super Admin';
+    const override = buildSchoolCodingLabOverridePayload({
+      mode,
+      reason: trimmedReason,
+      expiresAt: expiryValue,
+      actorUid: user.uid,
+      actorName,
+      previousOverride: school.codingLabAccessOverride || null,
+    });
+
+    const schoolRef = doc(db, 'schools', school.id);
+    const schoolSnap = await getDoc(schoolRef);
+    if (!schoolSnap.exists()) {
+      throw new Error('School record was not found.');
+    }
+
+    const batch = writeBatch(db);
+    batch.set(
+      schoolRef,
+      {
+        codingLabAccessOverride: override,
+        updatedAt: override.updatedAt,
+      },
+      { merge: true }
+    );
+
+    const auditRef = doc(collection(db, 'adminAuditLogs'));
+    batch.set(auditRef, {
+      action:
+        mode === 'OPEN'
+          ? 'GRANT_SCHOOL_CODING_LAB_ACCESS'
+          : 'REVOKE_SCHOOL_CODING_LAB_ACCESS',
+      targetType: 'SCHOOL',
+      targetId: school.id,
+      targetName: school.name || school.id,
+      schoolId: school.id,
+      previousState: school.codingLabAccessOverride || null,
+      newState: override,
+      reason: override.reason,
+      actorUid: user.uid,
+      actorName,
+      actorEmail: user.email || '',
+      createdAt: override.updatedAt,
+    });
+
+    await batch.commit();
+    return override;
+  };
+
   const handleSubmit = async (mode: 'OPEN' | 'DEFAULT') => {
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
@@ -82,29 +139,55 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
       return;
     }
 
+    const expiryValue = mode === 'OPEN' && !isPermanent ? expiresAt.trim() : null;
     setSubmitting(mode);
     try {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/admin-coding-lab-access', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          action: 'set_school_coding_lab_override',
-          schoolId: school.id,
-          mode,
-          reason: trimmedReason,
-          expiresAt: mode === 'OPEN' && !isPermanent ? expiresAt.trim() : null,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `Request failed (${res.status}).`);
+      let savedOverride: SchoolCodingLabAccessOverride | null = null;
+      let shouldFallbackToFirestore = false;
+
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/admin-coding-lab-access', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            action: 'set_school_coding_lab_override',
+            schoolId: school.id,
+            mode,
+            reason: trimmedReason,
+            expiresAt: expiryValue,
+          }),
+        });
+
+        if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 404) {
+          shouldFallbackToFirestore = true;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ok) {
+            throw new Error(data?.error || `Request failed (${res.status}).`);
+          }
+          savedOverride = data.codingLabAccessOverride as SchoolCodingLabAccessOverride;
+        }
+      } catch (networkErr: any) {
+        if (networkErr instanceof TypeError || String(networkErr?.message || '').includes('Failed to fetch')) {
+          shouldFallbackToFirestore = true;
+        } else {
+          throw networkErr;
+        }
       }
 
-      onOverrideUpdated(data.codingLabAccessOverride as SchoolCodingLabAccessOverride);
+      if (shouldFallbackToFirestore) {
+        savedOverride = await applyDirectFirestoreOverride(mode, trimmedReason, expiryValue, user);
+      }
+
+      if (!savedOverride) {
+        throw new Error('Failed to update school Coding Lab access.');
+      }
+
+      onOverrideUpdated(savedOverride);
       setReason('');
       if (mode === 'DEFAULT') {
         setExpiresAt('');
@@ -116,60 +199,69 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
           : `${school.name} returned to normal programme-based Coding Lab entitlement.`
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update school Coding Lab access.');
+      const code = err instanceof Error ? err.message : '';
+      const friendly =
+        code === 'OVERRIDE_EXPIRY_MUST_BE_FUTURE'
+          ? 'Expiration date must be today or in the future.'
+          : code === 'INVALID_EXPIRY_DATE'
+          ? 'Provide a valid expiration date.'
+          : err instanceof Error
+          ? err.message
+          : 'Failed to update school Coding Lab access.';
+      toast.error(friendly);
     } finally {
       setSubmitting(null);
     }
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+    <div className="bg-white dark:bg-[#111114] border border-slate-200/90 dark:border-zinc-800 rounded-2xl p-6 shadow-2xs space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-zinc-800 pb-4">
         <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-            <Code2 size={20} />
+          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-zinc-900 text-slate-800 dark:text-zinc-200 flex items-center justify-center shrink-0">
+            <Code2 size={18} />
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-black text-slate-900 dark:text-white">
                 Coding Lab Access Control
               </h3>
-              <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                Super Admin Only
+              <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500">
+                · Super Admin
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              School-wide Coding Lab override for <strong className="text-slate-800 dark:text-slate-200">{school.name}</strong>. Grants Coding Lab access only without modifying tuition fees, subscriptions, or balances.
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+              School-wide Coding Lab override for <strong className="text-slate-800 dark:text-zinc-200">{school.name}</strong>. Grants Coding Lab access only without modifying tuition fees or balances.
             </p>
           </div>
         </div>
 
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wide ${
+          className={`inline-flex items-center gap-1.5 text-xs font-bold ${
             summary.isOpen
-              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+              ? 'text-emerald-700 dark:text-emerald-400'
               : summary.isExpired
-              ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+              ? 'text-amber-700 dark:text-amber-400'
               : programmeCodingLabCount > 0
-              ? 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
-              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+              ? 'text-slate-900 dark:text-white'
+              : 'text-slate-500 dark:text-zinc-400'
           }`}
         >
           {summary.isOpen ? (
             <>
-              <Unlock size={12} /> School-Wide Open
+              <Unlock size={13} /> School-Wide Open
             </>
           ) : summary.isExpired ? (
             <>
-              <ShieldAlert size={12} /> Override Expired
+              <ShieldAlert size={13} /> Override Expired
             </>
           ) : programmeCodingLabCount > 0 ? (
             <>
-              <CheckCircle2 size={12} /> Programme Entitled
+              <CheckCircle2 size={13} /> Programme Entitled
             </>
           ) : (
             <>
-              <Lock size={12} /> Default (Restricted)
+              <Lock size={13} /> Default (Restricted)
             </>
           )}
         </span>
@@ -214,8 +306,8 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
       {summary.override && (summary.override.grantedByName || summary.override.reason) && (
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 text-xs space-y-1">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-              <ShieldCheck size={13} className="text-indigo-500" />
+            <span className="font-bold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5">
+              <ShieldCheck size={13} className="text-slate-600 dark:text-zinc-400" />
               Last Policy Action ({summary.status})
             </span>
             <span className="text-[11px] text-slate-500">
@@ -303,7 +395,7 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
             type="button"
             disabled={submitting !== null}
             onClick={() => handleSubmit('OPEN')}
-            className="min-h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-black inline-flex items-center gap-2 transition-all"
+            className="min-h-10 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A] dark:hover:bg-slate-200 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
           >
             {submitting === 'OPEN' ? (
               <Loader2 size={14} className="animate-spin" />
@@ -318,7 +410,7 @@ export const SchoolCodingLabAccessPanel: React.FC<SchoolCodingLabAccessPanelProp
               type="button"
               disabled={submitting !== null}
               onClick={() => handleSubmit('DEFAULT')}
-              className="min-h-10 px-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/60 text-red-700 dark:text-red-300 text-xs font-black inline-flex items-center gap-2 transition-all"
+              className="min-h-10 px-4 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-950/60 text-[#B91C1C] dark:text-red-300 text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
               {submitting === 'DEFAULT' ? (
                 <Loader2 size={14} className="animate-spin" />

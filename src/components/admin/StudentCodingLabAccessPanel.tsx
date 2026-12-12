@@ -9,9 +9,11 @@ import {
   ShieldAlert,
   Unlock,
 } from 'lucide-react';
+import { collection, doc, getDoc, writeBatch } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
-import { auth } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import {
+  buildStudentCodingLabOverridePayload,
   resolveEffectiveCodingLabAccess,
   type StudentCodingLabAccessOverride,
   type StudentCodingLabOverrideMode,
@@ -78,40 +80,105 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
       case 'ACCOUNT_BLOCKED':
         return {
           label: 'Account Blocked / Suspended',
-          cls: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+          cls: 'text-[#B91C1C] dark:text-red-400',
         };
       case 'STUDENT_REVOKE_OVERRIDE':
         return {
           label: 'Explicitly Revoked (Overrides School)',
-          cls: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300',
+          cls: 'text-[#B91C1C] dark:text-red-400',
         };
       case 'STUDENT_GRANT_OVERRIDE':
         return {
           label: 'Direct Individual Student Grant',
-          cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300',
+          cls: 'text-emerald-700 dark:text-emerald-400',
         };
       case 'SCHOOL_OPEN_OVERRIDE':
         return {
           label: 'Inherited from School-Wide Grant',
-          cls: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300',
+          cls: 'text-slate-900 dark:text-white',
         };
       case 'PROGRAMME_ENTITLEMENT':
         return {
           label: 'Active Programme Entitlement',
-          cls: 'bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300',
+          cls: 'text-slate-900 dark:text-white',
         };
       case 'OVERRIDE_EXPIRED_NO_ENTITLEMENT':
         return {
           label: 'Override Expired (Restricted)',
-          cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
+          cls: 'text-amber-700 dark:text-amber-400',
         };
       default:
         return {
           label: 'No Active Entitlement',
-          cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+          cls: 'text-slate-600 dark:text-zinc-400',
         };
     }
   }, [decision.source]);
+
+  const applyDirectFirestoreOverride = async (
+    mode: StudentCodingLabOverrideMode,
+    trimmedReason: string,
+    expiryValue: string | null,
+    user: NonNullable<typeof auth.currentUser>
+  ): Promise<StudentCodingLabAccessOverride> => {
+    const actorName = user.displayName || user.email || 'Super Admin';
+    const override = buildStudentCodingLabOverridePayload({
+      mode,
+      reason: trimmedReason,
+      expiresAt: expiryValue,
+      actorUid: user.uid,
+      actorName,
+      previousOverride: student.codingLabAccessOverride || null,
+    });
+
+    const primaryStdId = String(student.studentsDocId || student.id || '').trim();
+    const primaryIndId = String(student.individualStudentDocId || student.id || '').trim();
+    const [stdSnap, indSnap] = await Promise.all([
+      primaryStdId ? getDoc(doc(db, 'students', primaryStdId)).catch(() => null) : Promise.resolve(null),
+      primaryIndId ? getDoc(doc(db, 'individualStudents', primaryIndId)).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    if (!stdSnap?.exists() && !indSnap?.exists()) {
+      throw new Error('Authoritative student record was not found.');
+    }
+
+    const docPatch = {
+      codingLabAccessOverride: override,
+      updatedAt: override.updatedAt,
+    };
+
+    const batch = writeBatch(db);
+    if (stdSnap?.exists()) {
+      batch.set(stdSnap.ref, docPatch, { merge: true });
+    }
+    if (indSnap?.exists()) {
+      batch.set(indSnap.ref, docPatch, { merge: true });
+    }
+
+    const auditRef = doc(collection(db, 'adminAuditLogs'));
+    batch.set(auditRef, {
+      action:
+        mode === 'GRANT'
+          ? 'GRANT_STUDENT_CODING_LAB_ACCESS'
+          : mode === 'REVOKE'
+          ? 'REVOKE_STUDENT_CODING_LAB_ACCESS'
+          : 'RESET_STUDENT_CODING_LAB_ACCESS',
+      targetType: 'STUDENT',
+      targetId: stdSnap?.exists() ? stdSnap.id : indSnap!.id,
+      targetName: student.fullName || student.id,
+      schoolId: student.schoolId || null,
+      previousState: student.codingLabAccessOverride || null,
+      newState: override,
+      reason: override.reason,
+      actorUid: user.uid,
+      actorName,
+      actorEmail: user.email || '',
+      createdAt: override.updatedAt,
+    });
+
+    await batch.commit();
+    return override;
+  };
 
   const handleSubmit = async (mode: StudentCodingLabOverrideMode) => {
     const trimmedReason = reason.trim();
@@ -130,32 +197,58 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
       return;
     }
 
+    const expiryValue = mode !== 'DEFAULT' && !isPermanent ? expiresAt.trim() : null;
     setSubmitting(mode);
     try {
-      const idToken = await user.getIdToken();
-      const res = await fetch('/api/admin-coding-lab-access', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          action: 'set_student_coding_lab_override',
-          studentId: student.id,
-          studentsDocId: student.studentsDocId || '',
-          individualStudentDocId: student.individualStudentDocId || '',
-          docSource: student.docSource || '',
-          mode,
-          reason: trimmedReason,
-          expiresAt: mode !== 'DEFAULT' && !isPermanent ? expiresAt.trim() : null,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || `Request failed (${res.status}).`);
+      let savedOverride: StudentCodingLabAccessOverride | null = null;
+      let shouldFallbackToFirestore = false;
+
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/admin-coding-lab-access', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            action: 'set_student_coding_lab_override',
+            studentId: student.id,
+            studentsDocId: student.studentsDocId || '',
+            individualStudentDocId: student.individualStudentDocId || '',
+            docSource: student.docSource || '',
+            mode,
+            reason: trimmedReason,
+            expiresAt: expiryValue,
+          }),
+        });
+
+        if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 404) {
+          shouldFallbackToFirestore = true;
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ok) {
+            throw new Error(data?.error || `Request failed (${res.status}).`);
+          }
+          savedOverride = data.codingLabAccessOverride as StudentCodingLabAccessOverride;
+        }
+      } catch (networkErr: any) {
+        if (networkErr instanceof TypeError || String(networkErr?.message || '').includes('Failed to fetch')) {
+          shouldFallbackToFirestore = true;
+        } else {
+          throw networkErr;
+        }
       }
 
-      onOverrideUpdated(data.codingLabAccessOverride as StudentCodingLabAccessOverride);
+      if (shouldFallbackToFirestore) {
+        savedOverride = await applyDirectFirestoreOverride(mode, trimmedReason, expiryValue, user);
+      }
+
+      if (!savedOverride) {
+        throw new Error('Failed to update student Coding Lab access.');
+      }
+
+      onOverrideUpdated(savedOverride);
       setReason('');
       if (mode === 'DEFAULT') {
         setExpiresAt('');
@@ -169,7 +262,16 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
           : `${student.fullName} returned to default school/programme Coding Lab policy.`
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to update student Coding Lab access.');
+      const code = err instanceof Error ? err.message : '';
+      const friendly =
+        code === 'OVERRIDE_EXPIRY_MUST_BE_FUTURE'
+          ? 'Expiration date must be today or in the future.'
+          : code === 'INVALID_EXPIRY_DATE'
+          ? 'Provide a valid expiration date.'
+          : err instanceof Error
+          ? err.message
+          : 'Failed to update student Coding Lab access.';
+      toast.error(friendly);
     } finally {
       setSubmitting(null);
     }
@@ -178,67 +280,65 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
   const existingOverride = student.codingLabAccessOverride || null;
 
   return (
-    <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/30 dark:bg-indigo-950/15 p-4 space-y-3.5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/40 p-4 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Code2 size={16} className="text-indigo-600 dark:text-indigo-400" />
-          <h4 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
+          <Code2 size={16} className="text-slate-700 dark:text-zinc-300" />
+          <h4 className="text-xs font-bold text-slate-900 dark:text-white">
             Coding Lab Access Control
           </h4>
-          <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-            Super Admin
+          <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500">
+            · Super Admin
           </span>
         </div>
 
         <span
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase ${
+          className={`inline-flex items-center gap-1.5 text-xs font-bold ${
             decision.allowed
-              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-              : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-[#B91C1C] dark:text-red-400'
           }`}
         >
-          {decision.allowed ? <CheckCircle2 size={11} /> : <Lock size={11} />}
+          {decision.allowed ? <CheckCircle2 size={13} /> : <Lock size={13} />}
           {decision.allowed ? 'Access Open' : 'Access Restricted'}
         </span>
       </div>
 
       {/* Effective Status & Source */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div className="rounded-xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 p-3.5">
+          <div className="text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
             Effective Source
           </div>
-          <div className="mt-1">
-            <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-extrabold ${sourceBadge.cls}`}>
-              {sourceBadge.label}
-            </span>
-          </div>
-          <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-400">
+          <p className={`mt-1 text-xs font-bold ${sourceBadge.cls}`}>
+            {sourceBadge.label}
+          </p>
+          <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
             {decision.reason}
           </p>
         </div>
 
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1">
+          <div className="text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
             Scope &amp; Metadata
           </div>
-          <p className="text-[11px] text-slate-700 dark:text-slate-300">
+          <p className="text-[11px] text-slate-700 dark:text-zinc-300">
             <strong>Student:</strong> {student.fullName} ({student.studentType})
           </p>
           {student.schoolName && (
-            <p className="text-[11px] text-slate-700 dark:text-slate-300">
+            <p className="text-[11px] text-slate-700 dark:text-zinc-300">
               <strong>School:</strong> {student.schoolName}
               {decision.schoolOverrideActive ? ' (School-Wide Open)' : ''}
             </p>
           )}
           {(decision.activeOverrideGrantedByName || existingOverride?.grantedByName) && (
-            <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              <strong>Granted/Updated By:</strong>{' '}
+            <p className="text-[11px] text-slate-600 dark:text-zinc-400">
+              <strong>Updated By:</strong>{' '}
               {decision.activeOverrideGrantedByName || existingOverride?.updatedByName || existingOverride?.grantedByName}
             </p>
           )}
           {(decision.activeOverrideExpiresAt || existingOverride?.expiresAt) && (
-            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+            <p className="text-[11px] text-slate-600 dark:text-zinc-400">
               <strong>Expiry:</strong>{' '}
               {formatDisplayDate(decision.activeOverrideExpiresAt || existingOverride?.expiresAt)}
             </p>
@@ -247,7 +347,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
       </div>
 
       {decision.source === 'ACCOUNT_BLOCKED' && (
-        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-2.5 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-2">
+        <div className="rounded-xl bg-red-50/50 dark:bg-red-950/20 border border-red-200/80 dark:border-red-900/50 p-3 text-[11px] text-[#B91C1C] dark:text-red-300 flex items-start gap-2">
           <ShieldAlert size={14} className="shrink-0 mt-0.5" />
           <span>
             This student account is currently <strong>{student.accountStatus}</strong>. Coding Lab overrides never reactivate suspended or disabled accounts.
@@ -304,7 +404,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
             type="button"
             disabled={submitting !== null}
             onClick={() => handleSubmit('GRANT')}
-            className="min-h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-black inline-flex items-center gap-1.5"
+            className="min-h-9 px-3.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A] dark:hover:bg-slate-200 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             {submitting === 'GRANT' ? <Loader2 size={13} className="animate-spin" /> : <Unlock size={13} />}
             Grant Open Access
@@ -314,7 +414,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
             type="button"
             disabled={submitting !== null}
             onClick={() => handleSubmit('REVOKE')}
-            className="min-h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-black inline-flex items-center gap-1.5"
+            className="min-h-9 px-3.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             {submitting === 'REVOKE' ? <Loader2 size={13} className="animate-spin" /> : <Ban size={13} />}
             Explicitly Revoke
@@ -325,7 +425,7 @@ export const StudentCodingLabAccessPanel: React.FC<StudentCodingLabAccessPanelPr
               type="button"
               disabled={submitting !== null}
               onClick={() => handleSubmit('DEFAULT')}
-              className="min-h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1.5"
+              className="min-h-9 px-3.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               {submitting === 'DEFAULT' ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />}
               Reset to Default

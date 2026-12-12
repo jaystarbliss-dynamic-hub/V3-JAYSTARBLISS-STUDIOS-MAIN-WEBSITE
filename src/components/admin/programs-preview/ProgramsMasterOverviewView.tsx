@@ -84,21 +84,21 @@ export const ProgramsMasterOverviewView: React.FC<ProgramsMasterOverviewViewProp
 
   const getTrackIcon = (prog: PreviewProgramRecord, large = false) => {
     const cat = (prog.categoryId || '').toUpperCase();
-    const size = large ? 26 : 18;
+    const size = large ? 24 : 17;
     if (cat.includes('TECH') || cat.includes('DIGITAL')) {
       return prog.isPrimaryRoot ? (
-        <Laptop size={size} className="text-[#141C2E]" />
+        <Laptop size={size} className="text-[#0F172A]" />
       ) : (
-        <Code2 size={size} className="text-indigo-700" />
+        <Code2 size={size} className="text-[#0F172A]" />
       );
     }
     if (cat.includes('CREAT')) {
-      return <Palette size={size} className="text-amber-700" />;
+      return <Palette size={size} className="text-[#0F172A]" />;
     }
     if (cat.includes('MUSIC')) {
-      return <Music size={size} className="text-purple-700" />;
+      return <Music size={size} className="text-[#0F172A]" />;
     }
-    return <GraduationCap size={size} className="text-emerald-800" />;
+    return <GraduationCap size={size} className="text-[#0F172A]" />;
   };
 
   if (!selectedProgram) return null;
@@ -135,14 +135,14 @@ export const ProgramsMasterOverviewView: React.FC<ProgramsMasterOverviewViewProp
                 onClick={() => setSelectedId(track.id)}
                 className={`w-full flex items-center justify-between gap-3 p-3 rounded-xl text-left transition-all cursor-pointer ${
                   isSelected
-                    ? 'bg-indigo-50/70 border-l-4 border-[#141C2E] shadow-2xs'
+                    ? 'bg-red-50/40 ring-1 ring-inset ring-[#B91C1C]/25'
                     : 'hover:bg-slate-50'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div
                     className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                      isSelected ? 'bg-indigo-100/80' : 'bg-slate-100'
+                      isSelected ? 'bg-white border border-[#B91C1C]/20' : 'bg-slate-100'
                     }`}
                   >
                     {getTrackIcon(track, false)}
@@ -171,7 +171,7 @@ export const ProgramsMasterOverviewView: React.FC<ProgramsMasterOverviewViewProp
         {/* Top Program Header */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div className="flex items-start gap-4">
-            <div className="w-16 h-16 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200/80 flex items-center justify-center shrink-0">
               {getTrackIcon(selectedProgram, true)}
             </div>
             <div>

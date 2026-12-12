@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { 
   collection, deleteDoc, doc, getDocs, setDoc, addDoc, updateDoc, 
-  serverTimestamp 
+  serverTimestamp, query, limit 
 } from 'firebase/firestore';
 import { db, auth, getStandbyFirestore } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -11,7 +11,7 @@ import {
   Users, UserPlus, Search, KeyRound, Copy, CheckCircle2, 
   Trash2, Send, RefreshCw, ShieldCheck, X, School, 
   GraduationCap, UserCheck, Download, FileText, Link as LinkIcon,
-  Filter, ChevronDown, Plus, Settings, ChevronRight
+  Filter, ChevronDown, Plus, Settings, ChevronRight, Edit2, Save
 } from 'lucide-react';
 import { generateBulkCredentialsByGradePdf } from '../../lib/pdf/accessPassPdfGenerator';
 import { resolveRealName, formatTutorDropdownLabel } from '../../utils/userNames';
@@ -25,7 +25,7 @@ import {
 } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntry, syncStudentsBatchToAccessIndex } from '../../lib/studentAccessIndex';
+import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
 import {
   type ProgramRecord,
@@ -142,8 +142,10 @@ const AdminStudents: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [tutorFilter, setTutorFilter] = useState('all');
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [selectedSchoolView, setSelectedSchoolView] = useState<string | null>(null);
   const filterMenuRef = useRef<HTMLDivElement>(null);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
   const rowActionMenu = useRowActionMenu<UnifiedStudent>();
 
   useEffect(() => {
@@ -151,20 +153,30 @@ const AdminStudents: React.FC = () => {
       if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
         setIsFilterOpen(false);
       }
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target as Node)) {
+        setToolsMenuOpen(false);
+      }
     };
-    if (isFilterOpen) {
+    if (isFilterOpen || toolsMenuOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
     }
     return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, [isFilterOpen]);
+  }, [isFilterOpen, toolsMenuOpen]);
 
   // Modals & Drawers
   const [showCreate, setShowCreate] = useState(false);
   const [managingStudent, setManagingStudent] = useState<UnifiedStudent | null>(null);
+  const [manageModalTab, setManageModalTab] = useState<'overview' | 'academics' | 'coding-lab' | 'payments'>('overview');
   const [inspectedStudent, setInspectedStudent] = useState<UnifiedStudent | null>(null);
   const [showResourceModal, setShowResourceModal] = useState(false);
   const [showSchoolExplorer, setShowSchoolExplorer] = useState(false);
   const [credentials, setCredentials] = useState<Credentials | null>(null);
+
+  useEffect(() => {
+    setManageModalTab('overview');
+    setEditingAccessCode(false);
+    setAccessCodeDraft('');
+  }, [managingStudent?.id]);
   const [assigningTutorStudent, setAssigningTutorStudent] = useState<UnifiedStudent | null>(null);
   const [selectedTutorsList, setSelectedTutorsList] = useState<AssignedStudentTutor[]>([]);
   const [newMentorDraft, setNewMentorDraft] = useState({
@@ -179,6 +191,9 @@ const AdminStudents: React.FC = () => {
   const [editingPriorIds, setEditingPriorIds] = useState<string[]>([]);
   const [editingDeliveryType, setEditingDeliveryType] = useState<ProgramDeliveryOption>('PUBLIC_GROUP');
   const [savingPathway, setSavingPathway] = useState(false);
+  const [editingAccessCode, setEditingAccessCode] = useState(false);
+  const [accessCodeDraft, setAccessCodeDraft] = useState('');
+  const [savingAccessCode, setSavingAccessCode] = useState(false);
 
   // Forms — no hardcoded generic fallback tracks
   const [form, setForm] = useState({
@@ -234,15 +249,15 @@ const AdminStudents: React.FC = () => {
         linkSnap,
         progMap
       ] = await Promise.all([
-        getDocs(collection(db, 'students')).catch((err) => { console.warn('Fetch students collection error:', err); return { docs: [] }; }),
-        getDocs(collection(db, 'individualStudents')).catch((err) => { console.warn('Fetch individualStudents collection error:', err); return { docs: [] }; }),
-        getDocs(collection(db, 'users')).catch((err) => { console.warn('Fetch users collection error:', err); return { docs: [] }; }),
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'parents')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'staff')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'personalResources')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'personalLinks')).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'students'), limit(600))).catch((err) => { console.warn('Fetch students collection error:', err); return { docs: [] }; }),
+        getDocs(query(collection(db, 'individualStudents'), limit(600))).catch((err) => { console.warn('Fetch individualStudents collection error:', err); return { docs: [] }; }),
+        getDocs(query(collection(db, 'users'), limit(600))).catch((err) => { console.warn('Fetch users collection error:', err); return { docs: [] }; }),
+        getDocs(query(collection(db, 'schools'), limit(250))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'parents'), limit(250))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'tutors'), limit(200))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'staff'), limit(200))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'personalResources'), limit(200))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'personalLinks'), limit(200))).catch(() => ({ docs: [] })),
         fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>()),
       ]);
       setProgramsMap(progMap);
@@ -611,24 +626,6 @@ const AdminStudents: React.FC = () => {
       });
 
       setStudents(aggregatedList);
-      void syncStudentsBatchToAccessIndex(
-        db,
-        aggregatedList.map((s) => ({
-          id: s.id,
-          data: {
-            username: s.username,
-            fullName: s.fullName,
-            email: s.email,
-            accessCode: s.accessCode,
-            accessCodeHash: s.accessCodeHash,
-            schoolId: s.schoolId,
-            parentId: s.parentId,
-            isIndependent: s.studentType === 'personal',
-            portalAccessEnabled: s.portalAccessEnabled,
-            accountStatus: s.accountStatus,
-          },
-        }))
-      );
     } catch (error) {
       console.error('Unified student operations load error:', error);
       toast.error(error instanceof Error ? error.message : 'Unable to synchronize student directory.');
@@ -1007,25 +1004,34 @@ const AdminStudents: React.FC = () => {
     });
   };
 
-  // Action: Issue / Re-issue Access Pack
-  const issueCredentials = async (student: UnifiedStudent) => {
+  // Action: Issue / Re-issue or Set Custom Access Code
+  const issueCredentials = async (student: UnifiedStudent, customCode?: string, showPackModal = true) => {
+    const trimmedCustom = String(customCode || '').trim().toUpperCase();
+    if (customCode !== undefined && trimmedCustom.length < 4) {
+      toast.error('Access code must be at least 4 characters long.');
+      return;
+    }
+
     setSaving(true);
+    setSavingAccessCode(true);
     try {
-      const generatedCode = `CADET-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-      
+      const nextCode =
+        trimmedCustom ||
+        `CADET-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
       let accessCodeHash = '';
       try {
-        const msgBuffer = new TextEncoder().encode(generatedCode.toUpperCase());
+        const msgBuffer = new TextEncoder().encode(nextCode.toUpperCase());
         const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
         accessCodeHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
       } catch {
-        accessCodeHash = generatedCode.toLowerCase();
+        accessCodeHash = nextCode.toLowerCase();
       }
 
       const updatePayload = {
-        accessCode: generatedCode,
-        passcode: generatedCode,
-        code: generatedCode,
+        accessCode: nextCode,
+        passcode: nextCode,
+        code: nextCode,
         accessCodeHash,
         portalAccessEnabled: true,
         accountStatus: 'ACTIVE',
@@ -1034,20 +1040,28 @@ const AdminStudents: React.FC = () => {
         updatedAt: serverTimestamp()
       };
 
-      const standbyDb = getStandbyFirestore();
-      // Update in both students and individualStudents across active and standby databases
-      await Promise.all([
-        setDoc(doc(db, 'individualStudents', student.id), updatePayload, { merge: true }).catch(() => null),
-        setDoc(doc(db, 'students', student.id), updatePayload, { merge: true }).catch(() => null),
-        setDoc(doc(standbyDb, 'individualStudents', student.id), updatePayload, { merge: true }).catch(() => null),
-        setDoc(doc(standbyDb, 'students', student.id), updatePayload, { merge: true }).catch(() => null),
-        ...(student.firebaseUid
-          ? [
-              setDoc(doc(db, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null),
-              setDoc(doc(standbyDb, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null),
-            ]
-          : []),
-        syncStudentAccessIndexEntry(db, student.id, {
+      // Update ONLY the student's existing authoritative record(s) to avoid phantom docs and quota waste
+      const writeOps: Promise<unknown>[] = [];
+      const targetStdId = student.studentsDocId || (student.docSource === 'students' ? student.id : '');
+      const targetIndId = student.individualStudentDocId || (student.docSource === 'individualStudents' ? student.id : '');
+
+      if (targetStdId) {
+        writeOps.push(setDoc(doc(db, 'students', targetStdId), updatePayload, { merge: true }));
+      }
+      if (targetIndId) {
+        writeOps.push(setDoc(doc(db, 'individualStudents', targetIndId), updatePayload, { merge: true }));
+      }
+      if (!targetStdId && !targetIndId) {
+        const fallbackColl = student.studentType === 'personal' ? 'individualStudents' : 'students';
+        writeOps.push(setDoc(doc(db, fallbackColl, student.id), updatePayload, { merge: true }));
+      }
+      if (student.firebaseUid) {
+        writeOps.push(setDoc(doc(db, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null));
+      }
+
+      const indexDocId = targetStdId || targetIndId || student.id;
+      writeOps.push(
+        syncStudentAccessIndexEntry(db, indexDocId, {
           ...updatePayload,
           username: student.username,
           fullName: student.fullName,
@@ -1055,23 +1069,49 @@ const AdminStudents: React.FC = () => {
           schoolId: student.schoolId,
           parentId: student.parentId,
           isIndependent: student.studentType === 'personal',
-        }),
-      ]);
+        })
+      );
 
-      setCredentials({
-        fullName: student.fullName,
-        username: student.username,
-        accessCode: generatedCode,
-        portal: '/portal',
-        email: student.email
-      });
+      await Promise.all(writeOps);
 
-      toast.success(`New Access Pack (${generatedCode}) generated for ${student.fullName}!`);
-      await loadAllData();
+      // Update local state immediately (no expensive full 9-collection reload needed)
+      const applyLocalCode = (item: UnifiedStudent): UnifiedStudent =>
+        item.id === student.id
+          ? {
+              ...item,
+              accessCode: nextCode,
+              accessCodeHash,
+              portalAccessEnabled: true,
+              accountStatus: 'ACTIVE',
+            }
+          : item;
+
+      setStudents((prev) => prev.map(applyLocalCode));
+      setManagingStudent((prev) => (prev ? applyLocalCode(prev) : null));
+      setInspectedStudent((prev) => (prev ? applyLocalCode(prev) : null));
+      setEditingAccessCode(false);
+      setAccessCodeDraft('');
+
+      if (showPackModal) {
+        setCredentials({
+          fullName: student.fullName,
+          username: student.username,
+          accessCode: nextCode,
+          portal: '/portal',
+          email: student.email
+        });
+      }
+
+      toast.success(
+        trimmedCustom
+          ? `Access code updated to ${nextCode} for ${student.fullName}.`
+          : `New Access Pack (${nextCode}) generated for ${student.fullName}!`
+      );
     } catch (err: any) {
-      toast.error('Could not generate credentials: ' + err.message);
+      toast.error('Could not update access code: ' + (err?.message || 'Please try again.'));
     } finally {
       setSaving(false);
+      setSavingAccessCode(false);
     }
   };
 
@@ -1467,206 +1507,236 @@ const AdminStudents: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Top Command Header & Action Toolbar */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/90 px-5 py-4 shadow-xs backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex h-2 w-2 rounded-full bg-brand-red" />
-            <span className="text-[10px] font-black uppercase tracking-widest text-brand-red">
-              Scholars &amp; Credentials Command Center
-            </span>
-          </div>
-          <h1 className="mt-0.5 text-lg font-black text-slate-900 dark:text-white">
-            Unified Student Roster &amp; 360° Inspector
+      {/* Page Header & Grouped Action Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white px-5 py-4 shadow-2xs dark:border-zinc-800 dark:bg-[#111114]">
+        <div className="min-w-0">
+          <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
+            Students &amp; Scholars
           </h1>
-          <p className="text-xs text-slate-500">
-            Filter across school-affiliated, parent-enrolled, and personal scholars — inspect credentials, mentors, and dispatches side-by-side.
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
+            Manage scholar profiles, portal credentials, mentor assignments, and learning pathways.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => loadAllData()}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin text-brand-red' : ''} aria-hidden="true" />
-            Sync
-          </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Grouped Tools & Export Dropdown */}
+          <div className="relative" ref={toolsMenuRef}>
+            <button
+              type="button"
+              onClick={() => setToolsMenuOpen(prev => !prev)}
+              aria-expanded={toolsMenuOpen}
+              className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <span>Tools &amp; Export</span>
+              <ChevronDown size={14} className={`transition-transform ${toolsMenuOpen ? 'rotate-180' : ''}`} />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setShowSchoolExplorer(prev => !prev)}
-            className={`inline-flex min-h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold shadow-2xs transition-all cursor-pointer ${
-              showSchoolExplorer
-                ? 'border-emerald-600 bg-emerald-600 text-white'
-                : 'border-slate-200/80 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200'
-            }`}
-          >
-            <School size={14} />
-            Schools ({schoolGroups.length})
-          </button>
+            {toolsMenuOpen && (
+              <div className="absolute right-0 mt-2 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl z-40 dark:border-zinc-800 dark:bg-[#141418]">
+                <p className="px-3 pt-1.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                  Workspace
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void loadAllData();
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <RefreshCw size={14} className={loading ? 'animate-spin text-[#B91C1C]' : 'text-slate-400'} />
+                  <span>Sync Directory</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setShowSchoolExplorer(prev => !prev);
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <School size={14} className="text-slate-400" />
+                    <span>{showSchoolExplorer ? 'Hide Partner Schools' : 'Partner Schools'}</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">{schoolGroups.length}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    setShowResourceModal(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Send size={14} className="text-slate-400" />
+                  <span>Dispatch Resource</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setShowResourceModal(true)}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-brand-red/30 bg-brand-red/5 px-3.5 text-xs font-bold text-brand-red hover:bg-brand-red/10 dark:border-brand-red/40 dark:bg-brand-red/10 cursor-pointer"
-          >
-            <Send size={14} aria-hidden="true" />
-            Dispatch Resource
-          </button>
+                <div className="my-1.5 border-t border-slate-100 dark:border-zinc-800" />
 
-          <button
-            type="button"
-            onClick={exportToCSV}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <Download size={14} aria-hidden="true" />
-            Export CSV
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void exportToPDF()}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200/80 bg-white px-3.5 text-xs font-bold text-slate-700 shadow-2xs hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <FileText size={14} aria-hidden="true" />
-            Export PDF
-          </button>
+                <p className="px-3 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                  Export Data
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    exportToCSV();
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Download size={14} className="text-slate-400" />
+                  <span>Export Roster (CSV)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsMenuOpen(false);
+                    void exportToPDF();
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <FileText size={14} className="text-slate-400" />
+                  <span>Export Credentials (PDF)</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             onClick={() => setShowCreate(true)}
-            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-brand-red px-4 text-xs font-bold text-white shadow-md shadow-brand-red/20 hover:bg-red-700 transition-all cursor-pointer"
+            className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#B91C1C] px-4 text-xs font-bold text-white shadow-xs hover:bg-[#991B1B] transition-colors cursor-pointer"
           >
             <UserPlus size={14} aria-hidden="true" />
-            + Add Scholar
+            <span>Add Scholar</span>
           </button>
         </div>
       </div>
 
-      {/* Interactive KPI Filter Strip */}
+      {/* Unified Brand KPI Filter Strip */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-        <button
-          type="button"
-          onClick={() => { setTypeFilter('all'); setStatusFilter('all'); }}
-          className={`text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
-            typeFilter === 'all' && statusFilter === 'all'
-              ? 'border-slate-900 bg-slate-900 text-white shadow-md dark:border-white dark:bg-white dark:text-slate-900'
-              : 'pro-surface border-slate-200/80 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/80'
-          }`}
-        >
-          <p className={`text-[10px] font-extrabold uppercase tracking-wider ${typeFilter === 'all' && statusFilter === 'all' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'}`}>
-            All Scholars
-          </p>
-          <p className="mt-1 text-2xl font-black">{stats.total}</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTypeFilter(typeFilter === 'school' ? 'all' : 'school')}
-          className={`text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
-            typeFilter === 'school'
-              ? 'border-emerald-600 bg-emerald-600 text-white shadow-md'
-              : 'pro-surface border-slate-200/80 hover:border-emerald-300 dark:border-slate-800 dark:bg-slate-900/80'
-          }`}
-        >
-          <p className={`text-[10px] font-extrabold uppercase tracking-wider ${typeFilter === 'school' ? 'text-emerald-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
-            School Affiliated
-          </p>
-          <p className={`mt-1 text-2xl font-black ${typeFilter === 'school' ? 'text-white' : 'text-emerald-700 dark:text-emerald-300'}`}>{stats.school}</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTypeFilter(typeFilter === 'parent' ? 'all' : 'parent')}
-          className={`text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
-            typeFilter === 'parent'
-              ? 'border-sky-600 bg-sky-600 text-white shadow-md'
-              : 'pro-surface border-slate-200/80 hover:border-sky-300 dark:border-slate-800 dark:bg-slate-900/80'
-          }`}
-        >
-          <p className={`text-[10px] font-extrabold uppercase tracking-wider ${typeFilter === 'parent' ? 'text-sky-100' : 'text-sky-600 dark:text-sky-400'}`}>
-            Parent Enrolled
-          </p>
-          <p className={`mt-1 text-2xl font-black ${typeFilter === 'parent' ? 'text-white' : 'text-sky-700 dark:text-sky-300'}`}>{stats.parent}</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTypeFilter(typeFilter === 'personal' ? 'all' : 'personal')}
-          className={`text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
-            typeFilter === 'personal'
-              ? 'border-purple-600 bg-purple-600 text-white shadow-md'
-              : 'pro-surface border-slate-200/80 hover:border-purple-300 dark:border-slate-800 dark:bg-slate-900/80'
-          }`}
-        >
-          <p className={`text-[10px] font-extrabold uppercase tracking-wider ${typeFilter === 'personal' ? 'text-purple-100' : 'text-purple-600 dark:text-purple-400'}`}>
-            Personal / Direct
-          </p>
-          <p className={`mt-1 text-2xl font-black ${typeFilter === 'personal' ? 'text-white' : 'text-purple-700 dark:text-purple-300'}`}>{stats.personal}</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setStatusFilter(statusFilter === 'active' ? 'all' : 'active')}
-          className={`col-span-2 md:col-span-1 text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
-            statusFilter === 'active'
-              ? 'border-brand-red bg-brand-red text-white shadow-md'
-              : 'pro-surface border-slate-200/80 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/80'
-          }`}
-        >
-          <p className={`text-[10px] font-extrabold uppercase tracking-wider ${statusFilter === 'active' ? 'text-red-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
-            Active Accounts
-          </p>
-          <p className={`mt-1 text-2xl font-black ${statusFilter === 'active' ? 'text-white' : 'text-slate-900 dark:text-white'}`}>{stats.active}</p>
-        </button>
+        {[
+          {
+            key: 'all',
+            label: 'All Scholars',
+            value: stats.total,
+            active: typeFilter === 'all' && statusFilter === 'all',
+            onClick: () => { setTypeFilter('all'); setStatusFilter('all'); },
+            colSpan: '',
+          },
+          {
+            key: 'school',
+            label: 'School Affiliated',
+            value: stats.school,
+            active: typeFilter === 'school',
+            onClick: () => setTypeFilter(typeFilter === 'school' ? 'all' : 'school'),
+            colSpan: '',
+          },
+          {
+            key: 'parent',
+            label: 'Parent Enrolled',
+            value: stats.parent,
+            active: typeFilter === 'parent',
+            onClick: () => setTypeFilter(typeFilter === 'parent' ? 'all' : 'parent'),
+            colSpan: '',
+          },
+          {
+            key: 'personal',
+            label: 'Personal / Direct',
+            value: stats.personal,
+            active: typeFilter === 'personal',
+            onClick: () => setTypeFilter(typeFilter === 'personal' ? 'all' : 'personal'),
+            colSpan: '',
+          },
+          {
+            key: 'active',
+            label: 'Active Accounts',
+            value: stats.active,
+            active: statusFilter === 'active',
+            onClick: () => setStatusFilter(statusFilter === 'active' ? 'all' : 'active'),
+            colSpan: 'col-span-2 md:col-span-1',
+          },
+        ].map((metric) => (
+          <button
+            key={metric.key}
+            type="button"
+            onClick={metric.onClick}
+            className={`${metric.colSpan} text-left rounded-2xl border p-4 transition-all cursor-pointer ${
+              metric.active
+                ? metric.key === 'active'
+                  ? 'border-[#B91C1C] bg-[#B91C1C] text-white shadow-xs'
+                  : 'border-[#0F172A] bg-[#0F172A] text-white shadow-xs dark:border-white dark:bg-white dark:text-[#0F172A]'
+                : 'border-slate-200/90 bg-white hover:border-slate-300 dark:border-zinc-800 dark:bg-[#111114] dark:hover:border-zinc-700'
+            }`}
+          >
+            <p className={`text-[11px] font-semibold ${
+              metric.active
+                ? metric.key === 'active'
+                  ? 'text-red-100'
+                  : 'text-slate-300 dark:text-slate-600'
+                : 'text-slate-500 dark:text-zinc-400'
+            }`}>
+              {metric.label}
+            </p>
+            <p className={`mt-1 text-2xl font-black tabular-nums ${
+              metric.active ? '' : 'text-slate-900 dark:text-white'
+            }`}>
+              {metric.value}
+            </p>
+          </button>
+        ))}
       </div>
 
       {/* On-Demand Partner School Explorer Drawer */}
       {showSchoolExplorer && (
-        <div className="pro-surface rounded-2xl border border-emerald-200/80 p-5 dark:border-emerald-900/40 dark:bg-slate-900/90 animate-fadeIn">
-          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-4">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-zinc-800 dark:bg-[#111114] animate-fadeIn">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-sm font-black text-slate-900 dark:text-white">Partner School &amp; Cohort Explorer</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Select any partner school to filter the main directory or inspect its onboarded students.</p>
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">Partner Schools &amp; Cohorts</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">Select a partner school to filter the scholar roster.</p>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedSchoolView(selectedSchoolView === "__private__" ? null : "__private__")}
-                className="min-h-9 rounded-xl border border-purple-200 bg-purple-50/70 dark:border-purple-800 dark:bg-purple-950/30 px-3 text-xs font-black text-purple-700 dark:text-purple-300 cursor-pointer"
+                className={`min-h-9 rounded-xl border px-3 text-xs font-bold transition-colors cursor-pointer ${
+                  selectedSchoolView === "__private__"
+                    ? 'border-[#0F172A] bg-[#0F172A] text-white dark:border-white dark:bg-white dark:text-[#0F172A]'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200'
+                }`}
               >
                 {selectedSchoolView === "__private__" ? "Close Private List" : `Private Scholars (${privateStudents.length})`}
               </button>
               <button
                 type="button"
                 onClick={() => setShowSchoolExplorer(false)}
-                className="min-h-9 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer"
+                className="min-h-9 rounded-xl border border-slate-200 dark:border-zinc-700 px-3 text-xs font-bold text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                Hide Explorer
+                Close
               </button>
             </div>
           </div>
           {selectedSchoolView === "__private__" ? (
-            <div className="rounded-2xl border border-purple-200/70 dark:border-purple-900/40 overflow-hidden max-h-72 overflow-y-auto">
-              <div className="px-4 py-2.5 bg-purple-50/60 dark:bg-purple-950/20 text-xs font-black text-purple-800 dark:text-purple-200">
-                Private Scholars · Parent-Enrolled + Personal Direct
+            <div className="rounded-xl border border-slate-200 dark:border-zinc-800 overflow-hidden max-h-72 overflow-y-auto">
+              <div className="px-4 py-2.5 bg-slate-50 dark:bg-zinc-900 text-xs font-bold text-slate-700 dark:text-zinc-200 border-b border-slate-200 dark:border-zinc-800">
+                Private Scholars · Parent-Enrolled &amp; Direct
               </div>
               {privateStudents.length === 0 ? (
                 <div className="p-5 text-xs text-slate-500">No private students found.</div>
               ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="divide-y divide-slate-100 dark:divide-zinc-800">
                   {privateStudents.map(s => (
                     <button
                       type="button"
                       key={s.id}
                       onClick={() => { setInspectedStudent(s); setSelectedSchoolView(null); }}
-                      className="w-full text-left px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 flex items-center justify-between gap-3 cursor-pointer"
+                      className="w-full text-left px-4 py-2.5 hover:bg-slate-50 dark:hover:bg-zinc-800/50 flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <span>
-                        <span className="block text-xs font-black text-slate-900 dark:text-white">{s.fullName}</span>
-                        <span className="block text-[11px] text-slate-500">{s.studentType === "parent" ? "Parent-registered" : "Personal"} · {s.class}</span>
+                        <span className="block text-xs font-bold text-slate-900 dark:text-white">{s.fullName}</span>
+                        <span className="block text-[11px] text-slate-500 dark:text-zinc-400">{s.studentType === "parent" ? "Parent-registered" : "Personal"} · {s.class}</span>
                       </span>
                       <ChevronRight size={14} className="text-slate-400" />
                     </button>
@@ -1686,21 +1756,21 @@ const AdminStudents: React.FC = () => {
                       setSchoolFilter(isSelected ? 'all' : s.id);
                       setTypeFilter(isSelected ? 'all' : 'school');
                     }}
-                    className={`text-left rounded-2xl border p-3.5 transition-all cursor-pointer ${
+                    className={`text-left rounded-xl border p-3.5 transition-all cursor-pointer ${
                       isSelected
-                        ? 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/40 ring-2 ring-emerald-500/20'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-brand-red hover:bg-brand-red/5'
+                        ? 'border-[#B91C1C] bg-red-50/40 dark:bg-red-950/20'
+                        : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="text-xs font-black text-slate-900 dark:text-white truncate">{s.name}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{s.students.length} scholars onboarded</p>
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{s.name}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">{s.students.length} scholars</p>
                       </div>
-                      <span className={`rounded-lg px-2 py-0.5 text-[10px] font-black ${
-                        isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      <span className={`text-[11px] font-bold ${
+                        isSelected ? 'text-[#B91C1C]' : 'text-slate-400 dark:text-zinc-500'
                       }`}>
-                        {isSelected ? 'Filtered' : 'Filter'}
+                        {isSelected ? 'Active' : 'Select'}
                       </span>
                     </div>
                   </button>
@@ -1711,30 +1781,30 @@ const AdminStudents: React.FC = () => {
         </div>
       )}
 
-      {/* Visible Segmented Scope Bar + Inline Search & Quick Filters */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-2xs dark:border-slate-800 dark:bg-slate-900 space-y-3">
+      {/* Segmented Scope Bar + Inline Filters & Search */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs dark:border-zinc-800 dark:bg-[#111114] space-y-3">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-          {/* Segmented Category Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Segmented Category Control */}
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-zinc-900">
             {[
-              { id: 'all', label: 'All Scholars', count: stats.total },
-              { id: 'school', label: 'School-Assigned', count: stats.school },
-              { id: 'parent', label: 'Parent-Enrolled', count: stats.parent },
-              { id: 'personal', label: 'Personal / Direct', count: stats.personal },
+              { id: 'all', label: 'All', count: stats.total },
+              { id: 'school', label: 'School', count: stats.school },
+              { id: 'parent', label: 'Parent', count: stats.parent },
+              { id: 'personal', label: 'Personal', count: stats.personal },
             ].map(tab => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setTypeFilter(tab.id as any)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-black transition-all cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                   typeFilter === tab.id
-                    ? 'bg-brand-red text-white shadow-xs'
-                    : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200/70 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-zinc-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className={`rounded-full px-1.5 py-0.2 text-[10px] font-mono ${
-                  typeFilter === tab.id ? 'bg-white/20 text-white' : 'bg-white dark:bg-slate-900 text-slate-500'
+                <span className={`text-[11px] font-mono tabular-nums ${
+                  typeFilter === tab.id ? 'text-[#B91C1C] dark:text-red-400' : 'text-slate-400 dark:text-zinc-500'
                 }`}>
                   {tab.count}
                 </span>
@@ -1748,7 +1818,7 @@ const AdminStudents: React.FC = () => {
               value={schoolFilter}
               onChange={e => setSchoolFilter(e.target.value)}
               aria-label="Filter by Partner School"
-              className="min-h-9 rounded-xl border border-slate-200/90 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-brand-red focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 cursor-pointer"
+              className="min-h-9 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#B91C1C] focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 cursor-pointer"
             >
               <option value="all">All Schools &amp; Direct</option>
               {schools.map(s => (
@@ -1760,9 +1830,9 @@ const AdminStudents: React.FC = () => {
               value={tutorFilter}
               onChange={e => setTutorFilter(e.target.value)}
               aria-label="Filter by Assigned Mentor"
-              className="min-h-9 rounded-xl border border-slate-200/90 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 focus:border-brand-red focus:outline-none dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 cursor-pointer"
+              className="min-h-9 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-[#B91C1C] focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 cursor-pointer"
             >
-              <option value="all">All Mentor Scopes</option>
+              <option value="all">All Mentors</option>
               <option value="assigned">Assigned to Mentor</option>
               <option value="unassigned">Unassigned Only</option>
               {tutors.map(t => (
@@ -1780,9 +1850,9 @@ const AdminStudents: React.FC = () => {
                   setStatusFilter('all');
                   setSearch('');
                 }}
-                className="min-h-9 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-brand-red hover:bg-red-100 dark:border-red-900/40 dark:bg-red-950/30 cursor-pointer"
+                className="min-h-9 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-[#B91C1C] hover:bg-red-50/50 dark:border-zinc-700 dark:hover:bg-red-950/20 cursor-pointer"
               >
-                Reset ({filteredStudents.length})
+                Reset
               </button>
             )}
           </div>
@@ -1795,14 +1865,14 @@ const AdminStudents: React.FC = () => {
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Search scholar by full name, @username, access code, school, parent guardian, or class..."
-            className="w-full min-h-10 pl-9 pr-9 rounded-xl border border-slate-200/90 bg-slate-50/60 text-xs font-medium text-slate-900 placeholder-slate-400 focus:border-brand-red focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-red/20 dark:border-slate-800 dark:bg-slate-950/60 dark:text-white"
+            placeholder="Search scholar by name, @username, access code, school, guardian, or class..."
+            className="w-full min-h-10 pl-9 pr-9 rounded-xl border border-slate-200 bg-slate-50/50 text-xs font-medium text-slate-900 placeholder-slate-400 focus:border-[#B91C1C] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#B91C1C]/15 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-white dark:focus:bg-zinc-900"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200"
               aria-label="Clear search"
             >
               <X size={14} />
@@ -1811,35 +1881,32 @@ const AdminStudents: React.FC = () => {
         </div>
       </div>
 
-      {/* MASTER-DETAIL SPLIT WORKSPACE: Left Directory Table + Right Docked 360° Scholar Inspector */}
-      <div className={`grid grid-cols-1 gap-5 items-start ${inspectedStudent ? 'xl:grid-cols-[minmax(0,1fr)_390px]' : ''}`}>
+      {/* MASTER-DETAIL SPLIT WORKSPACE: Left Directory Table + Right Docked Scholar Inspector */}
+      <div className={`grid grid-cols-1 gap-5 items-start ${inspectedStudent ? 'xl:grid-cols-[minmax(0,1fr)_380px]' : ''}`}>
         {/* Left: Main Student Directory Roster */}
-        <section className="pro-surface overflow-hidden rounded-3xl border border-slate-200/80 shadow-xs dark:border-slate-800 dark:bg-slate-900/80">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+        <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs dark:border-zinc-800 dark:bg-[#111114]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4 dark:border-zinc-800">
             <div>
-              <h2 className="text-base font-black text-slate-900 dark:text-white">Scholar Directory</h2>
-              <p className="text-xs text-slate-500">
-                Showing {filteredStudents.length} of {students.length} scholars · Click any scholar row to open the 360° Inspector.
+              <h2 className="text-sm font-black text-slate-900 dark:text-white">Scholar Directory</h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Showing {filteredStudents.length} of {students.length} scholars · Select a row to inspect or manage.
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                {filteredStudents.length} Visible
-              </span>
-            </div>
+            <span className="text-xs font-bold tabular-nums text-slate-500 dark:text-zinc-400">
+              {filteredStudents.length} shown
+            </span>
           </div>
 
           {loading ? (
             <div className="flex flex-col items-center justify-center p-16 text-center">
-              <RefreshCw className="h-8 w-8 animate-spin text-brand-red" />
-              <p className="mt-3 text-sm font-bold text-slate-700 dark:text-slate-300">Synchronizing student records...</p>
-              <p className="text-xs text-slate-500">Aggregating personal students, parent registrations, and school rosters.</p>
+              <RefreshCw className="h-7 w-7 animate-spin text-[#B91C1C]" />
+              <p className="mt-3 text-sm font-bold text-slate-700 dark:text-zinc-300">Loading student directory...</p>
             </div>
           ) : filteredStudents.length === 0 ? (
             <div className="p-16 text-center">
-              <Users className="mx-auto h-12 w-12 text-slate-300 dark:text-slate-600" aria-hidden="true" />
-              <p className="mt-3 text-base font-black text-slate-800 dark:text-slate-200">No scholars match your criteria</p>
-              <p className="mt-1 text-xs text-slate-500">Try clearing filters or onboarding a new student.</p>
+              <Users className="mx-auto h-11 w-11 text-slate-300 dark:text-zinc-600" aria-hidden="true" />
+              <p className="mt-3 text-sm font-black text-slate-800 dark:text-zinc-200">No scholars match your filters</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">Try clearing filters or onboarding a new scholar.</p>
               <button
                 type="button"
                 onClick={() => {
@@ -1849,13 +1916,13 @@ const AdminStudents: React.FC = () => {
                   setTutorFilter('all');
                   setSearch('');
                 }}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-brand-red hover:bg-red-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-[#B91C1C] hover:bg-red-50/60 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 Reset All Filters
               </button>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="divide-y divide-slate-100 dark:divide-zinc-800/80">
               {filteredStudents.map(student => {
                 const isSuspended = ['SUSPENDED', 'BANNED', 'DISABLED'].includes(student.accountStatus.toUpperCase());
                 const isInspected = inspectedStudent?.id === student.id;
@@ -1871,15 +1938,17 @@ const AdminStudents: React.FC = () => {
                     key={student.id}
                     onClick={() => setInspectedStudent(student)}
                     onContextMenu={(e) => rowActionMenu.openFromContextMenu(e, student)}
-                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 p-4 transition-all cursor-pointer ${
+                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 px-5 py-3.5 transition-colors cursor-pointer ${
                       isInspected
-                        ? 'bg-brand-red/5 border-l-4 border-l-brand-red dark:bg-brand-red/10'
-                        : 'hover:bg-slate-50/80 dark:hover:bg-[#18181B]'
+                        ? 'bg-red-50/40 dark:bg-red-950/15 ring-1 ring-inset ring-[#B91C1C]/25'
+                        : 'hover:bg-slate-50/80 dark:hover:bg-zinc-900/60'
                     }`}
                   >
                     {/* Left: Avatar & Core Summary Info */}
                     <div className="flex min-w-0 items-start sm:items-center gap-3.5">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-red to-red-700 text-sm font-black text-white shadow-xs">
+                      <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-black text-white transition-colors ${
+                        isInspected ? 'bg-[#B91C1C]' : 'bg-[#0F172A] dark:bg-zinc-800'
+                      }`}>
                         {(student.fullName || 'S').charAt(0).toUpperCase()}
                       </div>
 
@@ -2062,65 +2131,65 @@ const AdminStudents: React.FC = () => {
           );
         })()}
 
-        {/* Right: Docked 360° Scholar Inspector Drawer */}
+        {/* Right: Docked Scholar Inspector Drawer */}
         {inspectedStudent && (
-          <aside className="xl:sticky xl:top-20 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 space-y-4 animate-fadeIn">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3.5">
+          <aside className="xl:sticky xl:top-20 rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-[#111114] space-y-4 animate-fadeIn">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-zinc-800 pb-3.5">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-red to-red-700 text-base font-black text-white">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] dark:bg-zinc-800 text-sm font-black text-white">
                   {(inspectedStudent.fullName || 'S').charAt(0).toUpperCase()}
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] font-black uppercase tracking-widest text-brand-red">360° Scholar Inspector</span>
+                  <p className="text-[11px] font-semibold text-slate-400 dark:text-zinc-500">Scholar Inspector</p>
                   <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">{inspectedStudent.fullName}</h3>
-                  <p className="text-xs font-mono text-slate-500 truncate">@{inspectedStudent.username}</p>
+                  <p className="text-xs font-mono text-slate-500 dark:text-zinc-400 truncate">@{inspectedStudent.username}</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setInspectedStudent(null)}
-                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                 title="Close Inspector"
               >
                 <X size={16} />
               </button>
             </div>
 
-            {/* Credentials Card */}
-            <div className="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-3.5 dark:border-amber-900/40 dark:bg-amber-950/20 space-y-2">
+            {/* Credentials Section */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/50 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                  Portal Login Credentials
+                <span className="text-[11px] font-bold text-slate-600 dark:text-zinc-300">
+                  Portal Credentials
                 </span>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => issueCredentials(inspectedStudent)}
-                  className="text-[11px] font-bold text-brand-red hover:underline cursor-pointer"
+                  className="text-[11px] font-bold text-[#B91C1C] hover:underline cursor-pointer"
                 >
-                  Re-Issue Code
+                  Rotate Code
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => copyToClipboard(inspectedStudent.username, 'Username')}
-                  className="flex items-center justify-between rounded-xl bg-white dark:bg-slate-900 px-2.5 py-2 border border-amber-200/60 dark:border-slate-800 text-left cursor-pointer"
+                  className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-2 border border-slate-200/80 dark:border-zinc-800 text-left hover:border-slate-300 cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <span className="block text-[9px] font-bold uppercase text-slate-400">Username</span>
-                    <span className="block font-mono text-xs font-black text-slate-900 dark:text-white truncate">@{inspectedStudent.username}</span>
+                    <span className="block text-[10px] font-semibold text-slate-400">Username</span>
+                    <span className="block font-mono text-xs font-bold text-slate-900 dark:text-white truncate">@{inspectedStudent.username}</span>
                   </div>
                   <Copy size={12} className="text-slate-400 shrink-0" />
                 </button>
                 <button
                   type="button"
                   onClick={() => inspectedStudent.accessCode && copyToClipboard(inspectedStudent.accessCode, 'Access Code')}
-                  className="flex items-center justify-between rounded-xl bg-white dark:bg-slate-900 px-2.5 py-2 border border-amber-200/60 dark:border-slate-800 text-left cursor-pointer"
+                  className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-2 border border-slate-200/80 dark:border-zinc-800 text-left hover:border-slate-300 cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <span className="block text-[9px] font-bold uppercase text-slate-400">Access Code</span>
-                    <span className="block font-mono text-xs font-black text-brand-red truncate">{inspectedStudent.accessCode || 'Not Set'}</span>
+                    <span className="block text-[10px] font-semibold text-slate-400">Access Code</span>
+                    <span className="block font-mono text-xs font-bold text-[#B91C1C] dark:text-red-400 truncate">{inspectedStudent.accessCode || 'Not Set'}</span>
                   </div>
                   <Copy size={12} className="text-slate-400 shrink-0" />
                 </button>
@@ -2129,8 +2198,8 @@ const AdminStudents: React.FC = () => {
 
             {/* Quick Class & Affiliation Metadata */}
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/50">
-                <span className="font-bold text-slate-500">Class / Grade</span>
+              <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/40">
+                <span className="font-semibold text-slate-500 dark:text-zinc-400">Class / Grade</span>
                 <select
                   value={resolveStudentEducationStage(inspectedStudent.class, {
                     isIndependent:
@@ -2159,7 +2228,7 @@ const AdminStudents: React.FC = () => {
                       toast.error('Failed to update class');
                     }
                   }}
-                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-black text-slate-900 dark:text-white"
+                  className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-xs font-bold text-slate-900 dark:text-white focus:border-[#B91C1C] focus:outline-none"
                 >
                   {(inspectedStudent.studentType === 'personal' || isIndependentEducationLevel(inspectedStudent.class)) && (
                     <optgroup label="Adult / Independent Stages">
@@ -2176,8 +2245,8 @@ const AdminStudents: React.FC = () => {
                 </select>
               </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <span className="block text-[10px] font-bold uppercase text-slate-400">Enrolment &amp; Guardian Link</span>
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
+                <span className="block text-[10px] font-semibold text-slate-400">Enrolment &amp; Guardian</span>
                 <p className="mt-0.5 font-bold text-slate-900 dark:text-white">
                   {inspectedStudent.schoolName
                     ? `School: ${inspectedStudent.schoolName}`
@@ -2186,47 +2255,47 @@ const AdminStudents: React.FC = () => {
                       : 'Personal / Direct Student'}
                 </p>
                 {(inspectedStudent.parentEmail || inspectedStudent.email) && (
-                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
                     {inspectedStudent.parentEmail || inspectedStudent.email}
                   </p>
                 )}
               </div>
             </div>
 
-            {/* Assigned Mentors Quick Card */}
-            <div className="rounded-2xl border border-purple-200/70 bg-purple-50/30 p-3.5 dark:border-purple-900/40 dark:bg-purple-950/20 space-y-2">
+            {/* Assigned Mentors Section */}
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase tracking-wider text-purple-900 dark:text-purple-200">
+                <span className="text-[11px] font-bold text-slate-600 dark:text-zinc-300">
                   Assigned Mentors
                 </span>
                 <button
                   type="button"
                   onClick={() => openAssignMentorModal(inspectedStudent)}
-                  className="text-[11px] font-bold text-purple-700 dark:text-purple-300 hover:underline cursor-pointer"
+                  className="text-[11px] font-bold text-[#B91C1C] hover:underline cursor-pointer"
                 >
-                  + Manage Mentors
+                  Manage
                 </button>
               </div>
               {Array.isArray(inspectedStudent.assignedTutors) && inspectedStudent.assignedTutors.length > 0 ? (
                 <div className="space-y-1.5">
                   {inspectedStudent.assignedTutors.map((tm, idx) => (
-                    <div key={idx} className="flex items-center justify-between rounded-xl bg-white dark:bg-slate-900 px-2.5 py-1.5 border border-purple-100 dark:border-purple-900/50 text-xs">
+                    <div key={idx} className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-1.5 border border-slate-200/80 dark:border-zinc-800 text-xs">
                       <span className="font-bold text-slate-900 dark:text-white truncate">{tm.tutorName}</span>
-                      <span className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">{tm.role || 'Mentor'}</span>
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">{tm.role || 'Mentor'}</span>
                     </div>
                   ))}
                 </div>
               ) : inspectedStudent.tutorName ? (
-                <div className="flex items-center justify-between rounded-xl bg-white dark:bg-slate-900 px-2.5 py-1.5 border border-purple-100 dark:border-purple-900/50 text-xs">
+                <div className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-1.5 border border-slate-200/80 dark:border-zinc-800 text-xs">
                   <span className="font-bold text-slate-900 dark:text-white truncate">{inspectedStudent.tutorName}</span>
-                  <span className="text-[10px] font-semibold text-purple-600 dark:text-purple-400">Lead Mentor</span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">Lead Mentor</span>
                 </div>
               ) : (
-                <p className="text-[11px] text-slate-500 italic">No mentor assigned yet.</p>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">No mentor assigned yet.</p>
               )}
             </div>
 
-            {/* Quick Inspector Action Buttons */}
+            {/* Quick Inspector Actions */}
             <div className="grid grid-cols-2 gap-2 pt-1">
               <button
                 type="button"
@@ -2234,18 +2303,18 @@ const AdminStudents: React.FC = () => {
                   setResourceForm(prev => ({ ...prev, studentId: inspectedStudent.id }));
                   setShowResourceModal(true);
                 }}
-                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-brand-red/30 bg-brand-red/5 px-3 text-xs font-bold text-brand-red hover:bg-brand-red/10 cursor-pointer"
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <Send size={13} />
-                Send Resource
+                <span>Resource</span>
               </button>
               <button
                 type="button"
                 onClick={() => setManagingStudent(inspectedStudent)}
-                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] px-3 text-xs font-bold text-white hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A] dark:hover:bg-slate-200 cursor-pointer"
               >
                 <Settings size={13} />
-                Full Settings
+                <span>Manage Scholar</span>
               </button>
             </div>
           </aside>
@@ -2468,15 +2537,15 @@ const AdminStudents: React.FC = () => {
           <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:p-8">
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-lg font-black text-slate-900 dark:text-white">Add Student / Student</h2>
-                <p className="text-xs text-slate-500">
-                  Onboard a new scholar with personalized credentials and course assignment.
+                <h2 className="text-lg font-black text-slate-900 dark:text-white">Add New Scholar</h2>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Onboard a scholar with portal credentials and programme assignment.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -2485,45 +2554,28 @@ const AdminStudents: React.FC = () => {
             <form onSubmit={handleCreateStudent} className="space-y-4">
               {/* Category Selector */}
               <div>
-                <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                <label className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-zinc-300">
                   Student Category
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setForm(prev => ({ ...prev, studentType: 'personal' }))}
-                    className={`rounded-xl p-2.5 text-center text-xs font-bold transition-all ${
-                      form.studentType === 'personal'
-                        ? 'border-2 border-purple-600 bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300'
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    Personal / Direct
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setForm(prev => ({ ...prev, studentType: 'parent' }))}
-                    className={`rounded-xl p-2.5 text-center text-xs font-bold transition-all ${
-                      form.studentType === 'parent'
-                        ? 'border-2 border-sky-600 bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    Parent Enrolled
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setForm(prev => ({ ...prev, studentType: 'school' }))}
-                    className={`rounded-xl p-2.5 text-center text-xs font-bold transition-all ${
-                      form.studentType === 'school'
-                        ? 'border-2 border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                        : 'border border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                    }`}
-                  >
-                    School Student
-                  </button>
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-100 p-1 dark:bg-zinc-900">
+                  {[
+                    { id: 'personal', label: 'Personal / Direct' },
+                    { id: 'parent', label: 'Parent Enrolled' },
+                    { id: 'school', label: 'School Student' },
+                  ].map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setForm(prev => ({ ...prev, studentType: cat.id as 'personal' | 'parent' | 'school' }))}
+                      className={`rounded-lg py-2 px-2 text-center text-xs font-bold transition-all cursor-pointer ${
+                        form.studentType === cat.id
+                          ? 'bg-[#0F172A] text-white shadow-2xs dark:bg-white dark:text-[#0F172A]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -2723,518 +2775,608 @@ const AdminStudents: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: Manage Student & Operations Settings */}
-      {managingStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 md:p-8 space-y-6">
-            
-            {/* Modal Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-brand-red to-red-700 text-lg font-black text-white shadow-xs">
-                  {(managingStudent.fullName || 'C').charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-lg font-black text-slate-900 dark:text-white truncate">
+      {/* MODAL: Manage Scholar Workspace (Clean Tabbed Layout) */}
+      {managingStudent && (() => {
+        const isSuspended = ['SUSPENDED', 'BANNED', 'DISABLED'].includes(managingStudent.accountStatus.toUpperCase());
+        const affiliationLabel = managingStudent.studentType === 'school'
+          ? (managingStudent.schoolName || 'School Student')
+          : managingStudent.studentType === 'parent'
+            ? `Parent: ${managingStudent.parentName || 'Enrolled'}`
+            : 'Personal / Direct';
+        const mentorCount = Array.isArray(managingStudent.assignedTutors) && managingStudent.assignedTutors.length > 0
+          ? managingStudent.assignedTutors.length
+          : managingStudent.tutorName ? 1 : 0;
+
+        const tabs: { id: 'overview' | 'academics' | 'coding-lab' | 'payments'; label: string }[] = [
+          { id: 'overview', label: 'Overview & Access' },
+          { id: 'academics', label: `Mentors & Pathway (${mentorCount})` },
+          ...(isSuperAdmin
+            ? [
+                { id: 'coding-lab' as const, label: 'Coding Lab' },
+                { id: 'payments' as const, label: 'Payments' },
+              ]
+            : []),
+        ];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
+            <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#111114]">
+              {/* Sticky Header */}
+              <div className="flex items-start justify-between gap-4 border-b border-slate-200/80 px-6 py-5 dark:border-zinc-800">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] dark:bg-zinc-800 text-base font-black text-white">
+                    {(managingStudent.fullName || 'S').charAt(0).toUpperCase()}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
                       {managingStudent.fullName}
                     </h2>
-                    {managingStudent.studentType === 'school' ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                        <School size={11} />
-                        {managingStudent.schoolName || 'School Student'}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-zinc-400">
+                      <span className="font-mono font-semibold text-slate-700 dark:text-zinc-300">@{managingStudent.username}</span>
+                      <span>·</span>
+                      <span>{affiliationLabel}</span>
+                      <span>·</span>
+                      <span className={`font-bold ${isSuspended ? 'text-[#B91C1C] dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                        {managingStudent.accountStatus}
                       </span>
-                    ) : managingStudent.studentType === 'parent' ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-extrabold text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
-                        <Users size={11} />
-                        Parent Enrolled
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-[10px] font-extrabold text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
-                        <UserCheck size={11} />
-                        Personal Student
-                      </span>
-                    )}
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase ${
-                      ['SUSPENDED', 'BANNED', 'DISABLED'].includes(managingStudent.accountStatus.toUpperCase())
-                        ? 'bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300' 
-                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
-                    }`}>
-                      <ShieldCheck size={11} />
-                      {managingStudent.accountStatus}
-                    </span>
+                    </div>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500 font-mono">
-                    @{managingStudent.username}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setManagingStudent(null)}
-                className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="Close settings"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Profile & Academic Details Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {/* Email */}
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</span>
-                  {managingStudent.email && (
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(managingStudent.email, 'Email')}
-                      className="text-slate-400 hover:text-brand-red p-1 rounded-md cursor-pointer"
-                      title="Copy email"
-                    >
-                      <Copy size={13} />
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white truncate">
-                  {managingStudent.email || <span className="text-slate-400 italic font-normal">No email registered</span>}
-                </p>
-              </div>
-
-              {/* Class & Track */}
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Class &amp; Learning Track</span>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <select
-                    value={resolveStudentEducationStage(managingStudent.class, {
-                      isIndependent:
-                        managingStudent.studentType === 'personal' ||
-                        isIndependentEducationLevel(managingStudent.class),
-                      fallback: 'Grade 1',
-                    })}
-                    onChange={async (e) => {
-                      const isIndep =
-                        managingStudent.studentType === 'personal' ||
-                        isIndependentEducationLevel(e.target.value);
-                      const nextClass = resolveStudentEducationStage(e.target.value, {
-                        isIndependent: isIndep,
-                        fallback: 'Grade 1',
-                      });
-                      setManagingStudent(prev => prev ? { ...prev, class: nextClass, grade: nextClass } : null);
-                      setStudents(prev => prev.map(s => s.id === managingStudent.id ? { ...s, class: nextClass, grade: nextClass } : s));
-                      try {
-                        await Promise.all([
-                          updateDoc(doc(db, 'students', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
-                          updateDoc(doc(db, 'individualStudents', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
-                          updateDoc(doc(db, 'users', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
-                        ]);
-                        toast.success(`Updated class to ${nextClass}`);
-                      } catch {
-                        toast.error('Failed to update class');
-                      }
-                    }}
-                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-brand-red"
-                  >
-                    {(managingStudent.studentType === 'personal' || isIndependentEducationLevel(managingStudent.class)) && (
-                      <optgroup label="Adult / Independent Stages">
-                        {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(cls => (
-                          <option key={cls} value={cls}>{cls}</option>
-                        ))}
-                      </optgroup>
-                    )}
-                    <optgroup label="Standard Classes">
-                      {CANONICAL_CLASSES.map(cls => (
-                        <option key={cls} value={cls}>{cls}</option>
-                      ))}
-                    </optgroup>
-                  </select>
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
-                    · <strong>{managingStudent.track || 'Pending Programme Confirmation'}</strong>
-                  </span>
-                </div>
-              </div>
-
-              {/* School / Parent Info */}
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Affiliation &amp; Guardian</span>
-                <p className="mt-1 text-xs font-semibold text-slate-900 dark:text-white truncate">
-                  {managingStudent.schoolName 
-                    ? `School: ${managingStudent.schoolName}` 
-                    : managingStudent.parentName 
-                      ? `Parent: ${managingStudent.parentName} (${managingStudent.parentEmail || managingStudent.parentPhone || 'No contact'})`
-                      : 'Personal Direct Enrollment'}
-                </p>
-              </div>
-
-              {/* Access Code */}
-              <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Portal Access Code</span>
-                  {managingStudent.accessCode && (
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(managingStudent.accessCode, 'Access Code')}
-                      className="text-slate-400 hover:text-brand-red p-1 rounded-md cursor-pointer"
-                      title="Copy access code"
-                    >
-                      <Copy size={13} />
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1 font-mono text-xs font-bold text-brand-red dark:text-red-400 truncate">
-                  {managingStudent.accessCode || <span className="text-slate-400 font-sans italic font-normal">Not generated yet</span>}
-                </p>
-              </div>
-            </div>
-
-            {/* Assigned Mentors Section */}
-            <div className="rounded-2xl border border-purple-200/70 bg-purple-50/30 p-4 dark:border-purple-900/40 dark:bg-purple-950/20 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <UserCheck size={16} className="text-purple-600 dark:text-purple-400" />
-                  <h3 className="text-xs font-black uppercase tracking-wider text-purple-900 dark:text-purple-200">
-                    Assigned Mentors {Array.isArray(managingStudent.assignedTutors) && managingStudent.assignedTutors.length > 0 ? `(${managingStudent.assignedTutors.length})` : managingStudent.tutorName ? '(1)' : '(0)'}
-                  </h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    const target = managingStudent;
-                    setManagingStudent(null);
-                    openAssignMentorModal(target);
-                  }}
-                  className="text-xs font-bold text-purple-700 dark:text-purple-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  onClick={() => setManagingStudent(null)}
+                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-white cursor-pointer"
+                  title="Close settings"
                 >
-                  <Plus size={13} />
-                  <span>Manage Mentors</span>
+                  <X size={18} />
                 </button>
               </div>
 
-              {Array.isArray(managingStudent.assignedTutors) && managingStudent.assignedTutors.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {managingStudent.assignedTutors.map((tm, idx) => (
-                    <div key={idx} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-100 dark:border-purple-900/50 shadow-2xs">
-                      <div className="h-8 w-8 rounded-lg bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 flex items-center justify-center font-bold text-xs shrink-0">
-                        {tm.tutorName.charAt(0)}
+              {/* Clean Segmented Tab Rail */}
+              <div className="border-b border-slate-200/80 bg-slate-50/70 px-6 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/50 overflow-x-auto no-scrollbar">
+                <div className="inline-flex items-center gap-1 rounded-xl bg-slate-200/60 p-1 dark:bg-zinc-900">
+                  {tabs.map((tab) => {
+                    const active = manageModalTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setManageModalTab(tab.id)}
+                        className={`rounded-lg px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-2xs dark:bg-zinc-800 dark:text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Scrollable Tab Body */}
+              <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                {manageModalTab === 'overview' && (
+                  <>
+                    {/* Profile & Credentials Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {/* Email */}
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">Email Address</span>
+                          {managingStudent.email && (
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(managingStudent.email, 'Email')}
+                              className="text-slate-400 hover:text-[#B91C1C] p-1 rounded-md cursor-pointer"
+                              title="Copy email"
+                            >
+                              <Copy size={13} />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-1 text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {managingStudent.email || <span className="text-slate-400 font-normal">No email registered</span>}
+                        </p>
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {tm.tutorName}
+
+                      {/* Class & Track */}
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">Class / Education Stage</span>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <select
+                            value={resolveStudentEducationStage(managingStudent.class, {
+                              isIndependent:
+                                managingStudent.studentType === 'personal' ||
+                                isIndependentEducationLevel(managingStudent.class),
+                              fallback: 'Grade 1',
+                            })}
+                            onChange={async (e) => {
+                              const isIndep =
+                                managingStudent.studentType === 'personal' ||
+                                isIndependentEducationLevel(e.target.value);
+                              const nextClass = resolveStudentEducationStage(e.target.value, {
+                                isIndependent: isIndep,
+                                fallback: 'Grade 1',
+                              });
+                              setManagingStudent(prev => prev ? { ...prev, class: nextClass, grade: nextClass } : null);
+                              setStudents(prev => prev.map(s => s.id === managingStudent.id ? { ...s, class: nextClass, grade: nextClass } : s));
+                              try {
+                                await Promise.all([
+                                  updateDoc(doc(db, 'students', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                                  updateDoc(doc(db, 'individualStudents', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                                  updateDoc(doc(db, 'users', managingStudent.id), { class: nextClass, grade: nextClass, ...(isIndep ? { educationLevel: nextClass } : {}) }).catch(() => undefined),
+                                ]);
+                                toast.success(`Updated class to ${nextClass}`);
+                              } catch {
+                                toast.error('Failed to update class');
+                              }
+                            }}
+                            className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#B91C1C]"
+                          >
+                            {(managingStudent.studentType === 'personal' || isIndependentEducationLevel(managingStudent.class)) && (
+                              <optgroup label="Adult / Independent Stages">
+                                {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(cls => (
+                                  <option key={cls} value={cls}>{cls}</option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label="Standard Classes">
+                              {CANONICAL_CLASSES.map(cls => (
+                                <option key={cls} value={cls}>{cls}</option>
+                              ))}
+                            </optgroup>
+                          </select>
+                          <span className="text-xs font-medium text-slate-600 dark:text-zinc-300 truncate">
+                            · {managingStudent.track || 'Pending Programme'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* School / Parent Info */}
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">Affiliation &amp; Guardian</span>
+                        <p className="mt-1 text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {managingStudent.schoolName
+                            ? `School: ${managingStudent.schoolName}`
+                            : managingStudent.parentName
+                              ? `Parent: ${managingStudent.parentName} (${managingStudent.parentEmail || managingStudent.parentPhone || 'No contact'})`
+                              : 'Personal Direct Enrollment'}
                         </p>
-                        <p className="text-[10px] text-purple-600 dark:text-purple-400 truncate">
-                          {tm.role || 'Mentor'} {tm.trackOrSubject ? `• ${tm.trackOrSubject}` : ''}
-                        </p>
+                      </div>
+
+                      {/* Portal Access Code */}
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">Portal Access Code</span>
+                          <div className="flex items-center gap-1.5">
+                            {managingStudent.accessCode && !editingAccessCode && (
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(managingStudent.accessCode, 'Access Code')}
+                                className="text-slate-400 hover:text-[#B91C1C] p-1 rounded-md cursor-pointer"
+                                title="Copy access code"
+                              >
+                                <Copy size={13} />
+                              </button>
+                            )}
+                            {!editingAccessCode && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={savingAccessCode}
+                                  onClick={() => {
+                                    setAccessCodeDraft(managingStudent.accessCode || '');
+                                    setEditingAccessCode(true);
+                                  }}
+                                  className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 hover:border-[#B91C1C] hover:text-[#B91C1C] px-2 py-0.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 inline-flex items-center gap-1 cursor-pointer"
+                                  title="Edit access code"
+                                >
+                                  <Edit2 size={11} /> Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingAccessCode}
+                                  onClick={() => void issueCredentials(managingStudent, undefined, false)}
+                                  className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 hover:border-[#B91C1C] hover:text-[#B91C1C] px-2 py-0.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  title="Generate new random access code"
+                                >
+                                  <RefreshCw size={11} className={savingAccessCode ? 'animate-spin' : ''} /> Generate
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {editingAccessCode ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={accessCodeDraft}
+                              onChange={(e) => setAccessCodeDraft(e.target.value.toUpperCase())}
+                              placeholder="e.g. CADET-AB12-345"
+                              className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 font-mono text-xs font-bold text-slate-900 dark:text-white uppercase focus:border-[#B91C1C] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingAccessCode || accessCodeDraft.trim().length < 4}
+                              onClick={() => void issueCredentials(managingStudent, accessCodeDraft, false)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Save size={12} /> Save
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingAccessCode}
+                              onClick={() => {
+                                setEditingAccessCode(false);
+                                setAccessCodeDraft('');
+                              }}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                              title="Cancel"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="font-mono text-xs font-bold text-[#B91C1C] dark:text-red-400 truncate">
+                            {managingStudent.accessCode || <span className="text-slate-400 font-sans font-normal">Not set — click Edit or Generate</span>}
+                          </p>
+                        )}
                       </div>
                     </div>
-                  ))}
-                </div>
-              ) : managingStudent.tutorName ? (
-                <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-100 dark:border-purple-900/50">
-                  <div className="h-8 w-8 rounded-lg bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 flex items-center justify-center font-bold text-xs shrink-0">
-                    {managingStudent.tutorName.charAt(0)}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {managingStudent.tutorName}
-                    </p>
-                    <p className="text-[10px] text-purple-600 dark:text-purple-400 truncate">
-                      Lead Mentor
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-                  No mentors currently assigned to this student. Click "Manage Mentors" above to assign faculty.
-                </p>
-              )}
-            </div>
 
-            {/* Recursive Programme Pathway & Prior-Learning Recognition Configuration */}
-            <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 dark:border-slate-800 dark:bg-slate-950/40 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white">
-                    Recursive Programme Pathway &amp; Prior-Learning Recognition
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Assign roots, branches, or specific nested sub-programmes and mark any verified prior-learning credits.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const ext = extractStudentSelectedProgramIds(managingStudent, programsMap);
-                    setEditingPathwayIds(ext.selectedProgramIds);
-                    setEditingOptionalIds(ext.optionalProgramIds);
-                    setEditingDeliveryType(managingStudent.deliveryType || 'PUBLIC_GROUP');
-                  }}
-                  className="text-[11px] font-bold text-indigo-600 hover:underline"
-                >
-                  Load Current Selection
-                </button>
-              </div>
+                    {/* Unified Account Operations */}
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">Quick Actions</h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetId = managingStudent.id;
+                            setManagingStudent(null);
+                            setResourceForm(prev => ({ ...prev, studentId: targetId }));
+                            setShowResourceModal(true);
+                          }}
+                          className="flex items-center gap-3 p-3.5 rounded-xl border border-slate-200 bg-white hover:border-[#B91C1C] text-left transition-colors dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-[#B91C1C] cursor-pointer"
+                        >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                            <Send size={15} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">Send Resource</p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">Dispatch link, meeting, or material</p>
+                          </div>
+                        </button>
 
-              <ProgramHierarchySelector
-                programsMap={programsMap}
-                selectedProgramIds={
-                  editingPathwayIds.length > 0
-                    ? editingPathwayIds
-                    : extractStudentSelectedProgramIds(managingStudent, programsMap).selectedProgramIds
-                }
-                onChangeSelectedProgramIds={setEditingPathwayIds}
-                optionalProgramIds={editingOptionalIds}
-                onChangeOptionalProgramIds={setEditingOptionalIds}
-                priorRecognisedProgramIds={editingPriorIds}
-                onChangePriorRecognisedProgramIds={setEditingPriorIds}
-                deliveryType={editingDeliveryType}
-                onChangeDeliveryType={(deliv) => setEditingDeliveryType(deliv)}
-                allowOptionalToggle={true}
-                allowPriorLearningToggle={true}
-                compact={true}
-              />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = managingStudent;
+                            setManagingStudent(null);
+                            openAssignMentorModal(target);
+                          }}
+                          className="flex items-center gap-3 p-3.5 rounded-xl border border-slate-200 bg-white hover:border-[#B91C1C] text-left transition-colors dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-[#B91C1C] cursor-pointer"
+                        >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                            <UserCheck size={15} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">Manage Mentors</p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">Assign lead coach or instructors</p>
+                          </div>
+                        </button>
 
-              <div className="flex justify-end pt-1">
-                <button
-                  type="button"
-                  disabled={savingPathway}
-                  onClick={async () => {
-                    setSavingPathway(true);
-                    try {
-                      const scope = await saveStudentPathwayConfiguration({
-                        studentId: managingStudent.id,
-                        studentUid: managingStudent.firebaseUid,
-                        selectedProgramIds: editingPathwayIds,
-                        optionalProgramIds: editingOptionalIds,
-                        deliveryType: editingDeliveryType,
-                        programsMap,
-                      });
-                      const actorUid = auth.currentUser?.uid || 'admin';
-                      const actorName =
-                        auth.currentUser?.displayName || auth.currentUser?.email || 'Administrator';
-                      for (const pid of editingPriorIds) {
-                        const prog = programsMap.get(pid);
-                        if (prog) {
-                          await submitPriorLearningRecognition({
-                            studentId: managingStudent.id,
-                            studentName: managingStudent.fullName,
-                            program: prog,
-                            programsMap,
-                            recognitionType: 'PRIOR_COMPLETION',
-                            evidenceReference: 'Verified by administrator in Student Pathway Inspector',
-                            verificationNotes: 'Prior-learning recognition approved.',
-                            actorUid,
-                            actorName,
-                            actorRole: 'ADMIN',
-                            approveImmediately: true,
-                          });
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={async () => {
+                            const target = managingStudent;
+                            setManagingStudent(null);
+                            await issueCredentials(target);
+                          }}
+                          className="flex items-center gap-3 p-3.5 rounded-xl border border-slate-200 bg-white hover:border-[#B91C1C] text-left transition-colors dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-[#B91C1C] cursor-pointer disabled:opacity-50"
+                        >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                            <KeyRound size={15} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">Issue Access Pack</p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">Generate and copy login passcode</p>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const target = managingStudent;
+                            setManagingStudent(null);
+                            await toggleStudentStatus(target);
+                          }}
+                          className="flex items-center gap-3 p-3.5 rounded-xl border border-slate-200 bg-white hover:border-[#B91C1C] text-left transition-colors dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-[#B91C1C] cursor-pointer"
+                        >
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-200">
+                            <ShieldCheck size={15} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white">
+                              {isSuspended ? 'Reactivate Student' : 'Suspend Student'}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {isSuspended ? 'Restore portal access' : 'Pause portal access'}
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Danger Zone */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-zinc-800">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={async () => {
+                          const target = managingStudent;
+                          setManagingStudent(null);
+                          await deleteStudent(target);
+                        }}
+                        className="w-full flex items-center justify-between p-3.5 rounded-xl border border-red-200/80 bg-red-50/40 hover:bg-red-50 text-[#B91C1C] dark:border-red-900/40 dark:bg-red-950/20 dark:hover:bg-red-950/35 dark:text-red-400 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <Trash2 size={15} />
+                          <div className="text-left">
+                            <p className="text-xs font-bold">Delete Student Record</p>
+                            <p className="text-[11px] text-red-700/75 dark:text-red-400/80">Permanently remove scholar record and dispatches</p>
+                          </div>
+                        </div>
+                        <span className="text-xs font-bold">Delete</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {manageModalTab === 'academics' && (
+                  <>
+                    {/* Assigned Mentors Section */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <UserCheck size={15} className="text-slate-700 dark:text-zinc-300" />
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                            Assigned Mentors ({mentorCount})
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = managingStudent;
+                            setManagingStudent(null);
+                            openAssignMentorModal(target);
+                          }}
+                          className="text-xs font-bold text-[#B91C1C] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus size={13} />
+                          <span>Manage Mentors</span>
+                        </button>
+                      </div>
+
+                      {Array.isArray(managingStudent.assignedTutors) && managingStudent.assignedTutors.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {managingStudent.assignedTutors.map((tm, idx) => (
+                            <div key={idx} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800">
+                              <div className="h-8 w-8 rounded-lg bg-[#0F172A] dark:bg-zinc-800 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                                {tm.tutorName.charAt(0)}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  {tm.tutorName}
+                                </p>
+                                <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                                  {tm.role || 'Mentor'}{tm.trackOrSubject ? ` · ${tm.trackOrSubject}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : managingStudent.tutorName ? (
+                        <div className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800">
+                          <div className="h-8 w-8 rounded-lg bg-[#0F172A] dark:bg-zinc-800 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                            {managingStudent.tutorName.charAt(0)}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {managingStudent.tutorName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              Lead Mentor
+                            </p>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500 dark:text-zinc-400">
+                          No mentors assigned yet. Click Manage Mentors above to assign faculty.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Recursive Programme Pathway & Prior-Learning Recognition */}
+                    <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                            Programme Pathway &amp; Prior-Learning Recognition
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            Assign programmes or sub-programmes and mark verified prior-learning credits.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ext = extractStudentSelectedProgramIds(managingStudent, programsMap);
+                            setEditingPathwayIds(ext.selectedProgramIds);
+                            setEditingOptionalIds(ext.optionalProgramIds);
+                            setEditingDeliveryType(managingStudent.deliveryType || 'PUBLIC_GROUP');
+                          }}
+                          className="text-xs font-bold text-[#B91C1C] hover:underline cursor-pointer"
+                        >
+                          Load Current Selection
+                        </button>
+                      </div>
+
+                      <ProgramHierarchySelector
+                        programsMap={programsMap}
+                        selectedProgramIds={
+                          editingPathwayIds.length > 0
+                            ? editingPathwayIds
+                            : extractStudentSelectedProgramIds(managingStudent, programsMap).selectedProgramIds
                         }
-                      }
-                      const nextTrackLabel =
-                        scope.selectedNodes.length > 0
-                          ? scope.selectedNodes.map((n) => n.title).join(', ')
-                          : 'Pending Programme Confirmation';
-                      setManagingStudent((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              track: nextTrackLabel,
-                              selectedProgramIds: editingPathwayIds,
-                              optionalProgramIds: editingOptionalIds,
-                              deliveryType: editingDeliveryType,
+                        onChangeSelectedProgramIds={setEditingPathwayIds}
+                        optionalProgramIds={editingOptionalIds}
+                        onChangeOptionalProgramIds={setEditingOptionalIds}
+                        priorRecognisedProgramIds={editingPriorIds}
+                        onChangePriorRecognisedProgramIds={setEditingPriorIds}
+                        deliveryType={editingDeliveryType}
+                        onChangeDeliveryType={(deliv) => setEditingDeliveryType(deliv)}
+                        allowOptionalToggle={true}
+                        allowPriorLearningToggle={true}
+                        compact={true}
+                      />
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          disabled={savingPathway}
+                          onClick={async () => {
+                            setSavingPathway(true);
+                            try {
+                              const scope = await saveStudentPathwayConfiguration({
+                                studentId: managingStudent.id,
+                                studentUid: managingStudent.firebaseUid,
+                                selectedProgramIds: editingPathwayIds,
+                                optionalProgramIds: editingOptionalIds,
+                                deliveryType: editingDeliveryType,
+                                programsMap,
+                              });
+                              const actorUid = auth.currentUser?.uid || 'admin';
+                              const actorName =
+                                auth.currentUser?.displayName || auth.currentUser?.email || 'Administrator';
+                              for (const pid of editingPriorIds) {
+                                const prog = programsMap.get(pid);
+                                if (prog) {
+                                  await submitPriorLearningRecognition({
+                                    studentId: managingStudent.id,
+                                    studentName: managingStudent.fullName,
+                                    program: prog,
+                                    programsMap,
+                                    recognitionType: 'PRIOR_COMPLETION',
+                                    evidenceReference: 'Verified by administrator in Student Pathway Inspector',
+                                    verificationNotes: 'Prior-learning recognition approved.',
+                                    actorUid,
+                                    actorName,
+                                    actorRole: 'ADMIN',
+                                    approveImmediately: true,
+                                  });
+                                }
+                              }
+                              const nextTrackLabel =
+                                scope.selectedNodes.length > 0
+                                  ? scope.selectedNodes.map((n) => n.title).join(', ')
+                                  : 'Pending Programme Confirmation';
+                              setManagingStudent((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      track: nextTrackLabel,
+                                      selectedProgramIds: editingPathwayIds,
+                                      optionalProgramIds: editingOptionalIds,
+                                      deliveryType: editingDeliveryType,
+                                    }
+                                  : null
+                              );
+                              toast.success('Updated student programme pathway & prior-learning credits.');
+                              await loadAllData();
+                            } catch (err: any) {
+                              toast.error(err?.message || 'Failed to update student pathway');
+                            } finally {
+                              setSavingPathway(false);
                             }
-                          : null
-                      );
-                      toast.success('Updated student programme pathway & prior-learning credits.');
-                      await loadAllData();
-                    } catch (err: any) {
-                      toast.error(err?.message || 'Failed to update student pathway');
-                    } finally {
-                      setSavingPathway(false);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl bg-brand-red text-white text-xs font-bold hover:bg-red-700 disabled:opacity-50"
-                >
-                  {savingPathway ? 'Saving Pathway...' : 'Save Pathway & Prior Credits'}
-                </button>
-              </div>
-            </div>
-
-            {isSuperAdmin && (
-              <StudentCodingLabAccessPanel
-                student={{
-                  id: managingStudent.id,
-                  studentsDocId: managingStudent.studentsDocId,
-                  individualStudentDocId: managingStudent.individualStudentDocId,
-                  docSource: managingStudent.docSource,
-                  fullName: managingStudent.fullName,
-                  studentType: managingStudent.studentType,
-                  schoolId: managingStudent.schoolId,
-                  schoolName: managingStudent.schoolName,
-                  accountStatus: managingStudent.accountStatus,
-                  class: managingStudent.class,
-                  programId: managingStudent.selectedProgramIds?.[0],
-                  codingLabAccessOverride: managingStudent.codingLabAccessOverride || null,
-                }}
-                schoolDoc={
-                  managingStudent.schoolId
-                    ? schools.find((sc) => sc.id === managingStudent.schoolId)?.rawData || null
-                    : null
-                }
-                onOverrideUpdated={(nextOverride) => {
-                  setManagingStudent((prev) =>
-                    prev ? { ...prev, codingLabAccessOverride: nextOverride } : null
-                  );
-                  setStudents((prev) =>
-                    prev.map((st) =>
-                      st.id === managingStudent.id
-                        ? { ...st, codingLabAccessOverride: nextOverride }
-                        : st
-                    )
-                  );
-                }}
-              />
-            )}
-
-            {isSuperAdmin && (
-              <StudentProgrammePaymentsPanel
-                student={{
-                  id: managingStudent.id,
-                  firebaseUid: managingStudent.firebaseUid,
-                  studentsDocId: managingStudent.studentsDocId,
-                  individualStudentDocId: managingStudent.individualStudentDocId,
-                  fullName: managingStudent.fullName,
-                  email: managingStudent.email,
-                  schoolId: managingStudent.schoolId,
-                  schoolName: managingStudent.schoolName,
-                }}
-              />
-            )}
-
-            {/* Actions Grid */}
-            <div className="space-y-2.5">
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">Student Operations &amp; Actions</span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {/* Send Resource */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetId = managingStudent.id;
-                    setManagingStudent(null);
-                    setResourceForm(prev => ({ ...prev, studentId: targetId }));
-                    setShowResourceModal(true);
-                  }}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-brand-red hover:bg-brand-red/5 text-left transition-all dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-brand-red cursor-pointer"
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-red/10 text-brand-red">
-                    <Send size={15} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">Send Resource</p>
-                    <p className="text-[11px] text-slate-500 truncate">Dispatch link, meeting or material</p>
-                  </div>
-                </button>
-
-                {/* Manage Mentors */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = managingStudent;
-                    setManagingStudent(null);
-                    openAssignMentorModal(target);
-                  }}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-purple-600 hover:bg-purple-50/50 text-left transition-all dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-purple-600 cursor-pointer"
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300">
-                    <UserCheck size={15} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">Manage Mentors</p>
-                    <p className="text-[11px] text-slate-500 truncate">Assign lead coach or tutors</p>
-                  </div>
-                </button>
-
-                {/* Access Pack */}
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={async () => {
-                    const target = managingStudent;
-                    setManagingStudent(null);
-                    await issueCredentials(target);
-                  }}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-amber-500 hover:bg-amber-50/50 text-left transition-all dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-amber-500 cursor-pointer disabled:opacity-50"
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
-                    <KeyRound size={15} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">Access Pack</p>
-                    <p className="text-[11px] text-slate-500 truncate">Re-issue login passcode</p>
-                  </div>
-                </button>
-
-                {/* Toggle Status (Suspend / Reactivate) */}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const target = managingStudent;
-                    setManagingStudent(null);
-                    await toggleStudentStatus(target);
-                  }}
-                  className="flex items-center gap-3 p-3.5 rounded-2xl border border-slate-200 bg-white hover:border-slate-400 hover:bg-slate-50 text-left transition-all dark:border-slate-800 dark:bg-slate-950/70 dark:hover:border-slate-600 cursor-pointer"
-                >
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    <ShieldCheck size={15} />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 dark:text-white">
-                      {['SUSPENDED', 'BANNED', 'DISABLED'].includes(managingStudent.accountStatus.toUpperCase()) ? 'Reactivate Student' : 'Suspend Student'}
-                    </p>
-                    <p className="text-[11px] text-slate-500 truncate">
-                      {['SUSPENDED', 'BANNED', 'DISABLED'].includes(managingStudent.accountStatus.toUpperCase()) ? 'Restore portal access' : 'Pause portal access'}
-                    </p>
-                  </div>
-                </button>
-              </div>
-
-              {/* Danger Action: Delete Student */}
-              <div className="pt-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={async () => {
-                    const target = managingStudent;
-                    setManagingStudent(null);
-                    await deleteStudent(target);
-                  }}
-                  className="w-full flex items-center justify-between p-3.5 rounded-2xl border border-red-200/80 bg-red-50/50 hover:bg-red-100/70 text-red-700 dark:border-red-900/40 dark:bg-red-950/20 dark:hover:bg-red-950/40 transition-all cursor-pointer disabled:opacity-50"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Trash2 size={16} />
-                    <div className="text-left">
-                      <p className="text-xs font-bold">Delete Student Record</p>
-                      <p className="text-[10px] text-red-600/80 dark:text-red-400">Permanently erase student record &amp; dispatches</p>
+                          }}
+                          className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-bold hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingPathway ? 'Saving Pathway...' : 'Save Pathway & Credits'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <span className="text-[11px] font-black uppercase tracking-wider text-red-700 dark:text-red-400">Delete</span>
+                  </>
+                )}
+
+                {manageModalTab === 'coding-lab' && isSuperAdmin && (
+                  <StudentCodingLabAccessPanel
+                    student={{
+                      id: managingStudent.id,
+                      studentsDocId: managingStudent.studentsDocId,
+                      individualStudentDocId: managingStudent.individualStudentDocId,
+                      docSource: managingStudent.docSource,
+                      fullName: managingStudent.fullName,
+                      studentType: managingStudent.studentType,
+                      schoolId: managingStudent.schoolId,
+                      schoolName: managingStudent.schoolName,
+                      accountStatus: managingStudent.accountStatus,
+                      class: managingStudent.class,
+                      programId: managingStudent.selectedProgramIds?.[0],
+                      codingLabAccessOverride: managingStudent.codingLabAccessOverride || null,
+                    }}
+                    schoolDoc={
+                      managingStudent.schoolId
+                        ? schools.find((sc) => sc.id === managingStudent.schoolId)?.rawData || null
+                        : null
+                    }
+                    onOverrideUpdated={(nextOverride) => {
+                      setManagingStudent((prev) =>
+                        prev ? { ...prev, codingLabAccessOverride: nextOverride } : null
+                      );
+                      setStudents((prev) =>
+                        prev.map((st) =>
+                          st.id === managingStudent.id
+                            ? { ...st, codingLabAccessOverride: nextOverride }
+                            : st
+                        )
+                      );
+                    }}
+                  />
+                )}
+
+                {manageModalTab === 'payments' && isSuperAdmin && (
+                  <StudentProgrammePaymentsPanel
+                    student={{
+                      id: managingStudent.id,
+                      firebaseUid: managingStudent.firebaseUid,
+                      studentsDocId: managingStudent.studentsDocId,
+                      individualStudentDocId: managingStudent.individualStudentDocId,
+                      fullName: managingStudent.fullName,
+                      email: managingStudent.email,
+                      schoolId: managingStudent.schoolId,
+                      schoolName: managingStudent.schoolName,
+                    }}
+                  />
+                )}
+              </div>
+
+              {/* Sticky Footer */}
+              <div className="border-t border-slate-200/80 bg-slate-50/50 px-6 py-3.5 dark:border-zinc-800 dark:bg-zinc-950/40 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setManagingStudent(null)}
+                  className="min-h-9 px-5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Done
                 </button>
               </div>
             </div>
-
-            {/* Footer */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setManagingStudent(null)}
-                className="min-h-10 px-5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Close Settings
-              </button>
-            </div>
-
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: Assign Tutor */}
       {assigningTutorStudent && (
@@ -3406,17 +3548,17 @@ const AdminStudents: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-900/40 dark:bg-amber-950/20">
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#B91C1C]/30 bg-red-50/30 p-3 dark:border-red-900/50 dark:bg-red-950/15">
                   <div className="min-w-0">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">Student Access Code</p>
-                    <p className="mt-0.5 truncate font-mono text-sm font-black text-brand-red dark:text-red-400">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Student Access Code</p>
+                    <p className="mt-0.5 truncate font-mono text-sm font-black text-[#B91C1C] dark:text-red-400">
                       {credentials.accessCode}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => copyToClipboard(credentials.accessCode, 'Access Code')}
-                    className="rounded-lg p-2 text-amber-700 hover:bg-white hover:text-brand-red dark:hover:bg-slate-800"
+                    className="rounded-lg p-2 text-slate-500 hover:bg-white hover:text-[#B91C1C] dark:hover:bg-zinc-800 cursor-pointer"
                     title="Copy access code"
                   >
                     <Copy size={15} />

@@ -56,7 +56,7 @@ const EDITOR_STEPS: Array<{ id: EditorStepId; title: string }> = [
   { id: 2, title: 'Structure' },
   { id: 3, title: 'Curriculum' },
   { id: 4, title: 'Delivery' },
-  { id: 5, title: 'Features' },
+  { id: 5, title: 'Access & Features' },
 ];
 
 export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
@@ -118,6 +118,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
   const [displayPricingText, setDisplayPricingText] = useState('');
 
   // Step 5: Features, Access & Managed Catalogue Indicators
+  const [hasCodingLab, setHasCodingLab] = useState<boolean>(false);
   const [hasEdclub, setHasEdclub] = useState<boolean>(false);
   const [isGeneralProgram, setIsGeneralProgram] = useState<boolean>(false);
   const [hasResources, setHasResources] = useState<boolean>(true);
@@ -176,7 +177,8 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setCurriculumSummary(editingProgram.curriculumSummary || '');
       setCurriculumModules([...(editingProgram.curriculum || [])]);
       setLearningObjectives([...(editingProgram.learningObjectives || [])]);
-      setHasEdclub(Boolean(editingProgram.hasEdclub));
+      setHasCodingLab(Boolean(editingProgram.hasCodingLab));
+      setHasEdclub(Boolean(editingProgram.hasEdclub || (editingProgram as any).hasEdClub));
       setIsGeneralProgram(Boolean(editingProgram.isGeneralProgram));
       setHasResources(editingProgram.hasResources !== false);
       setHasAssessments(editingProgram.hasAssessments !== false);
@@ -234,6 +236,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setCurriculumSummary('');
       setCurriculumModules([]);
       setLearningObjectives([]);
+      setHasCodingLab(false);
       setHasEdclub(false);
       setIsGeneralProgram(false);
       setHasResources(true);
@@ -407,6 +410,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         curriculum: curriculumModules,
         learningObjectives,
         outcomes: learningObjectives,
+        hasCodingLab,
         hasEdclub,
         isGeneralProgram,
         hasResources,
@@ -448,7 +452,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
             <button
               type="button"
               onClick={() => handleCommit('DRAFT')}
-              className="px-4 py-2 rounded-xl border border-indigo-200 bg-indigo-50/50 text-xs font-bold text-indigo-900 hover:bg-indigo-100/70 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
             >
               Save Draft
             </button>
@@ -609,6 +613,80 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     className="w-full p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 text-xs sm:text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-slate-400"
                   />
                 </div>
+
+                {/* Quick Portal Modules & Included Resources Selector */}
+                <div className="pt-2">
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-xs font-bold text-slate-800">
+                      Included Portal Access &amp; Resources
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setActiveStep(5)}
+                      className="text-[11px] font-bold text-[#B91C1C] hover:underline"
+                    >
+                      All Access Settings &rarr;
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {[
+                      {
+                        label: 'Coding Lab Access',
+                        desc: 'Interactive Coding Lab studio',
+                        checked: hasCodingLab,
+                        onChange: setHasCodingLab,
+                      },
+                      {
+                        label: 'EdClub / Club Access',
+                        desc: 'Typing & practice club portal',
+                        checked: hasEdclub,
+                        onChange: setHasEdclub,
+                      },
+                      {
+                        label: 'Live Online Classes',
+                        desc: 'Scheduled virtual classes & links',
+                        checked: hasLiveClasses,
+                        onChange: setHasLiveClasses,
+                      },
+                      {
+                        label: 'CBT Assessments',
+                        desc: 'Quizzes, exams & grading',
+                        checked: hasAssessments,
+                        onChange: setHasAssessments,
+                      },
+                      {
+                        label: 'Learning Resources',
+                        desc: 'Worksheets, slides & downloads',
+                        checked: hasResources,
+                        onChange: setHasResources,
+                      },
+                    ].map((mod) => (
+                      <label
+                        key={mod.label}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                          mod.checked
+                            ? 'border-[#B91C1C]/40 bg-red-50/35'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-slate-900 block truncate">
+                            {mod.label}
+                          </span>
+                          <span className="text-[10px] text-slate-500 block truncate">
+                            {mod.desc}
+                          </span>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={mod.checked}
+                          onChange={(e) => mod.onChange(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-300 text-[#B91C1C] shrink-0"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {/* Right 5 Columns: Cover Image Upload Dropzone (Matches Image 2 Middle-Left!) */}
@@ -627,7 +705,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
 
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/30 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center min-h-[210px] relative overflow-hidden"
+                  className="border-2 border-dashed border-slate-300 hover:border-[#B91C1C] bg-slate-50/60 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center min-h-[210px] relative overflow-hidden"
                 >
                   {featuredImage ? (
                     <div className="w-full space-y-2">
@@ -636,16 +714,16 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                         alt="Programme cover preview"
                         className="w-full h-36 object-cover rounded-xl border border-slate-200 mx-auto"
                       />
-                      <span className="inline-block text-xs font-bold text-indigo-700 hover:underline">
+                      <span className="inline-block text-xs font-bold text-[#B91C1C] hover:underline">
                         Click to change cover image
                       </span>
                     </div>
                   ) : (
                     <>
-                      <div className="w-12 h-12 rounded-full bg-indigo-100/80 text-indigo-700 flex items-center justify-center mb-3">
-                        <UploadCloud size={24} />
+                      <div className="w-12 h-12 rounded-full bg-white border border-slate-200 text-slate-700 flex items-center justify-center mb-3">
+                        <UploadCloud size={22} />
                       </div>
-                      <div className="text-sm font-extrabold text-indigo-950">
+                      <div className="text-sm font-extrabold text-slate-900">
                         Click to upload
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
@@ -1085,17 +1163,34 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
           {/* STEP 5: FEATURES & ACCESS */}
           {activeStep === 5 && (
             <div className="space-y-5 max-w-4xl">
-              <h3 className="text-base font-extrabold text-slate-900">
-                Platform Features &amp; Access
-              </h3>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Platform Features &amp; Portal Access
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure which interactive modules, clubs, live classes, and resources are unlocked automatically for students enrolled in this programme.
+                </p>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 {[
                   {
-                    label: 'EdClub Keyboarding & Practice Integration',
-                    desc: 'Enable EdClub practice portal access for enrolled learners',
+                    label: 'Coding Lab (Interactive Code & Robotics Studio)',
+                    desc: 'Automatically unlock Coding Lab for active learners enrolled in this programme',
+                    checked: hasCodingLab,
+                    onChange: setHasCodingLab,
+                  },
+                  {
+                    label: 'EdClub Keyboarding & Practice Club',
+                    desc: 'Enable EdClub typing and practice club portal access for enrolled learners',
                     checked: hasEdclub,
                     onChange: setHasEdclub,
+                  },
+                  {
+                    label: 'Live Online Classes & Virtual Classroom Links',
+                    desc: 'Enable scheduled live online classes and meeting links for cohorts',
+                    checked: hasLiveClasses,
+                    onChange: setHasLiveClasses,
                   },
                   {
                     label: 'Downloadable Learning Resources',
@@ -1105,20 +1200,18 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                   },
                   {
                     label: 'CBT Assessments & Grading',
-                    desc: 'Enable native assessments and progress grading',
+                    desc: 'Enable native assessments, quizzes, and progress grading',
                     checked: hasAssessments,
                     onChange: setHasAssessments,
-                  },
-                  {
-                    label: 'Live Virtual Classroom Links',
-                    desc: 'Enable scheduled live class links for cohorts',
-                    checked: hasLiveClasses,
-                    onChange: setHasLiveClasses,
                   },
                 ].map((feat, i) => (
                   <label
                     key={i}
-                    className="p-4 rounded-xl border border-slate-200 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-50"
+                    className={`p-4 rounded-xl border flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                      feat.checked
+                        ? 'border-[#B91C1C]/40 bg-red-50/35'
+                        : 'border-slate-200 hover:bg-slate-50'
+                    }`}
                   >
                     <div>
                       <span className="font-bold text-slate-900 block">
@@ -1218,7 +1311,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                 </div>
               </div>
               {uploadingCover && (
-                <p className="text-xs font-semibold text-indigo-700">
+                <p className="text-xs font-semibold text-slate-600">
                   Uploading cover image to Cloudinary...
                 </p>
               )}

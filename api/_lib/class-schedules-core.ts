@@ -385,6 +385,33 @@ export function classifyScheduleApiError(error: any): {
       message: "Malformed JSON request payload.",
     };
   }
+  const numericCode = Number(error?.code);
+  if (
+    numericCode === 8 ||
+    code === "resource-exhausted" ||
+    code === "RESOURCE_EXHAUSTED" ||
+    msg.includes("RESOURCE_EXHAUSTED") ||
+    msg.includes("Quota exceeded") ||
+    msg.includes("429")
+  ) {
+    return {
+      statusCode: 429,
+      code: "QUOTA_EXHAUSTED",
+      message: "Schedule service is temporarily rate-limited. Please retry shortly.",
+    };
+  }
+  if (
+    msg.includes("Firebase Admin") ||
+    msg.includes("not configured") ||
+    numericCode === 14 ||
+    code === "unavailable"
+  ) {
+    return {
+      statusCode: 503,
+      code: "SERVICE_UNAVAILABLE",
+      message: "Schedule backend is temporarily unavailable.",
+    };
+  }
   return {
     statusCode: 500,
     code: "INTERNAL_ERROR",

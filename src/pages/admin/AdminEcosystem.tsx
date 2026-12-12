@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cloud,
   ExternalLink,
+  FolderOpen,
   Globe,
   KeyRound,
   RefreshCw,
@@ -13,7 +14,6 @@ import {
   School,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Users,
   Webhook,
   XCircle,
@@ -264,7 +264,7 @@ const AdminEcosystem: React.FC = () => {
             to="/admin/ecosystem/showcase-submissions"
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors"
           >
-            <Sparkles size={14} />
+            <FolderOpen size={14} />
             Incoming Showcase Submissions
             {metrics.pendingShowcaseReviewCount > 0 && (
               <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-[11px] font-black tabular-nums">
@@ -355,7 +355,7 @@ const AdminEcosystem: React.FC = () => {
         <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Showcase Publication Pipeline</span>
-            <Sparkles size={16} className="text-[#B91C1C]" />
+            <FolderOpen size={16} className="text-[#B91C1C]" />
           </div>
           <p className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
             {metrics.pendingShowcaseReviewCount}

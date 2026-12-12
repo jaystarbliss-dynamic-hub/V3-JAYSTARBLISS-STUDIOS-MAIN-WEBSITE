@@ -182,7 +182,14 @@ export const AdminPrograms: React.FC = () => {
   }, []);
 
   const handlePersistProgram = useCallback(async (prog: PreviewProgramRecord) => {
-    const cleanPayload = JSON.parse(JSON.stringify(prog));
+    const cleanPayload = JSON.parse(
+      JSON.stringify({
+        ...prog,
+        hasCodingLab: Boolean(prog.hasCodingLab),
+        hasEdclub: Boolean(prog.hasEdclub),
+        hasEdClub: Boolean(prog.hasEdclub),
+      })
+    );
     await setDoc(doc(db, 'programs', prog.id), cleanPayload, { merge: true });
   }, []);
 
@@ -197,7 +204,14 @@ export const AdminPrograms: React.FC = () => {
     async (progs: PreviewProgramRecord[]) => {
       const batch = writeBatch(db);
       progs.slice(0, 400).forEach((p) => {
-        const clean = JSON.parse(JSON.stringify(p));
+        const clean = JSON.parse(
+          JSON.stringify({
+            ...p,
+            hasCodingLab: Boolean(p.hasCodingLab),
+            hasEdclub: Boolean(p.hasEdclub),
+            hasEdClub: Boolean(p.hasEdclub),
+          })
+        );
         batch.set(doc(db, 'programs', p.id), clean, { merge: true });
       });
       await batch.commit();

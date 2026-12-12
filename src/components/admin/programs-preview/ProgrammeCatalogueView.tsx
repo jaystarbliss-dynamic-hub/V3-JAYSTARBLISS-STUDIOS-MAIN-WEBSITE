@@ -227,7 +227,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
                   active
                     ? 'bg-[#B91C1C] text-white shadow-2xs'
-                    : 'bg-blue-50/80 text-blue-700 border border-blue-100 hover:bg-blue-100/70'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
                 }`}
               >
                 {pill.label}
@@ -514,6 +514,17 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                   ? `${getDirectChildren(prog.id, programs).length} sub-programmes`
                                   : `${prog.curriculum?.length || 4} modules`}
                               </div>
+                              {(prog.hasCodingLab || prog.hasEdclub || prog.hasLiveClasses) && (
+                                <p className="mt-0.5 text-[11px] font-medium text-slate-500 truncate max-w-[260px]">
+                                  {[
+                                    prog.hasCodingLab ? 'Coding Lab' : null,
+                                    prog.hasEdclub ? 'EdClub' : null,
+                                    prog.hasLiveClasses ? 'Live Classes' : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
                             </div>
                           </div>
                         </td>

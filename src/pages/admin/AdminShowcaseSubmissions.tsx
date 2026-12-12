@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   FileEdit,
+  FolderOpen,
   Globe,
   History,
   Image as ImageIcon,
@@ -15,7 +16,6 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
-  Sparkles,
   Video,
   XCircle,
 } from 'lucide-react';
@@ -296,7 +296,7 @@ const AdminShowcaseSubmissions: React.FC = () => {
         </div>
       ) : filtered.length === 0 ? (
         <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-10 text-center">
-          <Sparkles className="w-8 h-8 text-slate-400 mx-auto mb-3" />
+          <FolderOpen className="w-8 h-8 text-slate-400 mx-auto mb-3" />
           <h2 className="text-base font-bold text-slate-900 dark:text-white">
             No Showcase Submissions in This Queue
           </h2>

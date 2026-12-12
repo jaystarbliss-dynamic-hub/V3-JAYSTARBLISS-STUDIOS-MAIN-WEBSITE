@@ -11,7 +11,7 @@ import {
   ExternalLink, CalendarDays, Library, ShieldCheck,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
   HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
-  Globe, Sparkles
+  Globe
 } from 'lucide-react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
@@ -435,10 +435,10 @@ const AdminLayout: React.FC = () => {
       ]
     },
     {
-      sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+      sectionTitle: "Jaystarbliss Ecosystem",
       items: [
-        { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
-        { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review, approve & publish Build Buds student projects to Showcase" },
+        { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
+        { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review, approve & publish Build Buds student projects to Showcase" },
       ]
     },
     {
@@ -489,10 +489,10 @@ const AdminLayout: React.FC = () => {
           ]
         },
         {
-          sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+          sectionTitle: "Jaystarbliss Ecosystem",
           items: [
-            { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
-            { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review Build Buds student projects submitted for Showcase" },
+            { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
+            { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review Build Buds student projects submitted for Showcase" },
           ]
         },
         {
@@ -554,10 +554,10 @@ const AdminLayout: React.FC = () => {
         ]
       },
       {
-        sectionTitle: "JAYSTARBLISS ECOSYSTEM",
+        sectionTitle: "Jaystarbliss Ecosystem",
         items: [
-          { name: "JAYSTARBLISS ECOSYSTEM", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & live community overview" },
-          { name: "INCOMING SHOWCASE SUBMISSIONS", href: "/admin/ecosystem/showcase-submissions", icon: Sparkles, desc: "Review, approve & publish Build Buds student projects to Showcase" },
+          { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & live community overview" },
+          { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review, approve & publish Build Buds student projects to Showcase" },
         ]
       },
       {

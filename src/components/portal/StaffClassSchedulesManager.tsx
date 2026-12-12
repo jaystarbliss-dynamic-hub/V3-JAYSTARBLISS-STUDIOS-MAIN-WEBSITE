@@ -27,7 +27,6 @@ import {
   AlertCircle,
   Calendar as CalendarIcon,
   List,
-  Sparkles,
 } from 'lucide-react';
 import {
   collection,

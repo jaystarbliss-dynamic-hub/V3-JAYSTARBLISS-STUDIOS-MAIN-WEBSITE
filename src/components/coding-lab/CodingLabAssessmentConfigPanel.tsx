@@ -5,7 +5,6 @@ import {
   Plus,
   CheckCircle2,
   Sliders,
-  Sparkles,
   Bot,
   Car,
   Plane,
@@ -449,7 +448,7 @@ export const CodingLabAssessmentConfigPanel: React.FC<CodingLabAssessmentConfigP
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Sparkles size={15} className="text-[#B91C1C]" />
+              <Gamepad2 size={15} className="text-[#B91C1C]" />
               Select 3D Coding Mission
             </h4>
             <p className="text-xs text-slate-500 dark:text-slate-400">
