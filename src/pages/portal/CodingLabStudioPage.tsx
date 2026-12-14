@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDown,
@@ -16,7 +16,6 @@ import {
   Grid3X3,
   Layers,
   Loader2,
-  Lock,
   Play,
   Plus,
   RotateCcw,
@@ -28,7 +27,6 @@ import {
   Trophy,
   Upload,
   Users,
-  Wrench,
   X,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
@@ -48,7 +46,6 @@ import {
 import type {
   CardinalDirection,
   CodingLabBlockType,
-  CodingLabGameTypeId,
   CodingLabLearningPath,
   CodingLabLevelDefinition,
   ExecutionStep,
@@ -70,7 +67,7 @@ import {
   type StudioLearnerSubmissionRecord,
 } from '../../services/codingLab/CodingLabGameService';
 import { CodingLabGamePlayer } from '../../components/coding-lab/game/CodingLabGamePlayer';
-import { CodingLandBackdrop } from '../../components/coding-lab/game/CodingLandBackdrop';
+import { TutorCodingLabProgressPanel } from '../../components/coding-lab/TutorCodingLabProgressPanel';
 import { MazeScene3D } from '../../components/coding-lab/game/MazeScene3D';
 import { BlocklyWorkspacePanel } from '../../components/coding-lab/game/BlocklyWorkspacePanel';
 
@@ -79,7 +76,7 @@ import {
   getIllustrationForLevel,
 } from '../../lib/codingLabMedia';
 
-type StudioTab = 'library' | 'builder' | 'paths' | 'submissions';
+type StudioTab = 'progress' | 'library' | 'builder' | 'paths' | 'submissions';
 type PaintTool =
   | 'path'
   | 'wall'
@@ -159,7 +156,14 @@ const TILE_VISUAL_CLASSES: Record<MazeTileType, string> = {
 
 const CodingLabStudioPage: React.FC = () => {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<StudioTab>('library');
+  const [searchParams] = useSearchParams();
+  const initialTabParam = String(searchParams.get('tab') || '').toLowerCase();
+  const resolvedInitialTab: StudioTab = (
+    ['progress', 'library', 'builder', 'paths', 'submissions'].includes(initialTabParam)
+      ? initialTabParam
+      : 'progress'
+  ) as StudioTab;
+  const [activeTab, setActiveTab] = useState<StudioTab>(resolvedInitialTab);
   const [loading, setLoading] = useState(true);
   const [checkingAccess, setCheckingAccess] = useState(true);
   const [hasStudioAccess, setHasStudioAccess] = useState(true);
@@ -218,12 +222,64 @@ const CodingLabStudioPage: React.FC = () => {
   const isAdmin = userRole === 'admin' || userRole === 'super_admin';
   const schoolId = String(sessionStorage.getItem('schoolId') || '');
 
-  const loadStudio = async () => {
+  const resourcesLoadedRef = useRef(false);
+  const submissionsLoadedRef = useRef(false);
+  const learnersRef = useRef<StudioAssignedLearner[]>([]);
+
+  const loadStudioResourcesLazy = async (includeProgressList = false) => {
+    const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+    const res = await fetchStudioResources({
+      uid,
+      schoolId,
+      isAdmin,
+      includeProgressList,
+    });
+    setCustomChallenges(res.customChallenges);
+    setLearningPaths(res.learningPaths);
+    if (includeProgressList) {
+      setStudentProgress(res.studentProgressList);
+    }
+    resourcesLoadedRef.current = true;
+  };
+
+  const loadSubmissionsLazy = async (learnersList: StudioAssignedLearner[]) => {
+    const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+    const [subs, res] = await Promise.all([
+      fetchStudioLearnerSubmissions({
+        uid,
+        isAdmin,
+        assignedLearners: learnersList,
+      }),
+      fetchStudioResources({
+        uid,
+        schoolId,
+        isAdmin,
+        includeProgressList: true,
+      }),
+    ]);
+    setLearnerSubmissions(subs);
+    setStudentProgress(res.studentProgressList);
+    if (!resourcesLoadedRef.current) {
+      setCustomChallenges(res.customChallenges);
+      setLearningPaths(res.learningPaths);
+      resourcesLoadedRef.current = true;
+    }
+    submissionsLoadedRef.current = true;
+  };
+
+  const loadStudio = async (forceRefreshAll = false) => {
     setLoading(true);
     setCheckingAccess(true);
     try {
       const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
-      const allowed = isAdmin ? true : await checkCurrentUserCodingStudioAccess(uid);
+      // Fetch assigned learners ONCE and reuse them for access check (avoids double roster scan).
+      const learners = await fetchTutorAssignedLearnersForStudio({ isAdmin });
+      learnersRef.current = learners;
+      setAssignedLearners(learners);
+
+      const allowed = isAdmin
+        ? true
+        : await checkCurrentUserCodingStudioAccess(uid, learners);
       setHasStudioAccess(allowed);
       setCheckingAccess(false);
 
@@ -232,21 +288,17 @@ const CodingLabStudioPage: React.FC = () => {
         return;
       }
 
-      const [res, learners] = await Promise.all([
-        fetchStudioResources({ uid, schoolId, isAdmin }),
-        fetchTutorAssignedLearnersForStudio({ isAdmin }),
-      ]);
-      setCustomChallenges(res.customChallenges);
-      setLearningPaths(res.learningPaths);
-      setStudentProgress(res.studentProgressList);
-      setAssignedLearners(learners);
+      if (forceRefreshAll) {
+        resourcesLoadedRef.current = false;
+        submissionsLoadedRef.current = false;
+      }
 
-      const subs = await fetchStudioLearnerSubmissions({
-        uid,
-        isAdmin,
-        assignedLearners: learners,
-      });
-      setLearnerSubmissions(subs);
+      // Only fetch heavy library/submission collections when the active tab actually needs them.
+      if (activeTab === 'submissions') {
+        await loadSubmissionsLazy(learners);
+      } else if (activeTab !== 'progress') {
+        await loadStudioResourcesLazy(false);
+      }
     } catch {
       // Non-fatal
     } finally {
@@ -257,7 +309,21 @@ const CodingLabStudioPage: React.FC = () => {
 
   useEffect(() => {
     void loadStudio();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!hasStudioAccess || checkingAccess) return;
+    if (activeTab === 'submissions' && !submissionsLoadedRef.current) {
+      void loadSubmissionsLazy(learnersRef.current);
+    } else if (
+      (activeTab === 'library' || activeTab === 'builder' || activeTab === 'paths') &&
+      !resourcesLoadedRef.current
+    ) {
+      void loadStudioResourcesLazy(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, hasStudioAccess, checkingAccess]);
 
   const solvability = useMemo(() => validateChallengeDefinition(draft), [draft]);
 
@@ -605,87 +671,91 @@ const CodingLabStudioPage: React.FC = () => {
 
   if (checkingAccess) {
     return (
-      <div className="min-h-[70vh] rounded-3xl bg-[#EEF7FF] flex flex-col items-center justify-center gap-3 p-8">
-        <Loader2 className="w-8 h-8 animate-spin text-sky-600" />
-        <p className="text-sm font-bold text-slate-600">Opening Coding Lab Studio...</p>
+      <div className="min-h-[60vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center gap-3 p-8">
+        <Loader2 className="w-7 h-7 animate-spin text-[#B91C1C]" />
+        <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+          Opening Coding Lab Studio...
+        </p>
       </div>
     );
   }
 
-  // If teacher does not have Coding Studio permission granted by admin, redirect/offer Enter Coding Lab
+  // Tutors without builder authoring access still get full Coding Lab access + Assigned Students Progress Monitor
   if (!hasStudioAccess && !isAdmin) {
     return (
-      <div className="relative rounded-3xl bg-[#EEF7FF] border border-sky-100 p-8 sm:p-12 overflow-hidden">
-        <CodingLandBackdrop variant="home" accentHex="#0EA5E9" />
-        <div className="relative z-10 max-w-xl mx-auto rounded-3xl bg-white border border-sky-100 shadow-sm p-8 text-center space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center mx-auto">
-            <Gamepad2 className="w-8 h-8" />
+      <div className="space-y-6">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-16 h-12 rounded-xl overflow-hidden shrink-0 bg-slate-100 border border-slate-200">
+              <img
+                src={arenaMazeImg}
+                alt="Coding Lab 3D World"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#B91C1C]">
+                Coding Lab · Instructor View
+              </div>
+              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                Coding Lab &amp; Student Progress
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                Monitor your assigned students&rsquo; Coding Lab completion speed, retries, and
+                progress, or enter the interactive 3D Coding Lab.
+              </p>
+            </div>
           </div>
-          <div className="space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-50 text-sky-700 text-xs font-extrabold">
-              Coding Lab · Teacher Experience
-            </span>
-            <h1 className="text-2xl font-black text-slate-900">
-              Explore &amp; Play in Coding Lab
-            </h1>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Every teacher can enter the 3D Coding Lab, see the exact experience students see, and
-              play all 3,000 coding challenges across 10 worlds. Coding Studio authoring is enabled
-              by your platform administrator for teachers assigned to programming tracks.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={() => navigate('/coding-lab')}
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-extrabold shadow-sm transition-colors cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Enter Coding Lab</span>
-            </button>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/coding-lab')}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>Enter Coding Lab</span>
+          </button>
         </div>
+
+        <TutorCodingLabProgressPanel
+          isAdmin={false}
+          initialAssignedLearners={assignedLearners}
+        />
       </div>
     );
   }
 
   return (
-    <div className="relative rounded-3xl bg-[#EEF7FF] border border-sky-100 p-4 sm:p-6 lg:p-8 space-y-6 overflow-hidden">
-      {/* Cheerful Pastel Coding Land Backdrop */}
-      <CodingLandBackdrop variant="home" accentHex="#0EA5E9" />
-
-      {/* Top Pastel Hero Header matching Main Coding Lab Page + Mode Switcher */}
-      <div className="relative z-10 rounded-3xl bg-white/95 border border-sky-100 shadow-sm p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="flex items-start gap-4">
-          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden shrink-0 bg-sky-50 border border-sky-100 shadow-xs">
+    <div className="space-y-6">
+      {/* Clean Restrained Top Header + Aligned Action Buttons */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+        <div className="flex items-start gap-4 min-w-0">
+          <div className="w-20 h-16 rounded-xl overflow-hidden shrink-0 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
             <img
               src={arenaMazeImg}
-              alt="Coding Studio 3D World"
+              alt="Coding Studio 3D Diorama"
               className="w-full h-full object-cover"
             />
           </div>
-          <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-xs font-extrabold">
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Coding Lab &amp; Coding Studio</span>
+          <div className="space-y-1 min-w-0">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+              Coding Lab &amp; Instructor Studio
             </div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Customize 3D Missions, Assign to Learners &amp; Review Code
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Monitor Student Progress, Build 3D Missions &amp; Review Code
             </h1>
-            <p className="text-xs sm:text-sm text-slate-600 max-w-2xl leading-relaxed">
-              Customize starter templates, attach them directly to your assigned learners as an
-              Assignment or Assessment, and inspect submitted student Blockly code with 3D execution
-              replay.
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
+              Track your assigned students&rsquo; completion speed and retries, customize 3D
+              challenges, and review submitted Blockly code with 3D replay.
             </p>
           </div>
         </div>
 
-        {/* Teacher Mode Switcher: Return to Coding Lab + New Challenge */}
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => navigate('/coding-lab')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Gamepad2 className="w-4 h-4" />
             <span>Enter Coding Lab</span>
@@ -697,7 +767,7 @@ const CodingLabStudioPage: React.FC = () => {
               setDraft(createBlankDraftChallenge());
               setActiveTab('builder');
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>New 3D Challenge</span>
@@ -707,9 +777,9 @@ const CodingLabStudioPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowBulkImporter(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white hover:bg-sky-50 text-slate-700 text-xs font-extrabold border border-sky-200 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Upload className="w-4 h-4 text-sky-600" />
+              <Upload className="w-3.5 h-3.5" />
               <span>Bulk Import</span>
             </button>
           )}
@@ -719,29 +789,34 @@ const CodingLabStudioPage: React.FC = () => {
       {/* Status Toast */}
       {statusToast && (
         <div
-          className={`relative z-10 rounded-2xl border px-4 py-3 text-xs font-extrabold flex items-center justify-between gap-3 shadow-xs ${
+          className={`rounded-xl border px-4 py-3 text-xs font-bold flex items-center justify-between gap-3 ${
             statusToast.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              ? 'bg-slate-50 border-slate-300 text-slate-900 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100'
+              : 'bg-red-50 border-red-200 text-[#B91C1C] dark:bg-red-950/40 dark:border-red-900 dark:text-red-200'
           }`}
         >
           <span>{statusToast.msg}</span>
           <button
             type="button"
             onClick={() => setStatusToast(null)}
-            className="p-1 rounded-full hover:bg-white/60 cursor-pointer"
+            className="p-1 rounded-md hover:bg-slate-200/60 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Soft Pill Navigation Tabs */}
-      <div className="relative z-10 flex flex-wrap items-center gap-2">
+      {/* Clean Rectangular Studio Navigation Bar */}
+      <nav className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3">
         {[
           {
+            id: 'progress',
+            label: `Student Progress (${assignedLearners.length})`,
+            icon: <BarChart3 className="w-4 h-4" />,
+          },
+          {
             id: 'library',
-            label: 'Templates & 3,000-Level Library',
+            label: 'Templates & Library',
             icon: <Layers className="w-4 h-4" />,
           },
           {
@@ -756,7 +831,7 @@ const CodingLabStudioPage: React.FC = () => {
           },
           {
             id: 'submissions',
-            label: `Learner Submissions & Code Review (${learnerSubmissions.length})`,
+            label: `Submissions (${learnerSubmissions.length})`,
             icon: <FileCheck2 className="w-4 h-4" />,
           },
         ].map((tab) => (
@@ -764,25 +839,36 @@ const CodingLabStudioPage: React.FC = () => {
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id as StudioTab)}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-extrabold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === tab.id
-                ? 'bg-sky-600 text-white shadow-xs'
-                : 'bg-white/90 hover:bg-white text-slate-700 border border-sky-100'
+                ? 'bg-[#B91C1C] text-white'
+                : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
             }`}
           >
             {tab.icon}
             <span>{tab.label}</span>
           </button>
         ))}
-      </div>
+      </nav>
 
       {loading ? (
-        <div className="relative z-10 py-14 rounded-3xl bg-white/90 border border-sky-100 flex items-center justify-center gap-2.5 text-sm font-bold text-slate-600">
-          <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
-          <span>Loading Coding Studio templates and learner submissions...</span>
+        <div className="py-14 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-2.5 text-sm font-semibold text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-5 h-5 animate-spin text-[#B91C1C]" />
+          <span>Loading Coding Studio and assigned student progress...</span>
         </div>
       ) : (
-        <div className="relative z-10 space-y-8">
+        <div className="space-y-8">
+          {/* =============================================================== */}
+          {/* TAB 0: STUDENT PROGRESS MONITOR (CHARTS, SPEED & RETRIES)       */}
+          {/* =============================================================== */}
+          {activeTab === 'progress' && (
+            <TutorCodingLabProgressPanel
+              isAdmin={isAdmin}
+              initialAssignedLearners={assignedLearners}
+              compactHeader
+            />
+          )}
+
           {/* =============================================================== */}
           {/* TAB 1: TEMPLATES & LIBRARY (WITH RELEVANT IMAGES & ASSIGN CTA)  */}
           {/* =============================================================== */}

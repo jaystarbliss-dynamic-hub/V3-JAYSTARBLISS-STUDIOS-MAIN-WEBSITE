@@ -18,7 +18,8 @@
     "test:rules-static": "node --test tests/firestore-rules-static.test.mjs",
     "test:coding-lab-access": "node --experimental-strip-types --test tests/coding-lab-access-override.test.mjs",
     "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs",
-    "test:coding-lab-edclub": "node --experimental-strip-types --test tests/coding-lab-edclub-entitlement.test.mjs"
+    "test:coding-lab-edclub": "node --experimental-strip-types --test tests/coding-lab-edclub-entitlement.test.mjs",
+    "test:tutor-coding-lab": "node --experimental-strip-types --test tests/tutor-coding-lab-progress.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

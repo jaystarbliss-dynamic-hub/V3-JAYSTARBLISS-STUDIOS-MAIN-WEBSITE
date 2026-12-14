@@ -2,12 +2,15 @@ import {
   addDoc,
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   where,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import {
@@ -30,6 +33,13 @@ import {
 } from '../../../api/_lib/coding-lab-game/interpreter';
 import { fetchAcademicStudentsFallback } from '../../lib/academicFallback';
 import { createUnifiedAssignmentOrActivity } from '../../lib/academicSyncEngine';
+import {
+  buildStudentCodingLabReport,
+  chunkIdsForFirestoreInQuery,
+  classifyTutorLearnerCategory,
+  type TutorStudentCategory,
+  type TutorStudentCodingLabReport,
+} from '../../lib/tutorCodingLabAnalytics';
 import type {
   CodingLabGameEvidence,
   CodingLabLearningPath,
@@ -183,7 +193,11 @@ export async function fetchStudentCodingLabHubData(params: {
   const [progressSnap, completedSnap, importedLevelsSnap, customChallengesSnap, pathsSnap] =
     await Promise.all([
       isGuest ? Promise.resolve(null) : getDoc(doc(db, 'codingLabProgress', uid)).catch(() => null),
-      isGuest ? Promise.resolve(null) : getDocs(collection(db, 'codingLabProgress', uid, 'completedLevels')).catch(() => null),
+      isGuest
+        ? Promise.resolve(null)
+        : getDocs(
+            query(collection(db, 'codingLabProgress', uid, 'completedLevels'), limit(250))
+          ).catch(() => null),
       getDocs(
         query(collection(db, 'codingLabLevels'), where('published', '==', true), limit(150))
       ).catch(() => null),
@@ -479,6 +493,10 @@ async function persistVerifiedRunClientSide(params: {
   level: CodingLabLevelDefinition;
   execution: ExecutionResult;
   heroStyle: HeroStyleId;
+  durationMs?: number;
+  durationSeconds?: number;
+  retriesBeforePass?: number;
+  sessionAttempts?: number;
 }): Promise<{
   runId: string;
   xpAwarded: number;
@@ -558,10 +576,59 @@ async function persistVerifiedRunClientSide(params: {
   const xpAwarded = calculateEarnedXpForRun(level, alreadyCompleted, execution);
   const totalXp = baseTotalXp + xpAwarded;
 
+  const rawDurationSec = Number(params.durationSeconds || 0);
+  const rawDurationMs = Number(params.durationMs || 0);
+  const parsedDurationSeconds =
+    Number.isFinite(rawDurationSec) && rawDurationSec > 0
+      ? Math.max(1, Math.min(7200, Math.round(rawDurationSec)))
+      : Number.isFinite(rawDurationMs) && rawDurationMs > 0
+        ? Math.max(1, Math.min(7200, Math.round(rawDurationMs / 1000)))
+        : null;
+  const retriesBeforePass =
+    Number.isFinite(Number(params.retriesBeforePass)) && Number(params.retriesBeforePass) >= 0
+      ? Math.min(200, Math.floor(Number(params.retriesBeforePass)))
+      : 0;
+  const sessionAttempts =
+    Number.isFinite(Number(params.sessionAttempts)) && Number(params.sessionAttempts) >= 1
+      ? Math.min(201, Math.max(retriesBeforePass + 1, Math.floor(Number(params.sessionAttempts))))
+      : retriesBeforePass + 1;
+  const addedRetries = alreadyCompleted ? sessionAttempts : retriesBeforePass;
+
   if (execution.passed) {
     const bestStars = Math.max(Number(prevComp?.bestStars || 0), Number(execution.stars || 1));
+    const prevAttempts = Number(prevComp?.attempts || 0);
+    const nextAttempts = prevAttempts + sessionAttempts;
+    const prevRetries = Number(
+      prevComp?.retries !== undefined
+        ? prevComp.retries
+        : Math.max(0, prevAttempts - (prevComp?.completed ? 1 : 0))
+    );
+    const nextRetries = prevRetries + addedRetries;
+    const prevBestDur = Number(prevComp?.bestDurationSeconds || 0);
+    const nextBestDur =
+      parsedDurationSeconds !== null
+        ? prevBestDur > 0
+          ? Math.min(prevBestDur, parsedDurationSeconds)
+          : parsedDurationSeconds
+        : prevBestDur > 0
+          ? prevBestDur
+          : undefined;
+    const prevTimedCount = Number(
+      prevComp?.timedCompletionCount ?? (prevComp?.lastDurationSeconds ? 1 : 0)
+    );
+    const nextTimedCount =
+      parsedDurationSeconds !== null ? prevTimedCount + 1 : prevTimedCount;
+    const prevDurSum = Number(
+      prevComp?.totalDurationSeconds ?? (prevComp?.lastDurationSeconds || 0)
+    );
+    const nextDurSum =
+      parsedDurationSeconds !== null ? prevDurSum + parsedDurationSeconds : prevDurSum;
+    const nextAvgDur =
+      nextTimedCount > 0 ? Math.round(nextDurSum / nextTimedCount) : undefined;
+
     const newRecord: StudentLevelCompletionRecord = {
       levelId: level.id,
+      levelTitle: level.title,
       curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
       worldNumber: level.worldNumber || 1,
       chapterNumber: level.chapterNumber || 1,
@@ -577,9 +644,25 @@ async function persistVerifiedRunClientSide(params: {
         prevComp?.bestSteps && prevComp.bestSteps > 0
           ? Math.min(prevComp.bestSteps, execution.stepsExecuted)
           : execution.stepsExecuted,
-      attempts: Number(prevComp?.attempts || 0) + 1,
+      attempts: nextAttempts,
+      retries: nextRetries,
+      ...(parsedDurationSeconds !== null
+        ? { lastDurationSeconds: parsedDurationSeconds }
+        : prevComp?.lastDurationSeconds
+          ? { lastDurationSeconds: prevComp.lastDurationSeconds }
+          : {}),
+      ...(nextBestDur !== undefined ? { bestDurationSeconds: nextBestDur } : {}),
+      ...(nextDurSum > 0 ? { totalDurationSeconds: nextDurSum } : {}),
+      ...(nextTimedCount > 0 ? { timedCompletionCount: nextTimedCount } : {}),
+      ...(nextAvgDur !== undefined ? { avgDurationSeconds: nextAvgDur } : {}),
       firstCompletionXpAwarded:
         prevComp?.firstCompletionXpAwarded ?? (alreadyCompleted ? 0 : xpAwarded),
+      firstCompletedAt:
+        typeof prevComp?.firstCompletedAt === 'string' && prevComp.firstCompletedAt
+          ? prevComp.firstCompletedAt
+          : typeof prevComp?.lastCompletedAt === 'string' && prevComp.lastCompletedAt
+            ? prevComp.lastCompletedAt
+            : nowIso,
       lastCompletedAt: nowIso,
       lastRunId: runId,
     };
@@ -589,6 +672,16 @@ async function persistVerifiedRunClientSide(params: {
   const progression = computeProgressionState(completedLevelIds, {
     completionRecords: updatedCompMap,
   });
+
+  const nextTotalAttempts = Number(prevProgress?.totalAttempts || 0) + sessionAttempts;
+  const nextTotalRetries = Number(prevProgress?.totalRetries || 0) + addedRetries;
+  const nextTotalDurationSec =
+    Number(prevProgress?.totalDurationSeconds || 0) +
+    (execution.passed && parsedDurationSeconds ? parsedDurationSeconds : 0);
+  const avgCompletionSeconds =
+    completedLevelIds.length > 0 && nextTotalDurationSec > 0
+      ? Math.round(nextTotalDurationSec / completedLevelIds.length)
+      : Number(prevProgress?.avgCompletionSeconds || 0) || undefined;
 
   const updatedProgress: StudentCodingLabProgressSummary = {
     studentUid: uid,
@@ -609,6 +702,25 @@ async function persistVerifiedRunClientSide(params: {
       progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
     selectedHero: heroStyle || (prevProgress?.selectedHero as HeroStyleId) || 'explorer_bot',
     activeLearningPathIds: migratedPrev.activeLearningPathIds,
+    totalAttempts: nextTotalAttempts,
+    totalRetries: nextTotalRetries,
+    ...(nextTotalDurationSec > 0 ? { totalDurationSeconds: nextTotalDurationSec } : {}),
+    ...(avgCompletionSeconds !== undefined ? { avgCompletionSeconds } : {}),
+    ...(execution.passed
+      ? {
+          lastCompletedAt: nowIso,
+          lastCompletedLevelId: level.id,
+          lastCompletedLevelTitle: level.title,
+        }
+      : {
+          ...(prevProgress?.lastCompletedAt ? { lastCompletedAt: prevProgress.lastCompletedAt } : {}),
+          ...(prevProgress?.lastCompletedLevelId
+            ? { lastCompletedLevelId: prevProgress.lastCompletedLevelId }
+            : {}),
+          ...(prevProgress?.lastCompletedLevelTitle
+            ? { lastCompletedLevelTitle: prevProgress.lastCompletedLevelTitle }
+            : {}),
+        }),
     updatedAt: nowIso,
   };
 
@@ -644,6 +756,9 @@ export async function verifyAndRecordGameRun(params: {
   compiledAst: CompiledProgramAst;
   heroStyle: HeroStyleId;
   durationMs?: number;
+  durationSeconds?: number;
+  retriesBeforePass?: number;
+  sessionAttempts?: number;
 }): Promise<{
   runId: string;
   integrityHash: string;
@@ -665,6 +780,10 @@ export async function verifyAndRecordGameRun(params: {
       level: levelDef,
       execution: deterministicExecution,
       heroStyle: params.heroStyle,
+      durationMs: params.durationMs,
+      durationSeconds: params.durationSeconds,
+      retriesBeforePass: params.retriesBeforePass,
+      sessionAttempts: params.sessionAttempts,
     });
     return {
       runId: clientSaved.runId,
@@ -716,6 +835,10 @@ export async function verifyAndRecordGameRun(params: {
     level: levelDef,
     execution: deterministicExecution,
     heroStyle: params.heroStyle,
+    durationMs: params.durationMs,
+    durationSeconds: params.durationSeconds,
+    retriesBeforePass: params.retriesBeforePass,
+    sessionAttempts: params.sessionAttempts,
   });
 
   if (clientSaved) {
@@ -872,6 +995,7 @@ export async function fetchStudioResources(params: {
   uid: string;
   schoolId?: string;
   isAdmin?: boolean;
+  includeProgressList?: boolean;
 }): Promise<{
   customChallenges: CodingLabLevelDefinition[];
   learningPaths: CodingLabLearningPath[];
@@ -880,7 +1004,9 @@ export async function fetchStudioResources(params: {
   const [challengesSnap, pathsSnap, progressSnap] = await Promise.all([
     getDocs(query(collection(db, 'codingLabChallenges'), limit(120))).catch(() => null),
     getDocs(query(collection(db, 'codingLabLearningPaths'), limit(80))).catch(() => null),
-    getDocs(query(collection(db, 'codingLabProgress'), limit(120))).catch(() => null),
+    params.includeProgressList
+      ? getDocs(query(collection(db, 'codingLabProgress'), limit(80))).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const customChallenges: CodingLabLevelDefinition[] = [];
@@ -1012,29 +1138,65 @@ export function resolveTeacherCodingStudioAccess(params: {
   return false;
 }
 
-export async function checkCurrentUserCodingStudioAccess(uid?: string): Promise<boolean> {
+const STUDIO_ACCESS_CACHE_TTL_MS = 5 * 60 * 1000;
+const studioAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+
+export async function checkCurrentUserCodingStudioAccess(
+  uid?: string,
+  preloadedLearners?: Array<Record<string, any>>
+): Promise<boolean> {
   const resolvedUid = uid || auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
   const role = String(sessionStorage.getItem('userRole') || '').toLowerCase();
   if (role === 'admin' || role === 'super_admin') return true;
   if (!resolvedUid) return false;
 
+  const cached = studioAccessCache.get(resolvedUid);
+  if (cached && cached.expiresAt > Date.now() && !preloadedLearners) {
+    return cached.allowed;
+  }
+
   try {
-    const [userSnap, tutorSnap, assignedStudents] = await Promise.all([
+    // Check compact 2-doc profile first to avoid unnecessary student roster queries.
+    const [userSnap, tutorSnap] = await Promise.all([
       getDoc(doc(db, 'users', resolvedUid)).catch(() => null),
       getDoc(doc(db, 'tutors', resolvedUid)).catch(() => null),
-      fetchAcademicStudentsFallback({ scope: 'tutor' }).catch(() => []),
     ]);
 
     const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : null;
     const tutorDoc = tutorSnap?.exists() ? (tutorSnap.data() as Record<string, any>) : null;
     const effectiveRole = String(userDoc?.role || role || 'staff').toLowerCase();
 
-    return resolveTeacherCodingStudioAccess({
+    const explicitOrProfileAllowed = resolveTeacherCodingStudioAccess({
+      role: effectiveRole,
+      userDoc,
+      tutorDoc,
+      assignedLearners: preloadedLearners,
+    });
+
+    const explicitlyDisabled =
+      userDoc?.codingStudioEnabled === false || tutorDoc?.codingStudioEnabled === false;
+
+    if (explicitOrProfileAllowed || explicitlyDisabled || preloadedLearners) {
+      studioAccessCache.set(resolvedUid, {
+        allowed: explicitOrProfileAllowed,
+        expiresAt: Date.now() + STUDIO_ACCESS_CACHE_TTL_MS,
+      });
+      return explicitOrProfileAllowed;
+    }
+
+    // Only fetch assigned students if profile fields did not decisively determine studio access.
+    const assignedStudents = await fetchAcademicStudentsFallback({ scope: 'tutor' }).catch(() => []);
+    const resolved = resolveTeacherCodingStudioAccess({
       role: effectiveRole,
       userDoc,
       tutorDoc,
       assignedLearners: assignedStudents,
     });
+    studioAccessCache.set(resolvedUid, {
+      allowed: resolved,
+      expiresAt: Date.now() + STUDIO_ACCESS_CACHE_TTL_MS,
+    });
+    return resolved;
   } catch {
     return false;
   }
@@ -1049,6 +1211,7 @@ export interface StudioAssignedLearner {
   schoolName: string;
   programName: string;
   isSchoolStudent: boolean;
+  learnerCategory: TutorStudentCategory;
 }
 
 export async function fetchTutorAssignedLearnersForStudio(params?: {
@@ -1077,21 +1240,272 @@ export async function fetchTutorAssignedLearnersForStudio(params?: {
       const programName = String(
         d.programName || d.programTitle || d.track || d.plan || 'Coding & Technology'
       ).trim();
+      const learnerCategory = classifyTutorLearnerCategory({
+        isPrivate: Boolean(d.isPrivate),
+        isSchoolStudent: d.isSchoolStudent,
+        schoolId,
+        schoolName,
+        registrationType: d.registrationType,
+        studentType: d.studentType || d.type,
+        sourceCollection: d.sourceCollection || d._collection,
+      });
+      const isSchoolStudent = learnerCategory === 'school';
       map.set(id, {
         id,
         uid: String(d.firebaseUid || d.userId || d.uid || id).trim(),
         fullName,
         className,
-        schoolId: schoolId || 'private',
-        schoolName: schoolName || (schoolId && schoolId !== 'private' ? 'Partner School' : 'Private Track'),
+        schoolId: isSchoolStudent ? schoolId || 'school' : 'private',
+        schoolName: isSchoolStudent
+          ? schoolName || 'Partner School'
+          : 'Private / Individual',
         programName,
-        isSchoolStudent: Boolean(!d.isPrivate && ((schoolId && schoolId !== 'private') || schoolName)),
+        isSchoolStudent,
+        learnerCategory,
       });
     }
     return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
   } catch {
     return [];
   }
+}
+
+const MAX_LIVE_COHORT_PROGRESS_IDS = 90;
+
+function collectCandidateProgressIds(learners: StudioAssignedLearner[]): string[] {
+  const ids: string[] = [];
+  for (const learner of learners) {
+    const uid = String(learner.uid || '').trim();
+    const id = String(learner.id || '').trim();
+    if (uid) ids.push(uid);
+    if (id && id !== uid) ids.push(id);
+  }
+  return ids;
+}
+
+function buildReportsFromProgressMap(
+  learners: StudioAssignedLearner[],
+  progressByDocId: Map<string, StudentCodingLabProgressSummary>,
+  completedRecordsByDocId?: Map<string, StudentLevelCompletionRecord[]>
+): TutorStudentCodingLabReport[] {
+  const reports = learners.map((learner) => {
+    const uid = String(learner.uid || '').trim();
+    const id = String(learner.id || '').trim();
+    const matchedDocId =
+      (uid && progressByDocId.has(uid) ? uid : null) ||
+      (id && progressByDocId.has(id) ? id : null);
+    const progress = matchedDocId ? progressByDocId.get(matchedDocId) || null : null;
+    const detailsLoaded = Boolean(matchedDocId && completedRecordsByDocId?.has(matchedDocId));
+    const completedRecords =
+      matchedDocId && completedRecordsByDocId?.has(matchedDocId)
+        ? completedRecordsByDocId.get(matchedDocId) || []
+        : [];
+
+    return buildStudentCodingLabReport({
+      learner,
+      progress,
+      completedRecords,
+      detailsLoaded,
+      progressDocId: matchedDocId || uid || id || null,
+    });
+  });
+
+  return reports.sort((a, b) => {
+    if (b.completedCount !== a.completedCount) return b.completedCount - a.completedCount;
+    return a.learner.fullName.localeCompare(b.learner.fullName);
+  });
+}
+
+/**
+ * Quota-safe one-time fetch of Coding Lab summary docs for assigned learners using batched
+ * `where(documentId(), 'in', chunkOf30)` queries. Never scans `completedLevels` subcollections
+ * across the entire cohort — per-lesson details are loaded lazily for the single selected student.
+ */
+export async function fetchTutorCodingLabSummarySnapshot(params: {
+  assignedLearners: StudioAssignedLearner[];
+}): Promise<Map<string, StudentCodingLabProgressSummary>> {
+  const learners = params.assignedLearners || [];
+  const progressByDocId = new Map<string, StudentCodingLabProgressSummary>();
+  if (learners.length === 0) return progressByDocId;
+
+  const chunks = chunkIdsForFirestoreInQuery(collectCandidateProgressIds(learners), {
+    chunkSize: 30,
+  });
+
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      const snap = await getDocs(
+        query(collection(db, 'codingLabProgress'), where(documentId(), 'in', chunk), limit(30))
+      ).catch(() => null);
+      if (!snap) return;
+      for (const d of snap.docs) {
+        progressByDocId.set(d.id, {
+          ...(d.data() as StudentCodingLabProgressSummary),
+          studentUid: d.id,
+        });
+      }
+    })
+  );
+
+  return progressByDocId;
+}
+
+/**
+ * Exam-style real-time listener on `codingLabProgress` summary docs for assigned learners.
+ * Uses batched `where(documentId(), 'in', chunkOf30)` queries (max 90 IDs live to protect daily
+ * quota; any overflow IDs are fetched once via getDocs). Only existing summary docs are billed on
+ * initial attach, and each student level completion pushes just 1 document update (`20 -> 21`).
+ */
+export function subscribeTutorCodingLabProgressSummaries(params: {
+  assignedLearners: StudioAssignedLearner[];
+  onUpdate: (progressByDocId: Map<string, StudentCodingLabProgressSummary>, isLiveCapped: boolean) => void;
+  onError?: (error: Error) => void;
+}): Unsubscribe {
+  const learners = params.assignedLearners || [];
+  if (learners.length === 0) {
+    params.onUpdate(new Map(), false);
+    return () => {};
+  }
+
+  const allCandidateIds = Array.from(new Set(collectCandidateProgressIds(learners)));
+  const liveChunks = chunkIdsForFirestoreInQuery(allCandidateIds, {
+    chunkSize: 30,
+    maxIds: MAX_LIVE_COHORT_PROGRESS_IDS,
+  });
+  const overflowIds = allCandidateIds.slice(MAX_LIVE_COHORT_PROGRESS_IDS);
+  const isLiveCapped = overflowIds.length > 0;
+
+  const perChunkDocs = new Map<number, Map<string, StudentCodingLabProgressSummary>>();
+  const overflowDocs = new Map<string, StudentCodingLabProgressSummary>();
+  let active = true;
+
+  const emitMerged = () => {
+    if (!active) return;
+    const merged = new Map<string, StudentCodingLabProgressSummary>();
+    for (const [docId, summary] of overflowDocs.entries()) {
+      merged.set(docId, summary);
+    }
+    for (const chunkMap of perChunkDocs.values()) {
+      for (const [docId, summary] of chunkMap.entries()) {
+        merged.set(docId, summary);
+      }
+    }
+    params.onUpdate(merged, isLiveCapped);
+  };
+
+  if (overflowIds.length > 0) {
+    const overflowChunks = chunkIdsForFirestoreInQuery(overflowIds, { chunkSize: 30 });
+    void Promise.all(
+      overflowChunks.map(async (chunk) => {
+        const snap = await getDocs(
+          query(collection(db, 'codingLabProgress'), where(documentId(), 'in', chunk), limit(30))
+        ).catch(() => null);
+        if (!snap) return;
+        for (const d of snap.docs) {
+          overflowDocs.set(d.id, {
+            ...(d.data() as StudentCodingLabProgressSummary),
+            studentUid: d.id,
+          });
+        }
+      })
+    ).then(() => emitMerged());
+  }
+
+  const unsubscribes = liveChunks.map((chunk, chunkIdx) => {
+    const q = query(
+      collection(db, 'codingLabProgress'),
+      where(documentId(), 'in', chunk),
+      limit(30)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const chunkMap = new Map<string, StudentCodingLabProgressSummary>();
+        for (const d of snap.docs) {
+          chunkMap.set(d.id, {
+            ...(d.data() as StudentCodingLabProgressSummary),
+            studentUid: d.id,
+          });
+        }
+        perChunkDocs.set(chunkIdx, chunkMap);
+        emitMerged();
+      },
+      (err) => {
+        params.onError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    );
+  });
+
+  return () => {
+    active = false;
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+  };
+}
+
+/**
+ * One-time bounded fetch of a single selected student's `completedLevels` subcollection.
+ */
+export async function fetchStudentCompletedLevelsOnce(params: {
+  progressDocId: string;
+}): Promise<StudentLevelCompletionRecord[]> {
+  const docId = String(params.progressDocId || '').trim();
+  if (!docId) return [];
+
+  const compSnap = await getDocs(
+    query(collection(db, 'codingLabProgress', docId, 'completedLevels'), limit(150))
+  ).catch(() => null);
+
+  if (!compSnap) return [];
+  return compSnap.docs.map((d) => ({
+    ...(d.data() as StudentLevelCompletionRecord),
+    levelId: d.id,
+  }));
+}
+
+/**
+ * Live bounded listener on a SINGLE selected student's `completedLevels` subcollection.
+ * Fires immediately on level completion with exact timestamp (`lastCompletedAt`), duration,
+ * and retry count, billing only 1 document push per newly completed level.
+ */
+export function subscribeStudentCompletedLevels(params: {
+  progressDocId: string;
+  onUpdate: (records: StudentLevelCompletionRecord[]) => void;
+  onError?: (error: Error) => void;
+}): Unsubscribe {
+  const docId = String(params.progressDocId || '').trim();
+  if (!docId) {
+    params.onUpdate([]);
+    return () => {};
+  }
+
+  const q = query(collection(db, 'codingLabProgress', docId, 'completedLevels'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records: StudentLevelCompletionRecord[] = snap.docs.map((d) => ({
+        ...(d.data() as StudentLevelCompletionRecord),
+        levelId: d.id,
+      }));
+      params.onUpdate(records);
+    },
+    (err) => {
+      params.onError?.(err instanceof Error ? err : new Error(String(err)));
+    }
+  );
+}
+
+/**
+ * Quota-safe summary-only cohort loader (no N+1 `completedLevels` subcollection scans).
+ */
+export async function fetchTutorCodingLabStudentProgress(params: {
+  assignedLearners: StudioAssignedLearner[];
+}): Promise<TutorStudentCodingLabReport[]> {
+  const progressByDocId = await fetchTutorCodingLabSummarySnapshot({
+    assignedLearners: params.assignedLearners,
+  });
+  return buildReportsFromProgressMap(params.assignedLearners, progressByDocId);
 }
 
 export async function assignStudioChallengeToLearners(params: {

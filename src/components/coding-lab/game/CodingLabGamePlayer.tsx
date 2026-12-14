@@ -108,6 +108,10 @@ export interface CodingLabGamePlayerProps {
     compiledAst: CompiledProgramAst;
     execution: ExecutionResult;
     heroStyle: HeroStyleId;
+    durationMs: number;
+    durationSeconds: number;
+    retriesBeforePass: number;
+    sessionAttempts: number;
   }) => Promise<{ xpAwarded: number } | void>;
   /** Called when learner clicks Submit in assignment or assessment mode. */
   onSubmitOfficialWork?: (payload: {
@@ -300,6 +304,9 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   const speedMultiplierRef = useRef<1 | 2>(speedMultiplier);
   speedMultiplierRef.current = speedMultiplier;
   const autoSubmitTriggeredRef = useRef(false);
+  const levelStartedAtRef = useRef<number>(Date.now());
+  const failedRunsBeforePassRef = useRef<number>(0);
+  const sessionAttemptsRef = useRef<number>(0);
   const onVerifyPlaygroundRunRef = useRef(onVerifyPlaygroundRun);
   onVerifyPlaygroundRunRef.current = onVerifyPlaygroundRun;
 
@@ -355,6 +362,9 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     setOwnerOpen(false);
     playbackResultRef.current = null;
     playbackIndexRef.current = 0;
+    levelStartedAtRef.current = Date.now();
+    failedRunsBeforePassRef.current = 0;
+    sessionAttemptsRef.current = 0;
   }, [level, clearPlaybackTimer]);
 
   // Online connectivity listener
@@ -511,7 +521,23 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       }));
       setLastResult(result);
 
+      if (!result.passed) {
+        failedRunsBeforePassRef.current += 1;
+        return;
+      }
+
       if (result.passed) {
+        const nowMs = Date.now();
+        const rawDurationMs = Math.max(1000, nowMs - (levelStartedAtRef.current || nowMs));
+        const durationSeconds = Math.max(1, Math.min(7200, Math.round(rawDurationMs / 1000)));
+        const retriesBeforePass = Math.max(0, failedRunsBeforePassRef.current);
+        const sessionAttempts = Math.max(retriesBeforePass + 1, sessionAttemptsRef.current || 1);
+
+        // Reset session counters for any subsequent replay of this level
+        levelStartedAtRef.current = nowMs;
+        failedRunsBeforePassRef.current = 0;
+        sessionAttemptsRef.current = 0;
+
         gameAudio.play('victory');
         if (mode === 'playground' || mode === 'preview') {
           setShowVictoryModal(true);
@@ -532,6 +558,10 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               compiledAst: astSnapshot,
               execution: result,
               heroStyle,
+              durationMs: rawDurationMs,
+              durationSeconds,
+              retriesBeforePass,
+              sessionAttempts,
             });
             if (verified && typeof verified.xpAwarded === 'number') {
               setXpEarnedBanner(verified.xpAwarded);
@@ -574,6 +604,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   const handleRun = () => {
     clearPlaybackTimer();
     stepSeqRef.current = 0;
+    sessionAttemptsRef.current += 1;
     setShowVictoryModal(false);
     setServerError(null);
     setLastResult(null);
@@ -604,6 +635,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
 
     if (!playbackResultRef.current || playbackIndexRef.current === 0) {
       stepSeqRef.current = 0;
+      sessionAttemptsRef.current += 1;
       const ast = compileBlocklyWorkspaceToAst(workspaceJson, level.allowedBlocks);
       setCompiledAst(ast);
       const result = executeCodingLabProgram(level, ast);
@@ -703,27 +735,27 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   return (
     <div
       className={`flex flex-col h-full min-h-[100dvh] overflow-x-hidden transition-colors duration-200 ${
-        isDark ? 'bg-[#070D19] text-slate-100' : 'bg-[#EEF7FF] text-slate-800'
+        isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
       }`}
     >
-      {/* Clean Single-Row Responsive Mission Header (One Settings Icon + One Account Owner Icon) */}
+      {/* Clean Single-Row Responsive Mission Header */}
       <header
-        className={`sticky top-0 relative z-[120] flex items-center justify-between gap-2 px-2.5 sm:px-5 py-2 border-b shadow-xs transition-colors ${
+        className={`sticky top-0 relative z-[120] flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b shadow-xs transition-colors ${
           isDark
             ? 'bg-slate-900/95 border-slate-800 text-slate-100'
-            : 'bg-white/95 border-sky-100 text-slate-800'
+            : 'bg-white/95 border-slate-200 text-slate-900'
         }`}
       >
         {/* Left: Back Button + Mission Title */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className={`inline-flex items-center gap-1 px-2.5 py-2 sm:px-3.5 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-1.5 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                 isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                  : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
               title={backLabel}
             >
@@ -734,27 +766,21 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
           <div className="min-w-0">
             <div
               className={`flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-bold ${
-                isDark ? 'text-sky-400' : 'text-sky-600'
+                isDark ? 'text-slate-400' : 'text-slate-500'
               }`}
             >
-              <Compass className="w-3 h-3 shrink-0" />
+              <Compass className={`w-3 h-3 shrink-0 ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
               <span className="truncate">
                 World {level.worldNumber}
                 {level.chapterNumber ? ` · Ch ${level.chapterNumber}` : ''} · Lv {level.levelNumber}
               </span>
               {DIFFICULTY_TIER_META[level.difficulty] && (
-                <span
-                  className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold"
-                  style={{
-                    backgroundColor: DIFFICULTY_TIER_META[level.difficulty].badgeBg,
-                    color: DIFFICULTY_TIER_META[level.difficulty].badgeText,
-                  }}
-                >
-                  {DIFFICULTY_TIER_META[level.difficulty].label}
+                <span className={isDark ? 'hidden xl:inline text-slate-400' : 'hidden xl:inline text-slate-500'}>
+                  · {DIFFICULTY_TIER_META[level.difficulty].label}
                 </span>
               )}
               {attemptBadge && (
-                <span className={isDark ? 'text-slate-400' : 'text-slate-400'}>
+                <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
                   · {attemptBadge}
                 </span>
               )}
@@ -769,18 +795,18 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
           </div>
         </div>
 
-        {/* Right: Assessment Timer + Playback Transport + ONE Settings Icon + ONE Account Owner Icon */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Right: Assessment Timer + Playback Transport + Settings + Account */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {formattedTimer && (
             <div
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-full text-[11px] sm:text-xs font-bold tabular-nums border ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold tabular-nums border ${
                 remainingSeconds !== null && remainingSeconds <= 180
                   ? isDark
-                    ? 'bg-rose-950/70 border-rose-800 text-rose-300'
-                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                    ? 'bg-red-950/70 border-red-800 text-red-300'
+                    : 'bg-red-50 border-red-200 text-[#B91C1C]'
                   : isDark
-                    ? 'bg-slate-800 border-slate-700 text-sky-300'
-                    : 'bg-sky-50 border-sky-200 text-sky-700'
+                    ? 'bg-slate-800 border-slate-700 text-slate-200'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
               }`}
             >
               <Clock className="w-3.5 h-3.5" />
@@ -794,7 +820,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               <button
                 type="button"
                 onClick={handleRun}
-                className="inline-flex items-center gap-1 px-2.5 py-2 sm:px-4 sm:py-2 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] sm:text-xs font-extrabold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-[11px] sm:text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span className="hidden xs:inline sm:inline">Run</span>
@@ -803,7 +829,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               <button
                 type="button"
                 onClick={handlePauseResume}
-                className="inline-flex items-center gap-1 px-2.5 py-2 sm:px-3.5 sm:py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-[11px] sm:text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isPaused ? (
                   <>
@@ -823,30 +849,30 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               type="button"
               onClick={handleStep}
               disabled={isRunning}
-              className={`inline-flex items-center gap-1 px-2 py-2 sm:px-3 sm:py-2 rounded-full border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
                 isDark
                   ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  : 'bg-sky-50 hover:bg-sky-100 border-sky-200/80 text-sky-700'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
               title="Run one block step at a time"
               aria-label="Step forward"
             >
-              <StepForward className={`w-3.5 h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+              <StepForward className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Step</span>
             </button>
 
             <button
               type="button"
               onClick={handleReset}
-              className={`inline-flex items-center gap-1 px-2 py-2 sm:px-3 sm:py-2 rounded-full border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                 isDark
                   ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  : 'bg-sky-50 hover:bg-sky-100 border-sky-200/80 text-sky-700'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
               title="Reset hero to start position"
               aria-label="Reset mission"
             >
-              <RotateCcw className={`w-3.5 h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+              <RotateCcw className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Reset</span>
             </button>
 
@@ -855,7 +881,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                 type="button"
                 onClick={() => void handleSubmitOfficial()}
                 disabled={submittingWork || !isOnline}
-                className="inline-flex items-center gap-1 px-2.5 py-2 sm:px-4 sm:py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-[11px] sm:text-xs font-extrabold shadow-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-[11px] sm:text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
                 {submittingWork ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -878,12 +904,12 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               aria-label="Game settings"
               aria-expanded={settingsOpen}
               title="Game Settings (Theme, Hero, Camera, Speed, Sound)"
-              className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
                 settingsOpen
-                  ? 'bg-sky-600 border-sky-600 text-white'
+                  ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
                   : isDark
                     ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
             >
               <Settings className="w-4 h-4" />

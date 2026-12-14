@@ -655,6 +655,8 @@ export interface LegacyProgressMigrationReport {
 
 export interface StudentCodingLabProgressSummary {
   studentUid: string;
+  studentName?: string;
+  schoolId?: string | null;
   curriculumVersion?: string;
   totalXp: number;
   completedCount: number;
@@ -672,11 +674,22 @@ export interface StudentCodingLabProgressSummary {
   currentWorldNumber: number;
   selectedHero: HeroStyleId;
   activeLearningPathIds: string[];
+  totalAttempts?: number;
+  totalRetries?: number;
+  totalDurationSeconds?: number;
+  avgCompletionSeconds?: number;
+  /** ISO timestamp of the most recent completed level (for live tutor verification). */
+  lastCompletedAt?: string;
+  /** Level ID of the most recently completed level. */
+  lastCompletedLevelId?: string;
+  /** Title of the most recently completed level. */
+  lastCompletedLevelTitle?: string;
   updatedAt?: string;
 }
 
 export interface StudentLevelCompletionRecord {
   levelId: string;
+  levelTitle?: string;
   curriculumVersion?: string;
   worldNumber: number;
   chapterNumber?: number;
@@ -687,7 +700,22 @@ export interface StudentLevelCompletionRecord {
   bestBlocks: number;
   bestSteps: number;
   attempts: number;
+  /** Number of failed or repeated attempts made before or across completions of this lesson. */
+  retries?: number;
+  /** Duration in seconds for the most recent passing run on this lesson. */
+  lastDurationSeconds?: number;
+  /** Fastest completion duration in seconds recorded for this lesson. */
+  bestDurationSeconds?: number;
+  /** Cumulative timed completion seconds across recorded runs on this lesson. */
+  totalDurationSeconds?: number;
+  /** Average completion duration in seconds across timed completions. */
+  avgDurationSeconds?: number;
+  /** Count of timed completion runs contributing to avgDurationSeconds. */
+  timedCompletionCount?: number;
   firstCompletionXpAwarded?: number;
   lastRunId?: string;
+  /** Original ISO timestamp when the student first completed this level. */
+  firstCompletedAt?: string;
+  /** Exact ISO timestamp of the most recent completion of this level. */
   lastCompletedAt?: string;
 }

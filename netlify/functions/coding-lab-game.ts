@@ -317,6 +317,25 @@ export const handler: Handler = async (event) => {
       xpAwarded = calculateEarnedXpForRun(level, alreadyCompleted, execution);
       const nextTotalXp = Number(prevProg.totalXp || 0) + xpAwarded;
 
+      const rawDurationMs = Number(body.durationMs || 0);
+      const rawDurationSec = Number(body.durationSeconds || 0);
+      const parsedDurationSeconds =
+        Number.isFinite(rawDurationSec) && rawDurationSec > 0
+          ? Math.max(1, Math.min(7200, Math.round(rawDurationSec)))
+          : Number.isFinite(rawDurationMs) && rawDurationMs > 0
+            ? Math.max(1, Math.min(7200, Math.round(rawDurationMs / 1000)))
+            : null;
+      const rawRetriesBeforePass = Number(body.retriesBeforePass ?? 0);
+      const retriesBeforePass =
+        Number.isFinite(rawRetriesBeforePass) && rawRetriesBeforePass >= 0
+          ? Math.min(200, Math.floor(rawRetriesBeforePass))
+          : 0;
+      const rawSessionAttempts = Number(body.sessionAttempts ?? 0);
+      const sessionAttempts =
+        Number.isFinite(rawSessionAttempts) && rawSessionAttempts >= 1
+          ? Math.min(201, Math.max(retriesBeforePass + 1, Math.floor(rawSessionAttempts)))
+          : retriesBeforePass + 1;
+
       tx.set(runRef, {
         runId: runRef.id,
         studentUid: uid,
@@ -324,6 +343,7 @@ export const handler: Handler = async (event) => {
         schoolId: caller.schoolId || null,
         curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
         levelId: level.id,
+        levelTitle: level.title,
         challengeId: challengeId || level.id,
         worldNumber: level.worldNumber,
         chapterNumber: level.chapterNumber ?? 1,
@@ -334,18 +354,61 @@ export const handler: Handler = async (event) => {
         stars: execution.stars,
         stepsExecuted: execution.stepsExecuted,
         totalBlocks: execution.totalBlocks,
+        durationSeconds: parsedDurationSeconds,
+        retriesBeforePass,
+        sessionAttempts,
         failureCode: execution.failureCode || null,
         integrityHash,
         compiledAst: stripUndefined(compiledAst),
         createdAt: FieldValue.serverTimestamp(),
       });
 
+      const prevTotalAttempts = Number(rawPrevProg.totalAttempts || 0);
+      const prevTotalRetries = Number(rawPrevProg.totalRetries || 0);
+      const prevTotalDurationSec = Number(rawPrevProg.totalDurationSeconds || 0);
+      const nextTotalAttempts = prevTotalAttempts + sessionAttempts;
+      const addedRetries = alreadyCompleted ? sessionAttempts : retriesBeforePass;
+      const nextTotalRetries = prevTotalRetries + addedRetries;
+      const nextTotalDurationSec =
+        prevTotalDurationSec + (execution.passed && parsedDurationSeconds ? parsedDurationSeconds : 0);
+
       if (execution.passed) {
         const bestStars = Math.max(Number(prevComp?.bestStars || 0), execution.stars);
+        const prevAttempts = Number(prevComp?.attempts || 0);
+        const nextAttempts = prevAttempts + sessionAttempts;
+        const prevRetries = Number(
+          prevComp?.retries !== undefined
+            ? prevComp.retries
+            : Math.max(0, prevAttempts - (prevComp?.completed ? 1 : 0))
+        );
+        const nextRetries = prevRetries + addedRetries;
+        const prevBestDur = Number(prevComp?.bestDurationSeconds || 0);
+        const nextBestDur =
+          parsedDurationSeconds !== null
+            ? prevBestDur > 0
+              ? Math.min(prevBestDur, parsedDurationSeconds)
+              : parsedDurationSeconds
+            : prevBestDur > 0
+              ? prevBestDur
+              : undefined;
+        const prevTimedCount = Number(
+          prevComp?.timedCompletionCount ?? (prevComp?.lastDurationSeconds ? 1 : 0)
+        );
+        const nextTimedCount =
+          parsedDurationSeconds !== null ? prevTimedCount + 1 : prevTimedCount;
+        const prevDurSum = Number(
+          prevComp?.totalDurationSeconds ?? (prevComp?.lastDurationSeconds || 0)
+        );
+        const nextDurSum =
+          parsedDurationSeconds !== null ? prevDurSum + parsedDurationSeconds : prevDurSum;
+        const nextAvgDur =
+          nextTimedCount > 0 ? Math.round(nextDurSum / nextTimedCount) : undefined;
+
         tx.set(
           completedRef,
-          {
+          stripUndefined({
             levelId: level.id,
+            levelTitle: level.title,
             curriculumVersion: level.curriculumVersion || ACTIVE_CURRICULUM_VERSION,
             worldNumber: level.worldNumber,
             chapterNumber: level.chapterNumber ?? 1,
@@ -361,16 +424,35 @@ export const handler: Handler = async (event) => {
               prevComp?.bestSteps && prevComp.bestSteps > 0
                 ? Math.min(Number(prevComp.bestSteps), execution.stepsExecuted)
                 : execution.stepsExecuted,
-            attempts: Number(prevComp?.attempts || 0) + 1,
+            attempts: nextAttempts,
+            retries: nextRetries,
+            lastDurationSeconds:
+              parsedDurationSeconds ?? prevComp?.lastDurationSeconds ?? undefined,
+            bestDurationSeconds: nextBestDur,
+            totalDurationSeconds: nextDurSum > 0 ? nextDurSum : undefined,
+            timedCompletionCount: nextTimedCount > 0 ? nextTimedCount : undefined,
+            avgDurationSeconds: nextAvgDur,
             firstCompletionXpAwarded:
               prevComp?.firstCompletionXpAwarded ?? (alreadyCompleted ? 0 : xpAwarded),
             lastRunId: runRef.id,
+            firstCompletedAt:
+              typeof prevComp?.firstCompletedAt === 'string' && prevComp.firstCompletedAt
+                ? prevComp.firstCompletedAt
+                : typeof prevComp?.lastCompletedAt === 'string' && prevComp.lastCompletedAt
+                  ? prevComp.lastCompletedAt
+                  : new Date().toISOString(),
             lastCompletedAt: new Date().toISOString(),
             updatedAt: FieldValue.serverTimestamp(),
-          },
+          }),
           { merge: true }
         );
       }
+
+      const avgCompletionSeconds =
+        nextCompletedIds.length > 0 && nextTotalDurationSec > 0
+          ? Math.round(nextTotalDurationSec / nextCompletedIds.length)
+          : Number(rawPrevProg.avgCompletionSeconds || 0) || undefined;
+      const completedNowIso = new Date().toISOString();
 
       updatedProgress = {
         studentUid: uid,
@@ -393,7 +475,26 @@ export const handler: Handler = async (event) => {
           progression.unlockedWorlds[progression.unlockedWorlds.length - 1] || 1,
         selectedHero: heroStyle,
         activeLearningPathIds: prevProg.activeLearningPathIds || [],
-        updatedAt: new Date().toISOString(),
+        totalAttempts: nextTotalAttempts,
+        totalRetries: nextTotalRetries,
+        totalDurationSeconds: nextTotalDurationSec > 0 ? nextTotalDurationSec : undefined,
+        avgCompletionSeconds,
+        lastCompletedAt: execution.passed
+          ? completedNowIso
+          : typeof rawPrevProg.lastCompletedAt === 'string'
+            ? rawPrevProg.lastCompletedAt
+            : undefined,
+        lastCompletedLevelId: execution.passed
+          ? level.id
+          : typeof rawPrevProg.lastCompletedLevelId === 'string'
+            ? rawPrevProg.lastCompletedLevelId
+            : undefined,
+        lastCompletedLevelTitle: execution.passed
+          ? level.title
+          : typeof rawPrevProg.lastCompletedLevelTitle === 'string'
+            ? rawPrevProg.lastCompletedLevelTitle
+            : undefined,
+        updatedAt: completedNowIso,
       };
 
       tx.set(

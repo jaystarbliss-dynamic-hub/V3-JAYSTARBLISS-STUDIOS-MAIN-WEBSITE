@@ -66,7 +66,7 @@ import {
   type CodingLabStudentHubData,
 } from '../services/codingLab/CodingLabGameService';
 import { CodingLabGamePlayer } from '../components/coding-lab/game/CodingLabGamePlayer';
-import { CodingLandBackdrop } from '../components/coding-lab/game/CodingLandBackdrop';
+import { TutorCodingLabProgressPanel } from '../components/coding-lab/TutorCodingLabProgressPanel';
 import {
   evaluateCodingLabLaunchEligibility,
   resolveAuthoritativePortalEntitlement,
@@ -82,29 +82,21 @@ const HERO_OPTIONS: Array<{
   id: HeroStyleId;
   label: string;
   tagline: string;
-  tintBg: string;
-  tintText: string;
 }> = [
   {
     id: 'explorer_bot',
     label: 'Explorer Bot',
     tagline: 'Friendly walking bot',
-    tintBg: 'bg-sky-50 border-sky-200',
-    tintText: 'text-sky-600',
   },
   {
     id: 'autonomous_rover',
     label: 'Solar Rover',
     tagline: '4-wheel adventure rover',
-    tintBg: 'bg-sky-50 border-sky-200',
-    tintText: 'text-sky-600',
   },
   {
     id: 'hover_drone',
     label: 'Hover Drone',
     tagline: 'Flying scout drone',
-    tintBg: 'bg-sky-50 border-sky-200',
-    tintText: 'text-sky-600',
   },
 ];
 
@@ -283,7 +275,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
   const [hubData, setHubData] = useState<CodingLabStudentHubData | null>(null);
   const [selectedHero, setSelectedHero] = useState<HeroStyleId>('explorer_bot');
-  const [viewMode, setViewMode] = useState<'home' | 'map'>('home');
+  const [viewMode, setViewMode] = useState<'home' | 'map' | 'students'>(() =>
+    searchParams.get('view') === 'students' ? 'students' : 'home'
+  );
   const [selectedWorldNumber, setSelectedWorldNumber] = useState<number>(1);
   const [selectedArenaFilter, setSelectedArenaFilter] = useState<CodingLabGameTypeId | null>(null);
   const [selectedChapterPage, setSelectedChapterPage] = useState<number>(0);
@@ -871,11 +865,19 @@ const CodingLabPlaygroundPage: React.FC = () => {
       compiledAst,
       execution,
       heroStyle,
+      durationMs,
+      durationSeconds,
+      retriesBeforePass,
+      sessionAttempts,
     }: {
       workspaceJson: Record<string, unknown>;
       compiledAst: any;
       execution: { stars: number; totalBlocks: number; stepsExecuted: number; passed: boolean };
       heroStyle: HeroStyleId;
+      durationMs?: number;
+      durationSeconds?: number;
+      retriesBeforePass?: number;
+      sessionAttempts?: number;
     }) => {
       if (!activeLevel) return { xpAwarded: 0 };
       const levelSnapshot = activeLevel;
@@ -943,6 +945,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   updatedAt: new Date().toISOString(),
                 };
 
+          const prevRetries = Number(prevRec?.retries || 0);
+          const addedRetries = prevRec?.completed
+            ? Math.max(1, Number(sessionAttempts || 1))
+            : Math.max(0, Number(retriesBeforePass || 0));
+
           return {
             ...prev,
             progress: safeProgress,
@@ -950,6 +957,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               ...prevCompletedMap,
               [levelSnapshot.id]: {
                 levelId: levelSnapshot.id,
+                levelTitle: levelSnapshot.title,
                 worldNumber: levelSnapshot.worldNumber,
                 levelNumber: levelSnapshot.levelNumber,
                 completed: true,
@@ -959,8 +967,18 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 ),
                 bestBlocks: Number(serverBlocks ?? execution.totalBlocks ?? 0),
                 bestSteps: Number(serverSteps ?? execution.stepsExecuted ?? 0),
-                attempts: Number(prevRec?.attempts || 0) + 1,
+                attempts: Number(prevRec?.attempts || 0) + Math.max(1, Number(sessionAttempts || 1)),
+                retries: prevRetries + addedRetries,
+                ...(durationSeconds
+                  ? {
+                      lastDurationSeconds: durationSeconds,
+                      bestDurationSeconds: prevRec?.bestDurationSeconds
+                        ? Math.min(prevRec.bestDurationSeconds, durationSeconds)
+                        : durationSeconds,
+                    }
+                  : {}),
                 lastRunId: serverRunId || prevRec?.lastRunId || 'verified-session',
+                lastCompletedAt: new Date().toISOString(),
               },
             },
           };
@@ -974,6 +992,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
           workspaceJson,
           compiledAst,
           heroStyle,
+          durationMs,
+          durationSeconds,
+          retriesBeforePass,
+          sessionAttempts,
         });
         applyLocalCompletion(
           resp.progress,
@@ -985,11 +1007,16 @@ const CodingLabPlaygroundPage: React.FC = () => {
         );
         return { xpAwarded: Number(resp.xpAwarded ?? 0) };
       } catch (err) {
-        // Never crash the page when completing a level! Update local session progress cleanly
-        // and surface a gentle non-blocking sync notice in the victory dialog.
         const alreadyDone = Boolean(hubData?.completedMap?.[levelSnapshot.id]?.completed);
         const fallbackXp = alreadyDone ? 0 : Number(levelSnapshot.xpReward || 50);
-        applyLocalCompletion(null, undefined, execution.stars, execution.totalBlocks, execution.stepsExecuted, fallbackXp);
+        applyLocalCompletion(
+          null,
+          undefined,
+          execution.stars,
+          execution.totalBlocks,
+          execution.stepsExecuted,
+          fallbackXp
+        );
         console.warn('Coding Lab server verification notice:', err);
         return { xpAwarded: fallbackXp };
       }
@@ -1024,15 +1051,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return (
       <div
         className={`min-h-screen flex items-center justify-center p-6 ${
-          isDark ? 'bg-[#070D19] text-slate-100' : 'bg-[#EEF7FF] text-slate-800'
+          isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
         }`}
       >
         <div
-          className={`max-w-md text-center space-y-4 rounded-3xl border shadow-sm p-8 ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+          className={`max-w-md text-center space-y-4 rounded-xl border shadow-sm p-8 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
           }`}
         >
-          <Code2 className="w-10 h-10 text-sky-500 mx-auto" />
+          <Code2 className={`w-10 h-10 mx-auto ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
           <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
             Coding Lab Unavailable
           </h1>
@@ -1042,7 +1069,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('/portal')}
-            className="px-5 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold cursor-pointer"
+            className="px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-sm font-bold cursor-pointer"
           >
             Return to Portal
           </button>
@@ -1055,10 +1082,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return (
       <div
         className={`min-h-[100dvh] flex flex-col items-center justify-center gap-3 ${
-          isDark ? 'bg-[#070D19] text-slate-200' : 'bg-[#EEF7FF] text-slate-700'
+          isDark ? 'bg-slate-950 text-slate-200' : 'bg-[#F8FAFC] text-slate-700'
         }`}
       >
-        <Loader2 className="w-8 h-8 animate-spin text-sky-500" />
+        <Loader2 className={`w-8 h-8 animate-spin ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
         <p className={`text-sm font-semibold ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
           Opening Coding Lab...
         </p>
@@ -1074,15 +1101,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return (
       <div
         className={`min-h-[100dvh] flex items-center justify-center p-6 ${
-          isDark ? 'bg-[#070D19] text-slate-100' : 'bg-[#EEF7FF] text-slate-800'
+          isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
         }`}
       >
         <div
-          className={`max-w-md text-center space-y-4 rounded-2xl border shadow-sm p-8 ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+          className={`max-w-md text-center space-y-4 rounded-xl border shadow-sm p-8 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
           }`}
         >
-          <ShieldCheck className="w-10 h-10 text-amber-500 mx-auto" />
+          <ShieldCheck className={`w-10 h-10 mx-auto ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
           <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
             Unable to Verify Coding Lab Access
           </h1>
@@ -1122,15 +1149,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return (
       <div
         className={`min-h-[100dvh] flex items-center justify-center p-6 ${
-          isDark ? 'bg-[#070D19] text-slate-100' : 'bg-[#EEF7FF] text-slate-800'
+          isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
         }`}
       >
         <div
-          className={`max-w-md text-center space-y-4 rounded-2xl border shadow-sm p-8 ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+          className={`max-w-md text-center space-y-4 rounded-xl border shadow-sm p-8 ${
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
           }`}
         >
-          <Lock className="w-10 h-10 text-rose-500 mx-auto" />
+          <Lock className={`w-10 h-10 mx-auto ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
           <h1 className={`text-xl font-bold ${isDark ? 'text-white' : 'text-slate-900'}`}>
             Coding Lab Access Restricted
           </h1>
@@ -1140,7 +1167,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate(roleBackPath)}
-            className="px-5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
+            className="px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
           >
             Back to Portal
           </button>
@@ -1218,7 +1245,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
   const activeArenaMeta = selectedArenaFilter
     ? CODING_LAB_GAME_REGISTRY.find((g) => g.id === selectedArenaFilter) || null
     : null;
-  const mapAccentHex = activeArenaMeta?.accentHex || currentWorldMeta.accentHex;
 
   const featuredArenaLevels = allLevels.filter((l) => l.gameType === featuredArena.id);
   const featuredArenaDone = featuredArenaLevels.filter((l) => completedSet.has(l.id)).length;
@@ -1228,80 +1254,74 @@ const CodingLabPlaygroundPage: React.FC = () => {
       : 0;
 
   const cardSurface = isDark
-    ? 'bg-slate-900/95 border-slate-800 text-slate-100'
-    : 'bg-white border-sky-100 text-slate-800';
+    ? 'bg-slate-900 border-slate-800 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
   const subtleText = isDark ? 'text-slate-400' : 'text-slate-500';
   const bodyText = isDark ? 'text-slate-300' : 'text-slate-600';
-  const headingText = isDark ? 'text-white' : 'text-slate-900';
+  const headingText = isDark ? 'text-slate-50' : 'text-slate-900';
+  const accentText = isDark ? 'text-red-400' : 'text-[#B91C1C]';
 
   return (
     <div
       className={`relative min-h-[100dvh] overflow-x-hidden pb-16 transition-colors duration-200 ${
-        isDark ? 'text-slate-100' : 'text-slate-800'
+        isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
       }`}
     >
       <SEO
         title="Coding Lab — Play. Think. Build. Code. | Jaystarbliss Studios"
-        description="Friendly 3D game-based programming centre for Jaystarbliss Studios learners."
+        description="Structured 3D game-based programming centre for Jaystarbliss Studios learners."
       />
 
-      {/* Animated Cheerful or Night Coding Land Backdrop */}
-      <CodingLandBackdrop
-        variant={viewMode === 'map' ? 'world' : 'home'}
-        accentHex={mapAccentHex}
-        isDark={isDark}
-      />
-
-      {/* Clean 3-Zone Top Header: Back + Title | Home / Level Map | Play Next + ONE Settings + ONE Account Owner Icon */}
+      {/* Crisp Single-Row Sticky Navigation Bar */}
       <header
-        className={`sticky top-0 z-40 border-b px-3 sm:px-6 lg:px-8 py-2.5 shadow-xs transition-colors ${
+        className={`sticky top-0 z-40 border-b px-3 sm:px-6 lg:px-8 h-14 flex items-center transition-colors ${
           isDark
             ? 'bg-slate-900/95 border-slate-800 text-slate-100'
-            : 'bg-white/95 border-sky-100 text-slate-800'
-        }`}
+            : 'bg-white/95 border-slate-200 text-slate-900'
+        } backdrop-blur-sm`}
       >
-        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
-          {/* Zone 1: Back + Brand Wordmark */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="w-full max-w-6xl mx-auto flex items-center justify-between gap-3">
+          {/* Left: Back Button + Brand Title */}
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
-              onClick={() => (viewMode === 'map' ? setViewMode('home') : navigate(portalBackPath))}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              onClick={() => (viewMode !== 'home' ? setViewMode('home') : navigate(portalBackPath))}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                  : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
               }`}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline sm:inline">
-                {viewMode === 'map' ? 'Home' : isGuestTrial ? 'Projects' : 'Portal'}
+              <span className="hidden sm:inline">
+                {viewMode !== 'home' ? 'Overview' : isGuestTrial ? 'Projects' : 'Portal'}
               </span>
             </button>
-            <span
-              className={`text-sm sm:text-lg font-extrabold tracking-tight truncate ${headingText}`}
-            >
+            <span className={`hidden sm:inline-block h-4 w-px ${isDark ? 'bg-slate-700' : 'bg-slate-200'}`} />
+            <span className={`text-sm sm:text-base font-extrabold tracking-tight truncate ${headingText}`}>
               {isGuestTrial ? 'Coding Game' : 'Coding Lab'}
             </span>
           </div>
 
-          {/* Zone 2: Clean Segmented Home / Level Map Nav */}
+          {/* Center: Clean Segmented Navigation */}
           <nav
-            className={`flex items-center gap-1 p-1 rounded-full border text-xs font-bold ${
-              isDark ? 'bg-slate-800 border-slate-700' : 'bg-sky-50 border-sky-100'
+            aria-label="Coding Lab sections"
+            className={`flex items-center gap-1 p-1 rounded-lg border text-xs font-bold ${
+              isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'
             }`}
           >
             <button
               type="button"
               onClick={() => setViewMode('home')}
-              className={`px-3 sm:px-4 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 viewMode === 'home'
-                  ? 'bg-sky-600 text-white shadow-xs'
+                  ? 'bg-[#B91C1C] text-white'
                   : isDark
                     ? 'text-slate-300 hover:text-white'
                     : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Home
+              Overview
             </button>
             <button
               type="button"
@@ -1309,9 +1329,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 setSelectedArenaFilter(null);
                 setViewMode('map');
               }}
-              className={`px-3 sm:px-4 py-1.5 rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 viewMode === 'map'
-                  ? 'bg-sky-600 text-white shadow-xs'
+                  ? 'bg-[#B91C1C] text-white'
                   : isDark
                     ? 'text-slate-300 hover:text-white'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1319,10 +1339,25 @@ const CodingLabPlaygroundPage: React.FC = () => {
             >
               Level Map
             </button>
+            {isStaffOrAdmin && (
+              <button
+                type="button"
+                onClick={() => setViewMode('students')}
+                className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  viewMode === 'students'
+                    ? 'bg-[#B91C1C] text-white'
+                    : isDark
+                      ? 'text-slate-300 hover:text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Student Progress
+              </button>
+            )}
           </nav>
 
-          {/* Zone 3: Play Next + ONE Settings Button + ONE Account Owner Profile Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Right: Primary Play Next + Settings + Account */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -1340,13 +1375,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   setActiveLevel(nextRecommendedLevel);
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               <span className="hidden sm:inline">Play Next</span>
             </button>
 
-            {/* ONE Consolidated Hub Settings Button */}
+            {/* Consolidated Settings Button */}
             <div ref={hubSettingsRef} className="relative z-50">
               <button
                 type="button"
@@ -1356,13 +1391,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 }}
                 aria-label="Coding Lab settings"
                 aria-expanded={hubSettingsOpen}
-                title="Settings (Bright/Dark Theme & 3D Buddy)"
-                className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
+                title="Settings (Theme & 3D Buddy)"
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
                   hubSettingsOpen
-                    ? 'bg-sky-600 border-sky-600 text-white'
+                    ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-700 dark:border-slate-600'
                     : isDark
                       ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                      : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                      : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                 }`}
               >
                 <Settings className="w-4 h-4" />
@@ -1370,50 +1405,50 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
               {hubSettingsOpen && (
                 <div
-                  className={`absolute right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-3 z-50 space-y-3 ${
+                  className={`absolute right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-xl border shadow-xl p-3.5 z-50 space-y-3 ${
                     isDark
                       ? 'bg-slate-900 border-slate-700 text-slate-100'
-                      : 'bg-white border-sky-100 text-slate-800'
+                      : 'bg-white border-slate-200 text-slate-900'
                   }`}
                 >
                   <div className="space-y-1.5">
-                    <div className={`text-[11px] font-extrabold uppercase tracking-wider ${subtleText}`}>
+                    <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>
                       Theme Mode
                     </div>
                     <div
-                      className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
-                        isDark ? 'bg-slate-800' : 'bg-sky-50'
+                      className={`grid grid-cols-2 gap-1 p-1 rounded-lg border ${
+                        isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => setTheme('light')}
-                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
                           !isDark
-                            ? 'bg-white text-sky-700 shadow-xs'
+                            ? 'bg-white text-slate-900 shadow-2xs'
                             : 'text-slate-300 hover:text-white'
                         }`}
                       >
-                        <Sun className="w-3.5 h-3.5 text-amber-500" />
-                        <span>Bright</span>
+                        <Sun className="w-3.5 h-3.5" />
+                        <span>Light</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setTheme('dark')}
-                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
                           isDark
-                            ? 'bg-slate-700 text-sky-300 shadow-xs'
+                            ? 'bg-slate-800 text-white shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        <Moon className="w-3.5 h-3.5 text-sky-400" />
+                        <Moon className="w-3.5 h-3.5" />
                         <span>Dark</span>
                       </button>
                     </div>
                   </div>
 
                   <div className="space-y-1.5">
-                    <div className={`text-[11px] font-extrabold uppercase tracking-wider ${subtleText}`}>
+                    <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>
                       3D Coding Buddy
                     </div>
                     <div className="space-y-1">
@@ -1424,11 +1459,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             key={hero.id}
                             type="button"
                             onClick={() => handleSelectHero(hero.id)}
-                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
                               active
                                 ? isDark
-                                  ? 'bg-sky-950/70 border-sky-600 text-sky-100'
-                                  : 'bg-sky-50 border-sky-200 text-sky-900'
+                                  ? 'bg-slate-800 border-red-500/60 text-white'
+                                  : 'bg-red-50/50 border-[#B91C1C]/40 text-slate-900'
                                 : isDark
                                   ? 'border-transparent hover:bg-slate-800 text-slate-300'
                                   : 'border-transparent hover:bg-slate-50 text-slate-700'
@@ -1436,18 +1471,16 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <Bot
-                                className={`w-4 h-4 shrink-0 ${
-                                  active ? 'text-sky-500' : subtleText
-                                }`}
+                                className={`w-4 h-4 shrink-0 ${active ? accentText : subtleText}`}
                               />
                               <div className="min-w-0">
-                                <div className="text-xs font-extrabold truncate">{hero.label}</div>
+                                <div className="text-xs font-bold truncate">{hero.label}</div>
                                 <div className={`text-[10px] truncate ${subtleText}`}>
                                   {hero.tagline}
                                 </div>
                               </div>
                             </div>
-                            {active && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
+                            {active && <Check className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />}
                           </button>
                         );
                       })}
@@ -1461,15 +1494,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setHubSettingsOpen(false);
                         navigate(studioPath);
                       }}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
                         isDark
-                          ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                          : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                          : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
                       }`}
                     >
                       <span className="inline-flex items-center gap-1.5">
                         <Wrench className="w-3.5 h-3.5" />
-                        <span>Enter Coding Studio</span>
+                        <span>Open Coding Studio</span>
                       </span>
                       <ExternalLink className="w-3.5 h-3.5 opacity-70" />
                     </button>
@@ -1478,7 +1511,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               )}
             </div>
 
-            {/* ONE Account Owner Profile Button */}
+            {/* Account Profile Button */}
             <div ref={hubOwnerRef} className="relative z-50">
               <button
                 type="button"
@@ -1486,15 +1519,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   setHubSettingsOpen(false);
                   setHubOwnerOpen((o) => !o);
                 }}
-                aria-label="Account owner profile"
+                aria-label="Account profile"
                 aria-expanded={hubOwnerOpen}
                 title={`Account: ${accountOwnerInfo.name}`}
-                className={`w-9 h-9 rounded-full border text-xs font-black flex items-center justify-center transition-colors cursor-pointer ${
+                className={`w-8 h-8 rounded-lg border text-xs font-extrabold flex items-center justify-center transition-colors cursor-pointer ${
                   hubOwnerOpen
-                    ? 'bg-sky-600 border-sky-600 text-white'
+                    ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-700 dark:border-slate-600'
                     : isDark
-                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
-                      : 'bg-sky-100 hover:bg-sky-200 border-sky-200 text-sky-800'
+                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                      : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
                 }`}
               >
                 {userProfile?.name ? getInitials(userProfile.name) : <User className="w-4 h-4" />}
@@ -1502,47 +1535,43 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
               {hubOwnerOpen && (
                 <div
-                  className={`absolute right-0 mt-2 w-64 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-3.5 z-50 space-y-3 ${
+                  className={`absolute right-0 mt-2 w-64 max-w-[calc(100vw-1rem)] rounded-xl border shadow-xl p-3.5 z-50 space-y-3 ${
                     isDark
                       ? 'bg-slate-900 border-slate-700 text-slate-100'
-                      : 'bg-white border-sky-100 text-slate-800'
+                      : 'bg-white border-slate-200 text-slate-900'
                   }`}
                 >
                   <div className="flex items-center gap-2.5">
-                    <div
-                      className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-black shrink-0 ${
-                        isDark ? 'bg-sky-900 text-sky-200' : 'bg-sky-600 text-white'
-                      }`}
-                    >
+                    <div className="w-9 h-9 rounded-lg bg-[#B91C1C] text-white flex items-center justify-center text-xs font-extrabold shrink-0">
                       {getInitials(accountOwnerInfo.name)}
                     </div>
                     <div className="min-w-0">
                       <div className="text-sm font-extrabold truncate">{accountOwnerInfo.name}</div>
-                      <div className={`text-[11px] font-semibold truncate ${subtleText}`}>
+                      <div className={`text-[11px] font-medium truncate ${subtleText}`}>
                         {accountOwnerInfo.roleLabel}
                       </div>
                     </div>
                   </div>
 
                   <div
-                    className={`grid grid-cols-3 gap-1.5 rounded-xl p-2 text-center border ${
+                    className={`grid grid-cols-3 gap-1.5 rounded-lg p-2 text-center border ${
                       isDark
                         ? 'bg-slate-800/80 border-slate-700'
-                        : 'bg-sky-50/80 border-sky-100'
+                        : 'bg-slate-50 border-slate-200'
                     }`}
                   >
                     <div>
-                      <div className="text-xs font-black tabular-nums">{accountOwnerInfo.xp}</div>
+                      <div className="text-xs font-extrabold tabular-nums">{accountOwnerInfo.xp}</div>
                       <div className={`text-[10px] font-semibold ${subtleText}`}>XP</div>
                     </div>
                     <div>
-                      <div className="text-xs font-black tabular-nums text-amber-500">
+                      <div className="text-xs font-extrabold tabular-nums">
                         {accountOwnerInfo.stars}
                       </div>
                       <div className={`text-[10px] font-semibold ${subtleText}`}>Stars</div>
                     </div>
                     <div>
-                      <div className="text-xs font-black tabular-nums text-emerald-500">
+                      <div className={`text-xs font-extrabold tabular-nums ${accentText}`}>
                         {accountOwnerInfo.completedCount}
                       </div>
                       <div className={`text-[10px] font-semibold ${subtleText}`}>Cleared</div>
@@ -1557,15 +1586,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           setHubOwnerOpen(false);
                           accountOwnerInfo.onStudio?.();
                         }}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
                           isDark
-                            ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                            : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                            ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                            : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <Wrench className="w-3.5 h-3.5" />
-                          <span>Enter Coding Studio</span>
+                          <span>Coding Studio</span>
                         </span>
                         <ExternalLink className="w-3.5 h-3.5 opacity-70" />
                       </button>
@@ -1576,11 +1605,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setHubOwnerOpen(false);
                         accountOwnerInfo.onPortal();
                       }}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                        isDark
-                          ? 'bg-sky-600 hover:bg-sky-500 text-white'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white'
-                      }`}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold transition-colors cursor-pointer"
                     >
                       <span>{accountOwnerInfo.portalLabel}</span>
                       <ExternalLink className="w-3.5 h-3.5 opacity-80" />
@@ -1594,57 +1619,89 @@ const CodingLabPlaygroundPage: React.FC = () => {
       </header>
 
       {/* =================================================================== */}
-      {/* VIEW 1: SIMPLE, CHEERFUL WELCOME HOME                               */}
+      {/* VIEW 0 (TUTORS / ADMINS): ASSIGNED STUDENTS PROGRESS MONITOR        */}
+      {/* =================================================================== */}
+      {viewMode === 'students' && isStaffOrAdmin && (
+        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8">
+          <TutorCodingLabProgressPanel
+            isAdmin={userProfile?.role === 'admin' || userProfile?.role === 'super_admin'}
+          />
+        </main>
+      )}
+
+      {/* =================================================================== */}
+      {/* VIEW 1: CLEAN OVERVIEW HOME                                         */}
       {/* =================================================================== */}
       {viewMode === 'home' && (
-        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-9 space-y-8 sm:space-y-10">
-          {/* Personalized Friendly Greeting + Teacher Entry Switcher */}
-          <section className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1.5">
-              <h1 className={`text-2xl sm:text-4xl font-extrabold tracking-tight ${headingText}`}>
+        <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-8">
+          {/* Greeting Row + Aligned Tutor Controls */}
+          <section className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="space-y-1">
+              <div className={`text-xs font-bold uppercase tracking-wider ${accentText}`}>
+                Jaystarbliss Coding Lab
+              </div>
+              <h1 className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${headingText}`}>
                 {isGuestTrial
-                  ? 'Welcome to the Jaystarbliss Coding Game!'
-                  : `Hello, ${userProfile?.firstName || 'Friend'}.`}
+                  ? 'Interactive 3D Coding Game'
+                  : `Welcome back, ${userProfile?.firstName || 'Explorer'}`}
               </h1>
-              <p className={`text-sm sm:text-base font-medium ${bodyText}`}>
+              <p className={`text-sm font-medium ${bodyText}`}>
                 {isGuestTrial
-                  ? `Play the first ${GUEST_TRIAL_LEVEL_LIMIT} interactive 3D coding levels for free (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} completed). Sign in to unlock all ${capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels across 10 worlds.`
+                  ? `Play the first ${GUEST_TRIAL_LEVEL_LIMIT} interactive 3D coding levels for free (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} completed).`
                   : isStaffOrAdmin
-                    ? `You are viewing the live student Coding Lab (${capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels published across 10 worlds · ${capacitySummary.totalCapacity.toLocaleString()}-level curriculum roadmap).`
-                    : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · ${capacitySummary.publishedPlayableCount.toLocaleString()} verified 3D missions across 10 progressive coding worlds.`}
+                    ? `${capacitySummary.publishedPlayableCount.toLocaleString()} verified playable 3D levels across 10 progressive coding worlds.`
+                    : `${AGE_BAND_LABELS[userProfile?.ageBand || 'primary_9_11']} · ${capacitySummary.publishedPlayableCount.toLocaleString()} verified 3D missions across 10 worlds.`}
               </p>
             </div>
 
-            {isStaffOrAdmin && hasCodingStudioAccess && (
-              <div className="shrink-0">
+            {isStaffOrAdmin && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => navigate(studioPath)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs transition-colors cursor-pointer"
+                  onClick={() => setViewMode('students')}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Wrench className="w-3.5 h-3.5" />
-                  <span>Enter Coding Studio</span>
+                  <TrendingUp className="w-3.5 h-3.5" />
+                  <span>Student Progress</span>
                 </button>
+                {hasCodingStudioAccess && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(studioPath)}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isDark
+                        ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>Coding Studio</span>
+                  </button>
+                )}
               </div>
             )}
           </section>
 
-          {/* Top Split: One Featured Spotlight Tile + Soft Rounded Progress Panel */}
+          {/* Top Section: Balanced Featured Mission Card + Journey & Companion Panel */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            {/* Left: Single Featured Course / Continue Playing Tile */}
-            <div className={`lg:col-span-5 rounded-3xl border shadow-sm p-5 flex flex-col justify-between gap-4 ${cardSurface}`}>
+            {/* Left: Featured Next Mission */}
+            <div className={`lg:col-span-6 rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardSurface}`}>
               <div className="space-y-4">
-                <div className={`overflow-hidden rounded-2xl aspect-4/3 ${isDark ? 'bg-slate-800' : 'bg-sky-50'}`}>
+                <div
+                  className={`overflow-hidden rounded-xl aspect-16/10 border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200'
+                  }`}
+                >
                   <ArenaArtwork
                     src={ARENA_ILLUSTRATIONS[featuredArena.id]}
-                    alt={`${featuredArena.title} game world illustration`}
-                    accentHex={featuredArena.accentHex}
+                    alt={`${featuredArena.title} miniature 3D coding world`}
+                    accentHex="#B91C1C"
                     className="w-full h-full object-cover"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <div className={`flex flex-wrap items-center gap-2 text-xs font-bold ${isDark ? 'text-sky-400' : 'text-sky-600'}`}>
-                    <span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                    <span className={accentText}>
                       Up Next · World {nextRecommendedLevel?.worldNumber || 1}
                       {nextRecommendedLevel?.chapterNumber
                         ? `, Ch ${nextRecommendedLevel.chapterNumber}`
@@ -1652,15 +1709,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       , Level {nextRecommendedLevel?.levelNumber || 1}
                     </span>
                     {nextRecommendedLevel && DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty] && (
-                      <span
-                        className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold"
-                        style={{
-                          backgroundColor:
-                            DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].badgeBg,
-                          color: DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].badgeText,
-                        }}
-                      >
-                        {DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].label}
+                      <span className={subtleText}>
+                        · {DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty].label}
                       </span>
                     )}
                   </div>
@@ -1681,9 +1731,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     Stars
                   </span>
                 </div>
-                <div className={`h-2.5 w-full rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-sky-100'}`}>
+                <div className={`h-2 w-full rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
                   <div
-                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    className="h-full rounded-full bg-[#B91C1C] transition-all"
                     style={{ width: `${Math.max(4, featuredArenaPercent)}%` }}
                   />
                 </div>
@@ -1705,50 +1755,47 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setActiveLevel(nextRecommendedLevel);
                       }
                     }}
-                    className="flex-1 inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-extrabold shadow-sm transition-colors cursor-pointer"
+                    className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-4 h-4 fill-current" />
-                    <span>Continue Adventure</span>
+                    <span>Continue Mission</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => openArenaLevelMap(featuredArena.id)}
-                    className={`py-3 px-4 rounded-full text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`py-2.5 px-4 rounded-lg border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       isDark
-                        ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                        : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
                     }`}
                   >
-                    Levels
+                    Browse Levels
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Right: Soft Rounded Progress Rings + Companion Selector */}
-            <div className={`lg:col-span-7 rounded-3xl border shadow-sm p-6 flex flex-col justify-between gap-6 ${cardSurface}`}>
+            {/* Right: Restrained Progress Rings + 3D Companion Selector */}
+            <div className={`lg:col-span-6 rounded-2xl border p-6 flex flex-col justify-between gap-6 ${cardSurface}`}>
               <div className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className={`text-base font-extrabold ${headingText}`}>Your Coding Journey</h2>
+                  <h2 className={`text-base font-extrabold ${headingText}`}>Your Coding Progress</h2>
                   <span className={`text-xs font-semibold tabular-nums ${subtleText}`}>
-                    {progressionState.masteredConcepts.length} concepts mastered ·{' '}
-                    {progressionState.completedChapterIds.length}/100 chapters cleared
+                    {progressionState.masteredConcepts.length} concepts ·{' '}
+                    {progressionState.completedChapterIds.length}/100 chapters
                   </span>
                 </div>
                 {(hubData?.progress?.legacyCompletedLevelIds?.length || 0) > 0 && (
                   <div
-                    className={`rounded-2xl border px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 ${
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs ${
                       isDark
-                        ? 'bg-slate-800/80 border-slate-700 text-sky-200'
-                        : 'bg-sky-50/80 border-sky-100 text-sky-900'
+                        ? 'bg-slate-800/70 border-slate-700 text-slate-200'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
                     }`}
                   >
-                    <span>
-                      <strong>Legacy History Preserved:</strong>{' '}
-                      {hubData?.progress?.legacyCompletedLevelIds?.length} previous v1 completions
-                      and all earned XP are safely archived while you explore the upgraded v2
-                      chapters.
-                    </span>
+                    <strong>Legacy History Preserved:</strong>{' '}
+                    {hubData?.progress?.legacyCompletedLevelIds?.length} previous v1 completions
+                    and all earned XP remain archived alongside your upgraded v2 chapters.
                   </div>
                 )}
 
@@ -1757,7 +1804,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     percent={overallProgressPercent}
                     valueLabel={`${hubData?.progress?.completedCount || 0}/${allLevels.length}`}
                     caption="Levels Cleared"
-                    strokeHex="#22C55E"
+                    strokeHex="#B91C1C"
+                    trackHex={isDark ? '#1E293B' : '#E2E8F0'}
                     isDark={isDark}
                   />
                   <CircularStatRing
@@ -1768,26 +1816,28 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     }
                     valueLabel={`${totalStarsEarned}`}
                     caption="Stars Earned"
-                    strokeHex="#F59E0B"
+                    strokeHex={isDark ? '#CBD5E1' : '#334155'}
+                    trackHex={isDark ? '#1E293B' : '#E2E8F0'}
                     isDark={isDark}
                   />
                   <CircularStatRing
                     percent={Math.round((unlockedWorldSet.size / CODING_LAB_WORLDS.length) * 100)}
                     valueLabel={`${unlockedWorldSet.size}/10`}
                     caption="Worlds Open"
-                    strokeHex="#0EA5E9"
+                    strokeHex={isDark ? '#94A3B8' : '#0F172A'}
+                    trackHex={isDark ? '#1E293B' : '#E2E8F0'}
                     isDark={isDark}
                   />
                 </div>
               </div>
 
               {/* Companion Switcher */}
-              <div className={`pt-4 border-t space-y-3 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+              <div className={`pt-4 border-t space-y-3 ${isDark ? 'border-slate-800' : 'border-slate-200'}`}>
                 <div className="flex items-center justify-between text-xs">
-                  <span className={`font-extrabold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
-                    Choose Your 3D Coding Buddy
+                  <span className={`font-extrabold ${headingText}`}>
+                    3D Coding Companion
                   </span>
-                  <span className={subtleText}>Appears inside every 3D world</span>
+                  <span className={subtleText}>Active inside every mission</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {HERO_OPTIONS.map((hero) => {
@@ -1797,24 +1847,22 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         key={hero.id}
                         type="button"
                         onClick={() => handleSelectHero(hero.id)}
-                        className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
                           active
                             ? isDark
-                              ? 'bg-sky-950/70 border-sky-500 ring-2 ring-sky-400/40'
-                              : `${hero.tintBg} ring-2 ring-sky-400/50`
+                              ? 'bg-slate-800 border-red-500/70 text-white'
+                              : 'bg-red-50/40 border-[#B91C1C] text-slate-900'
                             : isDark
-                              ? 'bg-slate-800/70 border-slate-700 hover:bg-slate-800'
-                              : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-50'
+                              ? 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'
+                              : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <Bot
-                            className={`w-4 h-4 shrink-0 ${
-                              active ? 'text-sky-500' : isDark ? 'text-slate-400' : 'text-slate-400'
-                            }`}
+                            className={`w-4 h-4 shrink-0 ${active ? accentText : subtleText}`}
                           />
                           <div className="min-w-0">
-                            <div className={`text-xs font-extrabold truncate ${headingText}`}>
+                            <div className={`text-xs font-bold truncate ${headingText}`}>
                               {hero.label}
                             </div>
                             <div className={`text-[11px] truncate ${subtleText}`}>
@@ -1822,9 +1870,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             </div>
                           </div>
                         </div>
-                        {active && (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                        )}
+                        {active && <CheckCircle2 className={`w-4 h-4 shrink-0 ${accentText}`} />}
                       </button>
                     );
                   })}
@@ -1838,22 +1884,22 @@ const CodingLabPlaygroundPage: React.FC = () => {
             (hubData?.learningPaths.length || 0) > 0) && (
             <section className="space-y-3">
               <div className="flex items-center gap-2">
-                <ClipboardList className="w-5 h-5 text-amber-500" />
+                <ClipboardList className={`w-5 h-5 ${accentText}`} />
                 <h2 className={`text-lg font-extrabold ${headingText}`}>
-                  Your Assigned Missions &amp; Paths
+                  Assigned Missions &amp; Paths
                 </h2>
               </div>
 
-              <div className={`rounded-3xl border shadow-sm divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+              <div className={`rounded-2xl border divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
                 {hubData?.assignedTasks.map((task) => (
                   <div
                     key={task.id}
                     className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 transition-colors ${
-                      isDark ? 'hover:bg-slate-800/70' : 'hover:bg-amber-50/40'
+                      isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="space-y-0.5 min-w-0">
-                      <div className="text-xs font-bold text-amber-500">
+                      <div className={`text-xs font-bold ${accentText}`}>
                         Tutor Assignment · {task.subject}
                         {task.dueDate ? ` · Due ${task.dueDate}` : ''}
                       </div>
@@ -1873,7 +1919,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           setActiveLevel(target);
                         }
                       }}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Start Assignment</span>
@@ -1887,11 +1933,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     <div
                       key={lp.id}
                       className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 transition-colors ${
-                        isDark ? 'hover:bg-slate-800/70' : 'hover:bg-sky-50/40'
+                        isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50'
                       }`}
                     >
                       <div className="space-y-0.5 min-w-0">
-                        <div className={`text-xs font-bold tabular-nums ${isDark ? 'text-sky-400' : 'text-sky-600'}`}>
+                        <div className={`text-xs font-bold tabular-nums ${subtleText}`}>
                           Learning Path · {doneInPath}/{lp.challengeIds.length} Completed
                         </div>
                         <h3 className={`text-sm sm:text-base font-extrabold truncate ${headingText}`}>
@@ -1917,7 +1963,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             setActiveLevel(lvl);
                           }
                         }}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>Play Path</span>
@@ -1936,11 +1982,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 Coding Game Arenas
               </h2>
               <span className={`text-xs font-semibold ${subtleText}`}>
-                Pick an arena to open its numbered level map
+                Select an arena to open its level map
               </span>
             </div>
 
-            <div className={`rounded-3xl border shadow-sm divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+            <div className={`rounded-2xl border divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
               {CODING_LAB_GAME_REGISTRY.map((game) => {
                 const arenaLevels = allLevels.filter((l) => l.gameType === game.id);
                 const doneCount = arenaLevels.filter((l) => completedSet.has(l.id)).length;
@@ -1960,48 +2006,49 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       }
                     }}
                     className={`group flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-5 p-4 sm:p-5 transition-colors cursor-pointer ${
-                      isDark ? 'hover:bg-slate-800/75' : 'hover:bg-sky-50/55'
+                      isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className={`w-full sm:w-40 h-36 sm:h-28 rounded-2xl overflow-hidden shrink-0 shadow-xs ${isDark ? 'bg-slate-800' : 'bg-sky-50'}`}>
+                    <div
+                      className={`w-full sm:w-44 h-36 sm:h-28 rounded-xl overflow-hidden shrink-0 border ${
+                        isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200'
+                      }`}
+                    >
                       <ArenaArtwork
                         src={ARENA_ILLUSTRATIONS[game.id]}
-                        alt={`${game.title} illustration`}
-                        accentHex={game.accentHex}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                        alt={`${game.title} diorama`}
+                        accentHex="#B91C1C"
+                        className="w-full h-full object-cover group-hover:scale-103 transition-transform duration-200"
                       />
                     </div>
 
                     <div className="flex-1 min-w-0 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className={`text-base sm:text-lg font-extrabold transition-colors ${headingText} ${isDark ? 'group-hover:text-sky-400' : 'group-hover:text-sky-700'}`}>
+                        <h3 className={`text-base sm:text-lg font-extrabold transition-colors ${headingText}`}>
                           {game.title}
                         </h3>
                         <span className={`text-xs font-bold tabular-nums ${subtleText}`}>
-                          {doneCount}/{arenaLevels.length} Levels Cleared
+                          {doneCount}/{arenaLevels.length} Cleared
                         </span>
                       </div>
                       <p className={`text-sm leading-snug ${bodyText}`}>{game.tagline}</p>
                       <div className={`text-xs ${subtleText}`}>
                         Skills: {game.conceptsSummary}
                       </div>
-                      <div className={`h-2 w-full max-w-md rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
+                      <div className={`h-1.5 w-full max-w-md rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
                         <div
-                          className="h-full rounded-full transition-all"
-                          style={{
-                            width: `${Math.max(doneCount > 0 ? 6 : 0, pct)}%`,
-                            backgroundColor: game.accentHex,
-                          }}
+                          className="h-full rounded-full bg-[#B91C1C] transition-all"
+                          style={{ width: `${Math.max(doneCount > 0 ? 6 : 0, pct)}%` }}
                         />
                       </div>
                     </div>
 
                     <div className="flex sm:flex-col items-center justify-end shrink-0">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
                           isDark
-                            ? 'bg-slate-800 group-hover:bg-sky-600 text-sky-300 group-hover:text-white'
-                            : 'bg-sky-50 group-hover:bg-sky-600 text-sky-700 group-hover:text-white'
+                            ? 'bg-slate-800 border-slate-700 text-slate-200 group-hover:bg-[#B91C1C] group-hover:border-[#B91C1C] group-hover:text-white'
+                            : 'bg-white border-slate-300 text-slate-800 group-hover:bg-[#B91C1C] group-hover:border-[#B91C1C] group-hover:text-white'
                         }`}
                       >
                         <span>Open Levels</span>
@@ -2021,12 +2068,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 All 10 Coding Worlds
               </h2>
               <span className={`text-xs font-semibold tabular-nums ${subtleText}`}>
-                {capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels
-                (100 per world) · {capacitySummary.totalCapacity.toLocaleString()}-level roadmap
+                {capacitySummary.publishedPlayableCount.toLocaleString()} verified levels (100 per
+                world)
               </span>
             </div>
 
-            <div className={`rounded-3xl border shadow-sm divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+            <div className={`rounded-2xl border divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
               {CODING_LAB_WORLDS.map((w) => {
                 const unlocked = unlockedWorldSet.has(w.worldNumber);
                 const worldLevels = allLevels.filter((l) => l.worldNumber === w.worldNumber);
@@ -2049,20 +2096,24 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     className={`group flex flex-col sm:flex-row sm:items-center gap-4 px-4 sm:px-5 py-3.5 transition-colors cursor-pointer ${
                       unlocked
                         ? isDark
-                          ? 'hover:bg-slate-800/75'
-                          : 'hover:bg-emerald-50/40'
+                          ? 'hover:bg-slate-800/60'
+                          : 'hover:bg-slate-50'
                         : isDark
                           ? 'bg-slate-900/50 hover:bg-slate-800/50'
-                          : 'bg-slate-50/45 hover:bg-slate-50'
+                          : 'bg-slate-50/50 hover:bg-slate-50'
                     }`}
                   >
-                    <div className={`relative w-24 h-16 rounded-2xl overflow-hidden shrink-0 ${isDark ? 'bg-slate-800' : 'bg-sky-50'}`}>
+                    <div
+                      className={`relative w-24 h-16 rounded-xl overflow-hidden shrink-0 border ${
+                        isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200'
+                      }`}
+                    >
                       <ArenaArtwork
                         src={WORLD_ILLUSTRATIONS[w.worldNumber] || arenaMazeImg}
                         alt={`World ${w.worldNumber}: ${w.name}`}
-                        accentHex={w.accentHex}
+                        accentHex="#B91C1C"
                         className={`w-full h-full object-cover ${
-                          unlocked ? '' : 'grayscale opacity-70'
+                          unlocked ? '' : 'grayscale opacity-65'
                         }`}
                       />
                       {!unlocked && (
@@ -2074,7 +2125,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
-                        <span style={{ color: w.accentHex }}>World {w.worldNumber}</span>
+                        <span className={unlocked ? accentText : subtleText}>
+                          World {w.worldNumber}
+                        </span>
                         <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
                         <span className={subtleText}>{w.subtitle}</span>
                       </div>
@@ -2084,16 +2137,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-3">
                         <div className={`h-1.5 w-32 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
                           <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.max(worldDone > 0 ? 8 : 0, worldPct)}%`,
-                              backgroundColor: w.accentHex,
-                            }}
+                            className="h-full rounded-full bg-[#B91C1C]"
+                            style={{ width: `${Math.max(worldDone > 0 ? 8 : 0, worldPct)}%` }}
                           />
                         </div>
                         <span className={`text-xs font-semibold tabular-nums ${subtleText}`}>
-                          {worldDone}/{worldLevels.length} verified levels cleared · 10 chapters ·
-                          300-slot world roadmap
+                          {worldDone}/{worldLevels.length} levels cleared · 10 chapters
                         </span>
                       </div>
                     </div>
@@ -2101,17 +2150,17 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     <div className="flex items-center justify-end shrink-0">
                       {unlocked ? (
                         <span
-                          className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-bold transition-colors whitespace-nowrap ${
                             isDark
-                              ? 'bg-emerald-950/70 group-hover:bg-emerald-600 text-emerald-300 group-hover:text-white'
-                              : 'bg-emerald-50 group-hover:bg-emerald-500 text-emerald-700 group-hover:text-white'
+                              ? 'bg-slate-800 border-slate-700 text-slate-200 group-hover:bg-[#B91C1C] group-hover:border-[#B91C1C] group-hover:text-white'
+                              : 'bg-white border-slate-300 text-slate-800 group-hover:bg-[#B91C1C] group-hover:border-[#B91C1C] group-hover:text-white'
                           }`}
                         >
                           <span>Explore</span>
                           <ChevronRight className="w-3.5 h-3.5" />
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400 whitespace-nowrap">
+                        <span className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${subtleText}`}>
                           <Lock className="w-3.5 h-3.5" />
                           <span>Locked</span>
                         </span>
@@ -2127,19 +2176,19 @@ const CodingLabPlaygroundPage: React.FC = () => {
           {(hubData?.customChallenges.length || 0) > 0 && (
             <section className="space-y-3">
               <div className="flex items-center gap-2">
-                <GraduationCap className="w-5 h-5 text-sky-500" />
+                <GraduationCap className={`w-5 h-5 ${accentText}`} />
                 <h2 className={`text-lg font-extrabold ${headingText}`}>Tutor Challenges</h2>
               </div>
-              <div className={`rounded-3xl border shadow-sm divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-100'}`}>
+              <div className={`rounded-2xl border divide-y overflow-hidden ${cardSurface} ${isDark ? 'divide-slate-800' : 'divide-slate-200'}`}>
                 {hubData?.customChallenges.map((ch) => (
                   <div
                     key={ch.id}
                     className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 transition-colors ${
-                      isDark ? 'hover:bg-slate-800/75' : 'hover:bg-sky-50/40'
+                      isDark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50'
                     }`}
                   >
                     <div className="min-w-0 space-y-0.5">
-                      <div className={`text-xs font-bold ${isDark ? 'text-sky-400' : 'text-sky-600'}`}>
+                      <div className={`text-xs font-bold ${accentText}`}>
                         Custom Challenge · World {ch.worldNumber}
                       </div>
                       <h3 className={`text-sm sm:text-base font-extrabold truncate ${headingText}`}>
@@ -2154,7 +2203,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setActivePath(null);
                         setActiveLevel(ch);
                       }}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer shrink-0"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Play</span>
@@ -2166,9 +2215,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
           )}
 
           {/* Footer */}
-          <footer className={`pt-4 flex flex-wrap items-center justify-between gap-3 text-xs ${subtleText}`}>
+          <footer className={`pt-4 flex flex-wrap items-center justify-between gap-3 text-xs border-t ${isDark ? 'border-slate-800' : 'border-slate-200'} ${subtleText}`}>
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-slate-400" />
+              <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
                 Jaystarbliss Coding Lab · Powered by Google Blockly (Apache-2.0) &amp; Three.js (MIT)
               </span>
@@ -2176,9 +2225,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowComplianceModal(true)}
-              className={`font-semibold hover:underline cursor-pointer ${
-                isDark ? 'text-sky-400' : 'text-sky-700'
-              }`}
+              className={`font-bold hover:underline cursor-pointer ${headingText}`}
             >
               Open-Source Licensing &amp; Attributions
             </button>
@@ -2187,14 +2234,18 @@ const CodingLabPlaygroundPage: React.FC = () => {
       )}
 
       {/* =================================================================== */}
-      {/* VIEW 2: NUMBERED LEVEL MAP OVER ANIMATED CODING LAND                */}
+      {/* VIEW 2: NUMBERED LEVEL MAP                                          */}
       {/* =================================================================== */}
       {viewMode === 'map' && (
         <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
-          <section className={`rounded-3xl border shadow-sm p-4 sm:p-5 ${cardSurface}`}>
+          <section className={`rounded-2xl border p-4 sm:p-5 ${cardSurface}`}>
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
-                <div className={`w-16 h-14 sm:w-20 sm:h-16 rounded-2xl overflow-hidden shrink-0 shadow-xs ${isDark ? 'bg-slate-800' : 'bg-sky-50'}`}>
+              <div className="flex items-start sm:items-center gap-4 min-w-0">
+                <div
+                  className={`w-20 h-16 rounded-xl overflow-hidden shrink-0 border ${
+                    isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-200'
+                  }`}
+                >
                   <ArenaArtwork
                     src={
                       activeArenaMeta
@@ -2202,12 +2253,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         : WORLD_ILLUSTRATIONS[currentWorldMeta.worldNumber] || arenaMazeImg
                     }
                     alt={activeArenaMeta ? activeArenaMeta.title : currentWorldMeta.name}
-                    accentHex={mapAccentHex}
+                    accentHex="#B91C1C"
                     className="w-full h-full object-cover"
                   />
                 </div>
                 <div className="min-w-0 space-y-0.5">
-                  <div className="text-xs font-bold" style={{ color: mapAccentHex }}>
+                  <div className={`text-xs font-bold ${accentText}`}>
                     {activeArenaMeta
                       ? 'Game Arena Level Map'
                       : `World ${currentWorldMeta.worldNumber} · ${currentWorldMeta.subtitle}`}
@@ -2221,37 +2272,34 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Right Column: Progress Readout + Combined World Switcher Dropdown Button */}
+              {/* Right Column: Restrained Progress Readout + World Switcher */}
               <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 shrink-0">
-                <div className={`flex items-center gap-3 text-xs sm:text-sm font-bold tabular-nums ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+                <div className={`flex items-center gap-3 text-xs sm:text-sm font-bold tabular-nums ${bodyText}`}>
                   <span className="inline-flex items-center gap-1">
-                    <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                    <Star className={`w-4 h-4 ${accentText}`} />
                     {totalStarsEarned} Stars
                   </span>
-                  <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
+                  <span className={isDark ? 'text-slate-700' : 'text-slate-300'}>·</span>
                   <span className="inline-flex items-center gap-1">
-                    <Trophy className="w-4 h-4 text-sky-500" />
+                    <Trophy className="w-4 h-4" />
                     {hubData?.progress?.totalXp || 0} XP
                   </span>
-                  <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                  <span className="inline-flex items-center gap-1 text-emerald-500">
-                    <TrendingUp className="w-4 h-4" />
-                    {overallProgressPercent}%
-                  </span>
+                  <span className={isDark ? 'text-slate-700' : 'text-slate-300'}>·</span>
+                  <span className={headingText}>{overallProgressPercent}%</span>
                 </div>
 
-                {/* Single Combined World Switcher Button + Illustrated Dropdown List */}
+                {/* World Switcher Dropdown */}
                 <div ref={worldDropdownRef} className="relative">
                   <button
                     type="button"
                     onClick={() => setWorldDropdownOpen((o) => !o)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-extrabold shadow-2xs transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                       isDark
-                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
-                        : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                        : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
                     }`}
                   >
-                    <Compass className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
+                    <Compass className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
                     <span>
                       {selectedArenaFilter
                         ? 'Switch Coding World'
@@ -2259,20 +2307,20 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     </span>
                     <ChevronDown
                       className={`w-3.5 h-3.5 transition-transform ${
-                        isDark ? 'text-sky-400' : 'text-sky-600'
-                      } ${worldDropdownOpen ? 'rotate-180' : ''}`}
+                        worldDropdownOpen ? 'rotate-180' : ''
+                      }`}
                     />
                   </button>
 
                   {worldDropdownOpen && (
                     <div
-                      className={`absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-1.5rem)] max-h-[380px] overflow-y-auto rounded-3xl border shadow-2xl p-2 z-50 divide-y ${
+                      className={`absolute right-0 mt-2 w-80 sm:w-96 max-w-[calc(100vw-1.5rem)] max-h-[380px] overflow-y-auto rounded-xl border shadow-xl p-1.5 z-50 divide-y ${
                         isDark
                           ? 'bg-slate-900 border-slate-700 divide-slate-800'
-                          : 'bg-white border-sky-100 divide-slate-100'
+                          : 'bg-white border-slate-200 divide-slate-100'
                       }`}
                     >
-                      <div className={`px-3 py-2 flex items-center justify-between text-[11px] font-extrabold ${subtleText}`}>
+                      <div className={`px-3 py-2 flex items-center justify-between text-[11px] font-bold ${subtleText}`}>
                         <span>Choose a Coding World</span>
                         <span>{unlockedWorldSet.size}/10 Open</span>
                       </div>
@@ -2293,30 +2341,32 @@ const CodingLabPlaygroundPage: React.FC = () => {
                               setSelectedChapterPage(0);
                               setWorldDropdownOpen(false);
                             }}
-                            className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors cursor-pointer first:rounded-t-2xl last:rounded-b-2xl ${
+                            className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors cursor-pointer ${
                               isSelected
                                 ? isDark
-                                  ? 'bg-sky-950/70 text-sky-100'
-                                  : 'bg-sky-50 text-sky-950'
+                                  ? 'bg-slate-800 text-white'
+                                  : 'bg-red-50/50 text-slate-900'
                                 : isDark
                                   ? 'hover:bg-slate-800 text-slate-200'
                                   : 'hover:bg-slate-50 text-slate-800'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <div className={`relative w-11 h-9 rounded-xl overflow-hidden shrink-0 ${isDark ? 'bg-slate-800' : 'bg-sky-50'}`}>
+                              <div className={`relative w-12 h-9 rounded-lg overflow-hidden shrink-0 ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
                                 <ArenaArtwork
                                   src={WORLD_ILLUSTRATIONS[w.worldNumber] || arenaMazeImg}
                                   alt={w.name}
-                                  accentHex={w.accentHex}
+                                  accentHex="#B91C1C"
                                   className={`w-full h-full object-cover ${
-                                    unlocked ? '' : 'grayscale opacity-70'
+                                    unlocked ? '' : 'grayscale opacity-65'
                                   }`}
                                 />
                               </div>
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
-                                  <span style={{ color: w.accentHex }}>World {w.worldNumber}</span>
+                                <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                                  <span className={unlocked ? accentText : subtleText}>
+                                    World {w.worldNumber}
+                                  </span>
                                   {!unlocked && <Lock className="w-3 h-3 text-slate-400" />}
                                 </div>
                                 <div className={`text-xs font-extrabold truncate ${headingText}`}>
@@ -2332,9 +2382,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                               <span className={`text-[11px] font-bold tabular-nums ${subtleText}`}>
                                 {wDone}/{wLevels.length}
                               </span>
-                              {isSelected && (
-                                <Check className="w-4 h-4 text-emerald-500 shrink-0" />
-                              )}
+                              {isSelected && <Check className={`w-4 h-4 shrink-0 ${accentText}`} />}
                             </div>
                           </button>
                         );
@@ -2348,9 +2396,15 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
           {/* Locked World Notice */}
           {!selectedArenaFilter && !unlockedWorldSet.has(currentWorldMeta.worldNumber) ? (
-            <section className={`rounded-3xl border shadow-sm p-8 text-center max-w-lg mx-auto space-y-3 ${cardSurface}`}>
-              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mx-auto ${isDark ? 'bg-amber-950/60 text-amber-400' : 'bg-amber-50 text-amber-500'}`}>
-                <Lock className="w-7 h-7" />
+            <section className={`rounded-2xl border p-8 text-center max-w-lg mx-auto space-y-3 ${cardSurface}`}>
+              <div
+                className={`w-12 h-12 rounded-xl border flex items-center justify-center mx-auto ${
+                  isDark
+                    ? 'bg-slate-800 border-slate-700 text-slate-300'
+                    : 'bg-slate-100 border-slate-200 text-slate-700'
+                }`}
+              >
+                <Lock className="w-6 h-6" />
               </div>
               <h2 className={`text-lg font-extrabold ${headingText}`}>
                 Unlock {currentWorldMeta.name}
@@ -2360,12 +2414,12 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 <strong className={headingText}>
                   {currentWorldMeta.requiredMasteredFromPrevWorld}
                 </strong>{' '}
-                mastery levels in World {currentWorldMeta.worldNumber - 1} to open these challenges!
+                mastery levels in World {currentWorldMeta.worldNumber - 1} to open these challenges.
               </p>
               <button
                 type="button"
                 onClick={() => setSelectedWorldNumber(Math.max(1, currentWorldMeta.worldNumber - 1))}
-                className="px-5 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer"
               >
                 Go to World {Math.max(1, currentWorldMeta.worldNumber - 1)}
               </button>
@@ -2374,7 +2428,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
             <section className="space-y-5">
               {/* World -> Chapter Progression Selector */}
               {!selectedArenaFilter && worldChapters.length > 0 && (
-                <div className={`rounded-3xl border shadow-xs p-4 sm:p-5 space-y-4 ${cardSurface}`}>
+                <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${cardSurface}`}>
                   <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-1.5">
                     {worldChapters.map((ch, idx) => {
                       const chLevels = visibleLevelsForMap.filter(
@@ -2388,29 +2442,23 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           key={ch.id}
                           type="button"
                           onClick={() => setSelectedChapterPage(idx)}
-                          className={`px-2.5 py-2 rounded-2xl border text-left transition-all cursor-pointer ${
+                          className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
                             isActive
-                              ? 'bg-sky-600 border-sky-600 text-white shadow-xs'
-                              : isComplete
-                                ? isDark
-                                  ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300 hover:bg-emerald-950'
-                                  : 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100'
-                                : isDark
-                                  ? 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
-                                  : 'bg-sky-50/50 border-sky-100 text-slate-700 hover:bg-sky-50'
+                              ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+                              : isDark
+                                ? 'bg-slate-800/70 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px] font-extrabold">
+                          <div className="flex items-center justify-between text-[11px] font-bold">
                             <span>Ch {ch.chapterNumber}</span>
                             {isComplete && (
-                              <Check
-                                className={`w-3 h-3 ${isActive ? 'text-white' : 'text-emerald-500'}`}
-                              />
+                              <Check className={`w-3 h-3 ${isActive ? 'text-white' : accentText}`} />
                             )}
                           </div>
                           <div
-                            className={`text-[10px] font-bold tabular-nums mt-0.5 ${
-                              isActive ? 'text-sky-100' : subtleText
+                            className={`text-[10px] font-semibold tabular-nums mt-0.5 ${
+                              isActive ? 'text-red-100' : subtleText
                             }`}
                           >
                             {chDone}/{chLevels.length || 10}
@@ -2421,10 +2469,14 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   </div>
 
                   {activeChapterMeta && (
-                    <div className={`flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <div
+                      className={`flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t ${
+                        isDark ? 'border-slate-800' : 'border-slate-200'
+                      }`}
+                    >
                       <div className="space-y-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold">
-                          <span style={{ color: mapAccentHex }}>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                          <span className={accentText}>
                             Chapter {activeChapterMeta.chapterNumber} of {worldChapters.length}
                           </span>
                           <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
@@ -2442,10 +2494,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           type="button"
                           disabled={safeChapterPage <= 0}
                           onClick={() => setSelectedChapterPage((p) => Math.max(0, p - 1))}
-                          className={`px-3 py-1.5 rounded-full disabled:opacity-40 text-xs font-extrabold cursor-pointer disabled:cursor-not-allowed ${
+                          className={`px-3 py-1.5 rounded-lg border disabled:opacity-40 text-xs font-bold cursor-pointer disabled:cursor-not-allowed whitespace-nowrap ${
                             isDark
-                              ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                              : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                              : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                           }`}
                         >
                           Prev Ch
@@ -2456,10 +2508,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           onClick={() =>
                             setSelectedChapterPage((p) => Math.min(totalChaptersForMap - 1, p + 1))
                           }
-                          className={`px-3 py-1.5 rounded-full disabled:opacity-40 text-xs font-extrabold cursor-pointer disabled:cursor-not-allowed ${
+                          className={`px-3 py-1.5 rounded-lg border disabled:opacity-40 text-xs font-bold cursor-pointer disabled:cursor-not-allowed whitespace-nowrap ${
                             isDark
-                              ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                              : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                              ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                              : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                           }`}
                         >
                           Next Ch
@@ -2472,9 +2524,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
               {/* Compact Page Selector for Arena-Filtered Level Map */}
               {selectedArenaFilter && totalChaptersForMap > 1 && (
-                <div className={`rounded-3xl border shadow-xs px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4 ${cardSurface}`}>
+                <div className={`rounded-2xl border px-4 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4 ${cardSurface}`}>
                   <div className="flex flex-wrap items-center gap-3">
-                    <span className={`text-xs font-extrabold whitespace-nowrap ${headingText}`}>
+                    <span className={`text-xs font-bold whitespace-nowrap ${headingText}`}>
                       Page {safeChapterPage + 1} of {totalChaptersForMap}
                     </span>
                     <div className="relative">
@@ -2482,10 +2534,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         aria-label="Select level range"
                         value={safeChapterPage}
                         onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
-                        className={`appearance-none rounded-full border pl-3.5 pr-8 py-1.5 text-xs font-extrabold cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-sky-400 ${
+                        className={`appearance-none rounded-lg border pl-3 pr-8 py-1.5 text-xs font-bold cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-[#B91C1C]/30 ${
                           isDark
-                            ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
-                            : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+                            ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                            : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
                         }`}
                       >
                         {Array.from({ length: totalChaptersForMap }, (_, chIdx) => {
@@ -2501,10 +2553,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           );
                         })}
                       </select>
-                      <ChevronDown className={`w-3.5 h-3.5 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-sky-400' : 'text-sky-700'}`} />
+                      <ChevronDown className={`w-3.5 h-3.5 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 ${subtleText}`} />
                     </div>
                     <span className={`text-[11px] font-semibold ${subtleText}`}>
-                      {visibleLevelsForMap.length} Verified Playable Levels
+                      {visibleLevelsForMap.length} Playable Levels
                     </span>
                   </div>
 
@@ -2513,10 +2565,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       type="button"
                       disabled={safeChapterPage <= 0}
                       onClick={() => setSelectedChapterPage((p) => Math.max(0, p - 1))}
-                      className={`px-2.5 py-1 rounded-full disabled:opacity-40 text-xs font-extrabold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0 ${
+                      className={`px-2.5 py-1 rounded-lg border disabled:opacity-40 text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0 ${
                         isDark
-                          ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                          : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                       }`}
                     >
                       Prev
@@ -2529,8 +2581,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       step={1}
                       value={safeChapterPage}
                       onChange={(e) => setSelectedChapterPage(Number(e.target.value))}
-                      className={`w-full h-2 rounded-lg appearance-none accent-sky-600 cursor-pointer ${
-                        isDark ? 'bg-slate-800' : 'bg-sky-100'
+                      className={`w-full h-1.5 rounded-lg appearance-none accent-[#B91C1C] cursor-pointer ${
+                        isDark ? 'bg-slate-800' : 'bg-slate-200'
                       }`}
                     />
                     <button
@@ -2539,10 +2591,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       onClick={() =>
                         setSelectedChapterPage((p) => Math.min(totalChaptersForMap - 1, p + 1))
                       }
-                      className={`px-2.5 py-1 rounded-full disabled:opacity-40 text-xs font-extrabold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0 ${
+                      className={`px-2.5 py-1 rounded-lg border disabled:opacity-40 text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0 ${
                         isDark
-                          ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                          : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                       }`}
                     >
                       Next
@@ -2566,9 +2618,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
                     Boolean(prevInMap && completedSet.has(prevInMap.id));
                   const isUnlocked = !isGuestBeyondTrial && isSequentialUnlocked;
                   const bestStars = Number(rec?.bestStars || 0);
-                  const worldMeta =
-                    CODING_LAB_WORLDS.find((w) => w.worldNumber === lvl.worldNumber) ||
-                    currentWorldMeta;
                   const tierMeta = DIFFICULTY_TIER_META[lvl.difficulty];
 
                   return (
@@ -2586,43 +2635,42 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         setActivePath(null);
                         setActiveLevel(lvl);
                       }}
-                      className={`group relative rounded-2xl border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[188px] ${
+                      className={`group relative rounded-xl border overflow-hidden text-left transition-all flex flex-col justify-between min-h-[180px] ${
                         isUnlocked
                           ? isDark
-                            ? 'bg-slate-900/95 border-slate-800 shadow-sm hover:shadow-md hover:-translate-y-1 hover:border-sky-700 cursor-pointer'
-                            : 'bg-white border-sky-100 shadow-sm hover:shadow-md hover:-translate-y-1 cursor-pointer'
+                            ? 'bg-slate-900 border-slate-800 hover:border-red-500/60 hover:-translate-y-0.5 cursor-pointer'
+                            : 'bg-white border-slate-200 hover:border-[#B91C1C]/60 hover:shadow-sm hover:-translate-y-0.5 cursor-pointer'
                           : isGuestBeyondTrial
                             ? isDark
-                              ? 'bg-slate-900/80 border-slate-700 hover:border-sky-500 cursor-pointer'
-                              : 'border-sky-200/80 bg-white/85 hover:border-sky-400 cursor-pointer'
+                              ? 'bg-slate-900/80 border-slate-700 hover:border-slate-500 cursor-pointer'
+                              : 'border-slate-300 bg-white/90 hover:border-slate-400 cursor-pointer'
                             : isDark
-                              ? 'border-slate-800 bg-slate-900/55 opacity-65 cursor-not-allowed'
-                              : 'border-slate-200/80 bg-white/75 opacity-75 cursor-not-allowed'
+                              ? 'border-slate-800 bg-slate-900/50 opacity-60 cursor-not-allowed'
+                              : 'border-slate-200 bg-slate-50/80 opacity-65 cursor-not-allowed'
                       }`}
                     >
                       <div
-                        className="h-1.5 w-full"
-                        style={{
-                          backgroundColor: isUnlocked
-                            ? worldMeta.accentHex
-                            : isDark
-                              ? '#334155'
-                              : '#CBD5E1',
-                        }}
+                        className={`h-1 w-full ${
+                          isDone
+                            ? 'bg-[#B91C1C]'
+                            : isUnlocked
+                              ? isDark
+                                ? 'bg-slate-700'
+                                : 'bg-slate-300'
+                              : isDark
+                                ? 'bg-slate-800'
+                                : 'bg-slate-200'
+                        }`}
                       />
 
                       <div className="flex items-center justify-between gap-1 px-3 pt-2.5">
-                        <span className={`text-lg font-black tabular-nums leading-none ${headingText}`}>
+                        <span className={`text-base font-extrabold tabular-nums leading-none ${headingText}`}>
                           {selectedArenaFilter ? lvl.globalLevelNumber : lvl.levelNumber}
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5">
                           {tierMeta && (
                             <span
-                              className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none"
-                              style={{
-                                backgroundColor: tierMeta.badgeBg,
-                                color: tierMeta.badgeText,
-                              }}
+                              className={`text-[10px] font-bold leading-none ${subtleText}`}
                               title={`Complexity Score: ${lvl.complexityScore ?? '-'}/100`}
                             >
                               {tierMeta.label}
@@ -2632,60 +2680,43 @@ const CodingLabPlaygroundPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex flex-col items-center justify-center px-3 py-1.5 gap-1.5">
+                      <div className="flex flex-col items-center justify-center px-3 py-1.5 gap-2">
                         <div
-                          className="w-11 h-11 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-105"
-                          style={{
-                            backgroundColor: isUnlocked
-                              ? `${worldMeta.accentHex}22`
-                              : isDark
-                                ? '#1E293B'
-                                : '#F1F5F9',
-                            color: isUnlocked ? worldMeta.accentHex : '#94A3B8',
-                          }}
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center transition-transform group-hover:scale-105 ${
+                            isDone
+                              ? 'bg-[#B91C1C]/10 text-[#B91C1C] dark:bg-red-500/15 dark:text-red-400'
+                              : isUnlocked
+                                ? isDark
+                                  ? 'bg-slate-800 text-slate-200'
+                                  : 'bg-slate-100 text-slate-700'
+                                : isDark
+                                  ? 'bg-slate-800/70 text-slate-500'
+                                  : 'bg-slate-100 text-slate-400'
+                          }`}
                         >
                           {renderMissionTypeIcon(lvl, 'w-5 h-5')}
                         </div>
 
-                        {isDone ? (
-                          <div className="flex items-center justify-center gap-1 -mt-0.5">
-                            <div className="flex items-center gap-0.5">
-                              {[1, 2, 3].map((n) => (
-                                <Star
-                                  key={n}
-                                  className={`w-3.5 h-3.5 ${
-                                    n <= bestStars
-                                      ? 'text-amber-400 fill-amber-400 drop-shadow-xs'
-                                      : isDark
-                                        ? 'text-slate-700 fill-slate-800'
-                                        : 'text-slate-200 fill-slate-100'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                            <span
-                              className="ml-0.5 w-4.5 h-4.5 rounded-full bg-emerald-500 text-white inline-flex items-center justify-center shadow-xs"
-                              title={rec?.mastered ? 'Mastered' : 'Completed'}
-                            >
-                              <Check className="w-2.5 h-2.5 stroke-[3]" />
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-0.5 h-4">
-                            {[1, 2, 3].map((n) => (
-                              <Star
-                                key={n}
-                                className={`w-3.5 h-3.5 ${isDark ? 'text-slate-700' : 'text-slate-200'}`}
-                              />
-                            ))}
-                          </div>
-                        )}
+                        <div className="flex items-center justify-center gap-1 h-4">
+                          {[1, 2, 3].map((n) => (
+                            <Star
+                              key={n}
+                              className={`w-3.5 h-3.5 ${
+                                isDone && n <= bestStars
+                                  ? 'text-[#B91C1C] fill-[#B91C1C] dark:text-red-400 dark:fill-red-400'
+                                  : isDark
+                                    ? 'text-slate-700'
+                                    : 'text-slate-200'
+                              }`}
+                            />
+                          ))}
+                        </div>
                       </div>
 
                       <div className="px-3 pb-3 pt-0.5 text-center space-y-0.5">
                         <div className={`text-xs font-bold truncate ${headingText}`}>{lvl.title}</div>
-                        <div className={`text-[10px] font-semibold truncate ${subtleText}`}>
-                          {lvl.masteryRequired ? '★ Mastery · ' : ''}
+                        <div className={`text-[10px] font-medium truncate ${subtleText}`}>
+                          {lvl.masteryRequired ? 'Mastery · ' : ''}
                           {lvl.concepts?.[0] || lvl.stageGroup}
                         </div>
                       </div>
@@ -2694,22 +2725,20 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 })}
               </div>
 
-              {/* Clean Honest Curriculum Capacity Footnote */}
-              <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl border text-xs ${cardSurface} ${bodyText}`}>
+              {/* Clean Curriculum Footnote */}
+              <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl border text-xs ${cardSurface} ${bodyText}`}>
                 <span>
                   Showing <strong className={headingText}>{visibleLevelsForMap.length}</strong>{' '}
                   verified playable levels
                   {!selectedArenaFilter
-                    ? ` across 10 chapters in World ${currentWorldMeta.worldNumber} (${Math.max(0, currentWorldMeta.totalLevelSlots - visibleLevelsForMap.length)} planned expansion slots reserved for future releases).`
+                    ? ` across 10 chapters in World ${currentWorldMeta.worldNumber}.`
                     : ` in ${activeArenaMeta?.title || 'this arena'}.`}
                 </span>
                 {isStaffOrAdmin && hasCodingStudioAccess && (
                   <button
                     type="button"
                     onClick={() => navigate(studioPath)}
-                    className={`inline-flex items-center gap-1 font-bold hover:underline cursor-pointer ${
-                      isDark ? 'text-sky-400' : 'text-sky-700'
-                    }`}
+                    className={`inline-flex items-center gap-1 font-bold hover:underline cursor-pointer ${accentText}`}
                   >
                     <Wrench className="w-3.5 h-3.5" />
                     <span>Open Coding Studio</span>
@@ -2724,7 +2753,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
       {/* Open-Source Attributions Modal */}
       {showComplianceModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className={`max-w-lg w-full rounded-3xl border shadow-xl p-6 space-y-4 ${cardSurface}`}>
+          <div className={`max-w-lg w-full rounded-xl border shadow-xl p-6 space-y-4 ${cardSurface}`}>
             <h3 className={`text-base font-extrabold ${headingText}`}>
               Coding Lab Open-Source Attributions
             </h3>
@@ -2735,14 +2764,14 @@ const CodingLabPlaygroundPage: React.FC = () => {
               {CODING_LAB_CONFIG.compliance.gameEngineLicenses.map((item) => (
                 <li
                   key={item.name}
-                  className={`flex items-center justify-between rounded-2xl border px-3.5 py-2.5 ${
+                  className={`flex items-center justify-between rounded-lg border px-3.5 py-2.5 ${
                     isDark
                       ? 'bg-slate-800/80 border-slate-700'
-                      : 'bg-sky-50/70 border-sky-100'
+                      : 'bg-slate-50 border-slate-200'
                   }`}
                 >
                   <span className={`font-bold ${headingText}`}>{item.name}</span>
-                  <span className="text-emerald-500 font-mono font-semibold">{item.license}</span>
+                  <span className={`font-mono font-semibold ${subtleText}`}>{item.license}</span>
                 </li>
               ))}
             </ul>
@@ -2753,7 +2782,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowComplianceModal(false)}
-                className="px-5 py-2 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer"
+                className="px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold cursor-pointer"
               >
                 Close
               </button>
@@ -2765,33 +2794,31 @@ const CodingLabPlaygroundPage: React.FC = () => {
       {/* 20-Level Guest Trial Gate Modal */}
       {showGuestGateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
-          <div className={`max-w-md w-full rounded-3xl border shadow-2xl p-6 sm:p-8 text-center space-y-5 ${cardSurface}`}>
-            <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center mx-auto shadow-xs ${
-              isDark ? 'bg-slate-800 border-slate-700 text-sky-400' : 'bg-sky-50 border-sky-100 text-sky-600'
+          <div className={`max-w-md w-full rounded-xl border shadow-2xl p-6 sm:p-8 text-center space-y-5 ${cardSurface}`}>
+            <div className={`w-14 h-14 rounded-xl border flex items-center justify-center mx-auto ${
+              isDark ? 'bg-slate-800 border-slate-700 text-red-400' : 'bg-slate-50 border-slate-200 text-[#B91C1C]'
             }`}>
-              <Trophy className="w-8 h-8" />
+              <Trophy className="w-7 h-7" />
             </div>
             <div className="space-y-2">
-              <span className={`inline-block px-3 py-1 rounded-full text-xs font-extrabold ${
-                isDark ? 'bg-emerald-950/70 text-emerald-300' : 'bg-emerald-50 text-emerald-700'
-              }`}>
+              <div className={`text-[11px] font-bold uppercase tracking-wider ${accentText}`}>
                 20-Level Free Trial Limit Reached
-              </span>
+              </div>
               <h3 className={`text-xl sm:text-2xl font-extrabold ${headingText}`}>
                 Sign In to Unlock All {capacitySummary.publishedPlayableCount.toLocaleString()} Playable Levels
               </h3>
               <p className={`text-xs sm:text-sm leading-relaxed ${bodyText}`}>
-                You have explored the public 20-level Coding Game trial! Sign in to your Jaystarbliss Studios Portal account to continue playing all {capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels across 10 worlds, save your cloud progress, and earn official coding badges.
+                You have explored the public 20-level Coding Game trial. Sign in to your Jaystarbliss Studios Portal account to continue playing all {capacitySummary.publishedPlayableCount.toLocaleString()} verified playable levels across 10 worlds, save your cloud progress, and earn official coding badges.
               </p>
             </div>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setShowGuestGateModal(false)}
-                className={`w-full sm:w-auto px-5 py-2.5 rounded-full text-xs font-extrabold transition-colors cursor-pointer ${
+                className={`w-full sm:w-auto px-5 py-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
                   isDark
-                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                 }`}
               >
                 Back to Trial Levels
@@ -2799,7 +2826,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => navigate('/portal')}
-                className="w-full sm:w-auto px-6 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-sm transition-colors cursor-pointer"
+                className="w-full sm:w-auto px-6 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
               >
                 Sign In to Portal
               </button>
