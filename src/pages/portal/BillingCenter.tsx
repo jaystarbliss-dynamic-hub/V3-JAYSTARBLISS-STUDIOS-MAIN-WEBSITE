@@ -802,13 +802,39 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     ? Math.max(0, configuredFee - schoolFee)
     : schoolCheckoutSummary.totalRemainingAfterPayment;
 
-  // All user transactions sorted chronologically (preserving pending/failed/partial statuses for history filtering)
+  // All user transactions sorted chronologically (preserving pending/failed/partial statuses and sanitized tutor payouts)
   const allTransactions = useMemo(() => {
-    return [...(data.payments || [])].sort(
+    const basePayments = Array.isArray(data.payments) ? [...data.payments] : [];
+    const staffWithdrawals =
+      role === 'staff' && Array.isArray(data.withdrawals)
+        ? data.withdrawals.map((w: any) => {
+            const isExternal = String(w.source || '').toUpperCase() === 'EXTERNAL_OFF_PORTAL';
+            return {
+              id: w.id,
+              reference: w.reference || w.transferReference || w.id,
+              type: 'outflow',
+              category: isExternal ? 'External Payout' : 'Wallet Withdrawal',
+              plan: isExternal ? 'External Payout (Recorded by Admin)' : 'Staff Wallet Withdrawal',
+              description: isExternal
+                ? w.description || 'External Payout (Recorded by Admin)'
+                : `Bank payout to ${w.accountName || 'verified account'}`,
+              amount: Number(w.amount || w.grossAmount || 0),
+              grossAmount: Number(w.grossAmount || w.amount || 0),
+              netAmount: Number(w.netAmount || w.amount || 0),
+              serviceFee: Number(w.serviceFee || 0),
+              paymentMethod: w.paymentMethod || (isExternal ? 'external_transfer' : 'paystack_transfer'),
+              source: w.source || 'PORTAL_WITHDRAWAL',
+              status: w.status || 'PAID',
+              paidAt: w.paidAt || w.createdAt,
+              createdAt: w.createdAt || w.paidAt,
+            };
+          })
+        : [];
+    return [...basePayments, ...staffWithdrawals].sort(
       (a: PaymentRecord, b: PaymentRecord) =>
         new Date(b.paidAt || b.createdAt || 0).getTime() - new Date(a.paidAt || a.createdAt || 0).getTime()
     );
-  }, [data.payments]);
+  }, [data.payments, data.withdrawals, role]);
 
   // Verified Successful Payments only (missing or unknown status is never treated as paid)
   const payments = useMemo(() => {
@@ -2372,6 +2398,46 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             }}
           />
 
+          {Array.isArray(data.withdrawals) && data.withdrawals.length > 0 && (
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Recent Payouts &amp; Settlements
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Minimum withdrawal: ₦{Number(data.config?.minimumWithdrawalAmount || 1000).toLocaleString('en-NG')}. Includes portal withdrawals and admin-recorded external payouts.
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                {data.withdrawals.slice(0, 8).map((w: any) => {
+                  const isExternal = String(w.source || '').toUpperCase() === 'EXTERNAL_OFF_PORTAL';
+                  return (
+                    <div key={w.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {isExternal ? 'External Payout (Recorded by Admin)' : 'Portal Wallet Withdrawal'}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          {w.description || (w.paymentMethod ? String(w.paymentMethod).replace(/_/g, ' ') : 'Bank transfer')} • Ref: <span className="font-mono">{w.reference || w.transferReference || w.id}</span>
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono font-black text-slate-900 dark:text-white">
+                          ₦{Number(w.amount || w.grossAmount || 0).toLocaleString('en-NG')}
+                        </p>
+                        <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">
+                          {w.status || 'PAID'} • {dateLabel(w.paidAt || w.createdAt)}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {showStaffTransactionHistory && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Teaching settlement history">
               <div className="w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 shadow-2xl p-5 sm:p-7">
@@ -2394,6 +2460,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           savedAccountNumber={data.wallet?.bankAccount?.accountNumber || accountNumber}
           savedAccountName={data.wallet?.bankAccount?.accountName || ''}
           banksList={banks}
+          withdrawalFeePolicy={data.config?.withdrawalFeePolicy}
+          minimumWithdrawalAmount={Number(data.config?.minimumWithdrawalAmount || 1000)}
           onConfirmWithdrawal={handleConfirmWithdrawal}
         />
       </section>

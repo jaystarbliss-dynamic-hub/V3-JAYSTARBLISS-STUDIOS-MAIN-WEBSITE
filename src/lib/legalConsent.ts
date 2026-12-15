@@ -3,13 +3,16 @@ import { auth, db } from './firebase';
 import { LEGAL_POLICY_VERSION } from './legalDocuments';
 
 export const COOKIE_CONSENT_STORAGE_KEY = 'jbs_cookie_consent_v1';
+export const COOKIE_CONSENT_UPDATED_EVENT = 'jaystarbliss:cookie-consent-updated';
+export const COOKIE_PREFERENCES_OPEN_EVENT = 'jaystarbliss:open-cookie-preferences';
 
-export type CookieCategory = 'necessary' | 'analytics' | 'marketing';
+export type CookieCategory = 'necessary' | 'preferences' | 'analytics' | 'marketing';
 
 export interface CookieConsentPreferences {
   version: string;
   decidedAt: string;
   necessary: true;
+  preferences: boolean;
   analytics: boolean;
   marketing: boolean;
 }
@@ -18,6 +21,7 @@ export const DEFAULT_COOKIE_PREFERENCES: CookieConsentPreferences = {
   version: LEGAL_POLICY_VERSION,
   decidedAt: '',
   necessary: true,
+  preferences: false,
   analytics: false,
   marketing: false,
 };
@@ -45,6 +49,7 @@ export function readCookieConsent(): CookieConsentPreferences | null {
       version: String(parsed.version),
       decidedAt: String(parsed.decidedAt),
       necessary: true,
+      preferences: Boolean(parsed.preferences),
       analytics: Boolean(parsed.analytics),
       marketing: Boolean(parsed.marketing),
     };
@@ -54,6 +59,7 @@ export function readCookieConsent(): CookieConsentPreferences | null {
 }
 
 export function writeCookieConsent(input: {
+  preferences?: boolean;
   analytics: boolean;
   marketing: boolean;
   now?: Date;
@@ -62,6 +68,7 @@ export function writeCookieConsent(input: {
     version: LEGAL_POLICY_VERSION,
     decidedAt: (input.now || new Date()).toISOString(),
     necessary: true,
+    preferences: Boolean(input.preferences),
     analytics: Boolean(input.analytics),
     marketing: Boolean(input.marketing),
   };
@@ -83,6 +90,77 @@ export function hasOptionalCookieConsent(
   return Boolean(prefs[category]);
 }
 
+function removePrefixedStorageKeys(storage: Storage | undefined, prefix: string): void {
+  if (!storage) return;
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith(prefix)) {
+        toRemove.push(key);
+      }
+    }
+    toRemove.forEach((key) => storage.removeItem(key));
+  } catch {
+    // Ignore restricted storage access
+  }
+}
+
+/**
+ * Enforces runtime cookie/storage gating so optional scripts and storage keys
+ * remain inactive unless affirmatively consented to by the user.
+ */
+export function applyCookieConsentGating(prefs: CookieConsentPreferences | null | undefined): {
+  necessary: true;
+  preferences: boolean;
+  analytics: boolean;
+  marketing: boolean;
+} {
+  const effective = {
+    necessary: true as const,
+    preferences: hasOptionalCookieConsent(prefs, 'preferences'),
+    analytics: hasOptionalCookieConsent(prefs, 'analytics'),
+    marketing: hasOptionalCookieConsent(prefs, 'marketing'),
+  };
+
+  if (typeof window !== 'undefined') {
+    const win = window as unknown as Record<string, unknown>;
+    win.__jaystarCookieConsent = effective;
+
+    if (!effective.preferences) {
+      removePrefixedStorageKeys(window.localStorage, 'jbs_pref_opt_');
+      removePrefixedStorageKeys(window.sessionStorage, 'jbs_pref_opt_');
+    }
+    if (!effective.analytics) {
+      removePrefixedStorageKeys(window.localStorage, 'jbs_analytics_');
+      removePrefixedStorageKeys(window.sessionStorage, 'jbs_analytics_');
+    }
+    if (!effective.marketing) {
+      removePrefixedStorageKeys(window.localStorage, 'jbs_marketing_');
+      removePrefixedStorageKeys(window.sessionStorage, 'jbs_marketing_');
+    }
+
+    try {
+      window.dispatchEvent(
+        new CustomEvent(COOKIE_CONSENT_UPDATED_EVENT, { detail: effective })
+      );
+    } catch {
+      // Ignore event dispatch issues in restricted environments
+    }
+  }
+
+  return effective;
+}
+
+export function openCookiePreferencesDialog(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new Event(COOKIE_PREFERENCES_OPEN_EVENT));
+  } catch {
+    // Ignore event dispatch errors
+  }
+}
+
 export type LegalConsentContext =
   | 'registration'
   | 'parent_enrollment'
@@ -102,6 +180,7 @@ export interface LegalConsentInput {
   optionalConsents?: {
     marketingEmails?: boolean;
     studentMediaShowcase?: boolean;
+    preferencesCookies?: boolean;
     analyticsCookies?: boolean;
     marketingCookies?: boolean;
   };
@@ -128,6 +207,7 @@ export function buildLegalConsentPayload(input: LegalConsentInput, now: Date = n
     optionalConsents: {
       marketingEmails: Boolean(input.optionalConsents?.marketingEmails),
       studentMediaShowcase: Boolean(input.optionalConsents?.studentMediaShowcase),
+      preferencesCookies: Boolean(input.optionalConsents?.preferencesCookies),
       analyticsCookies: Boolean(input.optionalConsents?.analyticsCookies),
       marketingCookies: Boolean(input.optionalConsents?.marketingCookies),
     },

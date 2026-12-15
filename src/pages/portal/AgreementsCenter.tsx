@@ -18,6 +18,7 @@ import {
   ExternalLink,
   ArrowLeft,
   X,
+  Folder,
 } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
 import { generateAgreementPdf } from '../../lib/pdf/agreementPdfGenerator';
@@ -25,6 +26,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   setDoc,
   addDoc,
   query,
@@ -49,6 +51,11 @@ import {
 } from '../../lib/documents/documentTemplates';
 import { exportStudioDocumentAsPdf } from '../../lib/documents/documentExporter';
 import { DocumentStudio } from '../../components/documents/DocumentStudio';
+import {
+  DocumentCreationWizard,
+  type DocumentFolderRecord,
+  type DocumentWizardCompletionPayload,
+} from '../../components/documents/DocumentCreationWizard';
 
 interface AgreementsCenterProps {
   role?: 'admin' | 'staff' | 'parent' | 'school' | 'student';
@@ -98,6 +105,8 @@ interface AgreementRecord {
   effectiveDate?: string;
   expiryDate?: string;
   attachmentUrl?: string;
+  folderId?: string;
+  folderName?: string;
   recipientNotes?: string;
   acknowledgedAt?: string;
   acknowledgedByName?: string;
@@ -189,6 +198,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
   const [showDeclineBox, setShowDeclineBox] = useState(false);
 
   // Admin authoring state
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -199,10 +209,14 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
   const [effectiveDate, setEffectiveDate] = useState('');
   const [expiryDate, setExpiryDate] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [folderId, setFolderId] = useState('');
+  const [folderName, setFolderName] = useState('');
   const [contentHtml, setContentHtml] = useState('');
   const [versionSummary, setVersionSummary] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const [folders, setFolders] = useState<DocumentFolderRecord[]>([]);
+  const [folderFilter, setFolderFilter] = useState<string>('ALL');
   const [recipientOptions, setRecipientOptions] = useState<RecipientOption[]>([]);
 
   const actor = useMemo(() => {
@@ -342,15 +356,32 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
     }
   };
 
+  const loadFolders = async () => {
+    try {
+      const snap = await getDocs(query(collection(db, 'documentFolders'), limit(100)));
+      const list = snap.docs
+        .map(d => ({ id: d.id, ...(d.data() as any) } as DocumentFolderRecord))
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+      setFolders(list);
+    } catch {
+      setFolders([]);
+    }
+  };
+
   useEffect(() => {
     void loadAgreements();
     void loadRecipientsForAdmin();
+    void loadFolders();
   }, [role]);
 
   const filteredRecords = useMemo(() => {
     return records.filter(item => {
       if (activeCategory !== 'ALL' && item.category !== activeCategory) return false;
       if (statusFilter !== 'ALL' && item.status !== statusFilter) return false;
+      if (folderFilter !== 'ALL') {
+        if (folderFilter === 'UNFILED' && item.folderId) return false;
+        if (folderFilter !== 'UNFILED' && item.folderId !== folderFilter) return false;
+      }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchTitle = String(item.title || '').toLowerCase().includes(q);
@@ -360,7 +391,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
       }
       return true;
     });
-  }, [records, activeCategory, statusFilter, searchQuery]);
+  }, [records, activeCategory, statusFilter, folderFilter, searchQuery]);
 
   const activeVersion = useMemo(() => {
     if (!selectedAgreement) return null;
@@ -422,18 +453,50 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
     });
   };
 
-  const openCreateModal = () => {
+  const openCreateWizard = () => {
     setEditingId(null);
-    setTitle('');
-    setCategory(activeCategory === 'ALL' ? 'PROPOSAL' : activeCategory);
-    setStatus('SHARED');
-    setRecipientType('SCHOOL');
-    setRecipientId('');
-    setEffectiveDate(new Date().toISOString().slice(0, 10));
-    setExpiryDate('');
-    setAttachmentUrl('');
-    setContentHtml('');
-    setVersionSummary('Initial release');
+    setWizardOpen(true);
+    setEditorOpen(false);
+  };
+
+  const handleWizardFolderCreate = async (folderPayload: {
+    name: string;
+    description: string;
+    parentFolderId: string | null;
+    visibility: 'ADMIN_ONLY' | 'ALL_RECIPIENTS' | 'SCHOOLS' | 'STAFF';
+  }) => {
+    const nowIso = new Date().toISOString();
+    const docRef = await addDoc(collection(db, 'documentFolders'), {
+      name: folderPayload.name,
+      description: folderPayload.description,
+      parentFolderId: folderPayload.parentFolderId,
+      visibility: folderPayload.visibility,
+      createdBy: actor.uid,
+      createdByName: actor.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await loadFolders();
+    setFolderFilter(docRef.id);
+    setWizardOpen(false);
+    toast.success(`Folder "${folderPayload.name}" created.`);
+  };
+
+  const handleWizardCompleteDocument = (payload: DocumentWizardCompletionPayload) => {
+    setEditingId(null);
+    setTitle(payload.title);
+    setCategory(payload.category);
+    setStatus(payload.status);
+    setRecipientType(payload.recipientType);
+    setRecipientId(payload.recipientId);
+    setFolderId(payload.folderId);
+    setFolderName(payload.folderName);
+    setEffectiveDate(payload.effectiveDate);
+    setExpiryDate(payload.expiryDate);
+    setAttachmentUrl(payload.attachmentUrl);
+    setVersionSummary(payload.versionSummary);
+    setContentHtml(payload.contentHtml);
+    setWizardOpen(false);
     setEditorOpen(true);
   };
 
@@ -444,11 +507,14 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
     setStatus(rec.status);
     setRecipientType(rec.recipientType);
     setRecipientId(rec.recipientId || rec.recipientSchoolId || '');
+    setFolderId(rec.folderId || '');
+    setFolderName(rec.folderName || '');
     setEffectiveDate(rec.effectiveDate || '');
     setExpiryDate(rec.expiryDate || '');
     setAttachmentUrl(rec.attachmentUrl || '');
     setContentHtml(rec.contentHtml || '');
     setVersionSummary(`Updated to ${rec.status}`);
+    setWizardOpen(false);
     setEditorOpen(true);
   };
 
@@ -485,6 +551,8 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
         effectiveDate,
         expiryDate,
         attachmentUrl: attachmentUrl.trim(),
+        folderId: folderId || '',
+        folderName: folderName || '',
         versionSummary: versionSummary.trim() || `Saved as ${status}`,
         createNewVersion: true,
       };
@@ -532,6 +600,8 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
           effectiveDate: payload.effectiveDate,
           expiryDate: payload.expiryDate,
           attachmentUrl: payload.attachmentUrl,
+          folderId: payload.folderId,
+          folderName: payload.folderName,
           versions: [...existingVersions, snapshot],
           currentVersion: existingVersions.length + 1,
           auditLog: [
@@ -744,6 +814,27 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
   const filteredRecipientOptions = useMemo(() => {
     return recipientOptions.filter(o => o.type === recipientType);
   }, [recipientOptions, recipientType]);
+
+  // Guided Multi-Step Creation Wizard (Document or Folder)
+  if (isAdmin && wizardOpen) {
+    return (
+      <div className="space-y-5 pb-12">
+        <DocumentCreationWizard
+          folders={folders}
+          recipientOptions={recipientOptions}
+          defaultCategory={activeCategory === 'ALL' ? 'PROPOSAL' : activeCategory}
+          authorName={
+            auth.currentUser?.displayName ||
+            auth.currentUser?.email ||
+            'Jaystarbliss Administration'
+          }
+          onCancel={() => setWizardOpen(false)}
+          onCreateFolder={handleWizardFolderCreate}
+          onCompleteDocumentSetup={handleWizardCompleteDocument}
+        />
+      </div>
+    );
+  }
 
   // Full-Page Standalone Document Studio View (No Modal)
   if (isAdmin && editorOpen) {
@@ -978,13 +1069,43 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
         {isAdmin && (
           <button
             type="button"
-            onClick={openCreateModal}
+            onClick={openCreateWizard}
             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors shrink-0 cursor-pointer"
           >
-            <Plus size={15} /> Create Communiqué, Proposal or Agreement
+            <Plus size={15} /> Create Document or Folder
           </button>
         )}
       </div>
+
+      {folders.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setFolderFilter('ALL')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              folderFilter === 'ALL'
+                ? 'bg-[#0C2340] dark:bg-[#B91C1C] text-white'
+                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Folder size={13} /> All Folders
+          </button>
+          {folders.map((folder) => (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => setFolderFilter(folder.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                folderFilter === folder.id
+                  ? 'bg-[#0C2340] dark:bg-[#B91C1C] text-white'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Folder size={13} /> {folder.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Clean Programs-page style horizontal category tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800">

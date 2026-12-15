@@ -11,7 +11,7 @@ import {
   ExternalLink, CalendarDays, Library, ShieldCheck,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
   HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
-  Globe
+  Globe, Compass
 } from 'lucide-react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
@@ -35,7 +35,20 @@ import {
 } from '../../utils/adminRbac';
 import { getActiveImpersonation } from '../../utils/impersonation';
 import { getExternalMainWebsiteUrl, useStandalonePWA } from '../../utils/pwa';
+import PortalOnboardingTour from '../portal/PortalOnboardingTour';
+import PortalInstallReminder from '../ui/PortalInstallReminder';
+import type { AdminTourScope } from '../../lib/portalTour';
 import '../portal/portal-polish.css';
+
+function getAdminNavTourId(href: string): string | undefined {
+  if (href === '/admin') return 'admin-nav-dashboard';
+  if (href === '/admin/approvals') return 'admin-nav-approvals';
+  if (href === '/admin/students') return 'admin-nav-students';
+  if (href === '/admin/programs') return 'admin-nav-programs';
+  if (href === '/admin/billing') return 'admin-nav-billing';
+  if (href === '/admin/agreements') return 'admin-nav-agreements';
+  return undefined;
+}
 
 interface NavItem {
   name: string;
@@ -94,6 +107,7 @@ const AdminLayout: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [impersonateModalOpen, setImpersonateModalOpen] = useState(false);
+  const [tourReplayToken, setTourReplayToken] = useState(0);
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
     try {
       return localStorage.getItem('admin_sidebar_pinned') === 'true';
@@ -876,6 +890,7 @@ const AdminLayout: React.FC = () => {
                       >
                         <Link
                           to={item.href}
+                          data-tour-id={getAdminNavTourId(item.href)}
                           className={`relative group flex items-center w-full h-10 px-2.5 rounded-xl transition-colors ${
                             isActive 
                               ? 'bg-[#1E293B] text-white dark:bg-zinc-800 dark:text-white font-semibold shadow-2xs' 
@@ -988,6 +1003,7 @@ const AdminLayout: React.FC = () => {
             <Tooltip content="Global search" placement="bottom">
               <button 
                 type="button"
+                data-tour-id="admin-header-search"
                 className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-white rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 onClick={() => setSearchOpen(true)}
                 aria-label="Search"
@@ -1022,10 +1038,12 @@ const AdminLayout: React.FC = () => {
             </Tooltip>
 
             {/* Notification Bell */}
-            <NotificationBell role="admin" />
+            <div data-tour-id="admin-header-notifications" className="flex items-center">
+              <NotificationBell role="admin" />
+            </div>
 
             {/* User Account Profile Avatar & Dropdown Menu (Top Right) */}
-            <div className="relative" ref={adminProfileRef}>
+            <div className="relative" ref={adminProfileRef} data-tour-id="admin-header-profile">
               <Tooltip content={`${adminDisplayName} (${capabilities.roleLabel || 'Super Administrator'})`} placement="bottom">
                 <button
                   type="button"
@@ -1078,6 +1096,16 @@ const AdminLayout: React.FC = () => {
                     >
                       <Activity size={14} /> Activity & Audit Logs
                     </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAdminProfileMenu(false);
+                        setTourReplayToken((n) => n + 1);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2 text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-left cursor-pointer"
+                    >
+                      <Compass size={14} className="text-[#B91C1C]" /> Portal Guide
+                    </button>
                     <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
                     <button
                       type="button"
@@ -1117,6 +1145,17 @@ const AdminLayout: React.FC = () => {
 
       <SearchModal isOpen={searchOpen} onClose={() => setSearchOpen(false)} />
       <ImpersonateUserModal isOpen={impersonateModalOpen} onClose={() => setImpersonateModalOpen(false)} />
+      <PortalOnboardingTour
+        role="admin"
+        adminScope={
+          (['SUPER_ADMIN', 'ACADEMIC_ADMIN', 'FINANCE_ADMIN', 'CMS_ADMIN'].includes(currentScope)
+            ? currentScope
+            : 'SUPER_ADMIN') as AdminTourScope
+        }
+        isImpersonating={isMasquerading}
+        forceOpenToken={tourReplayToken}
+      />
+      {!isMasquerading && <PortalInstallReminder />}
     </div>
   );
 };

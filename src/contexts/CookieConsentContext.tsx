@@ -1,5 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  applyCookieConsentGating,
+  COOKIE_CONSENT_STORAGE_KEY,
+  COOKIE_PREFERENCES_OPEN_EVENT,
   type CookieCategory,
   type CookieConsentPreferences,
   DEFAULT_COOKIE_PREFERENCES,
@@ -17,7 +20,7 @@ interface CookieConsentContextValue {
   closePreferences: () => void;
   acceptAll: () => void;
   rejectOptional: () => void;
-  savePreferences: (next: { analytics: boolean; marketing: boolean }) => void;
+  savePreferences: (next: { preferences?: boolean; analytics: boolean; marketing: boolean }) => void;
   hasConsent: (category: Exclude<CookieCategory, 'necessary'>) => boolean;
 }
 
@@ -30,41 +33,65 @@ export const CookieConsentProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   useEffect(() => {
+    applyCookieConsentGating(storedPrefs);
+  }, [storedPrefs]);
+
+  useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === 'jbs_cookie_consent_v1') {
+      if (event.key === COOKIE_CONSENT_STORAGE_KEY) {
         setStoredPrefs(readCookieConsent());
       }
     };
+    const handleOpenRequest = () => {
+      setIsModalOpen(true);
+    };
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    window.addEventListener(COOKIE_PREFERENCES_OPEN_EVENT, handleOpenRequest);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener(COOKIE_PREFERENCES_OPEN_EVENT, handleOpenRequest);
+    };
   }, []);
 
-  const persistChoice = useCallback((next: { analytics: boolean; marketing: boolean }) => {
-    const saved = writeCookieConsent(next);
-    setStoredPrefs(saved);
-    setIsModalOpen(false);
-    // Fire-and-forget audit record for optional consent state
-    void recordLegalConsent({
-      consentContext: 'cookie_preferences',
-      acceptedDocuments: ['cookie_policy', 'privacy_policy'],
-      optionalConsents: {
-        analyticsCookies: saved.analytics,
-        marketingCookies: saved.marketing,
-      },
-    });
-  }, []);
+  const persistChoice = useCallback(
+    (next: { preferences?: boolean; analytics: boolean; marketing: boolean }) => {
+      const saved = writeCookieConsent({
+        preferences: Boolean(next.preferences),
+        analytics: Boolean(next.analytics),
+        marketing: Boolean(next.marketing),
+      });
+      setStoredPrefs(saved);
+      applyCookieConsentGating(saved);
+      setIsModalOpen(false);
+      // Fire-and-forget audit record for optional consent state
+      void recordLegalConsent({
+        consentContext: 'cookie_preferences',
+        acceptedDocuments: ['cookie_policy', 'privacy_policy'],
+        optionalConsents: {
+          preferencesCookies: saved.preferences,
+          analyticsCookies: saved.analytics,
+          marketingCookies: saved.marketing,
+        },
+      });
+    },
+    []
+  );
 
   const acceptAll = useCallback(() => {
-    persistChoice({ analytics: true, marketing: true });
+    persistChoice({ preferences: true, analytics: true, marketing: true });
   }, [persistChoice]);
 
   const rejectOptional = useCallback(() => {
-    persistChoice({ analytics: false, marketing: false });
+    persistChoice({ preferences: false, analytics: false, marketing: false });
   }, [persistChoice]);
 
   const savePreferences = useCallback(
-    (next: { analytics: boolean; marketing: boolean }) => {
-      persistChoice({ analytics: Boolean(next.analytics), marketing: Boolean(next.marketing) });
+    (next: { preferences?: boolean; analytics: boolean; marketing: boolean }) => {
+      persistChoice({
+        preferences: Boolean(next.preferences),
+        analytics: Boolean(next.analytics),
+        marketing: Boolean(next.marketing),
+      });
     },
     [persistChoice]
   );

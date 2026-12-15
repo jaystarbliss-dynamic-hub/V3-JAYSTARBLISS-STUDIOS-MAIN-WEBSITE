@@ -143,7 +143,7 @@ export const FintechWithdrawalModal: React.FC<FintechWithdrawalModalProps> = ({
     () => withdrawalFeePolicy || loadedConfig?.withdrawalFeePolicy || DEFAULT_WITHDRAWAL_FEE_POLICY,
     [withdrawalFeePolicy, loadedConfig?.withdrawalFeePolicy]
   );
-  const effectiveMinimum = Number(minimumWithdrawalAmount ?? loadedConfig?.minimumWithdrawalAmount ?? 10000);
+  const effectiveMinimum = Number(minimumWithdrawalAmount ?? loadedConfig?.minimumWithdrawalAmount ?? 1000);
   const fee = useMemo(() => {
     if (!effectivePolicy.enabled || numAmount <= 0) return 0;
     const pct = numAmount * (Math.max(0, Number(effectivePolicy.percentage) || 0) / 100);
@@ -381,14 +381,17 @@ export const FintechWithdrawalModal: React.FC<FintechWithdrawalModalProps> = ({
               <label className="block text-[11px] font-black uppercase tracking-wider text-slate-500 mb-1.5">Withdrawal Amount (₦ NGN)</label>
               <input
                 type="number"
-                min="1"
+                min={effectiveMinimum > 0 ? effectiveMinimum : 1}
                 max={availableBalance}
                 required
                 value={amount}
                 onChange={event => setAmount(event.target.value)}
-                placeholder="0.00"
+                placeholder={effectiveMinimum > 0 ? String(effectiveMinimum) : '1000'}
                 className="w-full min-h-12 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-base font-black text-slate-900 dark:text-white outline-hidden"
               />
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Minimum withdrawal: <strong className="font-mono text-slate-800 dark:text-slate-200">{formatCurrency(effectiveMinimum)}</strong>
+              </p>
             </div>
 
             {numAmount > 0 && (

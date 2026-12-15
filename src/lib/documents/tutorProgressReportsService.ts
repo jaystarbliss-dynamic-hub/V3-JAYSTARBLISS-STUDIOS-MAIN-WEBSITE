@@ -1,15 +1,18 @@
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
   query,
   serverTimestamp,
+  setDoc,
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import {
   extractPlainTextFromHtml,
@@ -55,6 +58,7 @@ export interface TutorProgressReportRecord {
   structuredSections?: PerformanceReportStructuredSections;
   reportDate?: string;
   tutorUid: string;
+  tutorEmail?: string;
   tutorName: string;
   reportingPeriod?: string;
   contentHtml: string;
@@ -63,6 +67,8 @@ export interface TutorProgressReportRecord {
   versions: DocumentVersionSnapshot[];
   sentAt?: string | null;
   lastAmendedAt?: string | null;
+  createdAtIso?: string;
+  updatedAtIso?: string;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -90,6 +96,7 @@ export interface SaveTutorProgressDraftInput {
   structuredSections?: PerformanceReportStructuredSections;
   reportDate?: string;
   tutorUid: string;
+  tutorEmail?: string;
   tutorName: string;
   reportingPeriod?: string;
   contentHtml: string;
@@ -98,6 +105,71 @@ export interface SaveTutorProgressDraftInput {
 }
 
 const COLLECTION_NAME = 'tutorProgressReports';
+
+async function waitForFirebaseAuthUser(timeoutMs = 3500): Promise<FirebaseUser | null> {
+  if (auth.currentUser) return auth.currentUser;
+  try {
+    if (typeof (auth as any).authStateReady === 'function') {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+      if (auth.currentUser) return auth.currentUser;
+    }
+  } catch {
+    // Fall back to listener
+  }
+  return await new Promise<FirebaseUser | null>((resolve) => {
+    let settled = false;
+    const finish = (u: FirebaseUser | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(u);
+    };
+    const timer = setTimeout(() => finish(auth.currentUser), timeoutMs);
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      if (u) finish(u);
+    });
+  });
+}
+
+export function resolveReportRecordTimestampMs(record: Partial<TutorProgressReportRecord>): number {
+  const fromUpdatedFn = record.updatedAt?.toMillis?.();
+  if (typeof fromUpdatedFn === 'number' && Number.isFinite(fromUpdatedFn) && fromUpdatedFn > 0) {
+    return fromUpdatedFn;
+  }
+  const fromUpdatedIso = Date.parse(String(record.updatedAtIso || ''));
+  if (Number.isFinite(fromUpdatedIso) && fromUpdatedIso > 0) return fromUpdatedIso;
+  const fromSent = Date.parse(String(record.sentAt || ''));
+  if (Number.isFinite(fromSent) && fromSent > 0) return fromSent;
+  const fromCreatedFn = record.createdAt?.toMillis?.();
+  if (typeof fromCreatedFn === 'number' && Number.isFinite(fromCreatedFn) && fromCreatedFn > 0) {
+    return fromCreatedFn;
+  }
+  const fromCreatedIso = Date.parse(String(record.createdAtIso || ''));
+  return Number.isFinite(fromCreatedIso) && fromCreatedIso > 0 ? fromCreatedIso : 0;
+}
+
+export function sortTutorProgressReports(
+  records: TutorProgressReportRecord[]
+): TutorProgressReportRecord[] {
+  return [...records].sort(
+    (a, b) => resolveReportRecordTimestampMs(b) - resolveReportRecordTimestampMs(a)
+  );
+}
+
+export function resolveCanonicalTutorUid(
+  requestedUid: string,
+  firebaseUid?: string | null,
+  isImpersonating = false
+): string {
+  const cleanRequested = String(requestedUid || '').trim();
+  const cleanFirebase = String(firebaseUid || '').trim();
+  if (isImpersonating && cleanRequested) return cleanRequested;
+  return cleanFirebase || cleanRequested;
+}
 
 /**
  * Verifies a learner and school record directly against Firestore so recipient selection
@@ -235,14 +307,23 @@ export async function saveTutorProgressReportDraft(
     throw new Error('Please select a verified learner before saving a performance report.');
   }
 
+  const fbUser = await waitForFirebaseAuthUser();
+  const canonicalTutorUid = resolveCanonicalTutorUid(input.tutorUid, fbUser?.uid);
+  if (!canonicalTutorUid) {
+    throw new Error('Your session is still initializing. Please wait a moment and try saving again.');
+  }
+  const canonicalTutorEmail = String(input.tutorEmail || fbUser?.email || '')
+    .trim()
+    .toLowerCase();
+
   const cleanHtml = sanitizeDocumentHtml(input.contentHtml);
   const plainText = extractPlainTextFromHtml(cleanHtml);
   const nowIso = new Date().toISOString();
 
   if (input.id) {
     const ref = doc(db, COLLECTION_NAME, input.id);
-    const snap = await getDoc(ref);
-    const existing = snap.exists() ? (snap.data() as Partial<TutorProgressReportRecord>) : null;
+    const snap = await getDoc(ref).catch(() => null);
+    const existing = snap && snap.exists() ? (snap.data() as Partial<TutorProgressReportRecord>) : null;
     const prevVersion = Number(existing?.versionNumber || 1);
     const prevVersions = Array.isArray(existing?.versions) ? existing.versions : [];
     const nextVersion = input.saveVersionSnapshot ? prevVersion + 1 : prevVersion;
@@ -253,7 +334,7 @@ export async function saveTutorProgressReportDraft(
           {
             versionNumber: nextVersion,
             savedAt: nowIso,
-            savedByUid: input.tutorUid,
+            savedByUid: canonicalTutorUid,
             savedByName: input.tutorName,
             title: input.title.trim() || 'Student Progress Report',
             contentHtml: cleanHtml,
@@ -262,8 +343,11 @@ export async function saveTutorProgressReportDraft(
         ]
       : prevVersions;
 
+    const effectiveTutorUid = existing?.tutorUid || canonicalTutorUid;
     const patch: Record<string, any> = {
       title: input.title.trim() || 'Student Progress Report',
+      documentType: 'PERFORMANCE_REPORT',
+      status: (existing?.status as 'DRAFT' | 'SENT') || 'DRAFT',
       learnerCategory: input.learnerCategory || existing?.learnerCategory || 'PRIVATE',
       studentId: input.studentId,
       studentUid: input.studentUid || '',
@@ -283,24 +367,41 @@ export async function saveTutorProgressReportDraft(
       recipientScope: input.recipientScope || existing?.recipientScope || 'PARENT_GUARDIAN',
       structuredSections: input.structuredSections || existing?.structuredSections || {},
       reportDate: input.reportDate || existing?.reportDate || '',
+      tutorUid: effectiveTutorUid,
+      tutorEmail: existing?.tutorEmail || canonicalTutorEmail,
+      tutorName: existing?.tutorName || input.tutorName,
       reportingPeriod: input.reportingPeriod || '',
       contentHtml: cleanHtml,
       contentPlainText: plainText,
       versionNumber: nextVersion,
       versions: nextVersions,
+      updatedAtIso: nowIso,
       updatedAt: serverTimestamp(),
     };
 
-    await updateDoc(ref, patch);
+    if (existing) {
+      await updateDoc(ref, patch);
+    } else {
+      await setDoc(ref, {
+        ...patch,
+        deliveredRecipients: [],
+        sentAt: null,
+        lastAmendedAt: null,
+        createdAtIso: nowIso,
+        createdAt: serverTimestamp(),
+      });
+    }
     return {
       id: input.id,
       documentType: 'PERFORMANCE_REPORT',
       status: (existing?.status as 'DRAFT' | 'SENT') || 'DRAFT',
-      tutorUid: existing?.tutorUid || input.tutorUid,
+      tutorUid: effectiveTutorUid,
+      tutorEmail: existing?.tutorEmail || canonicalTutorEmail,
       tutorName: existing?.tutorName || input.tutorName,
       sentAt: existing?.sentAt || null,
       lastAmendedAt: existing?.lastAmendedAt || null,
       deliveredRecipients: existing?.deliveredRecipients || [],
+      createdAtIso: existing?.createdAtIso || nowIso,
       ...patch,
     } as TutorProgressReportRecord;
   }
@@ -308,7 +409,7 @@ export async function saveTutorProgressReportDraft(
   const initialSnapshot: DocumentVersionSnapshot = {
     versionNumber: 1,
     savedAt: nowIso,
-    savedByUid: input.tutorUid,
+    savedByUid: canonicalTutorUid,
     savedByName: input.tutorName,
     title: input.title.trim() || 'Student Progress Report',
     contentHtml: cleanHtml,
@@ -339,7 +440,8 @@ export async function saveTutorProgressReportDraft(
     deliveredRecipients: [] as VerifiedReportRecipient[],
     structuredSections: input.structuredSections || {},
     reportDate: input.reportDate || '',
-    tutorUid: input.tutorUid,
+    tutorUid: canonicalTutorUid,
+    tutorEmail: canonicalTutorEmail,
     tutorName: input.tutorName,
     reportingPeriod: input.reportingPeriod || '',
     contentHtml: cleanHtml,
@@ -348,6 +450,8 @@ export async function saveTutorProgressReportDraft(
     versions: [initialSnapshot],
     sentAt: null,
     lastAmendedAt: null,
+    createdAtIso: nowIso,
+    updatedAtIso: nowIso,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -542,22 +646,40 @@ export async function sendTutorProgressReportToParent(
   };
 }
 
+export async function deleteTutorProgressReportDraft(reportId: string): Promise<void> {
+  const cleanId = String(reportId || '').trim();
+  if (!cleanId) throw new Error('Report draft ID is required.');
+  await waitForFirebaseAuthUser();
+  const ref = doc(db, COLLECTION_NAME, cleanId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return;
+  const data = snap.data() as Partial<TutorProgressReportRecord>;
+  if (data.status === 'SENT') {
+    throw new Error('Published performance reports cannot be deleted. Create an amended version instead.');
+  }
+  await deleteDoc(ref);
+}
+
 export async function listTutorProgressReportsForTutor(
   tutorUid: string,
   isAdmin = false
 ): Promise<TutorProgressReportRecord[]> {
   try {
+    const fbUser = await waitForFirebaseAuthUser();
+    const resolvedUid = resolveCanonicalTutorUid(tutorUid, fbUser?.uid);
+    if (!isAdmin && !resolvedUid) {
+      return [];
+    }
+
     const q = isAdmin
       ? query(collection(db, COLLECTION_NAME), limit(200))
-      : query(collection(db, COLLECTION_NAME), where('tutorUid', '==', tutorUid), limit(150));
+      : query(collection(db, COLLECTION_NAME), where('tutorUid', '==', resolvedUid), limit(150));
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<TutorProgressReportRecord, 'id'>) }))
-      .sort((a, b) => {
-        const ta = a.updatedAt?.toMillis?.() || Date.parse(a.sentAt || '') || 0;
-        const tb = b.updatedAt?.toMillis?.() || Date.parse(b.sentAt || '') || 0;
-        return tb - ta;
-      });
+    const records = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<TutorProgressReportRecord, 'id'>),
+    }));
+    return sortTutorProgressReports(records);
   } catch (err) {
     console.warn('Could not load tutor progress reports:', err);
     return [];

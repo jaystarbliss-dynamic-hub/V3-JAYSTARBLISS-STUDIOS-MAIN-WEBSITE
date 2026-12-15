@@ -93,12 +93,15 @@ const toIso = (val: any): string | null => {
 const norm = (val: unknown): string => String(val ?? '').trim();
 const normLower = (val: unknown): string => norm(val).toLowerCase();
 
-async function queryDocsAcrossDbs(collectionName: string): Promise<Array<{ id: string; data: Record<string, any> }>> {
+async function queryDocsAcrossDbs(
+  collectionName: string,
+  maxDocs = 300
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
   const dbs = getAllClientDatabases();
   const seen = new Map<string, { id: string; data: Record<string, any> }>();
   for (const targetDb of dbs) {
     try {
-      const snap = await getDocs(collection(targetDb, collectionName));
+      const snap = await getDocs(query(collection(targetDb, collectionName), limit(maxDocs)));
       snap.docs.forEach((d) => {
         if (!seen.has(d.id)) {
           seen.set(d.id, { id: d.id, data: d.data() });
@@ -119,9 +122,19 @@ async function queryDocsAcrossDbs(collectionName: string): Promise<Array<{ id: s
  * - Parents and Students are strictly read-only viewers for their own / linked learner's issued reports.
  */
 export async function resolveReportAuthorityContext(overrideRoleHint?: string): Promise<ReportAuthorityContext> {
+  if (!auth.currentUser && typeof (auth as any).authStateReady === 'function') {
+    try {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, 3500)),
+      ]);
+    } catch {
+      // Continue with available auth state
+    }
+  }
   const effective = getEffectiveAuth();
   const currentUser = auth.currentUser;
-  const uid = norm(effective?.effectiveUid || currentUser?.uid || sessionStorage.getItem('user_uid') || '');
+  const uid = norm(effective?.effectiveUid || currentUser?.uid || sessionStorage.getItem('user_uid') || sessionStorage.getItem('userId') || '');
   const email = normLower(
     effective?.effectiveEmail ||
       (!effective?.isMasquerading ? currentUser?.email || sessionStorage.getItem('user_email') : '') ||
@@ -452,6 +465,12 @@ export function canUserViewReportSnapshot(
   if (authority.isPlatformAdmin) return true;
 
   if (authority.isAuthorizedTutor) {
+    if (
+      (report.generatedBy && norm(report.generatedBy) === authority.uid) ||
+      (report.assignedTutorId && norm(report.assignedTutorId) === authority.uid)
+    ) {
+      return true;
+    }
     return canTutorManageTarget(authority, {
       schoolId: report.schoolId,
       schoolName: report.schoolName,
@@ -2278,6 +2297,9 @@ export async function saveReportSnapshot(
   const updated: AcademicPerformanceReportSnapshot = {
     ...snapshot,
     status: targetStatus,
+    generatedBy: snapshot.generatedBy || authCtx.uid,
+    generatedByName: snapshot.generatedByName || authCtx.name,
+    generatedByRole: snapshot.generatedByRole || authCtx.role,
     issuedBy: targetStatus === 'ISSUED' ? authCtx.uid : snapshot.issuedBy || null,
     issuedByName: targetStatus === 'ISSUED' ? authCtx.name : snapshot.issuedByName || null,
     issuedByRole: targetStatus === 'ISSUED' ? authCtx.role : snapshot.issuedByRole || null,

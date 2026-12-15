@@ -1,6 +1,8 @@
-export const PORTAL_TOUR_VERSION = 'v1';
+export const PORTAL_TOUR_VERSION = 'v2';
 
-export type PortalTourRole = 'student' | 'parent' | 'school' | 'staff';
+export type PortalTourRole = 'student' | 'parent' | 'school' | 'staff' | 'admin';
+
+export type AdminTourScope = 'SUPER_ADMIN' | 'ACADEMIC_ADMIN' | 'FINANCE_ADMIN' | 'CMS_ADMIN';
 
 export interface PortalTourQuickCheck {
   prompt: string;
@@ -18,12 +20,12 @@ export interface PortalTourStep {
   highlights: string[];
   routePath?: string;
   routeLabel?: string;
-  routeHint?: string;
   quickCheck?: PortalTourQuickCheck;
 }
 
 export interface BuildPortalTourOptions {
   role: PortalTourRole;
+  adminScope?: AdminTourScope;
   studentOriginType?: 'individual' | 'school' | 'parent';
   canAccessStudentBilling?: boolean;
   includeEdClub?: boolean;
@@ -34,12 +36,149 @@ export interface BuildPortalTourOptions {
 export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTourStep[] {
   const {
     role,
+    adminScope = 'SUPER_ADMIN',
     studentOriginType = 'individual',
     canAccessStudentBilling = false,
     includeEdClub = false,
     includeCodingLab = true,
     deliveryMode = '',
   } = options;
+
+  if (role === 'admin') {
+    const steps: PortalTourStep[] = [
+      {
+        id: 'admin-dashboard',
+        targetId: 'admin-nav-dashboard',
+        category: 'Overview',
+        title: 'Admin Command Dashboard',
+        body: 'Review studio KPIs, enrolment activity, and operational health from a single administrative overview.',
+        highlights: [
+          'Monitor live student, school, and faculty metrics at a glance.',
+          'Jump into pending approvals and recent platform activity quickly.',
+        ],
+        routePath: '/admin',
+        routeLabel: 'Open Dashboard',
+      },
+    ];
+
+    if (adminScope === 'SUPER_ADMIN' || adminScope === 'ACADEMIC_ADMIN' || adminScope === 'FINANCE_ADMIN') {
+      steps.push({
+        id: 'admin-approvals',
+        targetId: 'admin-nav-approvals',
+        category: 'Operations',
+        title: 'Approvals & Enrolment Requests',
+        body: 'Review incoming learner enrolments, tutor applications, and school partnership requests with live badge counters.',
+        highlights: [
+          'Approve or decline applications with full audit traceability.',
+          'Track unread queues directly from the sidebar counter.',
+        ],
+        routePath: '/admin/approvals',
+        routeLabel: 'Open Approvals',
+      });
+    }
+
+    if (adminScope === 'SUPER_ADMIN' || adminScope === 'ACADEMIC_ADMIN') {
+      steps.push({
+        id: 'admin-students',
+        targetId: 'admin-nav-students',
+        category: 'Academic Hub',
+        title: 'Scholars & Coding Lab Access',
+        body: 'Manage student profiles, programme enrolments, portal credentials, and Coding Lab access unlocks in one place.',
+        highlights: [
+          'Inspect programme attachments and entitlement status per learner.',
+          'Issue or update student login passcodes cleanly.',
+        ],
+        routePath: '/admin/students',
+        routeLabel: 'Open Scholars',
+      });
+    }
+
+    if (adminScope === 'SUPER_ADMIN' || adminScope === 'ACADEMIC_ADMIN' || adminScope === 'CMS_ADMIN') {
+      steps.push({
+        id: 'admin-programs',
+        targetId: 'admin-nav-programs',
+        category: 'Curriculum & CMS',
+        title: 'Programmes & Courses Catalog',
+        body: 'Create and publish structured learning programmes, configure tuition options, and attach Coding Lab eligibility.',
+        highlights: [
+          'Control public visibility, curriculum stages, and enrolment mode.',
+          'Enable Coding Lab entitlement directly on qualifying programmes.',
+        ],
+        routePath: '/admin/programs',
+        routeLabel: 'Open Programmes',
+      });
+    }
+
+    if (adminScope === 'SUPER_ADMIN' || adminScope === 'FINANCE_ADMIN') {
+      steps.push({
+        id: 'admin-billing',
+        targetId: 'admin-nav-billing',
+        category: 'Finance & Treasury',
+        title: 'Billing, Payouts & Reconciliation',
+        body: 'Track tuition settlements, configure tutor withdrawal thresholds, and reconcile live Paystack balances against external bank payouts.',
+        highlights: [
+          'Record external bank payouts without triggering duplicate Paystack transfers.',
+          'Use append-only reversing entries and inspect full financial audit logs.',
+        ],
+        routePath: '/admin/billing',
+        routeLabel: 'Open Billing Hub',
+      });
+    }
+
+    if (adminScope === 'SUPER_ADMIN' || adminScope === 'ACADEMIC_ADMIN' || adminScope === 'FINANCE_ADMIN') {
+      steps.push({
+        id: 'admin-agreements',
+        targetId: 'admin-nav-agreements',
+        category: 'Documentation',
+        title: 'Agreements & Document Studio',
+        body: 'Create proposals, communiqués, contracts, and folders through the guided Document Creation Wizard and A4 studio editor.',
+        highlights: [
+          'Organise official studio records into structured folders.',
+          'Configure recipient visibility before dispatching documents.',
+        ],
+        routePath: '/admin/agreements',
+        routeLabel: 'Open Agreements',
+      });
+    }
+
+    steps.push(
+      {
+        id: 'admin-search',
+        targetId: 'admin-header-search',
+        category: 'Workspace Tools',
+        title: 'Global Console Search',
+        body: 'Quickly search across learners, programmes, schools, and administrative sections from anywhere in the console.',
+        highlights: [
+          'Jump straight to records without hunting through menus.',
+          'Keep keyboard-friendly navigation during busy operational hours.',
+        ],
+      },
+      {
+        id: 'admin-notifications',
+        targetId: 'admin-header-notifications',
+        category: 'Workspace Tools',
+        title: 'Real-Time Administrative Alerts',
+        body: 'Stay alerted to newly submitted enrolments, expired assessments, support tickets, and system events.',
+        highlights: [
+          'Review unread alerts without leaving your current page.',
+          'Filter high-priority notifications cleanly.',
+        ],
+      },
+      {
+        id: 'admin-profile',
+        targetId: 'admin-header-profile',
+        category: 'Account & Replay',
+        title: 'Admin Profile & Guide Replay',
+        body: 'Access Global Settings, Activity & Audit Logs, or restart this Interactive Portal Guide anytime from your profile menu.',
+        highlights: [
+          'Pin or collapse the left navigation rail to match your screen size.',
+          'Open your avatar menu whenever you want to replay this walkthrough.',
+        ],
+      }
+    );
+
+    return steps;
+  }
 
   if (role === 'student') {
     const isParentChild = studentOriginType === 'parent';
@@ -56,7 +195,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         highlights: [
           'Check upcoming live or physical sessions right after signing in.',
           'Monitor programme completion streaks and recently unlocked tasks.',
-          'Jump straight into pending work from quick dashboard cards.',
         ],
         routePath: '/portal/student',
         routeLabel: 'Open Dashboard',
@@ -78,7 +216,7 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
             ]
           : [
               'Switch between My Tracks and Explore Programmes seamlessly.',
-              'Track unit progression across Technology, Music, Digital Arts, and Academic courses.',
+              'Track unit progression across your enrolled tracks.',
             ],
         routePath: '/portal/student/courses',
         routeLabel: 'Open Learning & Tracks',
@@ -98,7 +236,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         highlights: [
           'See open assignments, due dates, and countdown timers clearly.',
           'Answers auto-save while you work so brief disconnects never erase responses.',
-          'Review graded scripts, marks, and tutor remarks once released.',
         ],
         routePath: '/portal/student/assessments',
         routeLabel: 'Open Assessments',
@@ -130,7 +267,7 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         body: 'Experiment with visual block programming and logic puzzles in a safe built-in sandbox right inside the portal.',
         highlights: [
           'Drag, stack, and run code blocks directly in your browser.',
-          'Test computational thinking ideas between live classes.',
+          'Track level completions and practise between live classes.',
         ],
         routePath: '/coding-lab',
         routeLabel: 'Open Coding Lab',
@@ -153,19 +290,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         ],
         routePath: normalizedDelivery === 'online' ? '/portal/student/live-classrooms' : '/portal/student/schedules',
         routeLabel: normalizedDelivery === 'online' ? 'Open Live Classrooms' : 'Open Schedules',
-      },
-      {
-        id: 'student-achievements',
-        targetId: 'nav-achievements',
-        category: 'Progress & Materials',
-        title: 'Achievements, Badges & Certificates',
-        body: 'Celebrate completed milestones, view earned studio badges, and download verified certificates of achievement.',
-        highlights: [
-          'Monitor completed curriculum checkpoints across your tracks.',
-          'Access digital certificates issued after passing assessments.',
-        ],
-        routePath: '/portal/student/achievements',
-        routeLabel: 'Open Achievements',
       },
       {
         id: 'student-resources',
@@ -215,28 +339,15 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       {
         id: 'student-profile',
         targetId: 'header-profile',
-        category: 'Account & Preferences',
+        category: 'Account & Replay',
         title: 'Profile, Theme & Replaying This Guide',
-        body: 'Switch between light, dark, and high-contrast themes, update your contact details or password, and replay this Portal Guide whenever you wish.',
+        body: 'Switch between light, dark, and high-contrast themes, update your password, and replay this Portal Guide whenever you wish.',
         highlights: [
-          'Toggle Light / Dark theme from the top bar moon/sun icon.',
+          'Toggle Light / Dark theme from the top bar.',
           'Open your avatar menu anytime to launch Portal Guide again.',
         ],
         routePath: '/portal/student/settings',
         routeLabel: 'Open Settings',
-      },
-      {
-        id: 'student-support',
-        targetId: 'nav-support',
-        category: 'Support',
-        title: 'Academy Help Desk',
-        body: 'Need technical or curriculum help? Submit a support request directly to the Jaystarbliss Studios team.',
-        highlights: [
-          'Send inquiries about classes, credentials, or portal issues.',
-          'Track responses cleanly in one support thread.',
-        ],
-        routePath: '/portal/student/support',
-        routeLabel: 'Open Support Desk',
       }
     );
 
@@ -285,45 +396,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         routeLabel: 'Open Class Schedules',
       },
       {
-        id: 'parent-resources',
-        targetId: 'nav-resources',
-        category: 'Learning & Schedules',
-        title: 'Study Resources & Practice Notes',
-        body: 'Access downloadable worksheets, lesson notes, and home-practice files shared with your children.',
-        highlights: [
-          'Help your child review tutor-uploaded notes between classes.',
-          'Open links, slides, and practice guides across enrolled tracks.',
-        ],
-        routePath: '/portal/parent/resources',
-        routeLabel: 'Open Resources',
-      },
-      {
-        id: 'parent-assignments',
-        targetId: 'nav-assignments',
-        category: 'Academics & Performance',
-        title: 'Assignments & Homework Tracking',
-        body: 'Monitor homework status, project expectations, and due dates so nothing slips through the cracks.',
-        highlights: [
-          'See pending vs submitted coursework clearly per child.',
-          'Review project instructions shared by tutors.',
-        ],
-        routePath: '/portal/parent/assignments',
-        routeLabel: 'Open Assignments',
-      },
-      {
-        id: 'parent-assessments',
-        targetId: 'nav-assessments',
-        category: 'Academics & Performance',
-        title: 'Upcoming Assessments & Quizzes',
-        body: 'View scheduled CBT quizzes and examinations so your children are prepared ahead of assessment windows.',
-        highlights: [
-          'Check assessment dates, time limits, and subject coverage.',
-          'Keep track of completed vs upcoming evaluations.',
-        ],
-        routePath: '/portal/parent/assessments',
-        routeLabel: 'Open Assessments',
-      },
-      {
         id: 'parent-results',
         targetId: 'nav-examinations',
         category: 'Academics & Performance',
@@ -356,19 +428,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         routeLabel: 'Open Payments & Fees',
       },
       {
-        id: 'parent-agreements',
-        targetId: 'nav-agreements',
-        category: 'Finance & Agreements',
-        title: 'Family Agreements & Policies',
-        body: 'Review academy communiqués, programme guidelines, and signed family service agreements anytime.',
-        highlights: [
-          'Access official academy policy updates in one organised inbox.',
-          'Keep signed enrolment commitments ready for reference.',
-        ],
-        routePath: '/portal/parent/agreements',
-        routeLabel: 'Open Agreements',
-      },
-      {
         id: 'parent-notifications',
         targetId: 'header-notifications',
         category: 'Workspace Tools',
@@ -380,17 +439,17 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         ],
       },
       {
-        id: 'parent-support',
-        targetId: 'nav-support',
-        category: 'Administration',
-        title: 'Support Desk, Settings & Replay',
-        body: 'Reach academy support whenever you need assistance, or open your profile menu to update family contacts and replay this Portal Guide.',
+        id: 'parent-profile',
+        targetId: 'header-profile',
+        category: 'Account & Replay',
+        title: 'Settings, Support & Guide Replay',
+        body: 'Update family contacts, switch themes, or open your profile menu anytime to restart this Portal Guide.',
         highlights: [
-          'Contact admissions or technical support directly inside the portal.',
           'Replay Portal Guide anytime from the top-right avatar menu.',
+          'Message the academy team from Support Desk whenever needed.',
         ],
-        routePath: '/portal/parent/support',
-        routeLabel: 'Open Support Desk',
+        routePath: '/portal/parent/settings',
+        routeLabel: 'Open Settings',
       },
     ];
   }
@@ -424,32 +483,6 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         routeLabel: 'Open Class Schedules',
       },
       {
-        id: 'school-exams',
-        targetId: 'nav-exams',
-        category: 'Academics',
-        title: 'Assessment Overview',
-        body: 'Oversee active CBT exams, tests, and termly assessments scheduled for your school cohorts.',
-        highlights: [
-          'View live assessments across classes and tracks.',
-          'Track school-wide participation and deadline windows.',
-        ],
-        routePath: '/portal/school/exams',
-        routeLabel: 'Open Assessment Overview',
-      },
-      {
-        id: 'school-exam-history',
-        targetId: 'nav-exam-history',
-        category: 'Academics',
-        title: 'Assessment History & Archives',
-        body: 'Audit past examinations, historical student submissions, and term-by-term scoring records.',
-        highlights: [
-          'Filter historical results by class, subject, or term.',
-          'Inspect completion logs for institutional academic review.',
-        ],
-        routePath: '/portal/school/exam-history',
-        routeLabel: 'Open Assessment History',
-      },
-      {
         id: 'school-learner-progress',
         targetId: 'nav-learner-progress',
         category: 'Academics',
@@ -472,79 +505,38 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         id: 'school-roster',
         targetId: 'nav-roster',
         category: 'People',
-        title: 'Learners Roster & Class Management',
-        body: 'Manage enrolled school students, inspect class assignments, and keep cohort lists clean and up to date.',
+        title: 'Learners Roster & Student Access',
+        body: 'Manage enrolled school students and retrieve verified learner usernames and passcodes smoothly.',
         highlights: [
           'Search learners by name, class, or registered track.',
-          'Verify active cohort numbers across grade levels.',
+          'Open Student Access anytime to look up lab login credentials.',
         ],
         routePath: '/portal/school/roster',
         routeLabel: 'Open Learners Roster',
       },
       {
-        id: 'school-credentials',
-        targetId: 'nav-credentials',
-        category: 'People',
-        title: 'Student Access & Passcodes',
-        body: 'Retrieve usernames and portal access codes so students can sign in smoothly during computer lab or home sessions.',
-        highlights: [
-          'Look up learner login credentials by class quickly.',
-          'Help learners reset or verify access without delays.',
-        ],
-        routePath: '/portal/school/credentials',
-        routeLabel: 'Open Student Access',
-      },
-      {
         id: 'school-payments',
         targetId: 'nav-payments',
         category: 'Finance & Agreements',
-        title: 'Institutional Fees & Statements',
-        body: 'Track partner school invoices, settled balances, and official receipts for institutional billing.',
+        title: 'Institutional Fees & Agreements',
+        body: 'Track partner school invoices, official receipts, partnership proposals, and academy communiqués.',
         highlights: [
-          'Review termly fee summaries and pending institutional balances.',
-          'Download verified school receipts for accounting records.',
+          'Review termly fee summaries and download verified receipts.',
+          'Store school MoUs and termly communiqués centrally.',
         ],
         routePath: '/portal/school/payments',
         routeLabel: 'Open Fees & Payments',
       },
       {
-        id: 'school-agreements',
-        targetId: 'nav-agreements',
-        category: 'Finance & Agreements',
-        title: 'Agreements & Proposals',
-        body: 'Read partnership proposals, studio communiqués, and institutional contracts securely online.',
-        highlights: [
-          'Store school MoUs and termly partnership communiqués centrally.',
-          'Acknowledge updated institutional documents quickly.',
-        ],
-        routePath: '/portal/school/agreements',
-        routeLabel: 'Open Agreements',
-      },
-      {
-        id: 'school-resources',
-        targetId: 'nav-resources',
-        category: 'Resources & Administration',
-        title: 'Institutional Resources & Settings',
-        body: 'Access approved curriculum guides in Institutional Resources, or update school logo and contacts in Settings.',
-        highlights: [
-          'Download approved schemes of work and curriculum packs.',
-          'Keep your school branding and contact details current in Settings.',
-        ],
-        routePath: '/portal/school/resources',
-        routeLabel: 'Open Resources',
-      },
-      {
-        id: 'school-support',
-        targetId: 'nav-support',
-        category: 'Administration',
-        title: 'Notifications, Support & Guide Replay',
-        body: 'Check the notification bell for academy alerts, message Support anytime, and replay this Portal Guide from your top-right avatar menu.',
+        id: 'school-notifications',
+        targetId: 'header-notifications',
+        category: 'Workspace Tools',
+        title: 'School Alerts & Guide Replay',
+        body: 'Watch the notification bell for academy updates, and replay this Portal Guide anytime from your profile menu.',
         highlights: [
           'Monitor school-wide updates via the top notification bell.',
-          'Open Help & Support for dedicated partner-school assistance.',
+          'Open your top-right avatar menu to replay Portal Guide.',
         ],
-        routePath: '/portal/school/support',
-        routeLabel: 'Open Support Desk',
       },
     ];
   }
@@ -556,10 +548,9 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       targetId: 'nav-dashboard',
       category: 'Overview',
       title: 'Faculty Teaching Hub',
-      body: 'View teaching analytics, attendance rates, and cohort metrics filtered across partner schools or private learners—plus complete your portrait upload if prompted.',
+      body: 'View teaching analytics, attendance rates, and cohort metrics filtered across partner schools or private learners.',
       highlights: [
         'Switch scope cleanly between Overall, Partner Schools, and Private Learners.',
-        'Upload your faculty portrait photo directly from the dashboard banner after approval.',
         'Track weekly lessons delivered and attendance trends at a glance.',
       ],
       routePath: '/portal/staff',
@@ -573,7 +564,7 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       body: 'Browse all school-sponsored and private learners assigned to you, filter by grade or cohort, and inspect student profiles.',
       highlights: [
         'Search learners by name, class, or school affiliation.',
-        'Click any learner to review track details and progress.',
+        'Click any learner to review track details and Coding Lab progress.',
       ],
       routePath: '/portal/staff/students',
       routeLabel: 'Open Assigned Learners',
@@ -592,24 +583,11 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       routeLabel: 'Open Live Classes',
     },
     {
-      id: 'staff-calendar',
-      targetId: 'nav-calendar',
-      category: 'Teaching & Schedule',
-      title: 'Teaching Calendar & Timetable',
-      body: 'Stay ahead of your weekly teaching timetable across partner schools and private mentorship bookings.',
-      highlights: [
-        'See upcoming sessions laid out chronologically.',
-        'Coordinate prep notes ahead of each scheduled lesson.',
-      ],
-      routePath: '/portal/staff/calendar',
-      routeLabel: 'Open Calendar',
-    },
-    {
       id: 'staff-assessments',
       targetId: 'nav-assessments',
       category: 'Academics & Assessments',
       title: 'Assessment Authoring & Builder',
-      body: 'Create structured assignments, activities, tests, and CBT exams with sections, comprehension passages, media, and auto-grading.',
+      body: 'Create structured assignments, activities, tests, and CBT exams with sections, media, and auto-grading.',
       highlights: [
         'Preview assessments exactly as students see them before publishing.',
         'Manage MCQ keys, short-answer items, marks, and target classes.',
@@ -624,76 +602,24 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       },
     },
     {
-      id: 'staff-exam-history',
-      targetId: 'nav-exam-history',
-      category: 'Academics & Assessments',
-      title: 'Assessment History & Grading',
-      body: 'Review student attempts across assignments, tests, and exams, grade written responses, and publish official feedback.',
-      highlights: [
-        'Filter submissions by assessment status or class.',
-        'Leave detailed marks and feedback for learners and parents.',
-      ],
-      routePath: '/portal/staff/exam-history',
-      routeLabel: 'Open Assessment History',
-    },
-    {
       id: 'staff-academic-reporting',
       targetId: 'nav-academic-reporting',
       category: 'Academics & Assessments',
-      title: 'Academic Reporting',
-      body: 'Configure grading profiles, look up learner assessment references, and compile official end-of-term performance reports.',
+      title: 'Academic Reporting & Drafts',
+      body: 'Draft, save, resume, and issue official student academic progress reports with reliable Firestore draft persistence.',
       highlights: [
-        'Look up verified student references for termly reports.',
-        'Generate structured academic summaries for cohorts.',
+        'Save drafts safely and resume them seamlessly across reloads.',
+        'Compile verified termly and programme performance reports.',
       ],
       routePath: '/portal/staff/academic-reporting',
       routeLabel: 'Open Academic Reporting',
     },
     {
-      id: 'staff-assignments-milestones',
-      targetId: 'nav-milestones',
-      category: 'Academics & Assessments',
-      title: 'Coursework & Milestone Roadmap',
-      body: 'Track curriculum milestones and review individual student assignments from Assignments & Review and Milestone Roadmap.',
-      highlights: [
-        'Update module completion checkpoints per learner or school cohort.',
-        'Review practical deliverables and coursework submissions.',
-      ],
-      routePath: '/portal/staff/milestones',
-      routeLabel: 'Open Milestones',
-    },
-    {
-      id: 'staff-credentials',
-      targetId: 'nav-credentials',
-      category: 'People & Resources',
-      title: 'Student Access Credentials',
-      body: 'Assist learners with login access by viewing or issuing verified portal usernames and passcodes for your assigned classes.',
-      highlights: [
-        'Look up student access details during classroom sessions.',
-        'Eliminate login bottlenecks for younger learners.',
-      ],
-      routePath: '/portal/staff/credentials',
-      routeLabel: 'Open Student Access',
-    },
-    {
-      id: 'staff-resources',
-      targetId: 'nav-resources',
-      category: 'People & Resources',
-      title: 'Lesson Resources Library',
-      body: 'Upload and organise study documents, slide decks, videos, images, and reference links targeted to specific classes or tracks.',
-      highlights: [
-        'Publish resources directly to partner schools or private learners.',
-        'Attach downloadable files or curated external links.',
-      ],
-      routePath: '/portal/staff/resources',
-      routeLabel: 'Open Lesson Resources',
-    },
-    {
       id: 'staff-payments',
       targetId: 'nav-payments',
-      category: 'Finance & Agreements',
-      title: 'Faculty Ledger & Agreements',
-      body: 'Track verified teaching payouts, payment settlements, and review studio teaching agreements.',
+      category: 'Finance & Payouts',
+      title: 'Faculty Wallet & Withdrawals',
+      body: 'Track verified teaching earnings, view Paystack and externally settled payouts, and request withdrawals from ₦1,000.',
       highlights: [
         'Monitor completed session earnings and payout history.',
         'Access tutor contracts and communiqués under Agreements.',
@@ -702,20 +628,126 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
       routeLabel: 'Open Billing & Ledger',
     },
     {
-      id: 'staff-settings',
-      targetId: 'nav-settings',
-      category: 'Administration',
-      title: 'Portrait Photo, Teaching Fields & Support',
-      body: 'Update your public portrait photo and teaching subjects in Settings, monitor header alerts, and replay this Portal Guide anytime.',
+      id: 'staff-profile',
+      targetId: 'header-profile',
+      category: 'Account & Replay',
+      title: 'Portrait Photo, Settings & Guide Replay',
+      body: 'Update your public portrait photo and teaching subjects in Settings, and replay this Portal Guide anytime from your avatar menu.',
       highlights: [
-        'Keep your portrait photo crisp so your card stays published on Find a Tutor.',
-        'Select your teaching programmes and propose new sub-programmes.',
+        'Keep your profile photo crisp for your faculty listing.',
         'Click the top-right avatar menu anytime to revisit Portal Guide.',
       ],
       routePath: '/portal/staff/settings',
       routeLabel: 'Open Settings',
     },
   ];
+}
+
+export function filterStepsToAvailableTargets(
+  steps: PortalTourStep[],
+  isTargetAvailable: (targetId: string) => boolean
+): PortalTourStep[] {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  const matched = steps.filter((step) => isTargetAvailable(step.targetId));
+  return matched.length > 0 ? matched : steps;
+}
+
+export interface TourRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+export type TooltipPlacement = 'right' | 'left' | 'bottom' | 'top' | 'center';
+
+export interface TooltipPositionResult {
+  top: number;
+  left: number;
+  placement: TooltipPlacement;
+  arrowOffset: number;
+}
+
+export function computeSpotlightTooltipPosition(params: {
+  targetRect: TourRect | null;
+  cardWidth: number;
+  cardHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  padding?: number;
+  gap?: number;
+}): TooltipPositionResult {
+  const {
+    targetRect,
+    cardWidth,
+    cardHeight,
+    viewportWidth,
+    viewportHeight,
+    padding = 16,
+    gap = 16,
+  } = params;
+
+  const clampedH = Math.min(viewportHeight - padding * 2, Math.max(240, cardHeight));
+  const clampedW = Math.min(viewportWidth - padding * 2, cardWidth);
+
+  if (!targetRect) {
+    return {
+      top: Math.max(padding, Math.round((viewportHeight - clampedH) / 2)),
+      left: Math.max(padding, Math.round((viewportWidth - clampedW) / 2)),
+      placement: 'center',
+      arrowOffset: 0,
+    };
+  }
+
+  const targetCenterY = targetRect.top + targetRect.height / 2;
+  const targetCenterX = targetRect.left + targetRect.width / 2;
+
+  // Prefer right side (ideal for left sidebar anchors)
+  if (targetRect.left + targetRect.width + gap + clampedW <= viewportWidth - padding) {
+    const left = Math.round(targetRect.left + targetRect.width + gap);
+    const top = Math.round(
+      Math.max(padding, Math.min(viewportHeight - clampedH - padding, targetCenterY - clampedH * 0.35))
+    );
+    const arrowOffset = Math.max(24, Math.min(clampedH - 24, Math.round(targetCenterY - top)));
+    return { top, left, placement: 'right', arrowOffset };
+  }
+
+  // Try left side (ideal for top-right header controls)
+  if (targetRect.left - gap - clampedW >= padding) {
+    const left = Math.round(targetRect.left - gap - clampedW);
+    const top = Math.round(
+      Math.max(padding, Math.min(viewportHeight - clampedH - padding, targetCenterY - clampedH * 0.25))
+    );
+    const arrowOffset = Math.max(24, Math.min(clampedH - 24, Math.round(targetCenterY - top)));
+    return { top, left, placement: 'left', arrowOffset };
+  }
+
+  // Try below target
+  if (targetRect.top + targetRect.height + gap + clampedH <= viewportHeight - padding) {
+    const top = Math.round(targetRect.top + targetRect.height + gap);
+    const left = Math.round(
+      Math.max(padding, Math.min(viewportWidth - clampedW - padding, targetCenterX - clampedW / 2))
+    );
+    const arrowOffset = Math.max(24, Math.min(clampedW - 24, Math.round(targetCenterX - left)));
+    return { top, left, placement: 'bottom', arrowOffset };
+  }
+
+  // Try above target
+  if (targetRect.top - gap - clampedH >= padding) {
+    const top = Math.round(targetRect.top - gap - clampedH);
+    const left = Math.round(
+      Math.max(padding, Math.min(viewportWidth - clampedW - padding, targetCenterX - clampedW / 2))
+    );
+    const arrowOffset = Math.max(24, Math.min(clampedW - 24, Math.round(targetCenterX - left)));
+    return { top, left, placement: 'top', arrowOffset };
+  }
+
+  return {
+    top: Math.max(padding, Math.round((viewportHeight - clampedH) / 2)),
+    left: Math.max(padding, Math.round((viewportWidth - clampedW) / 2)),
+    placement: 'center',
+    arrowOffset: 0,
+  };
 }
 
 const NEW_ACCOUNT_TOUR_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;

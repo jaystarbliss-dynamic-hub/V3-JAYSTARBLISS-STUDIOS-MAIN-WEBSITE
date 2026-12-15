@@ -563,14 +563,36 @@ export const AcademicReportingCenter: React.FC = () => {
     try {
       const saved = await saveReportSnapshot(snap, 'DRAFT', authority);
       setPreviewSnapshots((prev) => prev.map((p) => (p.id === saved.id ? saved : p)));
+      setReports((prev) => {
+        const exists = prev.some((r) => r.id === saved.id);
+        return exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev];
+      });
       setBannerMessage({
         type: 'success',
-        text: `Saved draft snapshot for ${saved.studentName} (${saved.reportRef}).`,
+        text: `Saved draft snapshot for ${saved.studentName} (${saved.reportRef}). You can reopen and continue editing it anytime from Official Reports & Drafts.`,
       });
       await loadWorkspaceData();
     } catch (err: any) {
       setBannerMessage({ type: 'error', text: err?.message || 'Failed to save draft.' });
     }
+  };
+
+  const handleResumeDraftSnapshot = (draftReport: AcademicPerformanceReportSnapshot) => {
+    setGenReportType(draftReport.reportType);
+    setGenScopeMode('SINGLE_LEARNER');
+    if (draftReport.schoolName) setGenSchoolName(draftReport.schoolName);
+    if (draftReport.className) setGenClassName(draftReport.className);
+    if (draftReport.programName) setGenProgramName(draftReport.programName);
+    if (draftReport.studentId) setGenLearnerId(draftReport.studentId);
+    if (draftReport.periodId) setGenPeriodId(draftReport.periodId);
+    if (draftReport.termKey) setGenTermKey(draftReport.termKey);
+    if (draftReport.gradingProfileId) setGenProfileId(draftReport.gradingProfileId);
+    setPreviewSnapshots([draftReport]);
+    setActiveTab('GENERATE');
+    setBannerMessage({
+      type: 'success',
+      text: `Reopened draft ${draftReport.reportRef} for ${draftReport.studentName}. Edit tutor remarks below, save updates, or issue the official report.`,
+    });
   };
 
   const handleConfirmReissue = async (e: React.FormEvent) => {
@@ -2389,6 +2411,27 @@ export const AcademicReportingCenter: React.FC = () => {
                             <Download className="w-3.5 h-3.5" />
                             PDF
                           </button>
+                          {rpt.status === 'DRAFT' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleResumeDraftSnapshot(rpt)}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] dark:text-white bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                Edit Draft
+                              </button>
+                              <button
+                                type="button"
+                                disabled={issuingBatch}
+                                onClick={() => void handleIssueOfficialReports([rpt])}
+                                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Issue
+                              </button>
+                            </>
+                          )}
                           {rpt.status === 'ISSUED' && (
                             <button
                               type="button"

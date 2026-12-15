@@ -1804,6 +1804,32 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // =========================================================================
+    // FINANCIAL RECONCILIATION & EXTERNAL PAYOUT LEDGER (APPEND-ONLY / ADMIN)
+    // =========================================================================
+    match /financialLedgerEntries/{entryId} {
+      allow read: if isAnyAdmin();
+      allow create: if isAnyAdmin() &&
+        request.resource.data.keys().hasAll(['entryType', 'tutorId', 'amountKobo', 'paymentReference', 'status']);
+      allow update: if isAnyAdmin() &&
+        request.resource.data.amountKobo == resource.data.amountKobo &&
+        request.resource.data.tutorId == resource.data.tutorId &&
+        request.resource.data.paymentReference == resource.data.paymentReference;
+      allow delete: if false;
+    }
+
+    match /financialLedgerRefs/{refId} {
+      allow get: if isAnyAdmin();
+      allow list: if false;
+      allow create: if isAnyAdmin();
+      allow update, delete: if false;
+    }
+
+    match /documentFolders/{folderId} {
+      allow read: if isAuth();
+      allow create, update, delete: if isAnyAdmin();
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   Plus,
@@ -19,7 +19,9 @@ import {
   ChevronDown,
   ChevronUp,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth } from '../../lib/firebase';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { useToast } from '../../contexts/ToastContext';
@@ -33,7 +35,9 @@ import {
   type OfficialStudioExportInput,
 } from '../../lib/documents/documentExporter';
 import {
+  deleteTutorProgressReportDraft,
   listTutorProgressReportsForTutor,
+  resolveCanonicalTutorUid,
   saveTutorProgressReportDraft,
   sendTutorProgressReportToParent,
   type AuthorizedReportRecipientScope,
@@ -103,22 +107,44 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   onEditingChange,
 }) => {
   const { toast } = useToast();
-  const currentUser = auth.currentUser;
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(auth.currentUser));
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
   const effectiveAuth = getEffectiveAuth();
-  const tutorUid =
-    effectiveAuth.effectiveUid || currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const tutorUid = resolveCanonicalTutorUid(
+    effectiveAuth.effectiveUid || sessionStorage.getItem('userId') || '',
+    firebaseUser?.uid,
+    Boolean(effectiveAuth.isMasquerading)
+  );
+  const tutorEmail = String(
+    (effectiveAuth.isMasquerading ? effectiveAuth.effectiveEmail : firebaseUser?.email) ||
+      sessionStorage.getItem('userEmail') ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
   const tutorName =
     defaultTutorName ||
     effectiveAuth.effectiveName ||
-    currentUser?.displayName ||
+    firebaseUser?.displayName ||
     sessionStorage.getItem('userName') ||
-    currentUser?.email ||
+    firebaseUser?.email ||
     'Faculty Tutor';
 
   const [reports, setReports] = useState<TutorProgressReportRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DRAFT' | 'SENT'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const activeReportIdRef = useRef<string | undefined>(undefined);
+  const saveInFlightRef = useRef<Promise<TutorProgressReportRecord | null> | null>(null);
 
   // Full-Page Document Studio state
   const [editing, setEditing] = useState(false);
@@ -170,7 +196,11 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   }, [editing, onEditingChange]);
 
   const loadReports = async () => {
-    if (!tutorUid && !isAdmin) return;
+    if (!authReady && !tutorUid && !isAdmin) return;
+    if (!tutorUid && !isAdmin) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const list = await listTutorProgressReportsForTutor(tutorUid, isAdmin);
@@ -182,7 +212,11 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
 
   useEffect(() => {
     void loadReports();
-  }, [tutorUid, isAdmin]);
+  }, [tutorUid, isAdmin, authReady]);
+
+  useEffect(() => {
+    activeReportIdRef.current = activeReportId;
+  }, [activeReportId]);
 
   // Partition authorized learners into School Learners and Private Learners
   const schoolLearners = useMemo(
@@ -696,6 +730,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       },
       reportDate,
       tutorUid,
+      tutorEmail,
       tutorName,
       reportingPeriod: reportingPeriod.trim(),
       contentHtml: html,
@@ -704,25 +739,54 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   };
 
   const handleSaveDraft = async (html: string, silent = false) => {
-    if (!selectedLearner && !activeReportId) {
+    if (!selectedLearner && !activeReportIdRef.current) {
       if (!silent) toast.error('Please select a verified learner before saving.');
       return;
     }
+    if (saveInFlightRef.current) {
+      await saveInFlightRef.current.catch(() => null);
+    }
     if (!silent) setSaving(true);
-    try {
-      const saved = await saveTutorProgressReportDraft(buildDraftPayload(html, !silent));
-      setActiveReportId(saved.id);
-      setActiveVersion(saved.versionNumber);
-      setActiveVersions(saved.versions || []);
-      setReports((prev) => {
-        const exists = prev.some((r) => r.id === saved.id);
-        return exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev];
+    const payload = {
+      ...buildDraftPayload(html, !silent),
+      id: activeReportIdRef.current || activeReportId,
+    };
+    const task = saveTutorProgressReportDraft(payload)
+      .then((saved) => {
+        activeReportIdRef.current = saved.id;
+        setActiveReportId(saved.id);
+        setActiveVersion(saved.versionNumber);
+        setActiveVersions(saved.versions || []);
+        setReports((prev) => {
+          const exists = prev.some((r) => r.id === saved.id);
+          return exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev];
+        });
+        if (!silent) toast.success('Performance report draft saved.');
+        return saved;
+      })
+      .catch((err: any) => {
+        if (!silent) toast.error(err?.message || 'Unable to save performance report draft.');
+        throw err;
+      })
+      .finally(() => {
+        if (saveInFlightRef.current === task) {
+          saveInFlightRef.current = null;
+        }
+        if (!silent) setSaving(false);
       });
-      if (!silent) toast.success('Performance report draft saved.');
+
+    saveInFlightRef.current = task;
+    await task;
+  };
+
+  const handleDeleteDraft = async (rep: TutorProgressReportRecord) => {
+    if (rep.status !== 'DRAFT') return;
+    try {
+      await deleteTutorProgressReportDraft(rep.id);
+      setReports((prev) => prev.filter((r) => r.id !== rep.id));
+      toast.success('Draft report removed.');
     } catch (err: any) {
-      if (!silent) toast.error(err?.message || 'Unable to save performance report draft.');
-    } finally {
-      if (!silent) setSaving(false);
+      toast.error(err?.message || 'Unable to delete draft report.');
     }
   };
 
@@ -1550,7 +1614,11 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                   : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {tab === 'ALL' ? `All (${reports.length})` : tab === 'DRAFT' ? 'Drafts' : 'Published & Sent'}
+              {tab === 'ALL'
+                ? `All (${reports.length})`
+                : tab === 'DRAFT'
+                ? `Drafts (${reports.filter((r) => r.status === 'DRAFT').length})`
+                : `Published & Sent (${reports.filter((r) => r.status === 'SENT').length})`}
             </button>
           ))}
         </div>
@@ -1741,6 +1809,16 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                           >
                             <FileDown size={13} />
                           </button>
+                          {rep.status === 'DRAFT' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteDraft(rep)}
+                              className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-red-50 dark:hover:bg-red-950/30 text-slate-500 hover:text-[#991B1B] dark:text-zinc-400 dark:hover:text-red-400"
+                              title="Delete Draft"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

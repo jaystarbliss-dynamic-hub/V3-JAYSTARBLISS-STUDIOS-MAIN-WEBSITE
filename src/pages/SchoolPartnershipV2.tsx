@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Check,
   CheckCircle2,
@@ -22,6 +22,7 @@ import { CANONICAL_CLASSES } from '../lib/classes';
 import { useTheme } from '../contexts/ThemeContext';
 import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
 import { recordLegalConsent } from '../lib/legalConsent';
+import { readPendingProgrammeSelection } from '../lib/pendingProgrammeSelection';
 
 interface ProgramOption {
   id: string;
@@ -87,9 +88,20 @@ const RequiredMark: React.FC = () => (
 
 export const SchoolPartnershipV2: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { isDark, setTheme } = useTheme();
+  const pendingSelection = useMemo(() => readPendingProgrammeSelection(), []);
+  const incomingProgramId =
+    searchParams.get('programId') || pendingSelection?.programId || '';
+  const incomingProgramSlug =
+    searchParams.get('programSlug') || pendingSelection?.programSlug || '';
+  const incomingOnboardingFocus =
+    searchParams.get('onboardingFocus') || pendingSelection?.onboardingFocus || '';
+
   const [programs, setPrograms] = useState<ProgramOption[]>(DEFAULT_PROGRAM_OPTIONS);
-  const [selectedPrograms, setSelectedPrograms] = useState<string[]>([]);
+  const [selectedPrograms, setSelectedPrograms] = useState<string[]>(() =>
+    incomingProgramId ? [incomingProgramId] : []
+  );
   const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -106,7 +118,14 @@ export const SchoolPartnershipV2: React.FC = () => {
     deliveryTier: 'Full Co-Curricular Integration (On-Site Tutors)',
     estimatedStudents: '50 - 150 Students',
     preferredDays: '',
-    additionalRequirements: '',
+    additionalRequirements:
+      incomingOnboardingFocus === 'staff'
+        ? 'Onboarding focus: School staff / educators.'
+        : incomingOnboardingFocus === 'learners'
+        ? 'Onboarding focus: School learners.'
+        : incomingOnboardingFocus === 'both'
+        ? 'Onboarding focus: Both school learners and staff/educators.'
+        : '',
     password: '',
     confirmPassword: '',
   });
@@ -132,12 +151,26 @@ export const SchoolPartnershipV2: React.FC = () => {
         });
         if (list.length > 0) {
           setPrograms(list);
+          if (incomingProgramId || incomingProgramSlug) {
+            const matched = list.find(
+              (p) =>
+                p.id === incomingProgramId ||
+                p.id.toLowerCase() === incomingProgramSlug.toLowerCase() ||
+                (pendingSelection?.title &&
+                  p.title.toLowerCase() === pendingSelection.title.toLowerCase())
+            );
+            if (matched) {
+              setSelectedPrograms((prev) =>
+                prev.includes(matched.id) ? prev : [...prev, matched.id]
+              );
+            }
+          }
         }
       })
       .catch(() => {
         // Keep default program options on offline/permission fallback
       });
-  }, []);
+  }, [incomingProgramId, incomingProgramSlug, pendingSelection?.title]);
 
   const toggleProgram = (id: string) => {
     setSelectedPrograms((prev) =>

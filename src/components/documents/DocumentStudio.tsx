@@ -123,7 +123,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   const [showVersions, setShowVersions] = useState(false);
   const [showTemplateSelector, setShowTemplateSelector] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
-  const [autosaveState, setAutosaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [autosaveState, setAutosaveState] = useState<'idle' | 'unsaved' | 'saving' | 'saved'>('idle');
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const [exporting, setExporting] = useState(false);
   const [paperTheme, setPaperTheme] = useState<'light' | 'dark'>('light');
@@ -135,6 +135,17 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   const paginationRafRef = useRef<number | null>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const lastExternalHtmlRef = useRef<string>(contentHtml);
+  const onAutosaveRef = useRef(onAutosave);
+  const onContentChangeRef = useRef(onContentChange);
+  const isManualSavingRef = useRef(false);
+
+  useEffect(() => {
+    onAutosaveRef.current = onAutosave;
+  }, [onAutosave]);
+
+  useEffect(() => {
+    onContentChangeRef.current = onContentChange;
+  }, [onContentChange]);
 
   const getMountedProseMirrorDom = (): HTMLElement | null => {
     return (editorContainerRef.current?.querySelector('.ProseMirror') as HTMLElement | null) || null;
@@ -187,20 +198,27 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       schedulePaginationMeasurement();
       const nextHtml = sanitizeDocumentHtml(ed.getHTML());
       lastExternalHtmlRef.current = nextHtml;
-      onContentChange(nextHtml);
+      onContentChangeRef.current(nextHtml);
+      setAutosaveState('unsaved');
 
-      if (onAutosave) {
-        setAutosaveState('saving');
-        if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+
+      if (onAutosaveRef.current) {
         autosaveTimerRef.current = window.setTimeout(async () => {
+          const autosaveFn = onAutosaveRef.current;
+          if (!autosaveFn || isManualSavingRef.current) return;
+          setAutosaveState('saving');
           try {
-            await onAutosave(nextHtml);
+            await autosaveFn(nextHtml);
             setAutosaveState('saved');
             setLastSavedTime(
               new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
             );
           } catch {
-            setAutosaveState('idle');
+            setAutosaveState('unsaved');
           }
         }, 2200);
       }
@@ -443,13 +461,21 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
             </span>
           )}
 
-          <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500 tabular-nums">
-            v{versionNumber} · {statusLabel}
-            {autosaveState === 'saving'
-              ? ' · Saving...'
-              : autosaveState === 'saved' && lastSavedTime
-              ? ` · Saved ${lastSavedTime}`
-              : ''}
+          <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums inline-flex items-center gap-1.5">
+            <span>v{versionNumber}</span>
+            <span>·</span>
+            <span>{statusLabel}</span>
+            {autosaveState === 'saving' ? (
+              <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
+                <span>·</span>
+                <Loader2 size={11} className="animate-spin" />
+                <span>Saving...</span>
+              </span>
+            ) : autosaveState === 'unsaved' ? (
+              <span className="text-amber-600 dark:text-amber-400">· Unsaved changes</span>
+            ) : autosaveState === 'saved' && lastSavedTime ? (
+              <span className="text-emerald-600 dark:text-emerald-400">· Saved {lastSavedTime}</span>
+            ) : null}
           </span>
         </div>
 
@@ -549,9 +575,25 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() =>
-                void onSaveDraft(sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml))
-              }
+              onClick={async () => {
+                if (autosaveTimerRef.current) {
+                  window.clearTimeout(autosaveTimerRef.current);
+                  autosaveTimerRef.current = null;
+                }
+                isManualSavingRef.current = true;
+                setAutosaveState('saving');
+                try {
+                  await onSaveDraft(sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml));
+                  setAutosaveState('saved');
+                  setLastSavedTime(
+                    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  );
+                } catch {
+                  setAutosaveState('unsaved');
+                } finally {
+                  isManualSavingRef.current = false;
+                }
+              }}
               className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
             >
               <Save size={13} />
@@ -563,9 +605,13 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() =>
-                void onPrimarySubmit(sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml))
-              }
+              onClick={() => {
+                if (autosaveTimerRef.current) {
+                  window.clearTimeout(autosaveTimerRef.current);
+                  autosaveTimerRef.current = null;
+                }
+                void onPrimarySubmit(sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml));
+              }}
               className="px-3.5 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
             >
               {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}

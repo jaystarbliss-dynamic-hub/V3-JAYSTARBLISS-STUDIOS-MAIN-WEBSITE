@@ -38,6 +38,7 @@ import {
   readGoogleRedirectContext,
   saveGoogleRedirectContext,
 } from '../lib/googleAuthRedirect';
+import { readPendingProgrammeSelection } from '../lib/pendingProgrammeSelection';
 import './Portal.css';
 import './SecurePortalTheme.css';
 
@@ -106,8 +107,15 @@ const SecurePortalLogin: React.FC = () => {
   const { toast } = useToast();
   const isStandalone = useStandalonePWA();
   const rawReturnTo = searchParams.get('returnTo');
-  const queryProgramId = searchParams.get('applyProgram') || searchParams.get('programId');
-  const queryProgramSlug = searchParams.get('programSlug');
+  const queryRole = String(searchParams.get('role') || '').trim().toLowerCase();
+  const pendingSelection = React.useMemo(() => readPendingProgrammeSelection(), []);
+  const queryProgramId =
+    searchParams.get('applyProgram') ||
+    searchParams.get('programId') ||
+    pendingSelection?.programId ||
+    null;
+  const queryProgramSlug =
+    searchParams.get('programSlug') || pendingSelection?.programSlug || null;
 
   React.useEffect(() => {
     const safeIncoming = validateSameOriginReturnPath(rawReturnTo);
@@ -189,12 +197,21 @@ const SecurePortalLogin: React.FC = () => {
   const initialRedirectContextRef = useRef(readGoogleRedirectContext());
   const redirectHandledRef = useRef(false);
   const isMountedRef = useRef(true);
-  const [portalMode, setPortalMode] = useState<PortalMode>(
-    () => initialRedirectContextRef.current?.portalMode || 'institute'
-  );
-  const [instituteTab, setInstituteTab] = useState<InstituteRole>(
-    () => initialRedirectContextRef.current?.instituteTab || 'student'
-  );
+  const [portalMode, setPortalMode] = useState<PortalMode>(() => {
+    if (initialRedirectContextRef.current?.portalMode) {
+      return initialRedirectContextRef.current.portalMode;
+    }
+    if (queryRole === 'parent') return 'client';
+    return 'institute';
+  });
+  const [instituteTab, setInstituteTab] = useState<InstituteRole>(() => {
+    if (initialRedirectContextRef.current?.instituteTab) {
+      return initialRedirectContextRef.current.instituteTab;
+    }
+    if (queryRole === 'school') return 'school';
+    if (queryRole === 'staff' || queryRole === 'tutor') return 'staff';
+    return 'student';
+  });
   const [identifier, setIdentifier] = useState(''); 
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false); 

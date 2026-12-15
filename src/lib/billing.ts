@@ -24,7 +24,7 @@ export const DEFAULT_PAYMENT_CONFIG: PaymentConfig = {
   parentFeePolicy: { ...defaultFeePolicy },
   schoolFeePolicy: { ...defaultFeePolicy },
   withdrawalFeePolicy: { ...defaultWithdrawalFeePolicy },
-  minimumWithdrawalAmount: 10000,
+  minimumWithdrawalAmount: 1000,
   plans: {}
 };
 
@@ -928,7 +928,7 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
   }
 
   if (action === 'set_minimum_withdrawal') {
-    const amount = Number(body.amount || 10000);
+    const amount = Number(body.amount || 1000);
     await setDoc(doc(db, 'settings', 'billing'), { minimumWithdrawalAmount: amount, updatedAt: serverTimestamp() }, { merge: true });
     await setDoc(doc(db, 'payment_config', 'settings'), { minimumWithdrawalAmount: amount, updatedAt: serverTimestamp() }, { merge: true });
     return { updated: true, minimumWithdrawalAmount: amount } as unknown as T;

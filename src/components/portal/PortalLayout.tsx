@@ -44,6 +44,7 @@ import {
 } from '../../lib/portalDataCache';
 import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificationHelpers';
 import PortalOnboardingTour from './PortalOnboardingTour';
+import PortalInstallReminder from '../ui/PortalInstallReminder';
 import type { PortalTourRole } from '../../lib/portalTour';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import { isRouteAllowedForRestrictedIndividualStudent } from '../../lib/individualOnboarding';
@@ -1610,6 +1611,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           forceOpenToken={tourReplayToken}
         />
       )}
+      {!impersonation && <PortalInstallReminder />}
     </div>
   );
 };

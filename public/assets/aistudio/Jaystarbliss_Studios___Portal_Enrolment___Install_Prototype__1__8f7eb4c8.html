@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jaystarbliss Studios — Minimalist Enrolment & Portal Install</title>
+
+  <!-- Google Fonts: Plus Jakarta Sans & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            display: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            navy: {
+              DEFAULT: '#0F172A',
+              deep: '#0D1B2A',
+            },
+            crimson: {
+              DEFAULT: '#B91C1C',
+              hover: '#991B1B',
+              soft: '#FEF2F2',
+            },
+          },
+          boxShadow: {
+            modal: '0 24px 48px -12px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.04)',
+            float: '0 16px 36px -8px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05)',
+            floatDark: '0 20px 44px -8px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12)',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: #0F172A;
+      background-color: #F8FAFC;
+      min-height: 100vh;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    h1, h2, h3, .font-display {
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+    }
+
+    /* Subtle Dark Portal Wall Pattern (for Dark Portal surface mode) */
+    .dark-portal-bg {
+      background-color: #0B1320;
+      background-image:
+        radial-gradient(ellipse 70% 55% at 50% 25%, rgba(28, 52, 84, 0.45) 0%, rgba(11, 19, 32, 0.95) 75%),
+        repeating-linear-gradient(
+          90deg,
+          transparent 0px,
+          transparent 118px,
+          rgba(255, 255, 255, 0.025) 118px,
+          rgba(255, 255, 255, 0.025) 119px
+        );
+    }
+
+    /* Dark Glass Card for Portal Install Pop-Up */
+    .dark-glass-card {
+      background: rgba(16, 25, 41, 0.84);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    /* Smooth Step Transitions */
+    .step-enter {
+      animation: stepFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    @keyframes stepFadeIn {
+      from {
+        opacity: 0;
+        transform: translateY(5px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    /* Pathway Row Micro-interaction */
+    .pathway-row {
+      transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+    }
+    .pathway-row:hover {
+      border-color: #CBD5E1;
+      background-color: #F8FAFC;
+    }
+    .pathway-row:hover .row-arrow {
+      transform: translateX(3px);
+      color: #0F172A;
+    }
+    .row-arrow {
+      transition: transform 160ms ease, color 160ms ease;
+    }
+
+    /* Accessible Focus Rings */
+    button:focus-visible,
+    a:focus-visible {
+      outline: 2px solid #B91C1C;
+      outline-offset: 2px;
+    }
+
+    /* Mobile Simulator Container */
+    .mobile-frame {
+      width: 390px;
+      max-width: calc(100vw - 24px);
+      height: 760px;
+      max-height: calc(100vh - 96px);
+      margin: 0 auto;
+      border-radius: 36px;
+      border: 6px solid #0F172A;
+      box-shadow: 0 28px 70px rgba(15, 23, 42, 0.25);
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Respect Reduced Motion */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body class="selection:bg-red-100 selection:text-crimson">
+
+  <!-- =========================================================
+       UNOBTRUSIVE TOP-BAR PREVIEW SWITCHER
+       ========================================================= -->
+  <header class="fixed top-3 left-1/2 -translate-x-1/2 z-50 w-[96%] max-w-4xl">
+    <nav aria-label="Prototype Controls" class="bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-sm rounded-2xl px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+
+      <!-- View Mode Switcher -->
+      <div class="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl" role="tablist" aria-label="Component View">
+        <button id="btn-view-enrolment" type="button" onclick="setView('enrolment')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all">
+          Enrolment Modal
+        </button>
+        <button id="btn-view-install" type="button" onclick="setView('install')" class="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all">
+          Portal Install Pop-Up
+        </button>
+        <button id="btn-view-both" type="button" onclick="setView('both')" class="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all">
+          Both Together
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2 flex-wrap">
+        <!-- Surface Context Toggle (Light Website / Dark Portal) -->
+        <div class="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl" role="group" aria-label="Surface Context">
+          <button id="btn-surf-light" type="button" onclick="setSurface('light')" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all">
+            Light Website
+          </button>
+          <button id="btn-surf-dark" type="button" onclick="setSurface('dark')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all">
+            Dark Portal
+          </button>
+        </div>
+
+        <!-- Viewport Toggle (Desktop / Mobile) -->
+        <div class="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl" role="group" aria-label="Viewport Mode">
+          <button id="btn-vp-desktop" type="button" onclick="setViewport('desktop')" class="p-1.5 rounded-lg bg-white text-navy shadow-sm transition-all" title="Desktop View" aria-label="Desktop View">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          </button>
+          <button id="btn-vp-mobile" type="button" onclick="setViewport('mobile')" class="p-1.5 rounded-lg text-slate-500 hover:text-navy transition-all" title="Mobile View" aria-label="Mobile View">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+    </nav>
+  </header>
+
+  <!-- =========================================================
+       MINIMAL TOAST NOTIFICATION
+       ========================================================= -->
+  <div id="toast" role="status" aria-live="polite" class="fixed top-20 left-1/2 -translate-x-1/2 z-[60] pointer-events-none opacity-0 -translate-y-2 transition-all duration-200">
+    <div class="bg-navy text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-medium border border-white/10">
+      <svg id="toast-icon" class="w-4 h-4 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+      <span id="toast-text">Redirecting...</span>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MAIN STAGE (Switches between Fullscreen & Mobile Frame)
+       ========================================================= -->
+  <main class="pt-20 pb-6 px-3 min-h-screen flex items-center justify-center">
+    <div id="stage" class="relative w-full min-h-[calc(100vh-6.5rem)] rounded-2xl overflow-hidden transition-all duration-300 flex items-center justify-center bg-[#F8FAFC] border border-slate-200/80">
+
+      <!-- =======================================================
+           SIMULATED BACKDROP: LIGHT WEBSITE PROGRAMME PAGE
+           ======================================================= -->
+      <div id="backdrop-light" class="absolute inset-0 p-8 sm:p-12 select-none pointer-events-none overflow-hidden transition-opacity duration-300">
+        <!-- Minimal Website Navbar -->
+        <div class="max-w-5xl mx-auto flex items-center justify-between pb-6 border-b border-slate-200/80 opacity-60">
+          <div class="flex items-center gap-2.5">
+            <div class="w-7 h-7 rounded-lg bg-navy flex items-center justify-center">
+              <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5h14M8.5 5v12.5c0 1.2-1 2-2.2 2M15.5 5v12.5c0 1.2 1 2 2.2 2"/></svg>
+            </div>
+            <span class="font-display font-bold text-sm text-navy">JAYSTARBLISS</span>
+          </div>
+          <div class="hidden sm:flex items-center gap-6 text-xs font-medium text-slate-500">
+            <span>Programmes</span>
+            <span>Schools</span>
+            <span>About</span>
+            <span class="px-3 py-1.5 rounded-lg bg-navy text-white">Portal</span>
+          </div>
+        </div>
+
+        <!-- Subtle Blurred Programme Content Behind Modal -->
+        <div class="max-w-5xl mx-auto mt-10 grid grid-cols-1 md:grid-cols-3 gap-8 opacity-45">
+          <div class="md:col-span-2 space-y-4">
+            <div class="inline-block px-2.5 py-1 rounded-full bg-red-50 text-crimson text-[11px] font-semibold">Holiday Cohort</div>
+            <div class="h-8 w-3/4 rounded-lg bg-slate-300/70"></div>
+            <div class="h-4 w-full rounded bg-slate-200"></div>
+            <div class="h-4 w-5/6 rounded bg-slate-200"></div>
+            <div class="grid grid-cols-2 gap-4 pt-4">
+              <div class="h-24 rounded-xl bg-white border border-slate-200"></div>
+              <div class="h-24 rounded-xl bg-white border border-slate-200"></div>
+            </div>
+          </div>
+          <div class="hidden md:block p-6 rounded-2xl bg-white border border-slate-200 space-y-4">
+            <div class="h-4 w-24 rounded bg-slate-200"></div>
+            <div class="h-8 w-32 rounded bg-slate-300/70"></div>
+            <div class="h-10 w-full rounded-xl bg-crimson/80"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- =======================================================
+           SIMULATED BACKDROP: DARK PORTAL (/portal)
+           ======================================================= -->
+      <div id="backdrop-dark" class="hidden absolute inset-0 dark-portal-bg p-8 sm:p-12 select-none pointer-events-none overflow-hidden transition-opacity duration-300">
+        <div class="max-w-5xl mx-auto flex items-center justify-between pb-6 border-b border-white/10 opacity-70">
+          <div class="flex items-center gap-2.5">
+            <div class="w-7 h-7 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center">
+              <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5h14M8.5 5v12.5c0 1.2-1 2-2.2 2M15.5 5v12.5c0 1.2 1 2 2.2 2"/></svg>
+            </div>
+            <span class="font-display font-bold text-sm text-white">JAYSTARBLISS PORTAL</span>
+          </div>
+          <div class="w-8 h-8 rounded-full bg-white/10 border border-white/15"></div>
+        </div>
+        <div class="max-w-5xl mx-auto mt-10 grid grid-cols-1 sm:grid-cols-3 gap-5 opacity-40">
+          <div class="h-28 rounded-2xl bg-white/[0.04] border border-white/10"></div>
+          <div class="h-28 rounded-2xl bg-white/[0.04] border border-white/10"></div>
+          <div class="h-28 rounded-2xl bg-white/[0.04] border border-white/10"></div>
+        </div>
+      </div>
+
+      <!-- Dimmed Overlay for Enrolment Modal -->
+      <div id="modal-scrim" class="absolute inset-0 bg-slate-900/35 backdrop-blur-[3px] z-10 transition-opacity duration-200"></div>
+
+      <!-- =======================================================
+           COMPONENT 1: SIMPLIFIED ENROLMENT MODAL
+           Compact, max-width 440px, rounded-2xl, zero scrollbar
+           ======================================================= -->
+      <section id="enrolment-wrapper" class="relative z-20 w-full flex items-center justify-center p-4">
+        <div
+          id="enrolment-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="modal-heading"
+          class="bg-white w-full max-w-[440px] rounded-2xl shadow-modal border border-slate-200/80 p-6 transition-all"
+        >
+          <!-- Top Header (Single Compact Row) -->
+          <div class="flex items-center justify-between mb-5">
+            <div class="flex items-center gap-2.5">
+              <!-- Crisp Navy Jaystarbliss Monogram Badge -->
+              <div class="w-8 h-8 rounded-lg bg-navy flex items-center justify-center shrink-0">
+                <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 5h14" />
+                  <path d="M8.5 5v12.5c0 1.2-1 2-2.2 2" />
+                  <path d="M15.5 5v12.5c0 1.2 1 2 2.2 2" />
+                  <path d="M8.5 11.5h7" stroke-opacity="0.4" />
+                </svg>
+              </div>
+              <span class="font-display font-bold text-sm tracking-tight text-navy">Jaystarbliss</span>
+            </div>
+
+            <button
+              type="button"
+              onclick="resetEnrolmentModal()"
+              aria-label="Close modal"
+              title="Reset / Close (Esc)"
+              class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-navy hover:bg-slate-100 transition-colors"
+            >
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+
+          <!-- Compact Programme Context Pill + Inline Dropdown -->
+          <div class="relative mb-5">
+            <div class="inline-flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-full pl-3 pr-2.5 py-1.5 max-w-full">
+              <!-- Book SVG -->
+              <svg class="w-3.5 h-3.5 text-navy shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+              <span id="selected-programme-label" class="text-xs font-semibold text-navy truncate">Holiday Lab Creators</span>
+              <span class="w-px h-3 bg-slate-200 shrink-0" aria-hidden="true"></span>
+              <button
+                type="button"
+                onclick="toggleProgrammeDropdown()"
+                class="text-xs font-semibold text-crimson hover:text-crimson-hover transition-colors shrink-0"
+              >
+                Change
+              </button>
+            </div>
+
+            <!-- Inline Programme Switcher Dropdown -->
+            <div id="programme-dropdown" class="hidden absolute left-0 top-full mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-30 step-enter">
+              <button type="button" onclick="selectProgramme('Holiday Lab Creators', 'PROG-HLC-01')" class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-navy hover:bg-slate-50 flex items-center justify-between">
+                <span>Holiday Lab Creators</span>
+                <span class="prog-check text-crimson" data-prog="Holiday Lab Creators">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </button>
+              <button type="button" onclick="selectProgramme('Smart Techies Coding', 'PROG-STC-02')" class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-navy hover:bg-slate-50 flex items-center justify-between">
+                <span>Smart Techies Coding</span>
+                <span class="prog-check hidden text-crimson" data-prog="Smart Techies Coding">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </button>
+              <button type="button" onclick="selectProgramme('UI/UX Design Track', 'PROG-UIX-03')" class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-navy hover:bg-slate-50 flex items-center justify-between">
+                <span>UI/UX Design Track</span>
+                <span class="prog-check hidden text-crimson" data-prog="UI/UX Design Track">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </button>
+              <button type="button" onclick="selectProgramme('3D Animation Studio', 'PROG-3DA-04')" class="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-navy hover:bg-slate-50 flex items-center justify-between">
+                <span>3D Animation Studio</span>
+                <span class="prog-check hidden text-crimson" data-prog="3D Animation Studio">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- ===================================================
+               STEP 1: MAIN PATHWAY SELECTION
+               =================================================== -->
+          <div id="step-main" class="step-enter">
+            <h1 id="modal-heading" class="text-xl font-bold text-navy tracking-tight mb-4">
+              Have you registered before?
+            </h1>
+
+            <div class="space-y-2.5">
+              <!-- Row 1: Existing Account -->
+              <button
+                type="button"
+                onclick="goToStep('signin')"
+                class="pathway-row w-full rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center gap-3.5 text-left"
+              >
+                <div class="w-9 h-9 rounded-lg bg-slate-100 text-navy flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold text-navy">Yes, I have an account</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Sign in to continue</div>
+                </div>
+                <svg class="row-arrow w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+
+              <!-- Row 2: New Individual -->
+              <button
+                type="button"
+                onclick="goToStep('individual')"
+                class="pathway-row w-full rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center gap-3.5 text-left"
+              >
+                <div class="w-9 h-9 rounded-lg bg-crimson-soft text-crimson flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold text-navy">No, I'm new here</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Create an individual account</div>
+                </div>
+                <svg class="row-arrow w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+
+              <!-- Row 3: School -->
+              <button
+                type="button"
+                onclick="goToStep('school')"
+                class="pathway-row w-full rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center gap-3.5 text-left"
+              >
+                <div class="w-9 h-9 rounded-lg bg-navy text-white flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold text-navy">Registering for a school</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Enrol learners or staff</div>
+                </div>
+                <svg class="row-arrow w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- ===================================================
+               STEP 2A: EXISTING ACCOUNT SIGN-IN REDIRECT
+               =================================================== -->
+          <div id="step-signin" class="hidden step-enter">
+            <button type="button" onclick="goToStep('main')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-navy transition-colors mb-3">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+              <span>Back</span>
+            </button>
+
+            <h2 class="text-xl font-bold text-navy tracking-tight mb-4">Sign in to continue</h2>
+
+            <div class="mb-5">
+              <p class="text-xs font-medium text-slate-500 mb-2">Select your account role</p>
+              <div class="grid grid-cols-3 gap-2">
+                <button type="button" onclick="selectSignInRole(this, 'Student')" class="signin-role-pill py-2 px-3 rounded-xl text-xs font-semibold border border-crimson bg-crimson-soft text-crimson transition-all">Student</button>
+                <button type="button" onclick="selectSignInRole(this, 'Parent')" class="signin-role-pill py-2 px-3 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all">Parent</button>
+                <button type="button" onclick="selectSignInRole(this, 'Staff')" class="signin-role-pill py-2 px-3 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all">Staff</button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onclick="triggerRedirect('/portal/signin?role=' + selectedSignInRole.toLowerCase())"
+              class="w-full py-3 px-4 rounded-xl bg-crimson hover:bg-crimson-hover text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm"
+            >
+              <span>Continue to Sign In</span>
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            </button>
+          </div>
+
+          <!-- ===================================================
+               STEP 2B: NEW INDIVIDUAL ACCOUNT TYPE
+               =================================================== -->
+          <div id="step-individual" class="hidden step-enter">
+            <button type="button" onclick="goToStep('main')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-navy transition-colors mb-3">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+              <span>Back</span>
+            </button>
+
+            <h2 class="text-xl font-bold text-navy tracking-tight mb-4">Who is this account for?</h2>
+
+            <div class="space-y-2.5">
+              <button
+                type="button"
+                onclick="triggerRedirect('/register/learner')"
+                class="pathway-row w-full rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center gap-3.5 text-left"
+              >
+                <div class="w-9 h-9 rounded-lg bg-crimson-soft text-crimson flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold text-navy">Student / Learner</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Enrol yourself in this programme</div>
+                </div>
+                <svg class="row-arrow w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+
+              <button
+                type="button"
+                onclick="triggerRedirect('/register/parent')"
+                class="pathway-row w-full rounded-xl border border-slate-200 bg-white px-4 py-3.5 flex items-center gap-3.5 text-left"
+              >
+                <div class="w-9 h-9 rounded-lg bg-navy text-white flex items-center justify-center shrink-0">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                </div>
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold text-navy">Parent / Guardian</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Enrol and manage your child</div>
+                </div>
+                <svg class="row-arrow w-4 h-4 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- ===================================================
+               STEP 2C: SCHOOL REGISTRATION (2-TAB SEGMENTED)
+               =================================================== -->
+          <div id="step-school" class="hidden step-enter">
+            <button type="button" onclick="goToStep('main')" class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-navy transition-colors mb-3">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+              <span>Back</span>
+            </button>
+
+            <h2 class="text-xl font-bold text-navy tracking-tight mb-4">School registration</h2>
+
+            <!-- Clean 2-Tab Segmented Control -->
+            <div class="grid grid-cols-2 p-1 rounded-xl bg-slate-100 mb-5" role="tablist">
+              <button id="tab-school-new" type="button" onclick="setSchoolTab('new')" class="py-2 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all">
+                New School
+              </button>
+              <button id="tab-school-existing" type="button" onclick="setSchoolTab('existing')" class="py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-navy transition-all">
+                Existing School
+              </button>
+            </div>
+
+            <!-- Panel: New School -->
+            <div id="panel-school-new" class="step-enter">
+              <p class="text-xs font-medium text-slate-500 mb-2">Who are you enrolling?</p>
+              <div class="grid grid-cols-3 gap-2 mb-5">
+                <button type="button" onclick="selectSchoolGroup(this, 'Learners')" class="school-group-pill py-2 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all">Learners</button>
+                <button type="button" onclick="selectSchoolGroup(this, 'Staff')" class="school-group-pill py-2 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all">Staff</button>
+                <button type="button" onclick="selectSchoolGroup(this, 'Both')" class="school-group-pill py-2 rounded-xl text-xs font-semibold border border-crimson bg-crimson text-white transition-all">Both</button>
+              </div>
+
+              <button
+                type="button"
+                onclick="triggerRedirect('/schools/setup?group=' + selectedSchoolGroup.toLowerCase())"
+                class="w-full py-3 px-4 rounded-xl bg-crimson hover:bg-crimson-hover text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm"
+              >
+                <span>Continue to School Setup</span>
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+
+              <div class="mt-3.5 text-center">
+                <button
+                  type="button"
+                  onclick="triggerRedirect('/register/staff')"
+                  class="text-xs text-slate-500 hover:text-navy transition-colors"
+                >
+                  Individual tutor? <span class="font-semibold text-crimson hover:underline">Register as staff</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Panel: Existing School -->
+            <div id="panel-school-existing" class="hidden step-enter">
+              <p class="text-xs text-slate-500 leading-relaxed mb-5">
+                Sign in to your partner school portal to add learners.
+              </p>
+
+              <button
+                type="button"
+                onclick="triggerRedirect('/portal/school-signin')"
+                class="w-full py-3 px-4 rounded-xl bg-navy hover:bg-slate-800 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm"
+              >
+                <span>Sign In to School Portal</span>
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- =======================================================
+           COMPONENT 2: MINIMALIST PORTAL INSTALL POP-UP
+           ======================================================= -->
+      <!-- Tiny Unobtrusive PWA State Pill Bar (Visible when Install Pop-Up is active) -->
+      <div id="pwa-state-bar" class="hidden absolute top-4 left-4 z-30 flex items-center gap-1 bg-white/90 backdrop-blur-md border border-slate-200 shadow-sm rounded-xl p-1">
+        <button id="pwa-tab-default" type="button" onclick="setPwaState('default')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-navy text-white transition-all">Default Prompt</button>
+        <button id="pwa-tab-ios" type="button" onclick="setPwaState('ios')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-navy transition-all">iOS / Manual Guide</button>
+        <button id="pwa-tab-installed" type="button" onclick="setPwaState('installed')" class="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-navy transition-all">Installed</button>
+      </div>
+
+      <!-- Floating PWA Install Card -->
+      <aside
+        id="pwa-card"
+        role="dialog"
+        aria-labelledby="pwa-heading"
+        class="hidden absolute bottom-5 right-5 z-30 w-[calc(100%-2.5rem)] max-w-[340px] rounded-2xl p-4 transition-all duration-200 step-enter bg-white border border-slate-200 shadow-float"
+      >
+        <!-- Top Row: Badge + Title + Close -->
+        <div class="flex items-start justify-between gap-3 mb-2">
+          <div class="flex items-center gap-2.5">
+            <!-- Minimal App/Device Badge SVG -->
+            <div id="pwa-icon-box" class="w-9 h-9 rounded-xl bg-navy text-white flex items-center justify-center shrink-0">
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M9 7h6M10.5 7v5M13.5 7v5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </div>
+            <div>
+              <h3 id="pwa-heading" class="text-sm font-bold text-navy leading-tight">Install Jaystarbliss</h3>
+              <p id="pwa-subcopy" class="text-xs text-slate-500 mt-0.5 leading-snug">Get faster access right from your home screen.</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onclick="dismissPwa('closed')"
+            aria-label="Close install prompt"
+            id="pwa-close-btn"
+            class="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-navy hover:bg-slate-100 transition-colors shrink-0 -mt-0.5 -mr-0.5"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+
+        <!-- Default Prompt Actions -->
+        <div id="pwa-view-default" class="mt-3.5">
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              onclick="setPwaState('installed')"
+              class="flex-1 py-2 px-3.5 rounded-xl bg-crimson hover:bg-crimson-hover text-white text-xs font-semibold transition-colors shadow-sm"
+            >
+              Install App
+            </button>
+            <button
+              type="button"
+              onclick="dismissPwa('later')"
+              id="pwa-later-btn"
+              class="py-2 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-navy hover:bg-slate-100 transition-colors"
+            >
+              Later
+            </button>
+          </div>
+
+          <div class="mt-2.5 flex justify-end">
+            <button
+              type="button"
+              onclick="dismissPwa('never')"
+              id="pwa-never-btn"
+              class="text-[11px] text-slate-400 hover:text-slate-600 transition-colors"
+            >
+              Don't show again
+            </button>
+          </div>
+        </div>
+
+        <!-- iOS / Manual 2-Step Inline Mini-Guide -->
+        <div id="pwa-view-ios" class="hidden mt-3 pt-3 border-t border-slate-100 step-enter">
+          <div class="space-y-2 text-xs">
+            <div class="flex items-center gap-2.5">
+              <span class="w-5 h-5 rounded-full bg-crimson-soft text-crimson font-bold text-[10px] flex items-center justify-center shrink-0">1</span>
+              <span id="ios-step-1" class="text-slate-600 flex items-center gap-1">
+                Tap <strong class="text-navy font-semibold">Share</strong>
+                <svg class="w-3.5 h-3.5 text-crimson inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+                in your browser bar
+              </span>
+            </div>
+            <div class="flex items-center gap-2.5">
+              <span class="w-5 h-5 rounded-full bg-crimson-soft text-crimson font-bold text-[10px] flex items-center justify-center shrink-0">2</span>
+              <span id="ios-step-2" class="text-slate-600">Select <strong class="text-navy font-semibold">Add to Home Screen</strong></span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+    </div>
+  </main>
+
+  <script>
+    // =========================================================
+    // PROTOTYPE STATE
+    // =========================================================
+    let currentView = 'enrolment'; // 'enrolment' | 'install' | 'both'
+    let currentSurface = 'light';  // 'light' | 'dark'
+    let currentViewport = 'desktop'; // 'desktop' | 'mobile'
+    let currentProgramme = { name: 'Holiday Lab Creators', id: 'PROG-HLC-01' };
+    let selectedSignInRole = 'Student';
+    let selectedSchoolGroup = 'Both';
+    let toastTimeout = null;
+
+    // =========================================================
+    // TOP-BAR SWITCHERS
+    // =========================================================
+    function setView(view) {
+      currentView = view;
+      const views = ['enrolment', 'install', 'both'];
+      views.forEach((v) => {
+        const btn = document.getElementById('btn-view-' + v);
+        btn.className = v === view
+          ? 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all'
+          : 'px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all';
+      });
+
+      const enrolWrap = document.getElementById('enrolment-wrapper');
+      const scrim = document.getElementById('modal-scrim');
+      const pwaCard = document.getElementById('pwa-card');
+      const pwaStateBar = document.getElementById('pwa-state-bar');
+
+      if (view === 'enrolment') {
+        enrolWrap.classList.remove('hidden');
+        scrim.classList.remove('hidden');
+        pwaCard.classList.add('hidden');
+        pwaStateBar.classList.add('hidden');
+      } else if (view === 'install') {
+        enrolWrap.classList.add('hidden');
+        scrim.classList.add('hidden');
+        pwaCard.classList.remove('hidden');
+        pwaStateBar.classList.remove('hidden');
+      } else {
+        enrolWrap.classList.remove('hidden');
+        scrim.classList.remove('hidden');
+        pwaCard.classList.remove('hidden');
+        pwaStateBar.classList.remove('hidden');
+      }
+    }
+
+    function setSurface(surface) {
+      currentSurface = surface;
+      const btnLight = document.getElementById('btn-surf-light');
+      const btnDark = document.getElementById('btn-surf-dark');
+      const bgLight = document.getElementById('backdrop-light');
+      const bgDark = document.getElementById('backdrop-dark');
+
+      btnLight.className = surface === 'light'
+        ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all'
+        : 'px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all';
+      btnDark.className = surface === 'dark'
+        ? 'px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all'
+        : 'px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-navy transition-all';
+
+      if (surface === 'light') {
+        bgLight.classList.remove('hidden');
+        bgDark.classList.add('hidden');
+      } else {
+        bgLight.classList.add('hidden');
+        bgDark.classList.remove('hidden');
+      }
+
+      applyPwaTheme();
+    }
+
+    function applyPwaTheme() {
+      const card = document.getElementById('pwa-card');
+      const iconBox = document.getElementById('pwa-icon-box');
+      const heading = document.getElementById('pwa-heading');
+      const subcopy = document.getElementById('pwa-subcopy');
+      const closeBtn = document.getElementById('pwa-close-btn');
+      const laterBtn = document.getElementById('pwa-later-btn');
+      const neverBtn = document.getElementById('pwa-never-btn');
+      const iosWrap = document.getElementById('pwa-view-ios');
+      const ios1 = document.getElementById('ios-step-1');
+      const ios2 = document.getElementById('ios-step-2');
+
+      if (currentSurface === 'dark') {
+        card.classList.remove('bg-white', 'border-slate-200', 'shadow-float');
+        card.classList.add('dark-glass-card', 'shadow-floatDark');
+        iconBox.className = 'w-9 h-9 rounded-xl bg-white/10 border border-white/15 text-white flex items-center justify-center shrink-0';
+        heading.className = 'text-sm font-bold text-white leading-tight';
+        subcopy.className = 'text-xs text-slate-300 mt-0.5 leading-snug';
+        closeBtn.className = 'w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 transition-colors shrink-0 -mt-0.5 -mr-0.5';
+        laterBtn.className = 'py-2 px-3 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition-colors';
+        neverBtn.className = 'text-[11px] text-slate-400 hover:text-slate-200 transition-colors';
+        iosWrap.classList.remove('border-slate-100');
+        iosWrap.classList.add('border-white/10');
+        ios1.className = 'text-slate-300 flex items-center gap-1';
+        ios2.className = 'text-slate-300';
+        ios1.querySelector('strong').className = 'text-white font-semibold';
+        ios2.querySelector('strong').className = 'text-white font-semibold';
+      } else {
+        card.classList.remove('dark-glass-card', 'shadow-floatDark');
+        card.classList.add('bg-white', 'border-slate-200', 'shadow-float');
+        iconBox.className = 'w-9 h-9 rounded-xl bg-navy text-white flex items-center justify-center shrink-0';
+        heading.className = 'text-sm font-bold text-navy leading-tight';
+        subcopy.className = 'text-xs text-slate-500 mt-0.5 leading-snug';
+        closeBtn.className = 'w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-navy hover:bg-slate-100 transition-colors shrink-0 -mt-0.5 -mr-0.5';
+        laterBtn.className = 'py-2 px-3 rounded-xl text-xs font-semibold text-slate-600 hover:text-navy hover:bg-slate-100 transition-colors';
+        neverBtn.className = 'text-[11px] text-slate-400 hover:text-slate-600 transition-colors';
+        iosWrap.classList.remove('border-white/10');
+        iosWrap.classList.add('border-slate-100');
+        ios1.className = 'text-slate-600 flex items-center gap-1';
+        ios2.className = 'text-slate-600';
+        ios1.querySelector('strong').className = 'text-navy font-semibold';
+        ios2.querySelector('strong').className = 'text-navy font-semibold';
+      }
+    }
+
+    function setViewport(vp) {
+      currentViewport = vp;
+      const stage = document.getElementById('stage');
+      const pwaCard = document.getElementById('pwa-card');
+      const btnDesk = document.getElementById('btn-vp-desktop');
+      const btnMob = document.getElementById('btn-vp-mobile');
+
+      btnDesk.className = vp === 'desktop'
+        ? 'p-1.5 rounded-lg bg-white text-navy shadow-sm transition-all'
+        : 'p-1.5 rounded-lg text-slate-500 hover:text-navy transition-all';
+      btnMob.className = vp === 'mobile'
+        ? 'p-1.5 rounded-lg bg-white text-navy shadow-sm transition-all'
+        : 'p-1.5 rounded-lg text-slate-500 hover:text-navy transition-all';
+
+      if (vp === 'mobile') {
+        stage.classList.add('mobile-frame');
+        stage.classList.remove('w-full', 'min-h-[calc(100vh-6.5rem)]');
+        pwaCard.classList.remove('bottom-5', 'right-5', 'max-w-[340px]');
+        pwaCard.classList.add('bottom-3', 'left-3', 'right-3', 'w-auto', 'max-w-none');
+      } else {
+        stage.classList.remove('mobile-frame');
+        stage.classList.add('w-full', 'min-h-[calc(100vh-6.5rem)]');
+        pwaCard.classList.remove('bottom-3', 'left-3', 'right-3', 'w-auto', 'max-w-none');
+        pwaCard.classList.add('bottom-5', 'right-5', 'max-w-[340px]');
+      }
+    }
+
+    // =========================================================
+    // COMPONENT 1: ENROLMENT MODAL LOGIC
+    // =========================================================
+    function goToStep(step) {
+      ['main', 'signin', 'individual', 'school'].forEach((s) => {
+        document.getElementById('step-' + s).classList.toggle('hidden', s !== step);
+      });
+      document.getElementById('programme-dropdown').classList.add('hidden');
+    }
+
+    function resetEnrolmentModal() {
+      goToStep('main');
+      showToast('Returned to main enrolment options');
+    }
+
+    function toggleProgrammeDropdown() {
+      document.getElementById('programme-dropdown').classList.toggle('hidden');
+    }
+
+    function selectProgramme(name, id) {
+      currentProgramme = { name, id };
+      document.getElementById('selected-programme-label').textContent = name;
+      document.querySelectorAll('.prog-check').forEach((el) => {
+        el.classList.toggle('hidden', el.dataset.prog !== name);
+      });
+      document.getElementById('programme-dropdown').classList.add('hidden');
+      showToast('Programme updated: ' + name);
+    }
+
+    function selectSignInRole(btn, role) {
+      selectedSignInRole = role;
+      document.querySelectorAll('.signin-role-pill').forEach((p) => {
+        p.className = 'signin-role-pill py-2 px-3 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all';
+      });
+      btn.className = 'signin-role-pill py-2 px-3 rounded-xl text-xs font-semibold border border-crimson bg-crimson-soft text-crimson transition-all';
+    }
+
+    function setSchoolTab(tab) {
+      const btnNew = document.getElementById('tab-school-new');
+      const btnEx = document.getElementById('tab-school-existing');
+      const panelNew = document.getElementById('panel-school-new');
+      const panelEx = document.getElementById('panel-school-existing');
+
+      if (tab === 'new') {
+        btnNew.className = 'py-2 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all';
+        btnEx.className = 'py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-navy transition-all';
+        panelNew.classList.remove('hidden');
+        panelEx.classList.add('hidden');
+      } else {
+        btnEx.className = 'py-2 rounded-lg text-xs font-semibold bg-white text-navy shadow-sm transition-all';
+        btnNew.className = 'py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-navy transition-all';
+        panelEx.classList.remove('hidden');
+        panelNew.classList.add('hidden');
+      }
+    }
+
+    function selectSchoolGroup(btn, group) {
+      selectedSchoolGroup = group;
+      document.querySelectorAll('.school-group-pill').forEach((p) => {
+        p.className = 'school-group-pill py-2 rounded-xl text-xs font-medium border border-slate-200 bg-white text-slate-600 hover:border-slate-300 transition-all';
+      });
+      btn.className = 'school-group-pill py-2 rounded-xl text-xs font-semibold border border-crimson bg-crimson text-white transition-all';
+    }
+
+    function triggerRedirect(path) {
+      showToast(`Redirecting to ${path} (${currentProgramme.id})`);
+    }
+
+    // =========================================================
+    // COMPONENT 2: PWA INSTALL POP-UP LOGIC
+    // =========================================================
+    function setPwaState(state) {
+      const card = document.getElementById('pwa-card');
+      const viewDefault = document.getElementById('pwa-view-default');
+      const viewIos = document.getElementById('pwa-view-ios');
+
+      ['default', 'ios', 'installed'].forEach((s) => {
+        const btn = document.getElementById('pwa-tab-' + s);
+        btn.className = s === state
+          ? 'px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-navy text-white transition-all'
+          : 'px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-600 hover:text-navy transition-all';
+      });
+
+      if (state === 'default') {
+        card.classList.remove('hidden');
+        viewDefault.classList.remove('hidden');
+        viewIos.classList.add('hidden');
+      } else if (state === 'ios') {
+        card.classList.remove('hidden');
+        viewDefault.classList.add('hidden');
+        viewIos.classList.remove('hidden');
+      } else if (state === 'installed') {
+        card.classList.add('hidden');
+        showToast('Portal Installed — added to your device');
+      }
+    }
+
+    function dismissPwa(reason) {
+      document.getElementById('pwa-card').classList.add('hidden');
+      if (reason === 'later') {
+        showToast('Snoozed — we will remind you later');
+      } else if (reason === 'never') {
+        showToast('Preference saved — install prompt hidden');
+      } else {
+        showToast('Install prompt dismissed');
+      }
+    }
+
+    // =========================================================
+    // TOAST & KEYBOARD ACCESSIBILITY
+    // =========================================================
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-text').textContent = message;
+      toast.classList.remove('opacity-0', '-translate-y-2');
+      toast.classList.add('opacity-100', 'translate-y-0');
+
+      if (toastTimeout) clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        toast.classList.remove('opacity-100', 'translate-y-0');
+        toast.classList.add('opacity-0', '-translate-y-2');
+      }, 2800);
+    }
+
+    // Escape key closes dropdown or resets to Step 1
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const dropdown = document.getElementById('programme-dropdown');
+        if (!dropdown.classList.contains('hidden')) {
+          dropdown.classList.add('hidden');
+        } else {
+          goToStep('main');
+        }
+      }
+    });
+
+    // Close programme dropdown when clicking outside
+    document.addEventListener('click', (e) => {
+      const dropdown = document.getElementById('programme-dropdown');
+      if (!dropdown.classList.contains('hidden') && !e.target.closest('#programme-dropdown') && !e.target.closest('button[onclick="toggleProgrammeDropdown()"]')) {
+        dropdown.classList.add('hidden');
+      }
+    });
+  </script>
+</body>
+</html>

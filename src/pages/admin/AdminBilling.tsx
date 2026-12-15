@@ -32,6 +32,7 @@ import { ParentTuitionModal } from '../../components/portal/ParentTuitionModal';
 import type { UnifiedParentStudent } from '../../components/portal/ParentTuitionModal';
 import { TutorAllocationModal } from '../../components/portal/TutorAllocationModal';
 import { AdminSubscriptionGuardrailsPanel } from '../../components/admin/AdminSubscriptionGuardrailsPanel';
+import { FinancialReconciliationCenter } from '../../components/admin/FinancialReconciliationCenter';
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 
@@ -47,7 +48,7 @@ export interface ParentFamilyGroup {
 
 type Plan = Record<string, any> & { id: string };
 type Policy = { percentage: string; flat: string; cap: string; waiveFlatBelow?: string; enabled: boolean };
-type ActiveView = 'hub' | 'transactions' | 'monthly' | 'schools' | 'tutors' | 'policies' | 'parents' | 'subscriptions';
+type ActiveView = 'hub' | 'reconciliation' | 'transactions' | 'monthly' | 'schools' | 'tutors' | 'policies' | 'parents' | 'subscriptions';
 
 const money = (v: any) => formatNaira(Number(v || 0));
 const monthKey = (v: any) => { 
@@ -83,7 +84,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const [parentPolicy, setParentPolicy] = useState<Policy>({ percentage: '', flat: '', cap: '', waiveFlatBelow: '', enabled: true });
   const [schoolPolicy, setSchoolPolicy] = useState<Policy>({ percentage: '', flat: '', cap: '', waiveFlatBelow: '', enabled: true });
   const [withdrawalPolicy, setWithdrawalPolicy] = useState<Policy>({ percentage: '', flat: '', cap: '', enabled: false });
-  const [minimumWithdrawal, setMinimumWithdrawal] = useState('10000');
+  const [minimumWithdrawal, setMinimumWithdrawal] = useState('1000');
 
   // Quick school fee editor & Full School Workspace
   const [editingSchoolBilling, setEditingSchoolBilling] = useState<any | null>(null);
@@ -393,7 +394,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentFeePolicy: { percentage: '1.5', flat: '100', cap: '2000', enabled: true },
           schoolFeePolicy: { percentage: '1.5', flat: '100', cap: '2500', enabled: true },
           withdrawalFeePolicy: { percentage: '1.0', flat: '50', cap: '1000', enabled: false },
-          minimumWithdrawalAmount: 10000
+          minimumWithdrawalAmount: 1000
         },
         payments: allMergedPayments,
         enrollments: unifiedParentsList,
@@ -406,7 +407,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       setParentPolicy({ ...mergedData.config.parentFeePolicy });
       setSchoolPolicy({ ...mergedData.config.schoolFeePolicy });
       setWithdrawalPolicy({ ...mergedData.config.withdrawalFeePolicy });
-      setMinimumWithdrawal(String(mergedData.config.minimumWithdrawalAmount || 10000));
+      setMinimumWithdrawal(String(mergedData.config.minimumWithdrawalAmount || 1000));
     } catch (e) {
       console.warn('Billing load error:', e);
       toast.error(e instanceof Error ? e.message : 'Unable to load billing operations.');
@@ -1160,6 +1161,15 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   }
 
   const renderViewContent = () => {
+    if (activeView === 'reconciliation') {
+      return (
+        <FinancialReconciliationCenter
+          onBack={() => setActiveView('hub')}
+          onLedgerUpdated={() => void load()}
+        />
+      );
+    }
+
     if (activeView === 'subscriptions') {
       return (
         <AdminSubscriptionGuardrailsPanel
@@ -2890,13 +2900,14 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[
+          ['reconciliation', 'Financial Reconciliation & External Payouts', 'Compare live Paystack balances against portal records, log off-portal tutor payouts without initiating transfers, and audit adjustments.'],
           ['subscriptions', 'Subscription Guardrails & Manual Payments', 'Manage 7-day grace periods, locked portals, record manual bank/cash payments, overrides, reminders, and test data reset.'],
           ['parents', 'Parent Enrollment & Billing', 'Set student plans, billing and tutor allocations for parent-linked students.'],
           ['transactions', 'Transaction History', 'Review verified financial transactions and receipts.'],
           ['monthly', 'Monthly Breakdown', 'Review financial activity by period.'],
           ['schools', 'Partner School Billings', 'Configure school billing, programmes and fee schedules.'],
           ['tutors', 'Tutor Allocations & Disbursals', 'Allocate approved payouts and manage tutor settlement operations.'],
-          ['policies', 'Fee Policies & Plans', 'Configure platform billing rules and pricing plans.']
+          ['policies', 'Fee Policies & Plans', 'Configure platform billing rules, ₦1,000 minimum withdrawal, and pricing plans.']
         ].map(([id, title, description]) => (
           <button key={id} type="button" onClick={() => setActiveView(id as any)} className="text-left rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-[#B91C1C]/60 dark:hover:border-slate-600 hover:shadow-sm transition-all cursor-pointer">
             <h2 className="text-sm font-black text-slate-900 dark:text-white">{title}</h2>

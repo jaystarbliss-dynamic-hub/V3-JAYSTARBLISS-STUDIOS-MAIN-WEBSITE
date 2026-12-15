@@ -13,16 +13,18 @@ import {
 import { useCookieConsent } from '../contexts/CookieConsentContext';
 
 const CookiePolicy: React.FC = () => {
-  const { preferences, hasDecided, savePreferences, acceptAll, rejectOptional } =
+  const { preferences, hasDecided, savePreferences, acceptAll, rejectOptional, openPreferences } =
     useCookieConsent();
+  const [preferencesEnabled, setPreferencesEnabled] = useState(preferences.preferences);
   const [analyticsEnabled, setAnalyticsEnabled] = useState(preferences.analytics);
   const [marketingEnabled, setMarketingEnabled] = useState(preferences.marketing);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
+    setPreferencesEnabled(preferences.preferences);
     setAnalyticsEnabled(preferences.analytics);
     setMarketingEnabled(preferences.marketing);
-  }, [preferences.analytics, preferences.marketing]);
+  }, [preferences.preferences, preferences.analytics, preferences.marketing]);
 
   const tocItems = useMemo<LegalTocItem[]>(() => {
     const sections = buildCookiePolicySections(CANONICAL_LEGAL_IDENTITY);
@@ -34,7 +36,11 @@ const CookiePolicy: React.FC = () => {
   }, []);
 
   const handleSave = () => {
-    savePreferences({ analytics: analyticsEnabled, marketing: marketingEnabled });
+    savePreferences({
+      preferences: preferencesEnabled,
+      analytics: analyticsEnabled,
+      marketing: marketingEnabled,
+    });
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 3500);
   };
@@ -91,6 +97,24 @@ const CookiePolicy: React.FC = () => {
                     Always Active
                   </span>
                 </div>
+
+                {/* Preferences */}
+                <label className="p-5 flex items-start justify-between gap-4 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                      Preferences &amp; Experience
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                      Optional interface conveniences such as saved display preferences and view filters across visits. Never enabled without your consent.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={preferencesEnabled}
+                    onChange={(e) => setPreferencesEnabled(e.target.checked)}
+                    className="mt-1 h-5 w-5 rounded border-slate-300 dark:border-zinc-700 accent-[#B91C1C] cursor-pointer shrink-0"
+                  />
+                </label>
 
                 {/* Analytics */}
                 <label className="p-5 flex items-start justify-between gap-4 cursor-pointer">
@@ -158,6 +182,13 @@ const CookiePolicy: React.FC = () => {
                   className="px-4 py-2.5 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
                 >
                   Reject optional
+                </button>
+                <button
+                  type="button"
+                  onClick={openPreferences}
+                  className="px-4 py-2.5 rounded-lg text-sm font-semibold text-slate-600 dark:text-zinc-300 hover:text-brand-red transition-colors cursor-pointer"
+                >
+                  Open Preferences Dialog
                 </button>
               </div>
 

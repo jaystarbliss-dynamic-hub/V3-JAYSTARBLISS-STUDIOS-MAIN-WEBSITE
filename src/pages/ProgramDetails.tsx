@@ -45,6 +45,11 @@ import {
   savePortalReturnDestination,
   shareOrCopyLink,
 } from '../lib/sharing';
+import {
+  ProgrammeAccountSelectionModal,
+  type SwitchableProgrammeOption,
+} from '../components/enrolment/ProgrammeAccountSelectionModal';
+import { savePendingProgrammeSelection } from '../lib/pendingProgrammeSelection';
 
 const DELIVERY_LABELS: Record<string, string> = {
   PUBLIC_GROUP: 'Public Group Cohort',
@@ -62,6 +67,7 @@ const ProgramDetails: React.FC = () => {
   const [error, setError] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [accountSelectionOpen, setAccountSelectionOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -257,22 +263,37 @@ const ProgramDetails: React.FC = () => {
       return;
     }
 
-    // Signed out: store intended destination and take user to login with validated same-origin return
+    // Signed out: persist programme selection safely and launch the 3-pathway account selector
+    savePendingProgrammeSelection({
+      programId: program.id,
+      programSlug,
+      title: program.title,
+      category: rootResolution?.rootDefinition?.title || program.categoryId,
+    });
     const returnTo = buildPortalProgramExplorePath({
       role: 'student',
       programId: program.id,
       programSlug,
     });
     savePortalReturnDestination(returnTo);
-    navigate(
-      buildLoginReturnUrl({
-        returnTo,
-        programId: program.id,
-        programSlug,
-        applyProgram: program.id,
-      })
-    );
+    setAccountSelectionOpen(true);
   };
+
+  const switchableProgrammes = useMemo<SwitchableProgrammeOption[]>(() => {
+    const out: SwitchableProgrammeOption[] = [];
+    programsMap.forEach((candidate) => {
+      if (isProgramPublished(candidate) && isProgramPubliclyEnrollable(candidate)) {
+        out.push({
+          id: candidate.id,
+          slug: resolveProgramSlug(candidate),
+          title: candidate.title,
+          category: candidate.categoryId,
+          imageUrl: candidate.featuredImage || undefined,
+        });
+      }
+    });
+    return out;
+  }, [programsMap]);
 
   const handleShareProgramme = async () => {
     if (!program) return;
@@ -929,6 +950,30 @@ const ProgramDetails: React.FC = () => {
           <StageArchitectureBanner compact />
         </div>
       </div>
+
+      <ProgrammeAccountSelectionModal
+        isOpen={accountSelectionOpen}
+        onClose={() => setAccountSelectionOpen(false)}
+        selectedProgramme={{
+          id: program.id,
+          slug: resolveProgramSlug(program),
+          title: program.title,
+          category: rootResolution?.rootDefinition?.title || program.categoryId,
+          imageUrl: program.featuredImage || heroBackgroundImage,
+        }}
+        availableProgrammes={switchableProgrammes}
+        onChangeProgramme={(next) => {
+          savePendingProgrammeSelection({
+            programId: next.id,
+            programSlug: next.slug,
+            title: next.title,
+            category: next.category,
+          });
+          if (next.slug && next.slug !== resolveProgramSlug(program)) {
+            navigate(`/programs/${next.slug}`, { replace: true });
+          }
+        }}
+      />
     </MainLayout>
   );
 };

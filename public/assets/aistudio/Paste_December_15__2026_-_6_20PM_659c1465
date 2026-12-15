@@ -1,0 +1,969 @@
+# JAYSTARBLISS STUDIOS
+## MASTER INFRASTRUCTURE ENHANCEMENT & UX IMPROVEMENT PROMPT
+
+**Project:** Existing Jaystarbliss Studios Infrastructure  
+**Objective:** Improve functionality, financial accountability, usability, onboarding and visual presentation without disrupting existing services, architecture or established design identity.
+
+---
+
+# 1. YOUR ROLE AND GENERAL INSTRUCTIONS
+
+You are acting as a senior full-stack developer, software architect, UI/UX designer and quality assurance engineer working on the EXISTING Jaystarbliss Studios infrastructure.
+
+Your task is to inspect, improve and implement the requirements in this document directly within the existing project.
+
+This is NOT a request to create a new application, redesign the entire platform, replace the existing frontend or rebuild existing functionality from scratch.
+
+You must work with the existing architecture and improve it carefully.
+
+## Critical development rules
+
+1. Inspect the existing codebase before making changes.
+2. Identify existing frontend architecture, backend services, authentication, database structures, APIs, routes, user roles and design components.
+3. Reuse existing components, utilities, functions and established patterns wherever possible.
+4. Maintain compatibility with existing user accounts, existing documents, transactions, enrolments and other stored records.
+5. Preserve the existing Jaystarbliss Studios visual identity, including its established colours, typography, spacing, navigation, buttons, cards and interface conventions.
+6. Do not introduce a new visual theme simply because you are designing a new module.
+7. Do not replace existing dashboards, sidebars, navigation systems or major interface sections unnecessarily.
+8. New functionality must feel as though it has always belonged to the existing platform.
+9. Do not introduce unnecessary dependencies, frameworks or additional backend services.
+10. Do not remove existing functionality to accommodate the new features.
+11. Do not expose API credentials, financial secrets or privileged administrative operations in client-side code.
+12. Do not perform destructive database migrations.
+13. Do not commit, push or deploy changes without explicit authorisation.
+
+Where there are multiple applications or repositories, identify which application owns each feature and implement the changes in the correct location. Do not assume that all features belong to one application.
+
+Before modifying a feature, understand how it currently works.
+
+---
+
+# 2. MANUAL DOCUMENT CREATION AND PUBLISHING WORKFLOW
+
+## Important clarification
+
+The existing document editor is intended for creating and editing manual documents, folders and publishable content.
+
+This requirement concerns that existing document creation and publishing experience.
+
+It is NOT a request to replace the tutor's student academic report generation functionality with a new document editor.
+
+The objective is to simplify the process users encounter before they enter the actual document editor.
+
+## A. Introduce a guided, stage-by-stage document creation process
+
+Currently, opening the document creation interface presents users with numerous options at once.
+
+This should be reorganised into a guided, multi-stage experience.
+
+Instead of presenting all available options simultaneously, organise them into logical pages.
+
+Use the existing Create Assessment workflow as a design and interaction reference.
+
+The experience should have:
+
+- A clearly visible progress indicator.
+- One main decision or group of related decisions per stage.
+- Next and Previous navigation.
+- Appropriate contextual descriptions.
+- Smooth transitions.
+- Clear validation messages.
+- The ability to go back without losing previously entered information.
+
+### Proposed workflow
+
+**Stage 1: Choose what to create**
+
+Present the available creation options in a clean interface.
+
+For example:
+- Create a new document.
+- Create a folder.
+
+Do not overwhelm the user with every available document option immediately.
+
+**Stage 2: Choose document type**
+
+For document creation, present the available document types and existing templates.
+
+Retain the existing document templates and supported creation options.
+
+Examples may include:
+- Blank document.
+- Report.
+- Proposal.
+- Communiqué.
+- Invoice.
+- Other existing document formats.
+
+Do not remove existing templates.
+
+**Stage 3: Document information**
+
+Allow users to provide the appropriate document details.
+
+Examples:
+- Document title.
+- Description, where applicable.
+- Destination folder.
+- Relevant classification or metadata supported by the current system.
+
+**Stage 4: Publishing and access settings**
+
+Where supported by existing functionality, configure:
+- Save as draft.
+- Publishing status.
+- Intended audience.
+- Access permissions.
+- Other existing publishing settings.
+
+**Stage 5: Review and create**
+
+Show a summary of the configuration.
+
+Allow users to go backwards and correct mistakes.
+
+Once confirmed, launch the actual document editor.
+
+### Folder creation
+
+Folder creation should follow an appropriate shorter workflow.
+
+It should not force users through document-specific stages such as selecting a document template or entering document content.
+
+Users should be able to create a folder, provide its name and relevant details, select its parent location where applicable, and finish the operation.
+
+## B. Improve the actual document editor
+
+After completing the creation wizard, open the existing document editor.
+
+The editor should maintain its purpose and existing functionality while providing a familiar Microsoft Word-like editing experience.
+
+The interface should have:
+
+- A clean formatting toolbar.
+- A familiar document workspace.
+- Clear page boundaries.
+- Text formatting controls.
+- Appropriate font and paragraph controls.
+- Existing image, table and other insertion options.
+- Document navigation where supported.
+- Page breaks and page management where supported.
+- Save Draft and Publish actions.
+- A clear saving indicator.
+
+Do not unnecessarily recreate Microsoft Word or introduce functionality that the existing editor cannot reasonably support.
+
+The objective is to improve the existing editing experience, not replace its underlying editor.
+
+## C. Document persistence
+
+Ensure that documents can be:
+- Created successfully.
+- Saved as drafts.
+- Reopened.
+- Edited later.
+- Published.
+- Located within their appropriate folders.
+
+Preserve existing ownership and access permissions.
+
+---
+
+# 3. FIX THE TUTOR ACADEMIC REPORT DRAFT PERSISTENCE BUG
+
+This is a separate requirement from the manual document creation workflow above.
+
+There is an existing issue where tutors save academic reports as drafts, receive a successful save confirmation, but cannot subsequently find those drafts.
+
+Investigate the complete process.
+
+Trace:
+
+1. Tutor initiates report creation.
+2. Tutor saves the report as a draft.
+3. Backend confirms the write operation.
+4. Record is stored in the database.
+5. Tutor dashboard retrieves available drafts.
+6. Draft appears in the appropriate list.
+7. Tutor can reopen and continue editing it.
+
+Investigate potential issues involving:
+
+- Database document paths.
+- Tutor ownership identifiers.
+- Status values and inconsistent status filtering.
+- Retrieval queries.
+- Missing document metadata.
+- Database permissions.
+- State management and dashboard refresh.
+- Pagination or query constraints.
+
+Do not simply change the success notification.
+
+The actual problem must be resolved.
+
+### Required outcome
+
+A tutor must be able to:
+
+- Save a report as a draft.
+- Refresh the application.
+- Log out and back in.
+- Return to the draft section.
+- Find the previously saved report.
+- Reopen it.
+- Continue editing without losing its contents.
+
+Preserve existing academic report records and workflows.
+
+Implement appropriate regression tests.
+
+---
+
+# 4. FINANCIAL RECONCILIATION AND ADJUSTMENT CENTRE
+
+## This is a major administrative infrastructure improvement.
+
+Introduce a properly designed Financial Reconciliation and Adjustment Centre within the existing Admin Portal.
+
+Do not redesign or replace the existing Admin Portal.
+
+Do not create a completely separate financial dashboard that ignores the existing interface.
+
+The new section must integrate naturally into the existing financial management area, using the established Jaystarbliss Studios design system.
+
+## A. Objective
+
+The platform's internal financial records must be reconcilable with actual Paystack records.
+
+There are situations where:
+- An administrator makes a payment directly through the main Paystack account.
+- A tutor receives payment outside the portal's normal payout workflow.
+- An administrator forgets to record the payment on the platform.
+- A payment is mistakenly recorded.
+- An actual payout occurs, but the platform continues to show an outstanding tutor balance.
+
+The administrator must be able to reconcile these situations properly.
+
+## B. Financial overview
+
+Introduce an appropriate reconciliation interface displaying distinct financial information.
+
+Where supported by the existing integration, show:
+
+1. Paystack available balance.
+2. Paystack transaction records.
+3. Paystack transfer and payout records.
+4. Portal-recorded financial balance.
+5. Outstanding tutor payable balances.
+6. Unreconciled transactions.
+7. Last successful synchronisation time.
+
+IMPORTANT:
+
+Paystack available balance, the portal's internal cash balance and outstanding tutor liabilities are different financial measurements.
+
+Do not present them as interchangeable.
+
+Clearly distinguish them.
+
+For example, the interface may show:
+
+- Paystack available balance.
+- Portal-recorded balance.
+- Tutor liabilities.
+- Unmatched transactions.
+
+Do not invent missing financial data.
+
+If the Paystack API cannot be reached, show an appropriate connection or synchronisation error rather than displaying fabricated figures.
+
+## C. Record a payment already made outside the portal
+
+Introduce a function called:
+
+**Record External Payout**
+
+This should allow an authorised administrator to record an actual payment that has already been made but was not captured by the portal.
+
+The form should include:
+
+- Tutor selection.
+- Amount paid.
+- Payment date.
+- Payment reference or transfer reference.
+- Payment method or source.
+- Reason for adjustment.
+- Supporting notes or evidence, where appropriate.
+
+Example:
+
+An administrator has already paid Tutor A ₦25,000 through the main Paystack account, but the transaction was never recorded on the portal.
+
+The administrator selects Tutor A, enters ₦25,000, supplies the payment reference and records the external payout.
+
+Following successful validation:
+
+1. A financial transaction is created.
+2. The tutor's payable balance is recalculated.
+3. The payout appears in the tutor's transaction history.
+4. The portal's financial ledger is updated.
+5. The action appears in the administrator's audit history.
+6. The payment can be associated with the corresponding Paystack record.
+
+The transaction should be clearly identified as an externally recorded or reconciled payout.
+
+### Critical financial safety rule
+
+Recording a payout that has already occurred must NOT initiate another Paystack transfer.
+
+Recording a completed external transaction and initiating a new payout are two separate operations.
+
+Make this distinction explicit in the interface.
+
+## D. Implement a proper financial ledger
+
+Do not allow administrators to directly edit displayed account balances.
+
+Instead, introduce or improve an auditable transaction-ledger architecture.
+
+Every financial operation should have its own transaction record.
+
+Examples include:
+
+- Tutor earnings.
+- Tutor payouts.
+- External payout adjustments.
+- Payment reversals.
+- Refunds, where applicable.
+- Administrative corrections.
+
+The displayed balances should be calculated from valid financial records.
+
+Financial history should never be silently overwritten or deleted.
+
+If an incorrect payout is recorded, the administrator should reverse it through an appropriate correction transaction.
+
+The original transaction must remain traceable.
+
+### Financial record requirements
+
+Each entry should preserve relevant information, including:
+
+- Unique transaction identifier.
+- Transaction type.
+- Amount and currency.
+- Tutor or beneficiary.
+- Transaction status.
+- Payment reference.
+- Source.
+- Creation timestamp.
+- Initiating administrator or system identity.
+- Reconciliation status.
+- Related transaction or reversal, where applicable.
+
+Use integer minor currency units, such as kobo, for financial calculations to prevent floating-point rounding errors.
+
+## E. Paystack integration
+
+Inspect the existing Paystack integration before modifying it.
+
+Reuse existing credentials, server-side functions and webhook infrastructure where appropriate.
+
+Where API access is available, implement the necessary synchronisation to retrieve and compare official Paystack records.
+
+Reconciliation should match transactions using suitable identifiers such as:
+
+- Provider transaction reference.
+- Transfer reference.
+- Amount.
+- Currency.
+- Transaction direction.
+- Status.
+- Transaction date.
+
+Provide a way to identify:
+- Transactions recorded by Paystack but missing from the portal.
+- Transactions recorded by the portal but not matched by Paystack.
+- Duplicate records.
+- Failed or reversed transfers.
+- Transactions requiring administrator attention.
+
+All Paystack secret keys must remain server-side.
+
+Verify webhook signatures.
+
+Make operations idempotent so that repeated synchronisation or webhook events cannot create duplicate payouts.
+
+Never automatically mark an unverified payment as completed.
+
+If the current credentials or API access do not support an operation, clearly identify the limitation rather than pretending the integration is complete.
+
+## F. Administrative permissions and accountability
+
+Restrict financial adjustments to authorised administrative roles.
+
+Record every adjustment in an audit history.
+
+Consider approval requirements for high-value adjustments, using the existing permissions architecture.
+
+The administrator should be able to inspect:
+- Who recorded a transaction.
+- When it was recorded.
+- Why it was recorded.
+- Which tutor it affected.
+- Which provider reference supports it.
+- Whether it has been reconciled.
+
+## G. Tutor transaction history
+
+Ensure that externally recorded payouts appear correctly within the affected tutor's existing transaction history.
+
+They should have:
+- Correct amount.
+- Correct date.
+- Appropriate transaction description.
+- Recognisable payout status.
+- Relevant payment reference where appropriate.
+
+Do not expose internal administrative notes or private financial information to tutors.
+
+---
+
+# 5. REDUCE MINIMUM TUTOR WITHDRAWAL TO ₦1,000
+
+Change the minimum permitted tutor withdrawal amount from:
+
+₦10,000 to ₦1,000.
+
+Inspect every location where the current withdrawal threshold is defined or enforced.
+
+Update:
+- Tutor withdrawal interface.
+- Backend validation.
+- Firebase Functions or equivalent server-side logic.
+- Administrative withdrawal validation.
+- Other relevant eligibility checks.
+
+Do not change only the displayed interface value.
+
+Ensure the actual backend accepts eligible withdrawals from ₦1,000.
+
+Where the system has a central configuration mechanism, use it rather than maintaining different hardcoded thresholds.
+
+Check existing payment-provider restrictions and transaction-fee implications.
+
+Retain all existing withdrawal security and approval procedures.
+
+---
+
+# 6. MINIMALIST PORTAL INSTALLATION REMINDER
+
+Introduce a beautiful, unobtrusive installation reminder encouraging users to install the Jaystarbliss Portal as a Progressive Web App.
+
+This should be a small, well-designed interface that feels like part of the existing platform.
+
+It should not dominate the screen or interrupt users while they are completing important tasks.
+
+## Design direction
+
+The reminder should have:
+- A small, tasteful illustration or device graphic.
+- A concise heading.
+- One or two lines explaining the benefit.
+- A prominent Install button.
+- A Maybe Later action.
+- A Don't Show Again action.
+- A subtle dismissal control.
+
+Suggested copy:
+
+**A better way to use Jaystarbliss**
+
+Install the portal on your device for a smoother, more convenient experience.
+
+Actions:
+
+**Install Portal**
+
+Maybe Later
+
+Don't Show Again
+
+## Functionality
+
+Implement actual PWA installation behaviour.
+
+Where supported:
+- Detect the browser installation event.
+- Display the native installation prompt when the user clicks Install.
+- Detect successful installation.
+- Stop displaying the reminder after installation.
+
+Where browser installation prompts are unavailable, provide appropriate installation instructions.
+
+Support mobile and desktop experiences.
+
+Remember the user's preference:
+- Maybe Later should dismiss temporarily.
+- Don't Show Again should suppress future reminders.
+- Successful installation should automatically suppress the reminder.
+
+Do not show installation prompts repeatedly or interfere with active workflows.
+
+---
+
+# 7. REDESIGN THE COOKIE CONSENT BANNER
+
+Redesign the existing cookie consent banner.
+
+The current implementation looks generic and should be replaced with a much more polished presentation.
+
+## Design direction
+
+Introduce a full-width bottom banner that spans the available viewport width.
+
+The banner should include:
+
+- A proper cookie illustration or image.
+- A clear explanation of cookie usage.
+- A Learn More option linking to the relevant privacy/cookie information.
+- Well-designed consent buttons.
+- Appropriate mobile responsiveness.
+
+It should use existing Jaystarbliss design tokens and colours.
+
+It should look premium, simple, modern and intentional.
+
+Avoid an oversized generic browser-style notification.
+
+## Consent options
+
+Provide clear choices:
+
+1. Accept All.
+2. Reject Optional.
+3. Manage Preferences.
+
+Within Manage Preferences, provide appropriate controls for optional cookie categories.
+
+For example:
+- Necessary cookies.
+- Preference cookies.
+- Analytics cookies.
+- Marketing cookies.
+
+Necessary cookies should remain active where required for essential functionality.
+
+Optional cookies must not be activated before the required consent has been obtained.
+
+Ensure that the selected preferences are actually respected by the application and its tracking integrations.
+
+## Animation
+
+Introduce a small, delightful cookie-popping animation when users confirm an affirmative consent choice.
+
+The animation should be brief and tasteful.
+
+It must not:
+- Obscure the page.
+- Delay the consent action.
+- Interfere with navigation.
+- Mislead users about their choices.
+
+Respect reduced-motion accessibility preferences.
+
+## Persistence
+
+Remember the user's consent preferences.
+
+Do not display the banner on every page refresh after the user has made a valid choice.
+
+Allow users to revisit and change their preferences through the appropriate privacy settings.
+
+---
+
+# 8. REDESIGN THE INTERACTIVE PORTAL GUIDE
+
+Improve the existing portal guide.
+
+The current experience looks too generic.
+
+Transform it into a modern, interactive walkthrough that helps people understand the actual portal interface.
+
+Do not merely add decorative animations.
+
+The guide must be genuinely useful.
+
+## Required functionality
+
+### A. Highlight actual interface elements
+
+Use contextual spotlights to highlight the specific portal components being explained.
+
+Examples:
+- Dashboard.
+- Navigation menu.
+- Reports section.
+- Classes.
+- Payments.
+- Profile and settings.
+- Other relevant sections depending on the user's role.
+
+The highlighted element should remain identifiable while the surrounding interface is subtly dimmed.
+
+### B. Guided navigation
+
+Provide:
+- Next.
+- Previous.
+- Skip Guide.
+- Finish Guide.
+- Restart Guide.
+
+Show a progress indicator such as 2 of 6.
+
+### C. Animations
+
+Introduce smooth transitions between steps.
+
+Use subtle animations for:
+- Spotlight movement.
+- Tooltip appearance.
+- Step changes.
+- Completion.
+
+Avoid excessive movement.
+
+### D. Role-specific walkthroughs
+
+The walkthrough must account for the actual permissions and interface available to each user category.
+
+Implement suitable guides for relevant roles, including:
+
+- Admin.
+- Tutor.
+- Parent.
+- Student.
+- School Administrator.
+- Other supported portal categories.
+
+Do not show users instructions for features they cannot access.
+
+### E. Persistence
+
+Remember guide completion appropriately.
+
+Allow users to restart the guide from a Help or Guide section.
+
+A user should not be forced to repeat the entire tutorial every time they sign in.
+
+The guide should be version-aware so that important new features can be explained when necessary.
+
+---
+
+# 9. IMPROVE PROGRAMME SELECTION AND ACCOUNT REGISTRATION
+
+Modify the existing programme enrolment journey.
+
+Currently, users who select a programme may be directed directly to the sign-in portal.
+
+This creates unnecessary confusion for new users.
+
+After the user selects a programme and clicks Confirm Programme, introduce an account-selection interface.
+
+## Proposed screen
+
+**Welcome to Jaystarbliss Studios**
+
+Have you registered with us before?
+
+Present three clear pathways.
+
+### Option 1: Existing account
+
+**Yes, I have an account.**
+
+Continue to sign in.
+
+This should take existing users to the appropriate authentication page.
+
+After successful sign-in, continue the enrolment journey with their previously selected programme preserved.
+
+### Option 2: New individual registration
+
+**No, I'm new here.**
+
+Create a new account.
+
+This should take new learners, parents or other eligible individual users through the existing registration process.
+
+Preserve the selected programme so they do not have to select it again.
+
+Continue the normal enrolment process after registration.
+
+### Option 3: School or organisation registration
+
+**I'm registering staff or learners on behalf of a school.**
+
+This is an important additional pathway.
+
+Schools and other eligible organisations must not be forced through the ordinary individual-student registration journey.
+
+Selecting this option should take the user to the appropriate school or group registration process.
+
+Where a school already has an account, provide the option to sign in.
+
+Where the school is new, provide the appropriate registration, enquiry or group-enrolment workflow supported by the existing infrastructure.
+
+Collect relevant organisation information, such as:
+- School or organisation name.
+- Contact person's details.
+- Programme or programmes of interest.
+- Number of staff or learners to be registered.
+- Other necessary enrolment information.
+
+Preserve selected programme information throughout the process.
+
+The system should distinguish individual enrolment from school/group enrolment.
+
+Do not create duplicate school accounts or duplicate enrolments.
+
+## Important implementation detail
+
+The selected programme must survive:
+- Navigation to authentication.
+- Sign-in.
+- New account registration.
+- School registration.
+- Any intermediate redirects.
+
+Use the appropriate secure state-persistence mechanism.
+
+Do not rely exclusively on untrusted URL parameters for prices, permissions, programme eligibility or payment information.
+
+---
+
+# 10. DESIGN AND USER EXPERIENCE REQUIREMENTS
+
+All new features must follow the existing Jaystarbliss Studios design identity.
+
+This instruction applies to every new component, screen, modal, drawer, panel, card and interaction.
+
+## Do not redesign the entire platform.
+
+Preserve:
+- Existing dashboard layouts.
+- Navigation.
+- Branding.
+- Established colours.
+- Typography.
+- Button styles.
+- Existing spacing conventions.
+- Responsive behaviour.
+
+The financial reconciliation centre, document wizard and other new interfaces must look native to the existing portal.
+
+Avoid:
+- Unnecessary cards.
+- Excessive icons.
+- Overloaded dashboards.
+- Repeated explanatory text.
+- Excessively large empty sections.
+- Unnecessary modal interactions.
+- Excessive animations.
+- Inconsistent component styling.
+
+Prioritise clarity and usability.
+
+All interfaces must be responsive across:
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile phones.
+
+Use accessible contrast, logical keyboard navigation, appropriate focus indicators and meaningful labels.
+
+Use the existing icon library and assets wherever possible.
+
+Do not use emojis as substitutes for professional interface icons.
+
+---
+
+# 11. TESTING AND QUALITY ASSURANCE
+
+Do not consider the work finished merely because the interfaces render correctly.
+
+Test the actual functionality.
+
+## A. Manual document workflow
+- Create a new document.
+- Create a folder.
+- Navigate forwards and backwards.
+- Confirm information is retained.
+- Open the actual editor.
+- Edit content.
+- Save a draft.
+- Reopen the draft.
+- Publish where authorised.
+- Confirm permissions.
+
+## B. Tutor academic report drafts
+- Save draft.
+- Refresh.
+- Sign out and sign back in.
+- Retrieve draft.
+- Reopen and edit.
+- Confirm no data loss.
+
+## C. Financial reconciliation
+- Retrieve Paystack data where supported.
+- Compare official provider records with portal records.
+- Record an external payout.
+- Confirm tutor balance changes correctly.
+- Confirm transaction history updates.
+- Test duplicate references.
+- Test invalid amounts.
+- Test reversals.
+- Test unauthorised access.
+- Confirm audit records are created.
+- Confirm no second transfer is accidentally initiated.
+
+Use test or sandbox transactions for payment integration testing. Do not make real payouts during testing.
+
+## D. Withdrawal minimum
+- Test ₦1,000.
+- Test amounts below ₦1,000.
+- Test larger eligible withdrawals.
+- Confirm both frontend and backend validation.
+
+## E. PWA installation
+- Test supported installation prompts.
+- Test browser fallback instructions.
+- Test dismissal.
+- Test Don't Show Again.
+- Test installed-state detection.
+
+## F. Cookie consent
+- Test all consent actions.
+- Confirm necessary cookies work.
+- Confirm optional tracking is blocked before consent.
+- Confirm preferences persist.
+- Test mobile presentation.
+- Test reduced-motion behaviour.
+
+## G. Portal guide
+- Test all navigation actions.
+- Test spotlight positioning.
+- Test different user roles.
+- Test restarting.
+- Test completion persistence.
+- Confirm highlighted elements correspond to the actual interface.
+
+## H. Programme enrolment
+- Test existing individual accounts.
+- Test new individual accounts.
+- Test existing school accounts.
+- Test new school registration.
+- Test programme preservation.
+- Test redirection and enrolment completion.
+
+## I. Platform regression tests
+
+Verify that existing functionality remains intact across all relevant portals.
+
+Do not allow the new features to break:
+- Authentication.
+- User dashboards.
+- Existing academic workflows.
+- Tutor payments.
+- Parent access.
+- Student enrolment.
+- School management.
+- Existing document storage.
+- Existing administration functions.
+
+---
+
+# 12. IMPLEMENTATION ORDER
+
+Implement the work in controlled stages.
+
+### Phase 1 — Existing functionality and data integrity
+
+1. Investigate and fix tutor academic report draft persistence.
+2. Inspect the existing payment infrastructure.
+3. Design and implement financial reconciliation and ledger safeguards.
+
+### Phase 2 — Document and academic workflows
+
+4. Reorganise manual document creation into a guided wizard.
+5. Improve the existing Word-like document editor experience.
+6. Preserve document and folder functionality.
+
+### Phase 3 — Registration and payments
+
+7. Update minimum tutor withdrawal to ₦1,000.
+8. Introduce the individual and school registration distinction in programme enrolment.
+
+### Phase 4 — Interface improvements
+
+9. Introduce the PWA installation reminder.
+10. Redesign the cookie consent banner.
+11. Improve the interactive portal guide.
+
+### Phase 5 — Quality assurance
+
+12. Perform regression testing.
+13. Check mobile and desktop layouts.
+14. Confirm database compatibility.
+15. Confirm role permissions and security.
+16. Produce a final implementation report.
+
+These phases may be adjusted when repository dependencies require a different sequence, but no feature should be silently omitted.
+
+---
+
+# 13. FINAL DELIVERY REQUIREMENTS
+
+At the end of implementation, provide a structured report containing:
+
+1. Features successfully implemented.
+2. Files and components modified.
+3. New components created.
+4. Database modifications and migrations, if any.
+5. Firebase Functions or backend modifications, if any.
+6. Paystack integration changes.
+7. Security-rule and permission changes.
+8. Tests performed and their results.
+9. Known limitations.
+10. Outstanding tasks requiring external credentials, configuration or authorisation.
+
+Clearly distinguish between:
+- Fully implemented and tested.
+- Implemented but awaiting configuration.
+- Partially implemented.
+- Not implemented.
+
+Do not claim a feature works merely because its interface has been created.
+
+Do not conceal failed tests.
+
+Do not deploy, publish or push changes without explicit authorisation.
+
+---
+
+# FINAL INSTRUCTION
+
+The objective is to make Jaystarbliss Studios a more polished, dependable and professionally managed digital platform.
+
+We are not trying to create a new identity for the platform.
+
+We are improving what already exists.
+
+Prioritise functional correctness, financial accuracy, intuitive workflows, user experience, visual consistency and long-term maintainability.
+
+Every new feature should feel like a natural extension of the existing Jaystarbliss Studios ecosystem.
+
+**Inspect first. Understand the architecture. Implement carefully. Test thoroughly. Preserve everything that already works.**
