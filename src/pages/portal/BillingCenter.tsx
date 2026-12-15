@@ -178,7 +178,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       toast.error('Payout withdrawals are disabled in Superadmin Impersonation Mode.');
       return;
     }
-    await billingPost('wallet-withdraw', { 
+    const result = await billingPost<{ submitted?: boolean; queuedForTreasury?: boolean; message?: string }>('wallet-withdraw', { 
       action: 'withdraw', 
       amount: payoutData.amount,
       bankCode: payoutData.bankCode,
@@ -186,7 +186,12 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       accountNumber: payoutData.accountNumber,
       accountName: payoutData.accountName
     }); 
-    toast.success('Withdrawal request submitted successfully.');
+    toast.success(
+      result?.message ||
+        (result?.queuedForTreasury
+          ? 'Withdrawal request received and queued for treasury disbursement.'
+          : 'Withdrawal request submitted successfully.')
+    );
     await load();
   };
 
@@ -2398,6 +2403,17 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             }}
           />
 
+          {Number(data.wallet?.reservedBalance || 0) > 0 && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-amber-900 dark:text-amber-200">
+                Reserved for Pending Payouts: <span className="font-mono font-black">₦{Number(data.wallet?.reservedBalance || 0).toLocaleString('en-NG')}</span>
+              </span>
+              <span className="text-amber-800/80 dark:text-amber-300/80">
+                Held safely while your payout request is being disbursed.
+              </span>
+            </div>
+          )}
+
           {Array.isArray(data.withdrawals) && data.withdrawals.length > 0 && (
             <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2413,6 +2429,17 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
               <div className="divide-y divide-slate-100 dark:divide-zinc-800">
                 {data.withdrawals.slice(0, 8).map((w: any) => {
                   const isExternal = String(w.source || '').toUpperCase() === 'EXTERNAL_OFF_PORTAL';
+                  const statusUpper = String(w.status || 'PAID').toUpperCase();
+                  const statusDisplay =
+                    statusUpper === 'PENDING_ADMIN_PAYOUT'
+                      ? 'Queued for Treasury Payout'
+                      : statusUpper === 'PROCESSING'
+                      ? 'Processing'
+                      : statusUpper === 'PAID'
+                      ? 'Paid'
+                      : statusUpper === 'CANCELLED'
+                      ? 'Cancelled (Refunded)'
+                      : statusUpper;
                   return (
                     <div key={w.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
@@ -2420,15 +2447,15 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                           {isExternal ? 'External Payout (Recorded by Admin)' : 'Portal Wallet Withdrawal'}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                          {w.description || (w.paymentMethod ? String(w.paymentMethod).replace(/_/g, ' ') : 'Bank transfer')} • Ref: <span className="font-mono">{w.reference || w.transferReference || w.id}</span>
+                          {w.description || (w.bankName ? `${w.bankName} ••••${w.bankLast4 || ''}` : w.paymentMethod ? String(w.paymentMethod).replace(/_/g, ' ') : 'Bank transfer')} • Ref: <span className="font-mono">{w.reference || w.transferReference || w.id}</span>
                         </p>
                       </div>
                       <div className="text-right shrink-0">
                         <p className="font-mono font-black text-slate-900 dark:text-white">
                           ₦{Number(w.amount || w.grossAmount || 0).toLocaleString('en-NG')}
                         </p>
-                        <p className="text-[10px] font-bold uppercase text-slate-500 dark:text-zinc-400">
-                          {w.status || 'PAID'} • {dateLabel(w.paidAt || w.createdAt)}
+                        <p className={`text-[10px] font-bold uppercase ${statusUpper === 'PENDING_ADMIN_PAYOUT' ? 'text-amber-600 dark:text-amber-400' : statusUpper === 'PAID' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-zinc-400'}`}>
+                          {statusDisplay} • {dateLabel(w.paidAt || w.createdAt)}
                         </p>
                       </div>
                     </div>
@@ -2456,9 +2483,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           onClose={() => setIsWithdrawModalOpen(false)}
           availableBalance={Number(data.wallet?.availableBalance || 0)}
           initialMode="bank"
-          savedBankCode={data.wallet?.bankAccount?.bankCode || bankCode}
-          savedAccountNumber={data.wallet?.bankAccount?.accountNumber || accountNumber}
-          savedAccountName={data.wallet?.bankAccount?.accountName || ''}
+          savedBankCode={data.wallet?.bankCode || data.wallet?.bankAccount?.bankCode || bankCode}
+          savedAccountNumber={data.wallet?.bankAccountNumber || data.wallet?.bankAccount?.accountNumber || accountNumber}
+          savedAccountLast4={data.wallet?.bankAccountLast4 || ''}
+          savedAccountName={data.wallet?.bankAccountName || data.wallet?.bankAccount?.accountName || ''}
           banksList={banks}
           withdrawalFeePolicy={data.config?.withdrawalFeePolicy}
           minimumWithdrawalAmount={Number(data.config?.minimumWithdrawalAmount || 1000)}

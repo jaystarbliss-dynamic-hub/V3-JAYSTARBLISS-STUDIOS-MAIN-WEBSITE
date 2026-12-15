@@ -667,6 +667,36 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     }
   };
 
+  // Action: Settle, retry, or refund a queued staff wallet withdrawal
+  const handleAdminWithdrawalAction = async (
+    withdrawalId: string,
+    action: 'mark_withdrawal_paid' | 'retry_paystack_payout' | 'reject_withdrawal'
+  ) => {
+    if (!withdrawalId) return;
+    setSaving(withdrawalId);
+    try {
+      const payload: Record<string, unknown> = { action, withdrawalId };
+      if (action === 'mark_withdrawal_paid') {
+        payload.adminNote = 'Settled via manual treasury transfer by admin.';
+      } else if (action === 'reject_withdrawal') {
+        payload.reason = 'Cancelled by administration — full amount refunded to tutor wallet.';
+      }
+      await billingPost('wallet-withdraw', payload);
+      toast.success(
+        action === 'mark_withdrawal_paid'
+          ? 'Withdrawal marked as paid and tutor notified.'
+          : action === 'retry_paystack_payout'
+          ? 'Paystack instant transfer re-initiated successfully.'
+          : 'Withdrawal cancelled and full amount returned to tutor wallet.'
+      );
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to update withdrawal request.');
+    } finally {
+      setSaving('');
+    }
+  };
+
   // Action: Assign Tutor to Invoiced Payment (idempotent & supports safe reassignment)
   const assignTutor = async (payment: any, tutorId: string) => {
     if (!tutorId || !payment?.id) return;
@@ -2897,6 +2927,96 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           <div className="rounded-2xl bg-white/5 border border-white/10 p-4"><p className="text-[10px] uppercase tracking-wider text-slate-400 font-black">Platform net</p><p className="mt-1 text-xl font-black font-mono">{showBalance ? money(platformNet) : '₦••••'}</p></div>
         </div>
       </section>
+
+      {(() => {
+        const pendingQueue = (withdrawals || []).filter((w: any) =>
+          ['PENDING_ADMIN_PAYOUT', 'PROCESSING'].includes(String(w.status || '').toUpperCase())
+        );
+        if (pendingQueue.length === 0) return null;
+        return (
+          <section className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                  Staff Withdrawal Requests Queue ({pendingQueue.length})
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Tutor withdrawals reserved from their wallet awaiting Paystack settlement or manual bank disbursement.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[11px] font-bold">
+                Action Required
+              </span>
+            </div>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {pendingQueue.map((w: any) => {
+                const isBusy = saving === w.id;
+                const netAmt = Number(w.netAmount ?? w.amount ?? w.grossAmount ?? 0);
+                const grossAmt = Number(w.grossAmount ?? w.amount ?? 0);
+                return (
+                  <div key={w.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1 text-xs min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-black text-slate-900 dark:text-white">
+                          {w.staffName || 'Faculty Staff'}
+                        </span>
+                        <span className="font-mono font-bold text-[#B91C1C] dark:text-red-400">
+                          Net ₦{netAmt.toLocaleString('en-NG')}
+                        </span>
+                        {grossAmt !== netAmt && (
+                          <span className="text-[11px] text-slate-500">
+                            (Gross ₦{grossAmt.toLocaleString('en-NG')})
+                          </span>
+                        )}
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {String(w.status || '').replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        Account: <strong className="text-slate-900 dark:text-white">{w.accountName || 'Verified Account'}</strong>
+                        {w.bankName ? ` · ${w.bankName}` : ''}
+                        {w.bankAccountNumber ? ` · ${w.bankAccountNumber}` : w.bankLast4 ? ` · ••••${w.bankLast4}` : ''}
+                        {' · '}Ref: <span className="font-mono">{w.transferReference || w.id}</span>
+                      </p>
+                      {w.adminDiagnostic && (
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          Gateway note: {w.adminDiagnostic}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleAdminWithdrawalAction(w.id, 'mark_withdrawal_paid')}
+                        className="px-3 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        {isBusy ? 'Saving...' : 'Mark Paid'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleAdminWithdrawalAction(w.id, 'retry_paystack_payout')}
+                        className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        Retry Paystack
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleAdminWithdrawalAction(w.id, 'reject_withdrawal')}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        Refund to Wallet
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[

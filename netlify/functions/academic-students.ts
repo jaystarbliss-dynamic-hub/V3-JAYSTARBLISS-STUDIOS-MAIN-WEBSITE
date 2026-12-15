@@ -290,16 +290,23 @@ export const handler: Handler = async (event) => {
         add(await adminDb.collection('students').where('firebaseUid', '==', decoded.uid).limit(10).get());
       }
     } else if (['ADMIN', 'SUPER_ADMIN', 'CONTENT_ADMIN', 'EDUCATION_ADMIN', 'SERVICES_ADMIN', 'MARKETING_ADMIN', 'SUPPORT_ADMIN'].includes(role)) {
-      add(await adminDb.collection('individualStudents').limit(5000).get());
-      add(await adminDb.collection('students').limit(5000).get());
-      // Some historical accounts exist only in users/{uid}. Include those
-      // student identities so every tutor-facing selector can resolve them.
-      const userStudents = await adminDb.collection('users').limit(5000).get();
-      userStudents.forEach(d => {
+      const [indSnap, stuSnap, userStudents] = await Promise.all([
+        adminDb.collection('individualStudents').limit(2000).get().catch(() => ({ forEach: () => {} } as any)),
+        adminDb.collection('students').limit(2000).get().catch(() => ({ forEach: () => {} } as any)),
+        adminDb
+          .collection('users')
+          .where('role', 'in', ['STUDENT', 'student', 'SCHOLAR', 'scholar', 'CADET', 'cadet', 'INDIVIDUAL_STUDENT'])
+          .limit(2000)
+          .get()
+          .catch(() => ({ forEach: () => {} } as any)),
+      ]);
+      add(indSnap);
+      add(stuSnap);
+      userStudents.forEach((d: any) => {
         const data = d.data() || {};
-        const userRole = roleOf(data.role);
-        if (['STUDENT','SCHOLAR','CADET'].includes(userRole) || data.studentDocId) {
-          docs.set(d.id, { id: d.id, ...data, firebaseUid: d.id });
+        const key = String(data.studentDocId || d.id);
+        if (!docs.has(key)) {
+          docs.set(key, { id: key, ...data, firebaseUid: d.id });
         }
       });
     } else {

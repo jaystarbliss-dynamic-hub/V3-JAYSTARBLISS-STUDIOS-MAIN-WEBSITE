@@ -394,6 +394,9 @@ export type LookupRecordClassification =
   | 'SCHOOL_SESSION_REPORT'
   | 'PRIVATE_PROGRAMME_REPORT'
   | 'PRIVATE_ANNUAL_REPORT'
+  | 'TUTOR_PROGRESS_REPORT'
+  | 'INSTITUTIONAL_DOCUMENT'
+  | 'LEARNER_INSIGHTS_REPORT'
   | 'CURRICULUM_RESOURCE';
 
 export interface AcademicReferenceLookupItem {

@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldCheck, FileSearch, Loader2 } from 'lucide-react';
+import { ShieldCheck, FileSearch, Loader2, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
 import { ReferenceLookupPanel } from '../../components/academic-reporting/ReferenceLookupPanel';
 import {
   type ReportAuthorityContext,
   resolveReportAuthorityContext,
+  runAdminReferenceBackfill,
 } from '../../lib/academic-reporting';
 
 export const ReferenceVerificationCenter: React.FC = () => {
   const [authority, setAuthority] = useState<ReportAuthorityContext | undefined>(undefined);
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -28,15 +31,34 @@ export const ReferenceVerificationCenter: React.FC = () => {
     };
   }, []);
 
+  const handleSyncReferences = async () => {
+    setSyncing(true);
+    setSyncMessage(null);
+    try {
+      const res = await runAdminReferenceBackfill(200);
+      setSyncMessage({
+        type: 'success',
+        text: `Indexed ${res.indexedRefs.toLocaleString()} official references across ${res.scanned.toLocaleString()} historical records (${res.updatedDocs.toLocaleString()} records updated with permanent JDI references).`,
+      });
+    } catch (err: any) {
+      setSyncMessage({
+        type: 'error',
+        text: err?.message || 'Unable to synchronize historical report references.',
+      });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <SEO
         title="Reference Lookup & Document Verification | Jaystarbliss Studios"
-        description="Search and verify official JDI reference numbers across academic performance reports, assessment attempt scripts, assessments, and curriculum resources."
+        description="Search and verify official JDI reference numbers across academic performance reports, assessment attempt scripts, assessments, progress reports, and institutional documents."
         noindex={true}
       />
 
-      <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-xs">
+      <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="w-11 h-11 rounded-2xl bg-[#B91C1C]/10 text-[#B91C1C] flex items-center justify-center shrink-0">
@@ -51,11 +73,40 @@ export const ReferenceVerificationCenter: React.FC = () => {
                 Reference Number Lookup &amp; Verification
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                Enter any official <span className="font-mono font-bold text-slate-700 dark:text-slate-200">JDI-*</span> reference code printed in the top-right corner of an academic performance report, assessment script, examination paper, or curriculum resource to inspect or download the record within your assigned school and learner scope.
+                Enter any official <span className="font-mono font-bold text-slate-700 dark:text-slate-200">JDI-*</span> reference code printed in the top-right corner of an academic performance report, assessment script, tutor progress report, examination paper, or institutional document to inspect or download the verified record.
               </p>
             </div>
           </div>
+
+          {authority?.isPlatformAdmin && (
+            <button
+              type="button"
+              onClick={() => void handleSyncReferences()}
+              disabled={syncing}
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg inline-flex items-center gap-2 disabled:opacity-50 shrink-0 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              {syncing ? 'Indexing Historical Reports...' : 'Sync Historical References'}
+            </button>
+          )}
         </div>
+
+        {syncMessage && (
+          <div
+            className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+              syncMessage.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-800 dark:text-emerald-200'
+                : 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300'
+            }`}
+          >
+            {syncMessage.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{syncMessage.text}</span>
+          </div>
+        )}
       </div>
 
       {loading ? (

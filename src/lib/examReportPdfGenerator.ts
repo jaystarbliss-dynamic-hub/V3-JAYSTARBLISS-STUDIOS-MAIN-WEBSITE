@@ -46,6 +46,7 @@ export interface ExamReportQuestionResult {
 
 export interface ExamReportData {
   attemptId?: string;
+  referenceNumber?: string;
   examId?: string;
   examTitle: string;
   subject: string;
@@ -164,10 +165,14 @@ export async function createExamReportPdfDocument(data: ExamReportData): Promise
     data.academicSession || getCurrentAcademicSessionLabel(reportDateObj)
   ).toUpperCase();
   const shortDate = formatShortDateDDMMYY(reportDateObj);
-  const refNo = formatDocumentRefNo(
-    'JDI',
-    data.attemptId || `${data.examId || ''}:${data.studentName}:${data.submittedAt || ''}`
-  );
+  const storedRef = String(data.referenceNumber || '').trim().toUpperCase();
+  const refNo =
+    storedRef && storedRef.startsWith('JDI-')
+      ? storedRef
+      : formatDocumentRefNo(
+          'JDI',
+          data.attemptId || `${data.examId || ''}:${data.studentName}:${data.submittedAt || ''}`
+        );
 
   // Page 1 paper surface + centered institutional watermark strictly behind foreground elements
   preparePageBackgroundAndWatermark(doc, watermarkAsset);

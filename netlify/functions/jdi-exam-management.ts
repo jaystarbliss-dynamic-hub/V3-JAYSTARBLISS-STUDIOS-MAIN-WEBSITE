@@ -9,6 +9,11 @@ import {
 } from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { enforceEntitlementOrLock } from "../../api/_lib/subscription-service";
+import {
+  normalizeReferenceCode,
+  resolveAttemptReferenceNumber,
+  upsertAcademicReferenceIndex,
+} from "../../api/_lib/document-reference";
 
 function getAllAdminDbs() {
   const defaultDb = getDefaultAdminDb();
@@ -662,23 +667,48 @@ export const handler: Handler = async event => {
         if (sid && !studentMap[sid]) missingStudentIds.add(sid);
       }
 
-      for (const studentId of Array.from(missingStudentIds).slice(0, 200)) {
-        if (studentMap[studentId]) continue;
-        let snap = await adminDb.collection("individualStudents").doc(studentId).get().catch(() => null);
-        if (!snap?.exists) snap = await adminDb.collection("students").doc(studentId).get().catch(() => null);
-        if (!snap?.exists) snap = await adminDb.collection("users").doc(studentId).get().catch(() => null);
-        if (snap?.exists) {
-          const s = snap.data() || {};
-          const rawClass = String(s.class || s.className || s.grade || s.classLevel || s.classId || "").trim();
-          const stuSchoolId = String(s.schoolId || s.school_id || "").trim();
-          if (stuSchoolId && !schoolNameMap.has(stuSchoolId)) {
-            const schSnap = await adminDb.collection("schools").doc(stuSchoolId).get().catch(() => null);
-            if (schSnap?.exists) {
-              const sd = schSnap.data() || {};
-              const resolved = resolvePartnerSchoolName(sd.name, sd.schoolName);
-              if (resolved) schoolNameMap.set(stuSchoolId, resolved);
+      const missingList = Array.from(missingStudentIds).slice(0, 200).filter(id => !studentMap[id]);
+      if (missingList.length > 0) {
+        const chunkedGetAll = async (collName: string, ids: string[]) => {
+          const out = new Map<string, any>();
+          for (let i = 0; i < ids.length; i += 100) {
+            const slice = ids.slice(i, i + 100);
+            const refs = slice.map(id => adminDb.collection(collName).doc(id));
+            const snaps = await adminDb.getAll(...refs).catch(() => []);
+            for (const snap of snaps) {
+              if (snap?.exists) out.set(snap.id, snap.data() || {});
             }
           }
+          return out;
+        };
+
+        const indFound = await chunkedGetAll("individualStudents", missingList);
+        const stillMissing1 = missingList.filter(id => !indFound.has(id));
+        const stuFound = stillMissing1.length > 0 ? await chunkedGetAll("students", stillMissing1) : new Map();
+        const stillMissing2 = stillMissing1.filter(id => !stuFound.has(id));
+        const usrFound = stillMissing2.length > 0 ? await chunkedGetAll("users", stillMissing2) : new Map();
+
+        const extraSchoolIds = new Set<string>();
+        for (const studentId of missingList) {
+          const s = indFound.get(studentId) || stuFound.get(studentId) || usrFound.get(studentId);
+          if (!s) continue;
+          const stuSchoolId = String(s.schoolId || s.school_id || "").trim();
+          if (stuSchoolId && !schoolNameMap.has(stuSchoolId)) extraSchoolIds.add(stuSchoolId);
+        }
+
+        if (extraSchoolIds.size > 0) {
+          const schFound = await chunkedGetAll("schools", Array.from(extraSchoolIds));
+          for (const [sid, sd] of schFound.entries()) {
+            const resolved = resolvePartnerSchoolName(sd.name, sd.schoolName);
+            if (resolved) schoolNameMap.set(sid, resolved);
+          }
+        }
+
+        for (const studentId of missingList) {
+          const s = indFound.get(studentId) || stuFound.get(studentId) || usrFound.get(studentId);
+          if (!s) continue;
+          const rawClass = String(s.class || s.className || s.grade || s.classLevel || s.classId || "").trim();
+          const stuSchoolId = String(s.schoolId || s.school_id || "").trim();
           studentMap[studentId] = {
             name: String(
               s.fullName || s.studentName || s.name || [s.firstName, s.lastName].filter(Boolean).join(" ") || "Student"
@@ -729,6 +759,7 @@ export const handler: Handler = async event => {
 
           const row: any = {
             id: d.id,
+            referenceNumber: resolveAttemptReferenceNumber(d.id, a),
             examId: a.examId,
             examTitle: e.title || a.examTitle || "Assessment",
             subject: e.subject || a.subject || "General",
@@ -1632,8 +1663,12 @@ export const handler: Handler = async event => {
 
         const alreadyReleased = Boolean(a.releasedAt || a.resultReleased);
 
+        const releaseRefNo = resolveAttemptReferenceNumber(attemptId, a);
+        const releaseNormRef = normalizeReferenceCode(releaseRefNo);
         const releasePayload: Record<string, any> = {
           ...a,
+          referenceNumber: releaseRefNo,
+          normalizedRef: releaseNormRef,
           ...(nextScore !== undefined ? { score: nextScore } : {}),
           maxScore,
           ...(nextPercentage !== undefined ? { percentage: nextPercentage } : {}),
@@ -1650,15 +1685,41 @@ export const handler: Handler = async event => {
           updatedAt: FieldValue.serverTimestamp(),
         };
 
-        await Promise.all(
-          getAllAdminDbs().map(dbInst =>
+        await Promise.all([
+          ...getAllAdminDbs().map(dbInst =>
             dbInst
               .collection("jdiExamAttempts")
               .doc(attemptId)
               .set(releasePayload, { merge: true })
               .catch(() => undefined)
-          )
-        );
+          ),
+          upsertAcademicReferenceIndex(adminDb, {
+            refNo: releaseRefNo,
+            normalizedRef: releaseNormRef,
+            recordType: "ASSESSMENT_ATTEMPT_REPORT",
+            sourceCollection: "jdiExamAttempts",
+            sourceId: attemptId,
+            title: String(exam.title || a.examTitle || "Official Assessment Script"),
+            studentId: String(a.studentId || ""),
+            studentUid: String(a.studentUid || ""),
+            studentName: String(a.studentName || "Learner"),
+            schoolId: String(a.schoolId || exam.schoolId || ""),
+            schoolName: String(a.schoolName || exam.schoolName || ""),
+            className: String(a.className || ""),
+            programName: String(exam.programName || exam.subject || a.subject || ""),
+            examId,
+            attemptId,
+            tutorId: String(exam.tutorId || exam.createdBy || c.uid),
+            status: "RELEASED",
+            scoreSummary:
+              typeof nextScore === "number" && maxScore > 0
+                ? `${nextScore}/${maxScore}${typeof nextPercentage === "number" ? ` (${nextPercentage.toFixed(1)}%)` : ""}`
+                : "RELEASED",
+            percentage: typeof nextPercentage === "number" ? nextPercentage : null,
+            generatedAt: new Date().toISOString(),
+            generatedBy: c.uid,
+          }).catch(() => undefined),
+        ]);
 
         if (!alreadyReleased || hasIncomingScoreUpdate) {
           await releaseAudit

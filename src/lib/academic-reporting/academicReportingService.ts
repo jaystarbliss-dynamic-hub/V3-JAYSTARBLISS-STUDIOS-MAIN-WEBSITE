@@ -863,6 +863,38 @@ export async function consolidateLearnerAcademicData(
   attendanceByTerm: Record<AcademicTermKey, AttendancePeriodSummary>;
   milestoneSummary: MilestonePeriodSummary;
 }> {
+  // Fetch server-only jdiExams and jdiExamAttempts via authenticated backend endpoint
+  let serverExamsDocs: Array<{ id: string; data: Record<string, any> }> = [];
+  let serverAttemptsDocs: Array<{ id: string; data: Record<string, any> }> = [];
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (token) {
+      const secondaryUid = (learner.allIds || []).find((cid) => cid && cid !== learner.id);
+      const qs = new URLSearchParams({
+        action: 'learner_exams',
+        studentId: learner.id,
+        ...(secondaryUid ? { studentUid: secondaryUid } : {}),
+      });
+      const res = await fetch(`/.netlify/functions/reference-lookup?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      if (res && res.ok) {
+        const payload = await res.json().catch(() => null);
+        if (payload && Array.isArray(payload.attempts)) {
+          serverAttemptsDocs = payload.attempts.map((a: any) => ({ id: String(a.id || ''), data: a }));
+        }
+        if (payload && payload.exams && typeof payload.exams === 'object') {
+          serverExamsDocs = Object.entries(payload.exams).map(([id, data]) => ({
+            id,
+            data: (data || {}) as Record<string, any>,
+          }));
+        }
+      }
+    }
+  } catch {
+    // Fallback to client query below if function unreachable
+  }
+
   const [
     jdiExamsDocs,
     schoolExamsDocs,
@@ -873,9 +905,9 @@ export async function consolidateLearnerAcademicData(
     attendanceDocs,
     milestonesDocs,
   ] = await Promise.all([
-    queryDocsAcrossDbs('jdiExams'),
+    serverExamsDocs.length > 0 ? Promise.resolve(serverExamsDocs) : queryDocsAcrossDbs('jdiExams'),
     queryDocsAcrossDbs('schoolExams'),
-    queryDocsAcrossDbs('jdiExamAttempts'),
+    serverAttemptsDocs.length > 0 ? Promise.resolve(serverAttemptsDocs) : queryDocsAcrossDbs('jdiExamAttempts'),
     queryDocsAcrossDbs('assignments'),
     queryDocsAcrossDbs('assignmentSubmissions'),
     queryDocsAcrossDbs('academic_assessments'),
@@ -2559,6 +2591,30 @@ export async function fetchAcademicReports(options?: {
  *   to the tutor or school administrator, returns an explicit `accessRestricted: true` item so the UI
  *   informs the user that the record is not assigned to their account and advises contacting administration.
  */
+export async function runAdminReferenceBackfill(batchSize = 150): Promise<{
+  ok: boolean;
+  scanned: number;
+  updatedDocs: number;
+  indexedRefs: number;
+  countsByCollection?: Record<string, { scanned: number; indexed: number }>;
+}> {
+  const token = await auth.currentUser?.getIdToken().catch(() => null);
+  if (!token) throw new Error('Authentication required to run reference backfill.');
+  const res = await fetch('/.netlify/functions/reference-lookup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ action: 'backfill', batchSize }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.error || 'Unable to synchronize historical report references.');
+  }
+  return body;
+}
+
 export async function searchAcademicRecordsByReference(
   rawQuery: string,
   authority?: ReportAuthorityContext
@@ -2568,6 +2624,27 @@ export async function searchAcademicRecordsByReference(
     throw new Error(
       'Access Denied: Reference Lookup is restricted to Platform Administrators, Authorized Tutors, and Partner School Administrators.'
     );
+  }
+
+  // Primary authoritative server-side lookup (covers academicReferenceIndex, server-only
+  // jdiExamAttempts / jdiExams, academicPerformanceReports, tutorProgressReports, agreements,
+  // assignments, learner insights, and historical deterministic ref resolution + auto-backfill).
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (token) {
+      const qs = new URLSearchParams({ action: 'lookup', q: String(rawQuery || '').trim() });
+      const res = await fetch(`/.netlify/functions/reference-lookup?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => null);
+      if (res && res.ok) {
+        const payload = await res.json().catch(() => null);
+        if (payload && Array.isArray(payload.items)) {
+          return payload.items as AcademicReferenceLookupItem[];
+        }
+      }
+    }
+  } catch (serverErr) {
+    console.warn('[academicReportingService] Server reference lookup unavailable; falling back to client scan:', serverErr);
   }
 
   const canCallerAccessScope = (target: {

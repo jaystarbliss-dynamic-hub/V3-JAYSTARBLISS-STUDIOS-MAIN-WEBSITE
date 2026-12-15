@@ -4,15 +4,19 @@ import {
   adminDb,
   applyRequestDatabaseHeader,
   getDefaultAdminDb,
-  getLegacyNamedAdminDb,
 } from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { enforceEntitlementOrLock } from "../../api/_lib/subscription-service";
 import { sendActionableNotificationEmail } from "../../api/_lib/email";
+import {
+  normalizeReferenceCode,
+  resolveAttemptReferenceNumber,
+  upsertAcademicReferenceIndex,
+} from "../../api/_lib/document-reference";
 
 function getAllAdminDbs() {
-  const dbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean);
-  return dbs.length ? dbs : [adminDb];
+  const defaultDb = getDefaultAdminDb();
+  return defaultDb ? [defaultDb] : [adminDb];
 }
 import {
   answersForFinalization,
@@ -901,9 +905,13 @@ export const handler: Handler = async event => {
           const grading = gradeAnswers(effectiveExam, finalAnswers);
           const autoReleaseNow = shouldAutoReleaseAttemptResult(effectiveExam, grading);
           const finalStatus = autoReleaseNow ? "graded" : "submitted";
+          const attemptRefNo = resolveAttemptReferenceNumber(id, current);
+          const attemptNormRef = normalizeReferenceCode(attemptRefNo);
           tx.update(ref, {
             answers: finalAnswers,
             ...grading,
+            referenceNumber: attemptRefNo,
+            normalizedRef: attemptNormRef,
             status: finalStatus,
             isPaused: false,
             pausedAt: FieldValue.delete(),
@@ -913,7 +921,13 @@ export const handler: Handler = async event => {
             submittedAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           });
-          return { kind: "submitted" as const, status: finalStatus, grading, attempt: current, autoReleaseNow };
+          return {
+            kind: "submitted" as const,
+            status: finalStatus,
+            grading,
+            attempt: { ...current, referenceNumber: attemptRefNo, normalizedRef: attemptNormRef },
+            autoReleaseNow,
+          };
         });
         if (submission.kind === "missing") return json(404, { error: "Attempt not found." });
         if (submission.kind === "owner") return json(403, { error: "Not authorised." });
@@ -923,24 +937,40 @@ export const handler: Handler = async event => {
         if (submission.kind === "active") {
           return json(403, { error: "The assessment timer has not expired yet." });
         }
+        const persistedRefNo = resolveAttemptReferenceNumber(id, submission.attempt);
+        await upsertAcademicReferenceIndex(adminDb, {
+          refNo: persistedRefNo,
+          normalizedRef: normalizeReferenceCode(persistedRefNo),
+          recordType: "ASSESSMENT_ATTEMPT_REPORT",
+          sourceCollection: "jdiExamAttempts",
+          sourceId: id,
+          title: String(exam.title || submission.attempt.examTitle || "Official Assessment Script"),
+          studentId: String(submission.attempt.studentId || ""),
+          studentUid: String(submission.attempt.studentUid || ""),
+          studentName: String(submission.attempt.studentName || "Learner"),
+          schoolId: String(submission.attempt.schoolId || exam.schoolId || ""),
+          schoolName: String(submission.attempt.schoolName || exam.schoolName || ""),
+          className: String(submission.attempt.className || ""),
+          programName: String(exam.programName || exam.subject || submission.attempt.subject || ""),
+          examId: String(submission.attempt.examId || ""),
+          attemptId: id,
+          tutorId: String(exam.tutorId || exam.createdBy || ""),
+          status: submission.kind === "expired" ? "EXPIRED" : String(submission.status || "SUBMITTED").toUpperCase(),
+          scoreSummary:
+            typeof submission.grading?.score === "number" && submission.grading?.maxScore > 0
+              ? `${submission.grading.score}/${submission.grading.maxScore}`
+              : String(submission.status || "SUBMITTED").toUpperCase(),
+          percentage: typeof submission.grading?.percentage === "number" ? submission.grading.percentage : null,
+          generatedAt: new Date().toISOString(),
+        }).catch(() => undefined);
+
         if (submission.kind === "expired") {
-          const latestSnap = await ref.get().catch(() => null);
-          if (latestSnap?.exists) {
-            await Promise.all(
-              getAllAdminDbs().map(dbInst =>
-                dbInst
-                  .collection("jdiExamAttempts")
-                  .doc(id)
-                  .set(latestSnap.data() || {}, { merge: true })
-                  .catch(() => undefined)
-              )
-            );
-          }
           await notifyStaff(submission.attempt, exam, id).catch(err =>
             console.warn("JDI staff notification failed", err)
           );
           return json(200, {
             ok: true,
+            referenceNumber: persistedRefNo,
             status: "expired",
             autoGraded: submission.grading.autoGraded,
             resultReleased: submission.autoReleaseNow,
@@ -951,22 +981,11 @@ export const handler: Handler = async event => {
             questions: submission.autoReleaseNow ? effectiveQuestions : undefined,
           });
         }
-        const latestSnap = await ref.get().catch(() => null);
-        if (latestSnap?.exists) {
-          await Promise.all(
-            getAllAdminDbs().map(dbInst =>
-              dbInst
-                .collection("jdiExamAttempts")
-                .doc(id)
-                .set(latestSnap.data() || {}, { merge: true })
-                .catch(() => undefined)
-            )
-          );
-        }
         const examRef = adminDb.collection("jdiExams").doc(String(a.examId));
         await examRef.collection("events").add({
           type: "attempt_submitted",
           attemptId: id,
+          referenceNumber: persistedRefNo,
           studentId: a.studentId,
           schoolId: a.schoolId,
           createdAt: FieldValue.serverTimestamp(),
@@ -977,6 +996,7 @@ export const handler: Handler = async event => {
         const released = Boolean(submission.autoReleaseNow) || isAttemptResultReleased(submission.attempt, effectiveExam);
         return json(200, {
           ok: true,
+          referenceNumber: persistedRefNo,
           status: submission.status,
           autoGraded: submission.grading.autoGraded,
           score: released ? submission.grading.score : undefined,

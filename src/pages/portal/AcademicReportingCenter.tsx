@@ -577,6 +577,30 @@ export const AcademicReportingCenter: React.FC = () => {
     }
   };
 
+  /**
+   * Ensures any Preview PDF downloaded from the Reporting Center is persisted to Firestore
+   * and indexed in academicReferenceIndex first so its JDI-* reference can always be verified.
+   */
+  const handleDownloadRecordedPreviewPdf = async (snap: AcademicPerformanceReportSnapshot) => {
+    let recordToPrint = snap;
+    if (authority && snap.status !== 'ISSUED') {
+      try {
+        const alreadySaved = reports.some((r) => r.id === snap.id || r.reportRef === snap.reportRef);
+        if (!alreadySaved) {
+          recordToPrint = await saveReportSnapshot(snap, 'DRAFT', authority);
+          setPreviewSnapshots((prev) => prev.map((p) => (p.id === recordToPrint.id ? recordToPrint : p)));
+          setReports((prev) => {
+            const exists = prev.some((r) => r.id === recordToPrint.id);
+            return exists ? prev.map((r) => (r.id === recordToPrint.id ? recordToPrint : r)) : [recordToPrint, ...prev];
+          });
+        }
+      } catch (err) {
+        console.warn('[AcademicReportingCenter] Auto-persist before Preview PDF warning:', err);
+      }
+    }
+    await generateOfficialPerformanceReportPdf(recordToPrint);
+  };
+
   const handleResumeDraftSnapshot = (draftReport: AcademicPerformanceReportSnapshot) => {
     setGenReportType(draftReport.reportType);
     setGenScopeMode('SINGLE_LEARNER');
@@ -2169,7 +2193,7 @@ export const AcademicReportingCenter: React.FC = () => {
 
                         <button
                           type="button"
-                          onClick={() => generateOfficialPerformanceReportPdf(snap)}
+                          onClick={() => void handleDownloadRecordedPreviewPdf(snap)}
                           className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#1E293B] hover:bg-[#0F172A] rounded-md inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
@@ -2648,7 +2672,7 @@ export const AcademicReportingCenter: React.FC = () => {
             <div className="pt-4 border-t border-[#E2E8F0] dark:border-slate-800 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => generateOfficialPerformanceReportPdf(activePreviewModal)}
+                onClick={() => void handleDownloadRecordedPreviewPdf(activePreviewModal)}
                 className="px-4 py-2 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Download className="w-4 h-4" />

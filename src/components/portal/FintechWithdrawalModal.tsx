@@ -179,6 +179,7 @@ export const FintechWithdrawalModal: React.FC<FintechWithdrawalModalProps> = ({
       const result = await billingPost<{ saved: boolean; accountName: string; last4: string }>('wallet-withdraw', {
         action: 'save_bank',
         bankCode,
+        bankName: selectedBank?.name || '',
         accountNumber
       });
       const verifiedName = String(result.accountName || '').trim();
@@ -238,7 +239,6 @@ export const FintechWithdrawalModal: React.FC<FintechWithdrawalModalProps> = ({
         fee,
         netAmount
       });
-      toast.success('Withdrawal of ' + formatCurrency(numAmount) + ' initiated successfully.');
       onClose();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Unable to complete payout.');

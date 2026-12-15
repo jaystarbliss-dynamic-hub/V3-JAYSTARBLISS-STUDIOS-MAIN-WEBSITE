@@ -20,6 +20,7 @@ import {
   searchAcademicRecordsByReference,
 } from '../../lib/academic-reporting';
 import { generateExamReportPdf } from '../../lib/examReportPdfGenerator';
+import { exportStudioDocumentAsPdf } from '../../lib/documents/documentExporter';
 
 interface ReferenceLookupPanelProps {
   authority?: ReportAuthorityContext;
@@ -75,7 +76,8 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
         const att = item.rawAttemptData;
         const ex = item.rawAssessmentData || {};
         await generateExamReportPdf({
-          attemptId: item.refNo, // Pass stored reference so formatDocumentRefNo preserves it verbatim
+          attemptId: item.attemptId || item.sourceId,
+          referenceNumber: item.refNo,
           examId: item.examId,
           examTitle: item.title,
           subject: ex.subject || item.programName,
@@ -97,6 +99,25 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
           questions: Array.isArray(ex.questions) ? ex.questions : [],
           answers: att.answers || {},
           includeAnswerKey: true,
+        });
+        return;
+      }
+      if (item.recordType === 'TUTOR_PROGRESS_REPORT' && item.rawResourceData) {
+        const r = item.rawResourceData;
+        await exportStudioDocumentAsPdf({
+          id: item.sourceId,
+          referenceNumber: item.refNo,
+          title: item.title,
+          category: 'PERFORMANCE_REPORT',
+          contentHtml: String(r.contentHtml || r.contentPlainText || '<p>Official Tutor Progress Report</p>'),
+          status: item.status,
+          versionNumber: item.version || 1,
+          authorName: String(r.tutorName || 'Faculty Tutor'),
+          studentName: item.studentName,
+          studentClass: item.className,
+          programmeName: item.programName,
+          schoolName: item.schoolName,
+          reportingPeriod: item.periodLabel,
         });
       }
     } catch (err: any) {
@@ -307,7 +328,9 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
                           Inspect
                         </button>
 
-                        {(item.reportSnapshot || item.recordType === 'ASSESSMENT_ATTEMPT_REPORT') && (
+                        {(item.reportSnapshot ||
+                          (item.recordType === 'ASSESSMENT_ATTEMPT_REPORT' && item.rawAttemptData) ||
+                          (item.recordType === 'TUTOR_PROGRESS_REPORT' && item.rawResourceData)) && (
                           <button
                             type="button"
                             onClick={() => handleDownloadPdf(item)}
@@ -507,7 +530,8 @@ export const ReferenceLookupPanel: React.FC<ReferenceLookupPanelProps> = ({
 
             <div className="mt-6 pt-4 border-t border-[#E2E8F0] dark:border-slate-800 flex items-center justify-end gap-2">
               {(selectedItem.reportSnapshot ||
-                selectedItem.recordType === 'ASSESSMENT_ATTEMPT_REPORT') && (
+                (selectedItem.recordType === 'ASSESSMENT_ATTEMPT_REPORT' && selectedItem.rawAttemptData) ||
+                (selectedItem.recordType === 'TUTOR_PROGRESS_REPORT' && selectedItem.rawResourceData)) && (
                 <button
                   type="button"
                   onClick={() => handleDownloadPdf(selectedItem)}

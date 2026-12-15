@@ -643,7 +643,14 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
   try {
     const token = await user.getIdToken();
     const controller = new AbortController();
-    const timeoutMs = path === 'admin-financial-reset' ? 45000 : path === 'paystack-verify' ? 14000 : 8000;
+    const timeoutMs =
+      path === 'admin-financial-reset'
+        ? 45000
+        : path === 'wallet-withdraw'
+        ? 20000
+        : path === 'paystack-verify'
+        ? 14000
+        : 8000;
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const response = await fetch(`/.netlify/functions/${path}`, {
       method: 'POST',

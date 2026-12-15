@@ -4,6 +4,12 @@ import { FieldValue } from "firebase-admin/firestore";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { enforceEntitlementOrLock } from "../../api/_lib/subscription-service";
 import {
+  normalizeReferenceCode,
+  resolveAttemptReferenceNumber,
+  resolveExamReferenceNumber,
+  upsertAcademicReferenceIndex,
+} from "../../api/_lib/document-reference";
+import {
   normalizeQuestions,
   isAssessmentStudentRole,
   canAuthorOrMutateExam,
@@ -1270,11 +1276,15 @@ export const handler: Handler = async event => {
       ).trim();
       const canonicalStudentClass = normalizeClassName(studentClass) || studentClass;
       const maxScore = computeExamMaxScore(exam);
+      const attemptReferenceNumber = resolveAttemptReferenceNumber(attemptId);
+      const attemptNormalizedRef = normalizeReferenceCode(attemptReferenceNumber);
 
       const attempt = {
         examId,
         examTitle: String(exam.title || "Assessment"),
         subject: String(exam.subject || "General"),
+        referenceNumber: attemptReferenceNumber,
+        normalizedRef: attemptNormalizedRef,
         studentId: student.id,
         studentUid: c.uid,
         studentName: studentFullName,
@@ -1703,8 +1713,12 @@ export const handler: Handler = async event => {
           ? requestedExamId
           : adminDb.collection("jdiExams").doc().id;
       const targetRef = adminDb.collection("jdiExams").doc(targetDocId);
+      const examReferenceNumber = resolveExamReferenceNumber(targetDocId, existingDoc);
+      const examNormalizedRef = normalizeReferenceCode(examReferenceNumber);
 
       const payload: Record<string, any> = {
+        referenceNumber: examReferenceNumber,
+        normalizedRef: examNormalizedRef,
         schoolId,
         schoolName: resolvedSchoolName,
         audienceType,
@@ -1803,6 +1817,26 @@ export const handler: Handler = async event => {
       };
 
       await targetRef.set(payload, { merge: true });
+
+      // Index exam master permanently in academicReferenceIndex
+      await upsertAcademicReferenceIndex(adminDb, {
+        refNo: examReferenceNumber,
+        normalizedRef: examNormalizedRef,
+        recordType: "ASSESSMENT",
+        sourceCollection: "jdiExams",
+        sourceId: targetDocId,
+        title,
+        schoolId,
+        schoolName: resolvedSchoolName,
+        className: normalizedClassIds[0] || (audienceType === "school" ? "All Classes" : "Individual"),
+        programName: String(body.programName || body.programTitle || subject || "General Programme"),
+        examId: targetDocId,
+        tutorId: String(existingDoc?.tutorId || existingDoc?.createdBy || c.uid),
+        status: String(status || "ACTIVE").toUpperCase(),
+        scoreSummary: `${maxScore} marks`,
+        generatedAt: new Date().toISOString(),
+        generatedBy: c.uid,
+      }).catch(() => undefined);
 
       //Also mirror metadata safely to schoolExams for backward compatibility if schoolId is present
       if (schoolId) {

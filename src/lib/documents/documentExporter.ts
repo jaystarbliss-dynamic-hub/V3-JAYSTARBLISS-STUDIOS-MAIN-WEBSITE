@@ -52,6 +52,7 @@ export interface OfficialStudioExportInput {
   reportingPeriod?: string;
   effectiveDate?: string;
   expiryDate?: string;
+  referenceNumber?: string;
 }
 
 function safeFileSlug(title: string, fallback = 'jdi-document'): string {
@@ -91,7 +92,11 @@ export async function createOfficialStudioPdfDocument(
   const meta = DOCUMENT_CATEGORY_META[input.category] || DOCUMENT_CATEGORY_META.PERFORMANCE_REPORT;
   const versionNum = Number(input.versionNumber || 1);
   const shortDate = formatShortDateDDMMYY(new Date());
-  const refNo = formatDocumentRefNo(meta.refPrefix, `${input.id || input.title}:v${versionNum}`);
+  const storedRef = String(input.referenceNumber || '').trim().toUpperCase();
+  const refNo =
+    storedRef && storedRef.startsWith('JDI-')
+      ? storedRef
+      : formatDocumentRefNo(meta.refPrefix, input.id || input.title || meta.shortLabel);
   const statusUpper = sanitizePdfText(input.status || 'ISSUED').toUpperCase();
 
   preparePageBackgroundAndWatermark(doc, watermarkAsset);

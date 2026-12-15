@@ -20,6 +20,59 @@ import {
   type DocumentVersionSnapshot,
   type PerformanceReportStructuredSections,
 } from './documentTemplates';
+import { formatDocumentRefNo } from '../pdf/documentBranding';
+import { normalizeReferenceCode } from '../academic-reporting/gradingEngine';
+
+async function registerTutorReportReference(record: {
+  id: string;
+  referenceNumber: string;
+  title: string;
+  studentId: string;
+  studentUid?: string;
+  studentName: string;
+  schoolId?: string;
+  schoolName?: string;
+  studentClass?: string;
+  programmeName?: string;
+  reportingPeriod?: string;
+  status: string;
+  versionNumber: number;
+  tutorUid: string;
+}) {
+  try {
+    const token = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!token) return;
+    await fetch('/.netlify/functions/reference-lookup', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        action: 'register',
+        refNo: record.referenceNumber,
+        recordType: 'TUTOR_PROGRESS_REPORT',
+        sourceCollection: 'tutorProgressReports',
+        sourceId: record.id,
+        title: record.title,
+        studentId: record.studentId,
+        studentUid: record.studentUid || '',
+        studentName: record.studentName,
+        schoolId: record.schoolId || '',
+        schoolName: record.schoolName || '',
+        className: record.studentClass || '',
+        programName: record.programmeName || '',
+        periodLabel: record.reportingPeriod || '',
+        tutorId: record.tutorUid,
+        status: record.status,
+        version: record.versionNumber,
+        aliasRefs: [formatDocumentRefNo('JDI-RPT', `${record.id}:v${record.versionNumber}`)],
+      }),
+    }).catch(() => undefined);
+  } catch {
+    // Non-blocking reference registration
+  }
+}
 
 export type AuthorizedReportRecipientScope = 'PARENT_GUARDIAN' | 'SCHOOL_ADMIN' | 'BOTH';
 
@@ -34,6 +87,9 @@ export interface VerifiedReportRecipient {
 
 export interface TutorProgressReportRecord {
   id: string;
+  referenceNumber?: string;
+  reportRef?: string;
+  normalizedRef?: string;
   title: string;
   documentType: 'PERFORMANCE_REPORT';
   status: 'DRAFT' | 'SENT';
@@ -344,7 +400,14 @@ export async function saveTutorProgressReportDraft(
       : prevVersions;
 
     const effectiveTutorUid = existing?.tutorUid || canonicalTutorUid;
+    const referenceNumber = String(
+      existing?.referenceNumber || existing?.reportRef || formatDocumentRefNo('JDI-RPT', input.id)
+    ).toUpperCase();
+    const normalizedRef = normalizeReferenceCode(referenceNumber);
     const patch: Record<string, any> = {
+      referenceNumber,
+      reportRef: referenceNumber,
+      normalizedRef,
       title: input.title.trim() || 'Student Progress Report',
       documentType: 'PERFORMANCE_REPORT',
       status: (existing?.status as 'DRAFT' | 'SENT') || 'DRAFT',
@@ -391,6 +454,22 @@ export async function saveTutorProgressReportDraft(
         createdAt: serverTimestamp(),
       });
     }
+    void registerTutorReportReference({
+      id: input.id,
+      referenceNumber,
+      title: patch.title,
+      studentId: patch.studentId,
+      studentUid: patch.studentUid,
+      studentName: patch.studentName,
+      schoolId: patch.schoolId,
+      schoolName: patch.schoolName,
+      studentClass: patch.studentClass,
+      programmeName: patch.programmeName,
+      reportingPeriod: patch.reportingPeriod,
+      status: patch.status,
+      versionNumber: nextVersion,
+      tutorUid: effectiveTutorUid,
+    });
     return {
       id: input.id,
       documentType: 'PERFORMANCE_REPORT',
@@ -456,8 +535,33 @@ export async function saveTutorProgressReportDraft(
     updatedAt: serverTimestamp(),
   };
 
-  const created = await addDoc(collection(db, COLLECTION_NAME), payload);
-  return { id: created.id, ...payload };
+  const createdRef = doc(collection(db, COLLECTION_NAME));
+  const referenceNumber = formatDocumentRefNo('JDI-RPT', createdRef.id);
+  const normalizedRef = normalizeReferenceCode(referenceNumber);
+  const finalPayload = {
+    ...payload,
+    referenceNumber,
+    reportRef: referenceNumber,
+    normalizedRef,
+  };
+  await setDoc(createdRef, finalPayload);
+  void registerTutorReportReference({
+    id: createdRef.id,
+    referenceNumber,
+    title: finalPayload.title,
+    studentId: finalPayload.studentId,
+    studentUid: finalPayload.studentUid,
+    studentName: finalPayload.studentName,
+    schoolId: finalPayload.schoolId,
+    schoolName: finalPayload.schoolName,
+    studentClass: finalPayload.studentClass,
+    programmeName: finalPayload.programmeName,
+    reportingPeriod: finalPayload.reportingPeriod,
+    status: finalPayload.status,
+    versionNumber: 1,
+    tutorUid: canonicalTutorUid,
+  });
+  return { id: createdRef.id, ...finalPayload };
 }
 
 export async function sendTutorProgressReportToParent(

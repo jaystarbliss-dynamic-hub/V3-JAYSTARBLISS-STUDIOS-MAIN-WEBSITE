@@ -376,9 +376,9 @@ const SchoolLearnerInsights: React.FC = () => {
     };
   }, [detail]);
 
-  const exportReport = () => {
+  const exportReport = async () => {
     if (!detail || !school) return;
-    void generateLearnerInsightsPdf({
+    const refNo = await generateLearnerInsightsPdf({
       school,
       learner: detail.learner,
       summary: detail.summary,
@@ -386,6 +386,42 @@ const SchoolLearnerInsights: React.FC = () => {
       assessments: detail.assessments,
       attendance: detail.attendance,
     });
+    try {
+      const token = await auth.currentUser?.getIdToken().catch(() => null);
+      if (token && refNo) {
+        await fetch('/.netlify/functions/reference-lookup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            action: 'register',
+            refNo,
+            recordType: 'LEARNER_INSIGHTS_REPORT',
+            sourceCollection: 'students',
+            sourceId: detail.learner.id,
+            title: `Learner Progress Summary — ${detail.learner.fullName}`,
+            studentId: detail.learner.id,
+            studentUid: detail.learner.studentUid || '',
+            studentName: detail.learner.fullName,
+            schoolId: school.schoolId,
+            schoolName: school.name,
+            className: detail.learner.className || '',
+            programName: detail.learner.track || 'General Programme',
+            periodLabel: 'Learner Progress Insights',
+            status: 'RECORDED',
+            scoreSummary:
+              detail.summary.averageAssessmentScore !== null
+                ? `${detail.summary.averageAssessmentScore.toFixed(1)}% Avg`
+                : 'Recorded',
+            percentage: detail.summary.averageAssessmentScore,
+          }),
+        }).catch(() => undefined);
+      }
+    } catch {
+      // Non-blocking registration
+    }
   };
 
   const tabs = [

@@ -376,7 +376,13 @@ export async function createLearnerInsightsPdfDocument(
   return doc;
 }
 
-export async function generateLearnerInsightsPdf(data: LearnerInsightsPdfInput): Promise<void> {
+export function getLearnerInsightsRefNo(schoolId: string, learnerId: string): string {
+  return formatDocumentRefNo('JDI-PRG', `${schoolId}:${learnerId}`);
+}
+
+export async function generateLearnerInsightsPdf(data: LearnerInsightsPdfInput): Promise<string> {
+  const refNo = getLearnerInsightsRefNo(data.school.schoolId, data.learner.id);
   const doc = await createLearnerInsightsPdfDocument(data);
   doc.save(`learner-progress-${data.learner.id}.pdf`);
+  return refNo;
 }
