@@ -1379,8 +1379,11 @@ const AdminSchools: React.FC = () => {
           title: `New School Onboarded: ${name}`,
           message: `${name} (${generatedCode}) has been successfully onboarded.`,
           type: 'school_onboarded',
-          recipientId: 'all',
+          recipientId: 'all_admins',
+          recipientType: 'all_admins',
+          targetRole: 'admin',
           schoolId: finalSchoolId,
+          timestamp: serverTimestamp(),
           createdAt: serverTimestamp()
         });
       } catch (notifErr) {

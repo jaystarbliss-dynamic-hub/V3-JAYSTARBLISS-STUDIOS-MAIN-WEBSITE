@@ -3,7 +3,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
-import { TextStyle } from '@tiptap/extension-text-style';
+import { TextStyle, FontSize, LineHeight } from '@tiptap/extension-text-style';
 import { Color } from '@tiptap/extension-color';
 import { FontFamily } from '@tiptap/extension-font-family';
 import { Table } from '@tiptap/extension-table';
@@ -14,6 +14,7 @@ import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
 import Highlight from '@tiptap/extension-highlight';
 import {
+  ArrowLeft,
   Eye,
   FileDown,
   History,
@@ -26,13 +27,14 @@ import {
   Code2,
   FileType,
   LayoutTemplate,
+  Settings,
   ZoomIn,
   ZoomOut,
+  AlertTriangle,
 } from 'lucide-react';
 import { JDI_INSTITUTION_NAME, formatDocumentRefNo } from '../../lib/pdf/documentBranding';
 import {
   DOCUMENT_CATEGORY_META,
-  buildTemplateForCategory,
   extractPlainTextFromHtml,
   sanitizeDocumentHtml,
   type DocumentTemplateContext,
@@ -46,12 +48,22 @@ import {
   exportStudioDocumentAsTxt,
   type OfficialStudioExportInput,
 } from '../../lib/documents/documentExporter';
-import { DocumentRibbon } from './DocumentRibbon';
 import {
-  OfficialA4PageFrame,
-  measureAndPaginateA4Blocks,
+  LivePaginationExtension,
+  ManualPageBreak,
+  ParagraphIndent,
+  sanitizePastedHtml,
+} from '../../lib/documents/editorExtensions';
+import {
+  resolvePageGeometry,
+  type PageLayoutConfig,
+  type PageOrientation,
   type PaperMarginPreset,
-} from './OfficialA4PageFrame';
+  type PaperSize,
+} from '../../lib/documents/paginationEngine';
+import { isDocumentBodyEmpty } from '../../lib/documents/manualReportWorkflow';
+import { DocumentRibbon } from './DocumentRibbon';
+import { OfficialA4PageFrame } from './OfficialA4PageFrame';
 import { TemplateSelector } from './TemplateSelector';
 import { FullPagePreviewModal } from './FullPagePreviewModal';
 import { VersionHistoryModal } from './VersionHistoryModal';
@@ -77,15 +89,42 @@ export interface DocumentStudioProps {
   reportingPeriod?: string;
   effectiveDate?: string;
   expiryDate?: string;
+  dateLabel?: string;
   documentId?: string;
+  referenceNumber?: string;
   onSaveDraft?: (html: string) => Promise<void>;
   onAutosave?: (html: string) => Promise<void>;
+  /** When true, strictly disables background autosaving; writes happen ONLY on explicit Save Draft / Publish clicks. */
+  manualSaveOnly?: boolean;
+  hasUnsavedChanges?: boolean;
+  lastSavedLabel?: string;
+  onBack?: () => void;
+  backLabel?: string;
+  onOpenSettings?: () => void;
+  settingsSummaryBadge?: string;
   onPrimarySubmit?: (html: string) => Promise<void>;
   primarySubmitLabel?: string;
+  primarySubmitDisabled?: boolean;
   saveDraftLabel?: string;
   isBusy?: boolean;
   compact?: boolean;
   headerSlot?: React.ReactNode;
+  paperSize?: PaperSize;
+  onPaperSizeChange?: (next: PaperSize) => void;
+  orientation?: PageOrientation;
+  onOrientationChange?: (next: PageOrientation) => void;
+  marginPreset?: PaperMarginPreset;
+  onMarginPresetChange?: (next: PaperMarginPreset) => void;
+  showMarginGuides?: boolean;
+  onToggleMarginGuides?: () => void;
+  paperTheme?: 'light' | 'dark';
+  onTogglePaperTheme?: () => void;
+}
+
+interface PendingTemplateInsert {
+  html: string;
+  templateName: string;
+  mappedCategory?: OfficialDocumentCategory;
 }
 
 export const DocumentStudio: React.FC<DocumentStudioProps> = ({
@@ -109,73 +148,162 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   reportingPeriod,
   effectiveDate,
   expiryDate,
+  dateLabel,
   documentId,
+  referenceNumber,
   onSaveDraft,
   onAutosave,
+  manualSaveOnly = false,
+  hasUnsavedChanges,
+  lastSavedLabel,
+  onBack,
+  backLabel = 'Back to Reports',
+  onOpenSettings,
+  settingsSummaryBadge,
   onPrimarySubmit,
   primarySubmitLabel = 'Send Official Document',
+  primarySubmitDisabled = false,
   saveDraftLabel = 'Save Draft',
   isBusy = false,
   compact = false,
   headerSlot,
+  paperSize: controlledPaperSize,
+  onPaperSizeChange,
+  orientation: controlledOrientation,
+  onOrientationChange,
+  marginPreset: controlledMarginPreset,
+  onMarginPresetChange,
+  showMarginGuides: controlledMarginGuides,
+  onToggleMarginGuides,
+  paperTheme: controlledPaperTheme,
+  onTogglePaperTheme,
 }) => {
   const [showPreview, setShowPreview] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [showTemplateSelector, setShowTemplateSelector] = useState(false);
+  const [pendingTemplate, setPendingTemplate] = useState<PendingTemplateInsert | null>(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [autosaveState, setAutosaveState] = useState<'idle' | 'unsaved' | 'saving' | 'saved'>('idle');
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const [exporting, setExporting] = useState(false);
-  const [paperTheme, setPaperTheme] = useState<'light' | 'dark'>('light');
-  const [marginPreset, setMarginPreset] = useState<PaperMarginPreset>('normal');
-  const [showMarginGuides, setShowMarginGuides] = useState(false);
+
+  // Layout settings (support both controlled via ReportSettingsDrawer and standalone internal state)
+  const [internalPaperTheme, setInternalPaperTheme] = useState<'light' | 'dark'>('light');
+  const [internalPaperSize, setInternalPaperSize] = useState<PaperSize>('A4');
+  const [internalOrientation, setInternalOrientation] = useState<PageOrientation>('portrait');
+  const [internalMarginPreset, setInternalMarginPreset] = useState<PaperMarginPreset>('normal');
+  const [internalMarginGuides, setInternalMarginGuides] = useState(false);
   const [zoom, setZoom] = useState(100);
+
+  const paperTheme = controlledPaperTheme ?? internalPaperTheme;
+  const paperSize = controlledPaperSize ?? internalPaperSize;
+  const orientation = controlledOrientation ?? internalOrientation;
+  const marginPreset = controlledMarginPreset ?? internalMarginPreset;
+  const showMarginGuides = controlledMarginGuides ?? internalMarginGuides;
+
+  const handleSetPaperSize = (next: PaperSize) => {
+    if (onPaperSizeChange) onPaperSizeChange(next);
+    else setInternalPaperSize(next);
+  };
+  const handleSetOrientation = (next: PageOrientation) => {
+    if (onOrientationChange) onOrientationChange(next);
+    else setInternalOrientation(next);
+  };
+  const handleSetMarginPreset = (next: PaperMarginPreset) => {
+    if (onMarginPresetChange) onMarginPresetChange(next);
+    else setInternalMarginPreset(next);
+  };
+  const handleToggleMarginGuides = () => {
+    if (onToggleMarginGuides) onToggleMarginGuides();
+    else setInternalMarginGuides((prev) => !prev);
+  };
+  const handleTogglePaperTheme = () => {
+    if (onTogglePaperTheme) onTogglePaperTheme();
+    else setInternalPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
+
   const [measuredPageCount, setMeasuredPageCount] = useState<number>(1);
+  const [activePageNumber, setActivePageNumber] = useState<number>(1);
+
   const autosaveTimerRef = useRef<number | null>(null);
-  const paginationRafRef = useRef<number | null>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
-  const lastExternalHtmlRef = useRef<string>(contentHtml);
+  const lastExternalHtmlRef = useRef<string>(sanitizeDocumentHtml(contentHtml || ''));
   const onAutosaveRef = useRef(onAutosave);
   const onContentChangeRef = useRef(onContentChange);
   const isManualSavingRef = useRef(false);
+  const manualSaveOnlyRef = useRef(manualSaveOnly);
+  const isPointerSelectingRef = useRef(false);
+  const layoutConfigRef = useRef<PageLayoutConfig>({
+    paperSize,
+    orientation,
+    marginPreset,
+  });
 
   useEffect(() => {
-    onAutosaveRef.current = onAutosave;
-  }, [onAutosave]);
+    onAutosaveRef.current = manualSaveOnly ? undefined : onAutosave;
+    manualSaveOnlyRef.current = manualSaveOnly;
+  }, [onAutosave, manualSaveOnly]);
 
   useEffect(() => {
     onContentChangeRef.current = onContentChange;
   }, [onContentChange]);
 
-  const getMountedProseMirrorDom = (): HTMLElement | null => {
-    return (editorContainerRef.current?.querySelector('.ProseMirror') as HTMLElement | null) || null;
-  };
+  useEffect(() => {
+    layoutConfigRef.current = { paperSize, orientation, marginPreset };
+  }, [paperSize, orientation, marginPreset]);
 
-  const schedulePaginationMeasurement = () => {
-    if (paginationRafRef.current) {
-      window.cancelAnimationFrame(paginationRafRef.current);
+  // Global mouseup/pointerup listener ensures isPointerSelectingRef never stays stuck
+  useEffect(() => {
+    const clearSelecting = () => {
+      if (isPointerSelectingRef.current) {
+        isPointerSelectingRef.current = false;
+      }
+    };
+    window.addEventListener('mouseup', clearSelecting);
+    window.addEventListener('pointerup', clearSelecting);
+    return () => {
+      window.removeEventListener('mouseup', clearSelecting);
+      window.removeEventListener('pointerup', clearSelecting);
+    };
+  }, []);
+
+  const triggerLivePaginationReflow = (domEl?: HTMLElement | null) => {
+    const target =
+      domEl ||
+      (editorContainerRef.current?.querySelector('.ProseMirror') as HTMLElement | null);
+    if (target) {
+      target.dispatchEvent(new CustomEvent('jdi-pagination-reflow'));
     }
-    paginationRafRef.current = window.requestAnimationFrame(() => {
-      const domEl = getMountedProseMirrorDom();
-      if (!domEl) return;
-      const { totalPages } = measureAndPaginateA4Blocks(domEl);
-      setMeasuredPageCount((prev) => (prev === totalPages ? prev : totalPages));
-    });
   };
 
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
+        horizontalRule: false,
+        underline: false,
+        link: {
+          openOnClick: false,
+          autolink: true,
+          HTMLAttributes: {
+            class: 'text-[#0C2340] underline decoration-[#991B1B]/60 hover:text-[#991B1B]',
+            rel: 'noopener noreferrer',
+            target: '_blank',
+          },
+        },
       }),
       Underline,
+      ManualPageBreak,
       TextStyle,
+      FontSize,
+      LineHeight,
       Color,
       FontFamily,
       Highlight.configure({ multicolor: true }),
       TextAlign.configure({
         types: ['heading', 'paragraph'],
       }),
+      ParagraphIndent,
       Table.configure({
         resizable: false,
       }),
@@ -187,15 +315,22 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       }),
       Placeholder.configure({
         placeholder:
-          'Start drafting your official Jaystarbliss document here, or open the Template Gallery above...',
+          'Start typing your report here, or open Templates in the top bar...',
+      }),
+      LivePaginationExtension.configure({
+        getLayoutConfig: () => layoutConfigRef.current,
+        isPointerSelecting: () => isPointerSelectingRef.current,
+        onMetricsChange: ({ totalPages, activePage }) => {
+          setMeasuredPageCount((prev) => (prev === totalPages ? prev : totalPages));
+          setActivePageNumber((prev) => (prev === activePage ? prev : activePage));
+        },
       }),
     ],
     content: sanitizeDocumentHtml(contentHtml || ''),
-    onCreate: () => {
-      schedulePaginationMeasurement();
+    onCreate: ({ editor: ed }) => {
+      triggerLivePaginationReflow(ed.view.dom as HTMLElement);
     },
     onUpdate: ({ editor: ed }) => {
-      schedulePaginationMeasurement();
       const nextHtml = sanitizeDocumentHtml(ed.getHTML());
       lastExternalHtmlRef.current = nextHtml;
       onContentChangeRef.current(nextHtml);
@@ -206,10 +341,11 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         autosaveTimerRef.current = null;
       }
 
-      if (onAutosaveRef.current) {
+      // STRICT MANUAL SAVE GUARD: Never schedule background autosave when manualSaveOnly is true
+      if (!manualSaveOnlyRef.current && onAutosaveRef.current) {
         autosaveTimerRef.current = window.setTimeout(async () => {
           const autosaveFn = onAutosaveRef.current;
-          if (!autosaveFn || isManualSavingRef.current) return;
+          if (!autosaveFn || manualSaveOnlyRef.current || isManualSavingRef.current) return;
           setAutosaveState('saving');
           try {
             await autosaveFn(nextHtml);
@@ -224,68 +360,88 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       }
     },
     editorProps: {
+      transformPastedHTML: (html) => sanitizePastedHtml(html),
       attributes: {
         class:
-          'focus:outline-none min-h-[780px] text-sm leading-relaxed text-[#0F172A] [&_h1]:text-lg [&_h1]:sm:text-xl [&_h1]:font-black [&_h1]:text-[#0C2340] [&_h1]:mb-3 [&_h2]:text-sm [&_h2]:font-extrabold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-[#0C2340] [&_h2]:border-b-2 [&_h2]:border-[#0C2340]/20 [&_h2]:pb-1 [&_h2]:mt-5 [&_h2]:mb-2.5 [&_h3]:text-sm [&_h3]:font-bold [&_h3]:text-[#991B1B] [&_h3]:mt-4 [&_h3]:mb-1.5 [&_p]:mb-2.5 [&_p]:text-[#0F172A] [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-3 [&_li]:mb-1 [&_li]:text-[#0F172A] [&_table]:w-full [&_table]:border-collapse [&_table]:my-3.5 [&_table]:text-xs [&_th]:border [&_th]:border-slate-300 [&_th]:bg-[#0C2340] [&_th]:text-white [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-bold [&_td]:border [&_td]:border-slate-300 [&_td]:px-3 [&_td]:py-2 [&_td]:text-[#0F172A] [&_blockquote]:border-l-4 [&_blockquote]:border-[#991B1B] [&_blockquote]:bg-slate-50 [&_blockquote]:px-3.5 [&_blockquote]:py-2.5 [&_blockquote]:rounded-r-lg [&_blockquote]:italic [&_blockquote]:text-[#0F172A] [&_hr]:my-5 [&_hr]:border-slate-300 [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-3',
+          'focus:outline-none text-sm leading-relaxed text-[#0F172A] [&_h1]:text-lg [&_h1]:sm:text-xl [&_h1]:font-black [&_h1]:text-[#0C2340] [&_h1]:mb-3 [&_h2]:text-sm [&_h2]:font-extrabold [&_h2]:uppercase [&_h2]:tracking-wide [&_h2]:text-[#0C2340] [&_h2]:border-b-2 [&_h2]:border-[#0C2340]/20 [&_h2]:pb-1 [&_h2]:mt-5 [&_h2]:mb-2.5 [&_h3]:text-sm [&_h3]:font-bold [&_h3]:text-[#991B1B] [&_h3]:mt-4 [&_h3]:mb-1.5 [&_p]:mb-2.5 [&_p]:text-[#0F172A] [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:mb-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:mb-3 [&_li]:mb-1 [&_li]:text-[#0F172A] [&_table]:w-full [&_table]:border-collapse [&_table]:my-3.5 [&_table]:text-xs [&_th]:border [&_th]:border-slate-300 [&_th]:bg-[#0C2340] [&_th]:text-white [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:font-bold [&_td]:border [&_td]:border-slate-300 [&_td]:px-3 [&_td]:py-2 [&_td]:text-[#0F172A] [&_blockquote]:border-l-4 [&_blockquote]:border-[#991B1B] [&_blockquote]:bg-slate-50 [&_blockquote]:px-3.5 [&_blockquote]:py-2.5 [&_blockquote]:rounded-r-lg [&_blockquote]:italic [&_blockquote]:text-[#0F172A] [&_hr]:my-5 [&_hr]:border-slate-300 [&_img]:max-w-full [&_img]:rounded-lg [&_img]:my-3',
       },
     },
   });
 
-  // Sync external content swaps (e.g., loading a different draft or clicking template)
+  // Sync external content swaps (e.g., loading a saved draft or restoring a version)
   useEffect(() => {
     if (!editor) return;
     const sanitized = sanitizeDocumentHtml(contentHtml || '');
     if (sanitized !== lastExternalHtmlRef.current) {
       lastExternalHtmlRef.current = sanitized;
       editor.commands.setContent(sanitized, { emitUpdate: false });
-      schedulePaginationMeasurement();
+      window.requestAnimationFrame(() => triggerLivePaginationReflow(editor.view.dom as HTMLElement));
     }
   }, [contentHtml, editor]);
 
-  // Re-measure A4 pagination when margins, fonts, images, or layout resize change
+  // Reflow live pagination when paper size, orientation, margins, zoom, images, or fonts change
   useEffect(() => {
     const containerEl = editorContainerRef.current;
     if (!containerEl) return;
-    schedulePaginationMeasurement();
+
+    const rafId = window.requestAnimationFrame(() => triggerLivePaginationReflow());
 
     const resizeObserver =
       typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => schedulePaginationMeasurement())
+        ? new ResizeObserver(() => {
+            if (!isPointerSelectingRef.current) {
+              triggerLivePaginationReflow();
+            }
+          })
         : null;
     resizeObserver?.observe(containerEl);
 
     const handleImageLoad = (e: Event) => {
       if ((e.target as HTMLElement)?.tagName === 'IMG') {
-        schedulePaginationMeasurement();
+        triggerLivePaginationReflow();
       }
     };
     containerEl.addEventListener('load', handleImageLoad, true);
 
     if (typeof document !== 'undefined' && 'fonts' in document) {
       void (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts?.ready.then(() =>
-        schedulePaginationMeasurement()
+        triggerLivePaginationReflow()
       );
     }
 
     return () => {
+      window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       containerEl.removeEventListener('load', handleImageLoad, true);
     };
-  }, [editor, marginPreset]);
+  }, [editor, paperSize, orientation, marginPreset, zoom]);
 
   useEffect(() => {
     return () => {
       if (autosaveTimerRef.current) window.clearTimeout(autosaveTimerRef.current);
-      if (paginationRafRef.current) window.cancelAnimationFrame(paginationRafRef.current);
     };
   }, []);
 
   const meta = DOCUMENT_CATEGORY_META[category] || DOCUMENT_CATEGORY_META.PERFORMANCE_REPORT;
-
-  const refNo = useMemo(
-    () => formatDocumentRefNo(meta.refPrefix, documentId || title || meta.shortLabel),
-    [meta.refPrefix, documentId, title, meta.shortLabel]
+  const geo = useMemo(
+    () => resolvePageGeometry({ paperSize, orientation, marginPreset }),
+    [paperSize, orientation, marginPreset]
   );
+
+  const refNo = useMemo(() => {
+    const stored = String(referenceNumber || '').trim().toUpperCase();
+    if (stored && stored.startsWith('JDI-')) return stored;
+    return formatDocumentRefNo(meta.refPrefix, documentId || title || meta.shortLabel);
+  }, [referenceNumber, meta.refPrefix, documentId, title, meta.shortLabel]);
+
+  const effectiveDateDisplay = useMemo(() => {
+    if (dateLabel) return dateLabel;
+    return new Date().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    });
+  }, [dateLabel]);
 
   const mergedTemplateContext: DocumentTemplateContext = useMemo(
     () => ({
@@ -298,6 +454,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       recipientName,
       reportingPeriod,
       effectiveDate,
+      dateLabel: effectiveDateDisplay,
       ...templateContext,
     }),
     [
@@ -309,6 +466,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       recipientName,
       reportingPeriod,
       effectiveDate,
+      effectiveDateDisplay,
       templateContext,
     ]
   );
@@ -320,6 +478,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
     contentHtml: sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml),
     versionNumber,
     status: statusLabel,
+    dateLabel: effectiveDateDisplay,
     authorName,
     recipientName,
     studentName,
@@ -329,14 +488,55 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
     reportingPeriod,
     effectiveDate,
     expiryDate,
+    referenceNumber: refNo,
+    paperSize,
+    orientation,
+    marginPreset,
   });
 
-  const handleLoadDefaultCategoryTemplate = () => {
-    const html = buildTemplateForCategory(category, mergedTemplateContext);
-    lastExternalHtmlRef.current = html;
-    editor?.commands.setContent(html, { emitUpdate: false });
-    schedulePaginationMeasurement();
-    onContentChange(html);
+  const applyTemplateContent = (
+    item: PendingTemplateInsert,
+    mode: 'replace' | 'append'
+  ) => {
+    const cleanIncoming = sanitizeDocumentHtml(item.html || '');
+    const currentHtml = sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml);
+    const nextHtml =
+      mode === 'append' && !isDocumentBodyEmpty(currentHtml)
+        ? sanitizeDocumentHtml(`${currentHtml}<hr data-page-break="true" />${cleanIncoming}`)
+        : cleanIncoming;
+
+    lastExternalHtmlRef.current = nextHtml;
+    editor?.commands.setContent(nextHtml, { emitUpdate: false });
+    window.requestAnimationFrame(() => triggerLivePaginationReflow());
+    onContentChange(nextHtml);
+    setAutosaveState('unsaved');
+
+    if (!title.trim() && item.templateName && item.templateName !== 'Blank Official Document') {
+      onTitleChange(item.templateName);
+    }
+    if (
+      item.mappedCategory &&
+      onCategoryChange &&
+      allowedCategories.includes(item.mappedCategory) &&
+      item.mappedCategory !== category
+    ) {
+      onCategoryChange(item.mappedCategory);
+    }
+  };
+
+  const handleTemplateSelectRequest = (
+    html: string,
+    templateName: string,
+    mappedCategory?: OfficialDocumentCategory
+  ) => {
+    setShowTemplateSelector(false);
+    const currentHtml = editor ? editor.getHTML() : contentHtml;
+    // CRITICAL: Never silently overwrite existing content! Prompt user if body is non-empty.
+    if (!isDocumentBodyEmpty(currentHtml)) {
+      setPendingTemplate({ html, templateName, mappedCategory });
+      return;
+    }
+    applyTemplateContent({ html, templateName, mappedCategory }, 'replace');
   };
 
   const handleExport = async (format: 'pdf' | 'docx' | 'html' | 'txt') => {
@@ -353,13 +553,16 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
     }
   };
 
-  const todayLabel = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  });
+  // Click on empty page background below text focuses editor smoothly without disrupting selection drags
+  const handleCanvasBackgroundMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    isPointerSelectingRef.current = true;
+    const target = event.target as HTMLElement | null;
+    if (target && !target.closest('.ProseMirror') && editor) {
+      event.preventDefault();
+      editor.commands.focus('end');
+    }
+  };
 
-  // Live Word & Character Count + Physical DOM-Measured A4 Page Count
   const { wordCount, charCount } = useMemo(() => {
     const rawHtml = editor ? editor.getHTML() : contentHtml;
     const text = extractPlainTextFromHtml(rawHtml);
@@ -367,7 +570,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
     const chars = text.length;
     return { wordCount: words, charCount: chars };
   }, [editor, contentHtml]);
+
   const estimatedPages = Math.max(1, measuredPageCount);
+  const displayDirty = hasUnsavedChanges ?? autosaveState === 'unsaved';
+  const displaySavedTime = lastSavedLabel || lastSavedTime;
 
   const metadataItems = useMemo(() => {
     if (category === 'PERFORMANCE_REPORT') {
@@ -390,7 +596,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         },
         {
           label: 'Date & Period',
-          value: [reportingPeriod, todayLabel].filter(Boolean).join(' • '),
+          value: [reportingPeriod, effectiveDateDisplay].filter(Boolean).join(' • '),
         },
       ];
     }
@@ -409,7 +615,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
       },
       {
         label: 'Date Issued',
-        value: effectiveDate || todayLabel,
+        value: effectiveDate || effectiveDateDisplay,
       },
     ];
   }, [
@@ -420,7 +626,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
     schoolName,
     authorName,
     reportingPeriod,
-    todayLabel,
+    effectiveDateDisplay,
     meta.shortLabel,
     recipientName,
     effectiveDate,
@@ -428,21 +634,62 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
 
   return (
     <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] overflow-hidden flex flex-col shadow-sm">
-      {/* Top Studio Header Bar (Jaystarbliss Navy & Crimson Chrome) */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
-          <div className="w-8 h-8 rounded-lg bg-[#0C2340] text-white flex items-center justify-center shrink-0">
-            <FileText size={16} />
-          </div>
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => onTitleChange(e.target.value)}
-            placeholder={`Enter ${meta.shortLabel} title...`}
-            className="flex-1 min-w-[200px] text-sm sm:text-base font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-zinc-700 focus:border-[#991B1B] focus:outline-none py-0.5"
-          />
+      {/* Clean, Focused Single-Row Top Studio Bar */}
+      <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 shrink-0"
+              title={backLabel}
+            >
+              <ArrowLeft size={14} />
+              <span className="hidden md:inline">{backLabel}</span>
+            </button>
+          )}
 
-          {allowedCategories.length > 1 && onCategoryChange ? (
+          <div className="w-7 h-7 rounded-lg bg-[#0C2340] text-white flex items-center justify-center shrink-0">
+            <FileText size={14} />
+          </div>
+
+          <div className="flex-1 min-w-[140px]">
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => onTitleChange(e.target.value)}
+              placeholder={`Enter ${meta.shortLabel} title...`}
+              className="w-full text-sm font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-zinc-700 focus:border-[#991B1B] focus:outline-none py-0.5 truncate"
+            />
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+              {settingsSummaryBadge && (
+                <span className="font-semibold text-slate-700 dark:text-zinc-300 truncate max-w-[260px]">
+                  {settingsSummaryBadge}
+                </span>
+              )}
+              {settingsSummaryBadge && <span>·</span>}
+              <span>v{versionNumber}</span>
+              <span>·</span>
+              <span>{statusLabel}</span>
+              {autosaveState === 'saving' ? (
+                <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 font-semibold">
+                  <span>·</span>
+                  <Loader2 size={10} className="animate-spin" />
+                  <span>Saving...</span>
+                </span>
+              ) : displayDirty ? (
+                <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                  · Unsaved changes
+                </span>
+              ) : displaySavedTime ? (
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  · Saved {displaySavedTime}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {allowedCategories.length > 1 && onCategoryChange && (
             <select
               aria-label="Document assignment category"
               value={category}
@@ -451,63 +698,45 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
             >
               {allowedCategories.map((cat) => (
                 <option key={cat} value={cat}>
-                  Assign as: {DOCUMENT_CATEGORY_META[cat].shortLabel}
+                  {DOCUMENT_CATEGORY_META[cat].shortLabel}
                 </option>
               ))}
             </select>
-          ) : (
-            <span className="px-2.5 py-0.5 rounded-md bg-[#0C2340]/10 dark:bg-white/10 text-[11px] font-bold uppercase tracking-wider text-[#0C2340] dark:text-slate-200">
-              {meta.shortLabel}
-            </span>
           )}
-
-          <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums inline-flex items-center gap-1.5">
-            <span>v{versionNumber}</span>
-            <span>·</span>
-            <span>{statusLabel}</span>
-            {autosaveState === 'saving' ? (
-              <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
-                <span>·</span>
-                <Loader2 size={11} className="animate-spin" />
-                <span>Saving...</span>
-              </span>
-            ) : autosaveState === 'unsaved' ? (
-              <span className="text-amber-600 dark:text-amber-400">· Unsaved changes</span>
-            ) : autosaveState === 'saved' && lastSavedTime ? (
-              <span className="text-emerald-600 dark:text-emerald-400">· Saved {lastSavedTime}</span>
-            ) : null}
-          </span>
         </div>
 
-        {/* Studio Utility Actions */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Focused Action Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-[#0C2340] dark:text-zinc-200 inline-flex items-center gap-1.5"
+              title="Open Report Settings (Learner, Recipient, Details & Page Layout)"
+            >
+              <Settings size={13} className="text-[#991B1B] dark:text-red-400" />
+              <span>Settings</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowTemplateSelector(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-bold text-[#0C2340] dark:text-zinc-200 inline-flex items-center gap-1.5"
-            title="Browse 17+ HUB-MIND & Jaystarbliss Official Templates"
-          >
-            <LayoutTemplate size={13} className="text-[#991B1B] dark:text-red-400" />
-            <span>Templates</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleLoadDefaultCategoryTemplate}
             className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
-            title={`Load default ${meta.shortLabel} template`}
+            title="Open Template Gallery"
           >
-            <FileText size={13} className="text-[#991B1B] dark:text-red-400" />
-            <span className="hidden md:inline">Load {meta.shortLabel}</span>
+            <LayoutTemplate size={13} className="text-[#0C2340] dark:text-sky-400" />
+            <span className="hidden lg:inline">Templates</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowPreview(true)}
             className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
+            title="Full-Page Print Preview"
           >
             <Eye size={13} />
-            <span className="hidden sm:inline">A4 Preview</span>
+            <span className="hidden sm:inline">Preview</span>
           </button>
 
           {versions.length > 0 && (
@@ -517,7 +746,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 tabular-nums"
             >
               <History size={13} />
-              <span className="hidden sm:inline">Versions ({versions.length})</span>
+              <span className="hidden xl:inline">Versions ({versions.length})</span>
             </button>
           )}
 
@@ -530,7 +759,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1"
             >
               {exporting ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} />}
-              <span>Export</span>
+              <span className="hidden sm:inline">Export</span>
               <ChevronDown size={12} />
             </button>
             {showExportMenu && (
@@ -604,7 +833,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
           {onPrimarySubmit && (
             <button
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || primarySubmitDisabled}
               onClick={() => {
                 if (autosaveTimerRef.current) {
                   window.clearTimeout(autosaveTimerRef.current);
@@ -621,65 +850,78 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         </div>
       </div>
 
-      {/* Optional Metadata Controls Slot (e.g. Student Picker, Recipient Picker) */}
+      {/* Optional Metadata Controls Slot (preserved for AgreementsCenter compatibility) */}
       {headerSlot && (
         <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#0D0D10]">
           {headerSlot}
         </div>
       )}
 
-      {/* Multi-Tabbed HUB-MIND Rich-Text Editing Ribbon */}
+      {/* Compact Tabbed Rich-Text Formatting Ribbon */}
       <DocumentRibbon
         editor={editor}
         authorName={authorName}
         paperTheme={paperTheme}
-        onTogglePaperTheme={() => setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+        onTogglePaperTheme={handleTogglePaperTheme}
+        paperSize={paperSize}
+        onPaperSizeChange={handleSetPaperSize}
+        orientation={orientation}
+        onOrientationChange={handleSetOrientation}
         marginPreset={marginPreset}
-        onMarginPresetChange={setMarginPreset}
+        onMarginPresetChange={handleSetMarginPreset}
         showMarginGuides={showMarginGuides}
-        onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
+        onToggleMarginGuides={handleToggleMarginGuides}
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenTemplates={() => setShowTemplateSelector(true)}
       />
 
-      {/* Centered A4 Institutional Paper Canvas with Authentic Jaystarbliss Top & Bottom Navy Geometric Frame */}
+      {/* Centered Document Paper Canvas (Primary Workspace Focus) */}
       <div
-        className={`bg-slate-200/85 dark:bg-[#09090B] overflow-y-auto flex justify-center ${
-          compact ? 'p-3 sm:p-5 max-h-[68vh]' : 'p-4 sm:p-8'
+        className={`bg-slate-200/85 dark:bg-[#09090B] overflow-auto flex justify-center ${
+          compact ? 'p-3 sm:p-5 max-h-[68vh]' : 'p-4 sm:p-7 min-h-[72vh]'
         }`}
       >
         <OfficialA4PageFrame
           institutionTitle={JDI_INSTITUTION_NAME}
-          subtitleLine={`${meta.pdfSubtitle} • ${todayLabel.toUpperCase()}`}
+          subtitleLine={`${meta.pdfSubtitle} • ${effectiveDateDisplay.toUpperCase()}`}
           refNo={refNo}
-          dateLabel={todayLabel}
+          dateLabel={effectiveDateDisplay}
           versionNumber={versionNumber}
           statusLabel={statusLabel}
-          pageNumber={1}
+          pageNumber={activePageNumber}
           totalPages={estimatedPages}
           paperTheme={paperTheme}
+          paperSize={paperSize}
+          orientation={orientation}
           marginPreset={marginPreset}
           showMarginGuides={showMarginGuides}
           zoom={zoom}
           metadataItems={metadataItems}
+          onCanvasBackgroundMouseDown={handleCanvasBackgroundMouseDown}
         >
-          <div ref={editorContainerRef}>
+          <div
+            ref={editorContainerRef}
+            onMouseDown={() => {
+              isPointerSelectingRef.current = true;
+            }}
+            className="select-text"
+          >
             <EditorContent editor={editor} />
           </div>
         </OfficialA4PageFrame>
       </div>
 
-      {/* Bottom HUB-MIND Status & Live Document Metrics Bar */}
+      {/* Bottom Live Document Metrics Bar */}
       <div className="px-4 py-2 border-t border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-[#141418] flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-zinc-400 select-none">
         <div className="flex flex-wrap items-center gap-3 tabular-nums">
           <span className="inline-flex items-center gap-1.5 font-semibold text-[#0C2340] dark:text-slate-200">
             <CheckCircle2 size={12} className="text-[#991B1B] dark:text-red-400" />
-            Official Jaystarbliss A4 Printout Standard
+            Official Jaystarbliss Document Standard
           </span>
           <span>•</span>
-          <span>
-            Page 1 of {estimatedPages}
+          <span className="font-semibold text-slate-700 dark:text-zinc-200">
+            Page {Math.min(activePageNumber, estimatedPages)} of {estimatedPages}
           </span>
           <span>•</span>
           <span>{wordCount.toLocaleString()} words</span>
@@ -691,7 +933,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
 
         <div className="flex items-center gap-2 tabular-nums">
           <span className="hidden sm:inline text-[10px] uppercase tracking-wider font-semibold">
-            A4 (210 × 297 mm)
+            {geo.dimensionLabel}
           </span>
           <div className="inline-flex items-center gap-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-md px-1.5 py-0.5">
             <button
@@ -717,36 +959,84 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         </div>
       </div>
 
-      {/* HUB-MIND Template Selector Modal */}
+      {/* Template Gallery Modal */}
       <TemplateSelector
         isOpen={showTemplateSelector}
         onClose={() => setShowTemplateSelector(false)}
         templateContext={mergedTemplateContext}
         currentCategory={category}
-        onSelect={(html, templateName, mappedCategory) => {
-          lastExternalHtmlRef.current = html;
-          editor?.commands.setContent(html, { emitUpdate: false });
-          onContentChange(html);
-          if (!title.trim() && templateName && templateName !== 'Blank Official Document') {
-            onTitleChange(templateName);
-          }
-          if (
-            mappedCategory &&
-            onCategoryChange &&
-            allowedCategories.includes(mappedCategory) &&
-            mappedCategory !== category
-          ) {
-            onCategoryChange(mappedCategory);
-          }
-          setShowTemplateSelector(false);
-        }}
+        onSelect={handleTemplateSelectRequest}
       />
 
-      {/* Full-Page A4 Preview Modal */}
+      {/* Template Overwrite Protection Confirmation Dialog */}
+      {pendingTemplate && (
+        <div
+          className="fixed inset-0 z-[90] bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm template insertion"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141418] border border-slate-200 dark:border-zinc-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle size={18} />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  Replace existing document content?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">
+                  Your document already contains text. Applying{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {pendingTemplate.templateName}
+                  </strong>{' '}
+                  can replace your current text or append to a new page.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setPendingTemplate(null)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = pendingTemplate;
+                  setPendingTemplate(null);
+                  applyTemplateContent(next, 'append');
+                }}
+                className="px-3.5 py-2 rounded-xl border border-[#0C2340] text-xs font-bold text-[#0C2340] dark:text-sky-300 dark:border-sky-700 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              >
+                Append on New Page
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = pendingTemplate;
+                  setPendingTemplate(null);
+                  applyTemplateContent(next, 'replace');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold"
+              >
+                Replace Content
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-Page Preview Modal (Exact Layout Parity) */}
       <FullPagePreviewModal
         isOpen={showPreview}
         onClose={() => setShowPreview(false)}
         documentData={currentExportPayload()}
+        paperSize={paperSize}
+        orientation={orientation}
+        marginPreset={marginPreset}
       />
 
       {/* Version History Modal */}
@@ -759,7 +1049,9 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
           const clean = sanitizeDocumentHtml(snap.contentHtml);
           lastExternalHtmlRef.current = clean;
           editor?.commands.setContent(clean, { emitUpdate: false });
+          window.requestAnimationFrame(() => triggerLivePaginationReflow());
           onContentChange(clean);
+          setAutosaveState('unsaved');
         }}
       />
     </div>

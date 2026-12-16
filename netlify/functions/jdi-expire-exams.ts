@@ -168,8 +168,8 @@ async function sendAssessmentDeadlineSummary(examId: string, exam: any) {
   batch.set(
     adminDb.collection("notifications").doc(`adm_exam_summary_${examId}`),
     {
-      recipientId: "all",
-      recipientType: "all",
+      recipientId: "all_admins",
+      recipientType: "all_admins",
       targetRole: "admin",
       type: "exam_deadline_summary",
       priority: "high",

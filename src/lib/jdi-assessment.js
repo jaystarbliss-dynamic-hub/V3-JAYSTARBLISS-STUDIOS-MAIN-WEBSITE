@@ -777,8 +777,9 @@ export function validateExamCreationPayload(body = {}, existingDoc = null) {
       : "immediate";
   const deliverables = String(body.deliverables ?? existingDoc?.deliverables ?? "").trim().slice(0, 5000);
   const resourceTitle = String(body.resourceTitle ?? existingDoc?.resourceTitle ?? "").trim().slice(0, 300);
-  const learningResources = Array.isArray(body.learningResources ?? existingDoc?.learningResources)
-    ? (body.learningResources ?? existingDoc?.learningResources)
+  const rawLearningResources = body.learningResources ?? existingDoc?.learningResources;
+  const learningResources = Array.isArray(rawLearningResources)
+    ? rawLearningResources
         .filter((r) => r && typeof r === "object" && (r.url || r.youtubeUrl || r.title))
         .map((r, idx) => ({
           id: String(r.id || `res_${idx + 1}`),

@@ -2,7 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { randomBytes } from 'node:crypto';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
-import { sendActionableNotificationEmail, createPortalNotification } from '../../api/_lib/email';
+import { sendDirectClientEmail, createPortalNotification } from '../../api/_lib/email';
 import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
 import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
 import { buildCanonicalSubscriptionWritePayload } from '../../api/_lib/subscription-service';
@@ -151,7 +151,7 @@ export const handler: Handler = async (event) => {
     });
 
     // Compute total institutional invoice fee across approved programmes
-    const totalApprovedFee = approvedPrograms.reduce((sum: number, prog) => {
+    const totalApprovedFee = approvedPrograms.reduce((sum: number, prog: any) => {
       if (prog.billingModel === 'per_head') {
         return sum + Math.max(0, Number(prog.amountPerHead || 0)) * estimatedLearnersCount;
       }
@@ -203,7 +203,7 @@ export const handler: Handler = async (event) => {
           reusedExistingAccount = false;
           passwordSetupLink = await adminAuth
             .generatePasswordResetLink(email)
-            .catch(() => 'https://jaystarbliss.com/portal/login');
+            .catch(() => 'https://jaystarblissstudios.com/portal/login');
         } else {
           throw err;
         }
@@ -222,7 +222,7 @@ export const handler: Handler = async (event) => {
       .padEnd(4, 'X')}-${Math.floor(1000 + Math.random() * 9000)}`;
 
     const planSummaryName =
-      approvedPrograms.map((p) => p.name).join(' + ') || 'School Learning Partnership';
+      approvedPrograms.map((p: any) => p.name).join(' + ') || 'School Learning Partnership';
 
     // School starts in APPROVED_AWAITING_PAYMENT and LOCKED billing state until initial payment is verified
     const initialBillingPayload = {
@@ -264,8 +264,8 @@ export const handler: Handler = async (event) => {
       estimatedStudents: inquiry.estimatedStudents || String(estimatedLearnersCount),
       labDays: inquiry.preferredDays || 'Mon - Fri',
       targetClasses: Array.isArray(inquiry.targetClasses) ? inquiry.targetClasses : [],
-      programsOfInterest: approvedPrograms.map((p) => p.name),
-      programIds: approvedPrograms.map((p) => p.id),
+      programsOfInterest: approvedPrograms.map((p: any) => p.name),
+      programIds: approvedPrograms.map((p: any) => p.id),
       programs: approvedPrograms,
       billing: initialBillingPayload,
       status: 'APPROVED_AWAITING_PAYMENT',
@@ -305,8 +305,8 @@ export const handler: Handler = async (event) => {
         nextDueAt: nowIso,
         gracePeriodDays: 0,
         graceEndsAt: pastGraceIso,
-        lockdownActivatedAt: nowIso,
       }),
+      lockdownActivatedAt: nowIso,
       onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
       initialPaymentRequired: true,
     };
@@ -415,8 +415,8 @@ export const handler: Handler = async (event) => {
       inquiryId,
       reusedExistingAccount,
       approvedProgramCount: approvedPrograms.length,
-      approvedProgramNames: approvedPrograms.map((p) => p.name),
-      codingLabEnabledPrograms: approvedPrograms.filter((p) => p.hasCodingLab).map((p) => p.name),
+      approvedProgramNames: approvedPrograms.map((p: any) => p.name),
+      codingLabEnabledPrograms: approvedPrograms.filter((p: any) => p.hasCodingLab).map((p: any) => p.name),
       totalApprovedFee,
       onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
       createdAt: nowIso,
@@ -446,13 +446,13 @@ export const handler: Handler = async (event) => {
       },
     }).catch(() => undefined);
 
-    await sendActionableNotificationEmail({
+    await sendDirectClientEmail({
       to: email,
+      recipientName: contactName,
       subject: `School Partnership Approved — ${schoolName} (Payment Activation Required)`,
-      title: 'Your School Partnership Has Been Approved!',
-      body: notifBody,
+      message: notifBody,
       actionText: 'Open School Billing Center',
-      actionUrl: passwordSetupLink || 'https://jaystarbliss.com/portal/school/payments',
+      actionUrl: passwordSetupLink || 'https://jaystarblissstudios.com/portal/school/payments',
     }).catch((e) => console.warn('Welcome email send failed:', e));
 
     await notifyBuildBudsSchoolLifecycle({

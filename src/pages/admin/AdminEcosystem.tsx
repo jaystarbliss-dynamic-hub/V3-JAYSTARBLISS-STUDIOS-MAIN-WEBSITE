@@ -1,14 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Clock,
   Cloud,
   ExternalLink,
+  FileSearch,
   FolderOpen,
   Globe,
   KeyRound,
+  Link2,
+  Link2Off,
+  Lock,
   RefreshCw,
   RotateCcw,
   School,
@@ -16,18 +21,28 @@ import {
   ShieldCheck,
   Users,
   Webhook,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   fetchEcosystemOverview,
+  fetchIdentityLinkRequests,
   fetchLinkedEcosystemStudents,
   retryEcosystemSyncEvents,
+  retryIdentityLinkSyncAction,
+  reviewIdentityLinkRequestAction,
   triggerApprovedSchoolsSync,
+  unlinkIdentityLinkAction,
   updateStudentPrivateHubAccess,
   type EcosystemOverviewResponse,
 } from '../../services/ecosystemService';
-import type { EcosystemIdentityLinkRecord } from '../../../api/_lib/ecosystem/types';
+import type {
+  BuildBudsIdentityLinkRequestRecord,
+  EcosystemIdentityLinkRecord,
+  IdentityLinkStatus,
+} from '../../../api/_lib/ecosystem/types';
 import { useToast } from '../../contexts/ToastContext';
+import { BuildBudsLogoContainer, BuildBudsWordmark } from '../../components/common/BuildBudsBrand';
 
 const formatDateTime = (iso?: string | null) => {
   if (!iso) return 'Never';
@@ -52,15 +67,101 @@ const safeHttpsHref = (raw?: string | null, fallback = 'https://buildbuds.jaysta
   return fallback;
 };
 
+const LINK_STATUS_FILTERS: Array<{ value: IdentityLinkStatus | 'all'; label: string }> = [
+  { value: 'all', label: 'All Requests' },
+  { value: 'PENDING_JAYSTARBLISS_APPROVAL', label: 'Pending Approval' },
+  { value: 'ADDITIONAL_VERIFICATION_REQUESTED', label: 'More Verification' },
+  { value: 'APPROVED_SYNC_PENDING', label: 'Sync Pending' },
+  { value: 'SYNC_FAILED', label: 'Sync Failed' },
+  { value: 'ACTIVE', label: 'Active' },
+  { value: 'REJECTED', label: 'Rejected' },
+  { value: 'REVOKED', label: 'Revoked' },
+];
+
+function getLinkStatusBadge(status: IdentityLinkStatus | string): { label: string; className: string } {
+  switch (status) {
+    case 'ACTIVE':
+      return {
+        label: 'ACTIVE',
+        className:
+          'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/50',
+      };
+    case 'APPROVED_SYNC_PENDING':
+      return {
+        label: 'APPROVED · SYNC PENDING',
+        className:
+          'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50',
+      };
+    case 'SYNC_FAILED':
+      return {
+        label: 'SYNC FAILED',
+        className:
+          'bg-red-50 text-[#B91C1C] border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50',
+      };
+    case 'PENDING_JAYSTARBLISS_APPROVAL':
+      return {
+        label: 'PENDING APPROVAL',
+        className:
+          'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-900/50',
+      };
+    case 'ADDITIONAL_VERIFICATION_REQUESTED':
+      return {
+        label: 'MORE VERIFICATION',
+        className:
+          'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50',
+      };
+    case 'REJECTED':
+      return {
+        label: 'REJECTED',
+        className:
+          'bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
+      };
+    case 'REVOKED':
+      return {
+        label: 'REVOKED',
+        className:
+          'bg-red-50 text-[#B91C1C] border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50',
+      };
+    default:
+      return {
+        label: String(status || 'UNKNOWN'),
+        className:
+          'bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700',
+      };
+  }
+}
+
+type ConfirmModalState =
+  | {
+      kind: 'review';
+      request: BuildBudsIdentityLinkRequestRecord;
+      decision: 'approve' | 'reject' | 'request_more_verification';
+    }
+  | {
+      kind: 'unlink';
+      studentId: string;
+      studentName: string;
+      buildBudsUid?: string | null;
+      requestId?: string | null;
+    }
+  | null;
+
 const AdminEcosystem: React.FC = () => {
   const { toast } = useToast();
   const [overview, setOverview] = useState<EcosystemOverviewResponse | null>(null);
   const [linkedStudents, setLinkedStudents] = useState<EcosystemIdentityLinkRecord[]>([]);
+  const [linkRequests, setLinkRequests] = useState<BuildBudsIdentityLinkRequestRecord[]>([]);
+  const [statusFilter, setStatusFilter] = useState<IdentityLinkStatus | 'all'>('all');
+
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [syncingSchools, setSyncingSchools] = useState(false);
   const [updatingStudentId, setUpdatingStudentId] = useState<string | null>(null);
+  const [retryingRequestId, setRetryingRequestId] = useState<string | null>(null);
+  const [confirmModal, setConfirmModal] = useState<ConfirmModalState>(null);
+  const [decisionNote, setDecisionNote] = useState('');
+  const [submittingDecision, setSubmittingDecision] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = async (silent = false) => {
@@ -68,12 +169,16 @@ const AdminEcosystem: React.FC = () => {
     else setRefreshing(true);
     setError(null);
     try {
-      const [ov, links] = await Promise.all([
-        fetchEcosystemOverview(),
-        fetchLinkedEcosystemStudents().catch(() => []),
-      ]);
+      const ov = await fetchEcosystemOverview();
       setOverview(ov);
+      const [links, requests] = await Promise.all([
+        fetchLinkedEcosystemStudents().catch(() => []),
+        ov.actor?.isStrictSuperAdmin
+          ? fetchIdentityLinkRequests('all').catch(() => [])
+          : Promise.resolve([]),
+      ]);
       setLinkedStudents(links);
+      setLinkRequests(requests);
     } catch (err: any) {
       setError(err?.message || 'Unable to load Jaystarbliss Ecosystem telemetry.');
     } finally {
@@ -85,6 +190,11 @@ const AdminEcosystem: React.FC = () => {
   useEffect(() => {
     void loadData();
   }, []);
+
+  const filteredRequests = useMemo(() => {
+    if (statusFilter === 'all') return linkRequests;
+    return linkRequests.filter((r) => r.status === statusFilter);
+  }, [linkRequests, statusFilter]);
 
   const handleRetrySyncs = async () => {
     setRetrying(true);
@@ -128,13 +238,80 @@ const AdminEcosystem: React.FC = () => {
       toast.success(
         nextAllow
           ? `Private Hub access granted for ${link.displayName}.`
-          : `Private Hub access immediately revoked for ${link.displayName}.`
+          : `Private Hub access immediately revoked for ${link.displayName} (identity link preserved).`
       );
       await loadData(true);
     } catch (err: any) {
       toast.error(err?.message || 'Unable to update Private Hub entitlement.');
     } finally {
       setUpdatingStudentId(null);
+    }
+  };
+
+  const handleRetryRequestSync = async (requestId: string) => {
+    setRetryingRequestId(requestId);
+    try {
+      const res = await retryIdentityLinkSyncAction(requestId);
+      toast.success(`Identity link sync retried — current sync status: ${res.syncStatus}.`);
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to retry identity-link synchronization.');
+    } finally {
+      setRetryingRequestId(null);
+    }
+  };
+
+  const handleConfirmModalSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmModal) return;
+
+    const note = decisionNote.trim();
+    if (
+      (confirmModal.kind === 'unlink' ||
+        (confirmModal.kind === 'review' && confirmModal.decision !== 'approve')) &&
+      note.length < 4
+    ) {
+      toast.error('Please enter a brief audit reason/note (at least 4 characters).');
+      return;
+    }
+
+    setSubmittingDecision(true);
+    try {
+      if (confirmModal.kind === 'review') {
+        const res = await reviewIdentityLinkRequestAction({
+          requestId: confirmModal.request.requestId,
+          decision: confirmModal.decision,
+          reviewNote: note || undefined,
+        });
+        if (confirmModal.decision === 'approve') {
+          toast.success(
+            res.request.status === 'ACTIVE'
+              ? `Identity link approved and confirmed active for ${confirmModal.request.studentDisplayName}.`
+              : `Identity link approved (${res.request.status.replace(/_/g, ' ')}) — Private Hub entitlement unchanged.`
+          );
+        } else if (confirmModal.decision === 'request_more_verification') {
+          toast.success('Additional verification requested from Build Buds admin.');
+        } else {
+          toast.success('Identity-link request rejected.');
+        }
+      } else {
+        await unlinkIdentityLinkAction({
+          studentId: confirmModal.studentId,
+          requestId: confirmModal.requestId || undefined,
+          reason: note,
+        });
+        toast.success(
+          `Identity link revoked for ${confirmModal.studentName}. SSO and cross-platform access disabled immediately.`
+        );
+      }
+
+      setConfirmModal(null);
+      setDecisionNote('');
+      await loadData(true);
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to complete this identity governance action.');
+    } finally {
+      setSubmittingDecision(false);
     }
   };
 
@@ -180,6 +357,10 @@ const AdminEcosystem: React.FC = () => {
   }
 
   const { integration, metrics, communityStatistics, cloudinaryConfigSummary } = overview;
+  const isStrictSuperAdmin = Boolean(overview.actor?.isStrictSuperAdmin);
+  const pendingIdentityCount = metrics.pendingIdentityLinkRequestsCount ?? 0;
+  const syncPendingCount = metrics.syncPendingIdentityLinksCount ?? 0;
+  const syncFailedCount = metrics.syncFailedIdentityLinksCount ?? 0;
 
   const statusTone =
     integration.status === 'CONNECTED'
@@ -194,7 +375,7 @@ const AdminEcosystem: React.FC = () => {
     {
       label: 'SSO Readiness',
       ready: integration.ssoReady,
-      detail: integration.ssoReady ? 'OAuth code + state/nonce ready' : 'Service key required',
+      detail: integration.ssoReady ? 'Bidirectional SSO + approved links' : 'Service key required',
       icon: ShieldCheck,
     },
     {
@@ -226,43 +407,55 @@ const AdminEcosystem: React.FC = () => {
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
       {/* Header */}
-      <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1E293B] text-white text-[11px] font-mono font-bold uppercase tracking-wider">
-              <Globe size={12} />
-              Jaystarbliss Ecosystem {overview.contractVersion ? `V${overview.contractVersion}` : ''}
-            </span>
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold ${statusTone}`}>
-              {integration.status === 'CONNECTED' ? (
-                <CheckCircle2 size={13} />
-              ) : (
-                <AlertTriangle size={13} />
+      <div className="relative overflow-hidden bg-gradient-to-br from-[#FFCB05]/[0.08] via-white to-[#D4006A]/[0.08] dark:from-[#FFCB05]/[0.07] dark:via-[#111114] dark:to-[#D4006A]/[0.12] border border-[#F97316]/35 dark:border-[#FFCB05]/25 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-sm">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#FFCB05] via-[#F97316] to-[#D4006A]" />
+        <div className="flex items-start gap-3.5 min-w-0">
+          <BuildBudsLogoContainer size="lg" active={integration.status === 'CONNECTED'} />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1E293B] text-white text-[11px] font-mono font-bold uppercase tracking-wider">
+                <Globe size={12} />
+                Jaystarbliss Ecosystem {overview.contractVersion ? `V${overview.contractVersion}` : ''}
+              </span>
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold ${statusTone}`}>
+                {integration.status === 'CONNECTED' ? (
+                  <CheckCircle2 size={13} />
+                ) : (
+                  <AlertTriangle size={13} />
+                )}
+                <span>Build Buds: {integration.status.replace(/_/g, ' ')}</span>
+              </span>
+              {isStrictSuperAdmin && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 text-[#B91C1C] dark:bg-red-950/40 dark:text-red-300 border border-red-200 dark:border-red-900/50 text-[11px] font-bold">
+                  <ShieldCheck size={12} />
+                  Super Admin Authority
+                </span>
               )}
-              Build Buds: {integration.status.replace(/_/g, ' ')}
-            </span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2.5 tracking-tight flex flex-wrap items-baseline gap-1.5">
+              <span>Central Identity Authority &amp;</span>
+              <BuildBudsWordmark className="text-2xl sm:text-[26px] leading-none" />
+              <span>Integration Hub</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 mt-1">
+              Official authority for two-sided student identity linking, separate Private Hub entitlements, affiliated school synchronization, signed Cloudinary media, and Showcase editorial review for{' '}
+              <a
+                href={safeHttpsHref(integration.subdomain)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-mono text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1"
+              >
+                {safeHttpsHref(integration.subdomain)}
+                <ExternalLink size={12} />
+              </a>
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-2.5 tracking-tight">
-            Central Identity Authority &amp; Build Buds Integration Hub
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400 mt-1">
-            Official authority for student identity, explicit Private Hub entitlements, affiliated school synchronization, signed Cloudinary media, and Showcase editorial review for{' '}
-            <a
-              href={safeHttpsHref(integration.subdomain)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-mono text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1"
-            >
-              {safeHttpsHref(integration.subdomain)}
-              <ExternalLink size={12} />
-            </a>
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <Link
             to="/admin/ecosystem/showcase-submissions"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen size={14} />
             Incoming Showcase Submissions
@@ -276,7 +469,7 @@ const AdminEcosystem: React.FC = () => {
             type="button"
             onClick={() => void loadData(true)}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
             Refresh
@@ -325,7 +518,20 @@ const AdminEcosystem: React.FC = () => {
       </div>
 
       {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+        <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Identity-Link Queue</span>
+            <Link2 size={16} className={pendingIdentityCount > 0 ? 'text-[#B91C1C]' : 'text-[#1E293B] dark:text-zinc-300'} />
+          </div>
+          <p className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
+            {pendingIdentityCount}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+            {syncPendingCount} sync pending • {syncFailedCount} sync failed
+          </p>
+        </div>
+
         <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Linked Students (SSO)</span>
@@ -354,7 +560,7 @@ const AdminEcosystem: React.FC = () => {
 
         <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Showcase Publication Pipeline</span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Showcase Pipeline</span>
             <FolderOpen size={16} className="text-[#B91C1C]" />
           </div>
           <p className="text-2xl font-black text-slate-900 dark:text-white mt-2 tabular-nums">
@@ -362,8 +568,7 @@ const AdminEcosystem: React.FC = () => {
           </p>
           <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
             {pubSummary?.approvedAwaitingPublish ?? metrics.approvedAwaitingPublishCount} approved •{' '}
-            {pubSummary?.published ?? metrics.publishedBuildBudsProjectsCount} published •{' '}
-            {pubSummary?.changesRequested ?? 0} changes req.
+            {pubSummary?.published ?? metrics.publishedBuildBudsProjectsCount} published
           </p>
         </div>
 
@@ -383,6 +588,280 @@ const AdminEcosystem: React.FC = () => {
             Last webhook success: {formatDateTime(integration.lastSuccessfulSyncAt)}
           </p>
         </div>
+      </div>
+
+      {/* Build Buds Identity-Link Approval Queue (Super Admin Authoritative Governance) */}
+      <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-zinc-800">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <BuildBudsLogoContainer size="xs" />
+              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-baseline gap-1.5">
+                <BuildBudsWordmark className="text-lg leading-none" />
+                <span>Identity-Link Requests</span>
+              </h2>
+              {pendingIdentityCount > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-[#B91C1C] text-white text-[11px] font-black tabular-nums">
+                  {pendingIdentityCount} pending
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+              Two-sided verification workflow: Build Buds admins submit link requests; only a Jaystarbliss Super Admin can approve, request more verification, reject, or revoke canonical 1-to-1 links.
+            </p>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-[11px] font-semibold text-slate-600 dark:text-zinc-300 self-start lg:self-auto">
+            <Lock size={12} className="text-[#B91C1C] shrink-0" />
+            <span>Approving an identity link NEVER grants Private Hub access</span>
+          </div>
+        </div>
+
+        {!isStrictSuperAdmin ? (
+          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-start gap-3">
+            <ShieldAlert size={18} className="text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-900 dark:text-amber-200">
+              <p className="font-bold">Super Admin Approval Authority Required</p>
+              <p className="mt-0.5">
+                Your current administrator account does not hold strict Jaystarbliss Super Admin authority. Only Super Admins can view and approve/reject Build Buds identity-link requests or unlink accounts.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Status Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {LINK_STATUS_FILTERS.map((f) => {
+                const count =
+                  f.value === 'all'
+                    ? linkRequests.length
+                    : linkRequests.filter((r) => r.status === f.value).length;
+                const active = statusFilter === f.value;
+                return (
+                  <button
+                    key={f.value}
+                    type="button"
+                    onClick={() => setStatusFilter(f.value)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#1E293B] text-white border-[#1E293B] dark:bg-white dark:text-slate-900 dark:border-white'
+                        : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                    }`}
+                  >
+                    {f.label}
+                    <span className="ml-1.5 opacity-75 tabular-nums">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {filteredRequests.length === 0 ? (
+              <div className="p-8 rounded-xl bg-slate-50 dark:bg-zinc-900/60 border border-dashed border-slate-200 dark:border-zinc-800 text-center">
+                <Link2 size={22} className="mx-auto text-slate-400 mb-2" />
+                <p className="text-xs font-bold text-slate-700 dark:text-zinc-200">
+                  No identity-link requests in this view
+                </p>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  When a Build Buds admin submits a student linking request via the signed integration API, it will appear here for Super Admin verification.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredRequests.map((req) => {
+                  const badge = getLinkStatusBadge(req.status);
+                  const canReview =
+                    req.status === 'PENDING_JAYSTARBLISS_APPROVAL' ||
+                    req.status === 'ADDITIONAL_VERIFICATION_REQUESTED';
+                  const canRetrySync =
+                    req.status === 'APPROVED_SYNC_PENDING' || req.status === 'SYNC_FAILED';
+                  const canRevoke =
+                    req.status === 'ACTIVE' ||
+                    req.status === 'APPROVED_SYNC_PENDING' ||
+                    req.status === 'SYNC_FAILED';
+
+                  return (
+                    <div
+                      key={req.requestId}
+                      className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/40 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-black tracking-wide ${badge.className}`}
+                          >
+                            {badge.label}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
+                            {req.requestId}
+                          </span>
+                          <span className="text-[11px] text-slate-400">·</span>
+                          <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            Requested {formatDateTime(req.createdAt)}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          Requested by Build Buds Admin:{' '}
+                          <strong className="text-slate-800 dark:text-zinc-200">
+                            {req.requestedByBuildBudsAdmin?.adminName || 'Build Buds Admin'}
+                          </strong>
+                          {req.requestedByBuildBudsAdmin?.adminEmail
+                            ? ` (${req.requestedByBuildBudsAdmin.adminEmail})`
+                            : ''}
+                        </span>
+                      </div>
+
+                      {/* Side-by-side comparison */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                            Build Buds Account (Requesting Side)
+                          </p>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {req.buildBudsDisplayName}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 mt-0.5">
+                            UID: {req.buildBudsUid}
+                          </p>
+                          {req.buildBudsEmail && (
+                            <p className="text-[11px] text-slate-600 dark:text-zinc-300 mt-0.5">
+                              Email: {req.buildBudsEmail}
+                            </p>
+                          )}
+                          {req.verificationEvidence?.summary && (
+                            <div className="mt-2 p-2 rounded-lg bg-slate-50 dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 text-[11px] text-slate-600 dark:text-zinc-300">
+                              <strong className="text-slate-800 dark:text-zinc-100">
+                                Evidence ({req.verificationEvidence.matchMethod || 'admin_verified'}):
+                              </strong>{' '}
+                              {req.verificationEvidence.summary}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                            Official Jaystarbliss Student (Authoritative Record)
+                          </p>
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {req.studentDisplayName}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500 dark:text-zinc-400 mt-0.5">
+                            Student ID: {req.jaystarblissStudentId}
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-zinc-300 mt-0.5">
+                            School: {req.schoolName || 'Individual / Independent'} · Status:{' '}
+                            <strong>{req.studentVerificationStatus}</strong>
+                          </p>
+                          <p className="text-[11px] mt-1.5 text-slate-500 dark:text-zinc-400">
+                            Private Hub Policy:{' '}
+                            <strong className="text-slate-700 dark:text-zinc-300">
+                              Strictly separate — unchanged by identity-link approval
+                            </strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      {req.reviewNote && (
+                        <p className="text-xs text-slate-600 dark:text-zinc-300 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-lg px-3 py-2">
+                          <strong>Super Admin Review Note:</strong> {req.reviewNote}
+                          {req.reviewedBy?.adminName ? ` — ${req.reviewedBy.adminName}` : ''}
+                        </p>
+                      )}
+
+                      {req.lastSyncError && (
+                        <p className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 rounded-lg px-3 py-2">
+                          <strong>Last Build Buds Sync Error:</strong> {req.lastSyncError}
+                        </p>
+                      )}
+
+                      {/* Action Row */}
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        {canReview && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDecisionNote('');
+                                setConfirmModal({
+                                  kind: 'review',
+                                  request: req,
+                                  decision: 'reject',
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-[#B91C1C] dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold cursor-pointer"
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDecisionNote('');
+                                setConfirmModal({
+                                  kind: 'review',
+                                  request: req,
+                                  decision: 'request_more_verification',
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-bold cursor-pointer"
+                            >
+                              Request More Verification
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDecisionNote('');
+                                setConfirmModal({
+                                  kind: 'review',
+                                  request: req,
+                                  decision: 'approve',
+                                });
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <CheckCircle2 size={13} />
+                              Approve Identity Link
+                            </button>
+                          </>
+                        )}
+                        {canRetrySync && (
+                          <button
+                            type="button"
+                            disabled={retryingRequestId === req.requestId}
+                            onClick={() => void handleRetryRequestSync(req.requestId)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw
+                              size={12}
+                              className={retryingRequestId === req.requestId ? 'animate-spin' : ''}
+                            />
+                            Retry Sync to Build Buds
+                          </button>
+                        )}
+                        {canRevoke && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDecisionNote('');
+                              setConfirmModal({
+                                kind: 'unlink',
+                                studentId: req.jaystarblissStudentId,
+                                studentName: req.studentDisplayName,
+                                buildBudsUid: req.buildBudsUid,
+                                requestId: req.requestId,
+                              });
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-[#B91C1C] dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Link2Off size={12} />
+                            Unlink / Revoke
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Live Build Buds Community Statistics (NEVER mocked or fabricated) */}
@@ -478,21 +957,33 @@ const AdminEcosystem: React.FC = () => {
         )}
       </div>
 
-      {/* Sync Controls & Shared Cloudinary Configuration */}
+      {/* Sync Controls, SSO/Entitlement Diagnostics & Shared Cloudinary Configuration */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                School, Entitlement &amp; Showcase Webhook Pipeline
+                Sync Pipeline &amp; Live Diagnostics
               </h2>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Canonical V1.1 HMAC-SHA256 webhooks with replay-protected nonces and idempotent retry ledger.
+                Canonical V1.1 HMAC-SHA256 webhooks with replay-protected nonces, acknowledgements, and exponential retry ledger.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
+              <span className="text-slate-500 dark:text-zinc-400 block">Last Successful SSO</span>
+              <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                {formatDateTime(integration.lastSuccessfulSsoAt)}
+              </span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
+              <span className="text-slate-500 dark:text-zinc-400 block">Last Entitlement Check</span>
+              <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
+                {formatDateTime(integration.lastEntitlementCheckAt)}
+              </span>
+            </div>
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800">
               <span className="text-slate-500 dark:text-zinc-400 block">Last Successful School Sync</span>
               <span className="font-bold text-slate-900 dark:text-white mt-0.5 block">
@@ -587,10 +1078,10 @@ const AdminEcosystem: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-200 dark:border-zinc-800">
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              SSO-Linked Students &amp; Explicit Private Hub Entitlement Control
+              Approved Linked Students &amp; Separate Private Hub Entitlement Control
             </h2>
             <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              School affiliation alone never grants Private Hub access. Grants and revocations take effect immediately on Build Buds posting and upload checks.
+              Identity linking and Private Hub eligibility are strictly separate. Revoking Private Hub access keeps the student&apos;s linked identity intact; unlinking revokes cross-platform SSO immediately.
             </p>
           </div>
           <Link
@@ -604,7 +1095,7 @@ const AdminEcosystem: React.FC = () => {
 
         {linkedStudents.length === 0 ? (
           <p className="text-xs text-slate-500 dark:text-zinc-400 py-6 text-center">
-            No students have completed Build Buds SSO handoff yet. Once students sign into Build Buds via Jaystarbliss SSO, their linked identity and explicit Private Hub status will appear here.
+            No students currently have an approved Build Buds identity link. Once a Super Admin approves a Build Buds identity-link request, the linked student and separate Private Hub controls will appear here.
           </p>
         ) : (
           <div className="overflow-x-auto mt-3">
@@ -613,60 +1104,155 @@ const AdminEcosystem: React.FC = () => {
                 <tr className="border-b border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400">
                   <th className="py-2.5 pr-4 font-semibold">Student</th>
                   <th className="py-2.5 pr-4 font-semibold">School</th>
-                  <th className="py-2.5 pr-4 font-semibold">Private Hub Status</th>
+                  <th className="py-2.5 pr-4 font-semibold">Identity Link</th>
+                  <th className="py-2.5 pr-4 font-semibold">Private Hub</th>
                   <th className="py-2.5 pr-4 font-semibold">Last Verified</th>
-                  <th className="py-2.5 text-right font-semibold">Authority Action</th>
+                  <th className="py-2.5 text-right font-semibold">Authority Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-                {linkedStudents.map((link) => (
-                  <tr key={link.jaystarblissStudentId}>
-                    <td className="py-3 pr-4">
-                      <p className="font-bold text-slate-900 dark:text-white">{link.displayName}</p>
-                      <p className="text-[11px] font-mono text-slate-400">{link.jaystarblissStudentId}</p>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600 dark:text-zinc-300">
-                      {link.schoolName || 'Individual / Independent'}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[11px] ${
-                          link.privateHubEligible
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                            : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
-                        }`}
-                      >
-                        {link.privateHubEligible ? 'ELIGIBLE' : link.entitlementStatus}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-500 dark:text-zinc-400">
-                      {formatDateTime(link.lastVerifiedAt)}
-                    </td>
-                    <td className="py-3 text-right">
-                      <button
-                        type="button"
-                        disabled={updatingStudentId === link.jaystarblissStudentId}
-                        onClick={() => void handleTogglePrivateHub(link)}
-                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
-                          link.privateHubEligible
-                            ? 'bg-red-50 text-[#B91C1C] hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300'
-                            : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                        }`}
-                      >
-                        {updatingStudentId === link.jaystarblissStudentId
-                          ? 'Updating...'
-                          : link.privateHubEligible
-                          ? 'Revoke Private Hub'
-                          : 'Grant Private Hub'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {linkedStudents.map((link) => {
+                  const linkBadge = getLinkStatusBadge(link.linkStatus || link.verificationStatus);
+                  const isRevoked = link.linkStatus === 'REVOKED' || Boolean(link.revokedAt);
+                  return (
+                    <tr key={link.jaystarblissStudentId}>
+                      <td className="py-3 pr-4">
+                        <p className="font-bold text-slate-900 dark:text-white">{link.displayName}</p>
+                        <p className="text-[11px] font-mono text-slate-400">
+                          {link.jaystarblissStudentId}
+                          {link.buildBudsUid ? ` → ${link.buildBudsUid}` : ''}
+                        </p>
+                      </td>
+                      <td className="py-3 pr-4 text-slate-600 dark:text-zinc-300">
+                        {link.schoolName || 'Individual / Independent'}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold text-[10px] ${linkBadge.className}`}
+                        >
+                          {linkBadge.label}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[11px] ${
+                            link.privateHubEligible
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
+                          }`}
+                        >
+                          {link.privateHubEligible ? 'ELIGIBLE' : link.entitlementStatus}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 text-slate-500 dark:text-zinc-400">
+                        {formatDateTime(link.lastVerifiedAt)}
+                      </td>
+                      <td className="py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={updatingStudentId === link.jaystarblissStudentId || isRevoked}
+                            onClick={() => void handleTogglePrivateHub(link)}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                              link.privateHubEligible
+                                ? 'bg-red-50 text-[#B91C1C] hover:bg-red-100 dark:bg-red-950/40 dark:text-red-300'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                            }`}
+                          >
+                            {updatingStudentId === link.jaystarblissStudentId
+                              ? 'Updating...'
+                              : link.privateHubEligible
+                              ? 'Revoke Private Hub'
+                              : 'Grant Private Hub'}
+                          </button>
+                          {isStrictSuperAdmin && !isRevoked && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDecisionNote('');
+                                setConfirmModal({
+                                  kind: 'unlink',
+                                  studentId: link.jaystarblissStudentId,
+                                  studentName: link.displayName,
+                                  buildBudsUid: link.buildBudsUid,
+                                  requestId: link.approvalRequestId || null,
+                                });
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-red-50 hover:text-[#B91C1C] dark:hover:bg-red-950/30 text-[11px] font-bold cursor-pointer"
+                              title="Unlink Build Buds identity"
+                            >
+                              Unlink
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Recent Identity & Entitlement Audit Log */}
+      {isStrictSuperAdmin && overview.recentIdentityAuditLogs && (
+        <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <FileSearch size={16} className="text-[#1E293B] dark:text-zinc-300" />
+              Immutable Identity-Link Audit Log
+            </h2>
+            <span className="text-[11px] font-mono text-slate-400">Append-only server ledger</span>
+          </div>
+          {overview.recentIdentityAuditLogs.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-zinc-400 py-4 text-center">
+              No identity-link audit events have been recorded yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400">
+                    <th className="py-2 pr-4 font-semibold">Action</th>
+                    <th className="py-2 pr-4 font-semibold">Actor</th>
+                    <th className="py-2 pr-4 font-semibold">Student / Build Buds UID</th>
+                    <th className="py-2 pr-4 font-semibold">Transition</th>
+                    <th className="py-2 font-semibold">Recorded</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                  {overview.recentIdentityAuditLogs.slice(0, 20).map((log) => (
+                    <tr key={log.auditId}>
+                      <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-800 dark:text-zinc-200">
+                        {log.action}
+                      </td>
+                      <td className="py-2.5 pr-4 text-slate-600 dark:text-zinc-300">
+                        {log.actorName}{' '}
+                        <span className="text-[10px] text-slate-400">({log.actorRole})</span>
+                      </td>
+                      <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                        {log.jaystarblissStudentId || '—'}
+                        {log.buildBudsUid ? ` / ${log.buildBudsUid}` : ''}
+                      </td>
+                      <td className="py-2.5 pr-4 text-[11px] text-slate-600 dark:text-zinc-300">
+                        {log.previousStatus ? `${log.previousStatus} → ` : ''}
+                        <strong>{log.resultingStatus || '—'}</strong>
+                        {log.reason && (
+                          <p className="text-[10px] text-slate-400 max-w-xs truncate">{log.reason}</p>
+                        )}
+                      </td>
+                      <td className="py-2.5 text-slate-500 dark:text-zinc-400">
+                        {formatDateTime(log.createdAt)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Recent Sync Event Ledger */}
       <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6">
@@ -708,6 +1294,11 @@ const AdminEcosystem: React.FC = () => {
                       >
                         {ev.status}
                       </span>
+                      {ev.acknowledgedAt && (
+                        <span className="ml-1.5 text-[10px] text-emerald-600 dark:text-emerald-400">
+                          Ack {formatDateTime(ev.acknowledgedAt)}
+                        </span>
+                      )}
                       {ev.lastError && (
                         <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 max-w-md truncate">
                           {ev.lastError}
@@ -716,6 +1307,11 @@ const AdminEcosystem: React.FC = () => {
                     </td>
                     <td className="py-2.5 pr-4 tabular-nums text-slate-600 dark:text-zinc-300">
                       {ev.attempts}/{ev.maxAttempts}
+                      {ev.nextRetryAt && ev.status !== 'DELIVERED' && (
+                        <span className="block text-[10px] text-slate-400">
+                          Next: {formatDateTime(ev.nextRetryAt)}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 text-slate-500 dark:text-zinc-400">
                       {formatDateTime(ev.updatedAt)}
@@ -727,6 +1323,130 @@ const AdminEcosystem: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Deliberate Confirmation Modal for Identity-Link Review & Unlink */}
+      {confirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  {confirmModal.kind === 'unlink'
+                    ? 'Revoke & Unlink Student Identity'
+                    : confirmModal.decision === 'approve'
+                    ? 'Confirm Identity-Link Approval'
+                    : confirmModal.decision === 'request_more_verification'
+                    ? 'Request Additional Verification'
+                    : 'Reject Identity-Link Request'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  {confirmModal.kind === 'unlink'
+                    ? `${confirmModal.studentName} (${confirmModal.studentId})`
+                    : `${confirmModal.request.buildBudsDisplayName} ↔ ${confirmModal.request.studentDisplayName}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-500 cursor-pointer"
+                aria-label="Close confirmation dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {confirmModal.kind === 'review' && confirmModal.decision === 'approve' && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck size={14} />
+                  Canonical 1-to-1 Identity Link Only
+                </p>
+                <p>
+                  This links Build Buds UID{' '}
+                  <code className="font-mono font-bold">{confirmModal.request.buildBudsUid}</code> to
+                  official Jaystarbliss Student{' '}
+                  <code className="font-mono font-bold">
+                    {confirmModal.request.jaystarblissStudentId}
+                  </code>
+                  . Private Hub entitlement will <strong>NOT</strong> be granted by this approval.
+                </p>
+              </div>
+            )}
+
+            {confirmModal.kind === 'unlink' && (
+              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-900 dark:text-red-200 space-y-1">
+                <p className="font-bold flex items-center gap-1.5">
+                  <Clock size={14} />
+                  Immediate Fail-Closed Revocation
+                </p>
+                <p>
+                  SSO and project sharing between Jaystarbliss and Build Buds will stop immediately,
+                  even if Build Buds is temporarily unreachable when the revocation webhook is sent.
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmModalSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1.5">
+                  {confirmModal.kind === 'review' && confirmModal.decision === 'approve'
+                    ? 'Optional Verification Audit Note'
+                    : 'Audit Reason / Note *'}
+                </label>
+                <textarea
+                  rows={3}
+                  required={
+                    confirmModal.kind === 'unlink' ||
+                    (confirmModal.kind === 'review' && confirmModal.decision !== 'approve')
+                  }
+                  value={decisionNote}
+                  onChange={(e) => setDecisionNote(e.target.value)}
+                  placeholder={
+                    confirmModal.kind === 'unlink'
+                      ? 'Explain why this Build Buds identity link is being revoked...'
+                      : confirmModal.decision === 'approve'
+                      ? 'Optional note recorded in the immutable identity audit log...'
+                      : 'Provide clear instructions or the reason for this decision...'
+                  }
+                  className="w-full rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-[#B91C1C] outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmModal(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingDecision}
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                    confirmModal.kind === 'review' && confirmModal.decision === 'approve'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : confirmModal.kind === 'review' &&
+                        confirmModal.decision === 'request_more_verification'
+                      ? 'bg-[#1E293B] hover:bg-slate-800'
+                      : 'bg-[#B91C1C] hover:bg-red-800'
+                  }`}
+                >
+                  {submittingDecision
+                    ? 'Processing...'
+                    : confirmModal.kind === 'unlink'
+                    ? 'Confirm Revocation'
+                    : confirmModal.decision === 'approve'
+                    ? 'Approve Link'
+                    : confirmModal.decision === 'request_more_verification'
+                    ? 'Send Verification Request'
+                    : 'Confirm Rejection'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

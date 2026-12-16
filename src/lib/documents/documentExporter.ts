@@ -12,7 +12,14 @@ import {
   BorderStyle,
   AlignmentType,
   ShadingType,
+  PageOrientation as DocxPageOrientation,
 } from 'docx';
+import {
+  resolvePageGeometry,
+  type PageOrientation,
+  type PaperMarginPreset,
+  type PaperSize,
+} from './paginationEngine';
 import {
   JDI_COLORS,
   JDI_INSTITUTION_NAME,
@@ -53,6 +60,9 @@ export interface OfficialStudioExportInput {
   effectiveDate?: string;
   expiryDate?: string;
   referenceNumber?: string;
+  paperSize?: PaperSize;
+  orientation?: PageOrientation;
+  marginPreset?: PaperMarginPreset;
 }
 
 function safeFileSlug(title: string, fallback = 'jdi-document'): string {
@@ -83,9 +93,18 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 export async function createOfficialStudioPdfDocument(
   input: OfficialStudioExportInput
 ): Promise<jsPDF> {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const geo = resolvePageGeometry({
+    paperSize: input.paperSize,
+    orientation: input.orientation,
+    marginPreset: input.marginPreset,
+  });
+  const doc = new jsPDF({
+    orientation: geo.orientation,
+    unit: 'mm',
+    format: geo.paperSize === 'LETTER' ? 'letter' : 'a4',
+  });
   const pageWidth = doc.internal.pageSize.getWidth();
-  const marginX = PDF_LAYOUT.MARGIN_X;
+  const marginX = Math.max(12, Math.min(28, geo.marginMm || PDF_LAYOUT.MARGIN_X));
   const contentWidth = pageWidth - marginX * 2;
   const watermarkAsset = await loadOfficialWatermarkAsset();
 
@@ -320,7 +339,8 @@ export async function createOfficialStudioPdfDocument(
       const txt = sanitizePdfText(el.textContent || '');
       if (txt && txt.toLowerCase() !== sanitizePdfText(input.title || '').toLowerCase()) {
         cursorY += 2;
-        cursorY = ensurePdfSpace(doc, cursorY, 10, refNo, watermarkAsset);
+        // Keep heading with following lines
+        cursorY = ensurePdfSpace(doc, cursorY, 20, refNo, watermarkAsset);
         renderParagraph(txt, { bold: true, fontSize: 12.2, color: JDI_COLORS.NAVY_PRIMARY });
       }
       return;
@@ -330,7 +350,7 @@ export async function createOfficialStudioPdfDocument(
       const txt = sanitizePdfText(el.textContent || '');
       if (txt) {
         cursorY += 2;
-        cursorY = ensurePdfSpace(doc, cursorY, 12, refNo, watermarkAsset);
+        cursorY = ensurePdfSpace(doc, cursorY, 22, refNo, watermarkAsset);
         cursorY = drawSectionHeading(doc, txt, marginX, cursorY, contentWidth);
       }
       return;
@@ -340,7 +360,25 @@ export async function createOfficialStudioPdfDocument(
       const txt = sanitizePdfText(el.textContent || '');
       if (txt) {
         cursorY += 1.5;
+        cursorY = ensurePdfSpace(doc, cursorY, 18, refNo, watermarkAsset);
         renderParagraph(txt, { bold: true, fontSize: 10.2, color: JDI_COLORS.NAVY_ROYAL });
+      }
+      return;
+    }
+
+    if (tag === 'IMG') {
+      const src = el.getAttribute('src') || '';
+      if (src.startsWith('data:image/')) {
+        try {
+          const imgFormat = src.includes('image/png') ? 'PNG' : 'JPEG';
+          const imgW = Math.min(contentWidth * 0.72, 120);
+          const imgH = Math.min(72, imgW * 0.62);
+          cursorY = ensurePdfSpace(doc, cursorY, imgH + 4, refNo, watermarkAsset);
+          doc.addImage(src, imgFormat, marginX, cursorY, imgW, imgH);
+          cursorY += imgH + 4;
+        } catch {
+          // Skip unsupported embedded image formats gracefully
+        }
       }
       return;
     }
@@ -389,12 +427,14 @@ export async function createOfficialStudioPdfDocument(
           .replace(/&gt;/g, '>')
           .replace(/&ldquo;|&rdquo;|&quot;/g, '"')
           .replace(/&rsquo;|&#39;/g, "'");
+        const indentLevel = Math.max(0, Math.min(6, Number(el.getAttribute('data-indent') || 0)));
+        const indentMm = indentLevel * 6;
         const lines = text.split('\n');
         const isMostlyBold =
           el.querySelectorAll('strong, b').length > 0 &&
           sanitizePdfText(el.textContent || '').length < 100 &&
           el.children.length === 1;
-        lines.forEach((line) => renderParagraph(line, { bold: isMostlyBold }));
+        lines.forEach((line) => renderParagraph(line, { bold: isMostlyBold, indent: indentMm }));
       }
       return;
     }
@@ -500,11 +540,76 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
     children.push(new Paragraph({ text: '', spacing: { after: 120 } }));
   }
 
+  let pendingPageBreak = false;
+
+  const extractInlineRuns = (
+    container: HTMLElement,
+    baseOpts?: { italics?: boolean; color?: string }
+  ): TextRun[] => {
+    const runs: TextRun[] = [];
+    const visit = (
+      node: Node,
+      marks: { bold?: boolean; italics?: boolean; underline?: boolean }
+    ) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.textContent || '';
+        if (text) {
+          runs.push(
+            new TextRun({
+              text,
+              bold: marks.bold,
+              italics: marks.italics ?? baseOpts?.italics,
+              underline: marks.underline ? {} : undefined,
+              size: 21,
+              color: baseOpts?.color || '1E293B',
+            })
+          );
+        }
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const childEl = node as HTMLElement;
+      const t = childEl.tagName.toUpperCase();
+      if (t === 'BR') {
+        runs.push(new TextRun({ text: '', break: 1 }));
+        return;
+      }
+      const nextMarks = {
+        bold: marks.bold || t === 'STRONG' || t === 'B',
+        italics: marks.italics || t === 'EM' || t === 'I',
+        underline: marks.underline || t === 'U' || t === 'A',
+      };
+      Array.from(childEl.childNodes).forEach((c) => visit(c, nextMarks));
+    };
+    Array.from(container.childNodes).forEach((c) => visit(c, {}));
+    return runs;
+  };
+
+  const resolveDocxAlignment = (el: HTMLElement) => {
+    const align = (el.style.textAlign || '').toLowerCase();
+    if (align === 'center') return AlignmentType.CENTER;
+    if (align === 'right') return AlignmentType.RIGHT;
+    if (align === 'justify') return AlignmentType.JUSTIFIED;
+    return undefined;
+  };
+
+  const consumePageBreakFlag = (): boolean => {
+    const v = pendingPageBreak;
+    pendingPageBreak = false;
+    return v;
+  };
+
   const walkToDocx = (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const txt = (node.textContent || '').trim();
       if (txt) {
-        children.push(new Paragraph({ spacing: { after: 100 }, children: [new TextRun({ text: txt, size: 21 })] }));
+        children.push(
+          new Paragraph({
+            pageBreakBefore: consumePageBreakFlag(),
+            spacing: { after: 100 },
+            children: [new TextRun({ text: txt, size: 21 })],
+          })
+        );
       }
       return;
     }
@@ -512,11 +617,29 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
     const el = node as HTMLElement;
     const tag = el.tagName.toUpperCase();
 
+    if (tag === 'HR') {
+      if (el.getAttribute('data-page-break') === 'true') {
+        pendingPageBreak = true;
+      } else {
+        children.push(
+          new Paragraph({
+            pageBreakBefore: consumePageBreakFlag(),
+            spacing: { before: 80, after: 80 },
+            children: [new TextRun({ text: '────────────────────────────────────────', color: 'CBD5E1' })],
+          })
+        );
+      }
+      return;
+    }
+
     if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
       const txt = (el.textContent || '').trim();
       if (!txt) return;
       children.push(
         new Paragraph({
+          pageBreakBefore: consumePageBreakFlag(),
+          keepNext: true,
+          alignment: resolveDocxAlignment(el),
           heading:
             tag === 'H1'
               ? HeadingLevel.HEADING_1
@@ -544,6 +667,7 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
           if (!txt) return;
           children.push(
             new Paragraph({
+              pageBreakBefore: consumePageBreakFlag(),
               indent: { left: 420 },
               spacing: { after: 80 },
               children: [
@@ -561,6 +685,9 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
     if (tag === 'TABLE') {
       const trs = Array.from(el.querySelectorAll('tr'));
       if (!trs.length) return;
+      if (consumePageBreakFlag()) {
+        children.push(new Paragraph({ pageBreakBefore: true, text: '' }));
+      }
       children.push(
         new Table({
           width: { size: 100, type: WidthType.PERCENTAGE },
@@ -578,6 +705,7 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
             );
             const isHeader = rIdx === 0 && tr.parentElement?.tagName === 'THEAD';
             return new TableRow({
+              cantSplit: true,
               children: cells.map(
                 (cell) =>
                   new TableCell({
@@ -611,17 +739,28 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
     if (tag === 'P' || tag === 'BLOCKQUOTE') {
       const txt = (el.textContent || '').trim();
       if (!txt) return;
+      const indentLevel = Math.max(0, Math.min(6, Number(el.getAttribute('data-indent') || 0)));
+      const runs = extractInlineRuns(el, {
+        italics: tag === 'BLOCKQUOTE',
+        color: tag === 'BLOCKQUOTE' ? '475569' : '1E293B',
+      });
       children.push(
         new Paragraph({
+          pageBreakBefore: consumePageBreakFlag(),
+          alignment: resolveDocxAlignment(el),
+          indent: indentLevel > 0 ? { left: indentLevel * 360 } : tag === 'BLOCKQUOTE' ? { left: 360 } : undefined,
           spacing: { after: 110 },
-          children: [
-            new TextRun({
-              text: txt,
-              italics: tag === 'BLOCKQUOTE',
-              size: 21,
-              color: tag === 'BLOCKQUOTE' ? '475569' : '1E293B',
-            }),
-          ],
+          children:
+            runs.length > 0
+              ? runs
+              : [
+                  new TextRun({
+                    text: txt,
+                    italics: tag === 'BLOCKQUOTE',
+                    size: 21,
+                    color: tag === 'BLOCKQUOTE' ? '475569' : '1E293B',
+                  }),
+                ],
         })
       );
       return;
@@ -632,10 +771,34 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
 
   Array.from(htmlDoc.body.childNodes).forEach(walkToDocx);
 
+  const geo = resolvePageGeometry({
+    paperSize: input.paperSize,
+    orientation: input.orientation,
+    marginPreset: input.marginPreset,
+  });
+  const mmToTwips = (mm: number) => Math.round((mm / 25.4) * 1440);
+
   const docxDoc = new Document({
     sections: [
       {
-        properties: {},
+        properties: {
+          page: {
+            size: {
+              width: mmToTwips(geo.pageWidthMm),
+              height: mmToTwips(geo.pageHeightMm),
+              orientation:
+                geo.orientation === 'landscape'
+                  ? DocxPageOrientation.LANDSCAPE
+                  : DocxPageOrientation.PORTRAIT,
+            },
+            margin: {
+              top: mmToTwips(20),
+              bottom: mmToTwips(20),
+              left: mmToTwips(geo.marginMm),
+              right: mmToTwips(geo.marginMm),
+            },
+          },
+        },
         children,
       },
     ],
@@ -648,6 +811,11 @@ export async function exportStudioDocumentAsDocx(input: OfficialStudioExportInpu
 
 export function exportStudioDocumentAsHtml(input: OfficialStudioExportInput): void {
   const meta = DOCUMENT_CATEGORY_META[input.category] || DOCUMENT_CATEGORY_META.PERFORMANCE_REPORT;
+  const geo = resolvePageGeometry({
+    paperSize: input.paperSize,
+    orientation: input.orientation,
+    marginPreset: input.marginPreset,
+  });
   const cleanBody = sanitizeDocumentHtml(input.contentHtml || '');
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -656,9 +824,9 @@ export function exportStudioDocumentAsHtml(input: OfficialStudioExportInput): vo
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${input.title || meta.label} — ${JDI_INSTITUTION_NAME}</title>
   <style>
-    @page { size: A4; margin: 20mm; }
+    @page { size: ${geo.paperSize === 'LETTER' ? 'letter' : 'A4'} ${geo.orientation}; margin: ${geo.marginMm}mm; }
     body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; color: #0f172a; background: #f8fafc; margin: 0; padding: 32px; }
-    .page { max-width: 794px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; padding: 48px 56px; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06); }
+    .page { max-width: ${geo.pageWidthPx}px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; padding: 48px ${geo.marginPx}px; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06); }
     .letterhead { border-bottom: 3px solid #991b1b; padding-bottom: 16px; margin-bottom: 24px; display: flex; justify-content: space-between; align-items: flex-end; }
     .brand { font-size: 18px; font-weight: 800; color: #0f172a; letter-spacing: 0.04em; }
     .subtitle { font-size: 11px; font-weight: 700; color: #991b1b; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 4px; }

@@ -1,0 +1,1401 @@
+# JAYSTARBLISS STUDIOS — COMPLETE BUILD BUDS ECOSYSTEM INTEGRATION
+
+## Project objective
+
+You are working on the existing Jaystarbliss Studios main website and student portal repository.
+
+Your task is to complete the secure, bidirectional integration between Jaystarbliss Studios and Build Buds.
+
+Repository:
+
+`https://github.com/Jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+Build Buds production domain:
+
+`https://buildbuds.jaystarblissstudios.com`
+
+Jaystarbliss production domain:
+
+`https://jaystarblissstudios.com`
+
+This is an implementation task, not a proposal.
+
+Inspect the actual codebase, understand the existing integration, implement the missing functionality, run the tests and explain precisely what has been completed.
+
+Do not create a second integration system alongside the existing one. Reuse, correct and extend the current V1.1 ecosystem implementation.
+
+Do not push to GitHub or deploy to production unless explicitly instructed.
+
+---
+
+# PART 1 — ARCHITECTURE AND AUTHORITY
+
+## 1.1 Establish the correct relationship between the applications
+
+Jaystarbliss Studios must remain the authoritative source for:
+
+- Official student identity.
+- Official Student ID.
+- Student account verification.
+- Student account status.
+- School affiliation and school status.
+- Private Hub entitlement.
+- Private Hub entitlement expiration and revocation.
+- Student publicity permissions and consent.
+- Approval or rejection of external Build Buds identity-link requests.
+
+Build Buds remains an independent application with its own:
+
+- Firebase project.
+- Firebase Authentication.
+- Firestore database.
+- Community accounts.
+- Projects and submissions.
+- Messages and conversations.
+- Community membership.
+- Application-specific profile information.
+
+Never merge the Firebase projects.
+
+Never give Build Buds direct access to Jaystarbliss Firestore.
+
+Never expose Firebase Admin credentials, HMAC secrets or private integration keys in browser code.
+
+All communication between the two backend systems must use HTTPS and authenticated server-to-server requests.
+
+Maintain the existing directional HMAC-SHA256 V1.1 contract unless a necessary contract change is identified. If a contract change is necessary, coordinate it with the Build Buds implementation and update both sides consistently.
+
+## 1.2 Inspect the existing implementation first
+
+Audit the actual contents and dependencies of these files:
+
+- `docs/BUILD-BUDS-ECOSYSTEM-INTEGRATION.md`
+- `api/_lib/ecosystem/types.ts`
+- `api/_lib/ecosystem/security.ts`
+- `api/_lib/ecosystem/private-hub.ts`
+- `api/_lib/ecosystem/sso.ts`
+- `api/_lib/ecosystem/firestore-adapters.ts`
+- `api/_lib/ecosystem/build-buds-router.ts`
+- `netlify/functions/ecosystem-build-buds.ts`
+- `src/services/ecosystemService.ts`
+- `src/pages/BuildBudsSsoStart.tsx`
+- The existing Admin Ecosystem page and its components.
+- `src/App.tsx`
+- `firestore.rules`
+- Relevant Firebase notification utilities.
+- Relevant student portal navigation and launcher components.
+- Existing ecosystem integration tests.
+
+Identify the actual student record sources used by Jaystarbliss, including:
+
+- `users`
+- `students`
+- `individualStudents`
+- School records.
+- Subscription and entitlement records.
+- Any existing student-to-Firebase UID mappings.
+
+Do not assume that a document ID is always the student's Firebase UID. Follow the existing canonical student identity resolution logic.
+
+Before implementation, produce a concise dependency map of the current SSO, identity, authorization, entitlement and webhook flows.
+
+---
+
+# PART 2 — P0: BUILD THE AUTHORITATIVE TWO-SIDED IDENTITY-LINKING WORKFLOW
+
+This is the most important feature.
+
+The current Build Buds implementation has an administrator account-linking interface and a linking API. However, manually entering a Jaystarbliss Student ID into Build Buds must not be sufficient to establish an approved identity link.
+
+Jaystarbliss must perform authoritative verification and provide the final approval.
+
+## 2.1 Create a dedicated identity-link request system
+
+Extend the existing ecosystem records and Firestore adapter architecture.
+
+Create a durable collection for requests originating from Build Buds. A suitable collection name is:
+
+`buildBudsIdentityLinkRequests/{requestId}`
+
+Each request should contain only the fields needed for verification and auditing.
+
+Suggested schema:
+
+- `requestId`
+- `buildBudsUid`
+- `buildBudsDisplayName`
+- `buildBudsEmail` where permitted
+- `jaystarblissStudentId`
+- `jaystarblissUid`
+- `studentDisplayName`
+- `schoolId`
+- `schoolName`
+- `verificationEvidence`
+- `requestedByBuildBudsAdmin`
+- `requestedAt`
+- `reviewedBy`
+- `reviewedAt`
+- `reviewNote`
+- `status`
+- `syncStatus`
+- `buildBudsAcknowledgedAt`
+- `createdAt`
+- `updatedAt`
+
+Use server timestamps where appropriate.
+
+Do not store unnecessary student information or duplicate entire student records.
+
+The request record must preserve its history. Do not delete rejected requests or previous approval decisions.
+
+## 2.2 Enforce unique identity associations
+
+Maintain a canonical Jaystarbliss-side identity association for each approved Build Buds account.
+
+A suitable collection is:
+
+`ecosystemIdentityLinks/{jaystarblissStudentId}`
+
+The record should include:
+
+- Canonical Jaystarbliss Student ID.
+- Jaystarbliss Firebase UID.
+- Approved Build Buds UID.
+- Identity verification status.
+- Approval request ID.
+- Approved by Super Admin UID.
+- Approved timestamp.
+- Last verification timestamp.
+- Revocation information.
+- Synchronization status.
+- Creation and update timestamps.
+
+Enforce a one-to-one mapping.
+
+One Jaystarbliss Student ID cannot be associated with two active Build Buds UIDs.
+
+One Build Buds UID cannot be associated with two Jaystarbliss Student IDs.
+
+Use Firestore transactions to prevent race conditions when creating, replacing or revoking mappings.
+
+If the same identity is already linked, return the existing mapping rather than creating a duplicate.
+
+If an identity conflict exists, reject the operation and explain the conflict.
+
+Never silently replace an existing approved mapping.
+
+A replacement must require an explicit, audited unlink/review process.
+
+## 2.3 Implement a protected Build Buds student-search endpoint
+
+Build Buds administrators need a secure way to find the official Jaystarbliss student they intend to match.
+
+Create an authenticated endpoint in the existing Build Buds integration router.
+
+Suggested contract:
+
+`POST /api/v1/integrations/build-buds/students/search`
+
+Request fields:
+
+- `query`
+- `searchType`, where appropriate.
+- Optional school identifier.
+- Pagination cursor and limit where supported.
+
+Support searches by:
+
+- Official Student ID.
+- Full name.
+- Registered email, where permitted.
+- School.
+
+Require valid Build Buds service authentication using the existing V1.1 HMAC verification.
+
+Do not expose a public student directory.
+
+Do not allow unrestricted Firestore queries.
+
+The search implementation must:
+
+1. Validate and sanitize input.
+2. Enforce rate limits.
+3. Search the canonical official student records.
+4. Distinguish records in `students` and `individualStudents`.
+5. Resolve the associated user account correctly.
+6. Confirm that the account is a legitimate student.
+7. Check that the account is active and not suspended or revoked.
+8. Check existing identity-link conflicts.
+9. Return only the minimum information necessary for matching.
+
+The search response should contain:
+
+- Official Student ID.
+- Student display name.
+- School name and identifier.
+- Verification status.
+- Masked registered email where useful.
+- Whether an active Build Buds link already exists.
+- A safe indication of any account restriction.
+
+Do not return:
+
+- Password information.
+- Firebase ID tokens.
+- Full student documents.
+- Parent contact details.
+- Medical information.
+- Financial information.
+- Private academic or examination records.
+- Unnecessary personal information.
+
+A name match alone must never constitute authoritative identity verification.
+
+Where multiple students have similar names, return the limited matching options and require the Build Buds administrator to select the correct record based on additional permitted identifiers.
+
+Protect the endpoint from enumeration and abuse.
+
+## 2.4 Receive and validate Build Buds linking requests
+
+Create an authenticated server-to-server endpoint for the confirmed Build Buds proposal.
+
+Suggested contract:
+
+`POST /api/v1/integrations/build-buds/identity-link-requests`
+
+It must:
+
+- Verify the signed request using the existing Build Buds service credentials.
+- Validate the request envelope.
+- Validate the Build Buds UID.
+- Validate the official Jaystarbliss Student ID.
+- Re-fetch the authoritative Jaystarbliss student record.
+- Check that the student is verified and active.
+- Check whether either account is already linked.
+- Check for conflicting pending requests.
+- Record the request as awaiting Jaystarbliss Super Admin review.
+- Generate an audit record.
+- Generate a Super Admin notification.
+- Return a structured response with the request ID and status.
+
+Never trust names, school names, email addresses or entitlement claims simply because Build Buds submitted them.
+
+Use the submitted Student ID only as a lookup key. Derive the authoritative student information from Jaystarbliss records.
+
+The endpoint must not approve or activate an identity link.
+
+## 2.5 Implement the Jaystarbliss Super Admin approval interface
+
+Add a proper section to the existing Admin Ecosystem area.
+
+Do not create an unrelated administrator dashboard if the current ecosystem administration interface can be extended.
+
+The interface should have a dedicated section called:
+
+**Build Buds Identity-Link Requests**
+
+Display:
+
+- Pending requests.
+- Approved requests.
+- Rejected requests.
+- Synchronization failures.
+- Recently revoked links.
+
+Each pending request should display the information needed to distinguish the accounts:
+
+**Build Buds account**
+- Display name.
+- Build Buds UID, safely abbreviated.
+- Registered email where permitted.
+- Existing link status.
+
+**Jaystarbliss student**
+- Official Student ID.
+- Official name.
+- School name.
+- Verification status.
+- Relevant identity-matching evidence.
+- Existing link/conflict status.
+
+Provide the following actions:
+
+- Review request.
+- Approve identity link.
+- Reject request.
+- Request additional verification.
+- View previous decisions.
+- Retry synchronization where appropriate.
+
+Only authorized Jaystarbliss Super Administrators may approve or reject identity-link requests.
+
+Tutors, staff, school administrators and Build Buds administrators must not be able to approve Jaystarbliss identity links.
+
+Every approval or rejection must record:
+
+- Acting administrator UID.
+- Timestamp.
+- Decision.
+- Reason or note.
+- Request ID.
+- Relevant identity IDs.
+- Previous and resulting status.
+
+Approval must require a deliberate confirmation step.
+
+Rejecting a request must preserve the evidence and decision history.
+
+## 2.6 Complete the approved synchronization lifecycle
+
+The approval workflow must be durable across the two applications.
+
+Use this sequence:
+
+1. Build Buds submits an identity-link request.
+2. Jaystarbliss validates it.
+3. Jaystarbliss stores the pending request.
+4. Jaystarbliss notifies its Super Admin.
+5. Super Admin approves or rejects.
+6. If approved, Jaystarbliss creates the canonical association using a Firestore transaction.
+7. Jaystarbliss dispatches a signed `student.identity_link_approved` webhook to Build Buds.
+8. Build Buds verifies the signature and event.
+9. Build Buds creates its local mapping and reverse index.
+10. Build Buds acknowledges successful synchronization.
+11. Jaystarbliss marks the request synchronized and records the acknowledgement.
+12. The association becomes fully active.
+
+If the webhook fails, retain the approved request in a state such as `APPROVED_SYNC_PENDING`.
+
+Do not pretend that synchronization succeeded.
+
+Retries must be idempotent and safe.
+
+Use persistent event and delivery tracking. A retried webhook must not create another identity association, notification or audit decision.
+
+Use explicit state names consistently across both applications.
+
+Recommended lifecycle:
+
+- `PENDING_JAYSTARBLISS_APPROVAL`
+- `APPROVED_SYNC_PENDING`
+- `ACTIVE`
+- `REJECTED`
+- `SYNC_FAILED`
+- `REVOKED`
+
+Update the Build Buds contract documentation to match the actual implementation.
+
+## 2.7 Add an immutable audit trail
+
+Every identity-link lifecycle action must be auditable.
+
+Record:
+
+- Request submission.
+- Search/verification outcome at a safe summary level.
+- Super Admin decision.
+- Link creation.
+- Synchronization attempt.
+- Synchronization acknowledgement.
+- Failed synchronization.
+- Manual retry.
+- Replacement request.
+- Unlinking.
+- Revocation.
+
+Audit records must be append-only from ordinary application access.
+
+Do not expose raw HMAC signatures, authentication tokens or unnecessary student data in audit logs.
+
+---
+
+# PART 3 — P0: SEPARATE IDENTITY LINKING FROM PRIVATE HUB ENTITLEMENT
+
+This distinction is mandatory.
+
+An approved identity link means the two accounts belong to the same verified student.
+
+It does not mean the student has Private Hub publishing access.
+
+The existing `private-hub.ts` evaluator is the authoritative policy layer. Preserve and strengthen it.
+
+## 3.1 Preserve the entitlement rules
+
+Only an explicit authoritative Private Hub grant or a currently active entitlement source that explicitly authorizes Private Hub access may grant publishing eligibility.
+
+The following must never grant Private Hub access by themselves:
+
+- Successful SSO.
+- Approved account linking.
+- Active school affiliation.
+- Generic programme enrolment.
+- A local Build Buds student role.
+- A Build Buds administrator decision.
+- A browser-supplied boolean.
+
+Continue to enforce:
+
+- Active student identity.
+- Valid student role.
+- Active account.
+- No suspension or revocation.
+- No prohibited portal restriction.
+- Explicit Private Hub grant.
+- No expired entitlement.
+- No failed authoritative entitlement lookup.
+- Correct historical-account restrictions.
+
+An explicit revocation must override previous approval.
+
+Missing or inconsistent entitlement records must fail closed.
+
+## 3.2 Keep separate status fields
+
+Maintain distinct concepts:
+
+**Identity status**
+
+- Pending approval.
+- Verified.
+- Active link.
+- Rejected.
+- Revoked.
+
+**Private Hub entitlement**
+
+- Active.
+- Not granted.
+- Expired.
+- Suspended.
+- Revoked.
+- Unknown or verification failed.
+
+Never convert an identity-link approval into an entitlement grant.
+
+## 3.3 Make authorization fresh and authoritative
+
+Review the Build Buds authorization contract:
+
+`POST /api/v1/integrations/build-buds/students/authorize-post`
+
+Continue to ensure it checks:
+
+- The approved identity association.
+- The canonical Jaystarbliss Student ID.
+- The supplied Build Buds UID.
+- The requested action.
+- The current official student status.
+- Current Private Hub entitlement.
+
+The API must reject a Build Buds UID that does not match the approved association.
+
+Return a clear structured response, including:
+
+- `authorized`
+- `jaystarblissStudentId`
+- `identityStatus`
+- `privateHubAccess`
+- `explicitPrivateHubGrant`
+- `schoolAffiliationOnly`
+- `entitlementLastUpdatedAt`
+- A safe reason code.
+
+Do not expose unnecessary student records.
+
+---
+
+# PART 4 — P0: COMPLETE SSO IN BOTH DIRECTIONS
+
+The goal is for an approved student to move between Jaystarbliss Studios and Build Buds without maintaining duplicate accounts or passwords.
+
+SSO and identity linking are different operations.
+
+Identity linking establishes the approved relationship between accounts.
+
+SSO authenticates a user against that already-established relationship.
+
+## 4.1 Repair the existing SSO implementation
+
+Reuse:
+
+- `api/_lib/ecosystem/sso.ts`
+- `api/_lib/ecosystem/firestore-adapters.ts`
+- `api/_lib/ecosystem/build-buds-router.ts`
+- `src/pages/BuildBudsSsoStart.tsx`
+- `src/services/ecosystemService.ts`
+
+Review both existing endpoints:
+
+- `POST /api/v1/integrations/build-buds/sso/authorize`
+- `POST /api/v1/integrations/build-buds/sso/exchange`
+
+Do not allow SSO to silently create or approve an identity association.
+
+## 4.2 Require an active approved mapping
+
+Before Jaystarbliss issues a Build Buds authorization code, it must resolve the approved identity association.
+
+Confirm that:
+
+- The official student exists.
+- The student account is active.
+- The student identity is verified.
+- An approved, active Build Buds identity association exists.
+- The associated Build Buds UID is the one recorded in the approved mapping.
+- Neither side has an active revocation or restriction affecting authentication.
+
+If no approved mapping exists, return a structured error such as:
+
+`IDENTITY_LINK_REQUIRED`
+
+Direct the user to the identity-linking process.
+
+Do not create a new identity association during the SSO exchange.
+
+Do not automatically link accounts by matching email addresses.
+
+## 4.3 Implement secure authorization-code issuance
+
+When a verified student requests Build Buds access:
+
+1. Verify the Firebase ID token against the Jaystarbliss Firebase project.
+2. Resolve the student's canonical official identity.
+3. Resolve the approved Build Buds association.
+4. Validate the requested redirect URI against the existing allowlist.
+5. Validate the client and original request.
+6. Generate a cryptographically secure, short-lived, single-use code.
+7. Persist only a hash of the code.
+8. Bind the code to:
+   - Jaystarbliss Student ID.
+   - Jaystarbliss UID.
+   - Approved Build Buds UID.
+   - Build Buds client ID.
+   - Redirect URI.
+   - Original state.
+   - Original nonce.
+   - Issued timestamp.
+   - Expiration timestamp.
+9. Return the code and original state to the validated callback URL.
+
+The code must expire quickly, retain the existing approximately 60-second lifetime, and be consumable only once.
+
+Use persistent atomic consumption across Netlify serverless instances.
+
+Do not place Firebase ID tokens, Firebase Custom Tokens or service secrets in redirect URLs.
+
+## 4.4 Correct the exchange behaviour
+
+When Build Buds exchanges the code:
+
+- Verify the Build Buds service's HMAC signature.
+- Verify the code hash.
+- Confirm the code is unused and unexpired.
+- Confirm the client ID.
+- Confirm the exact redirect URI.
+- Confirm state and nonce.
+- Confirm the approved identity association is still active.
+- Confirm the Build Buds UID matches the approved record.
+- Re-check the current authoritative student account status.
+
+Do not call an unrestricted identity-link upsert that creates a new relationship during login.
+
+If the approved association is missing, revoked or inconsistent, reject the exchange.
+
+Return the authoritative student identity, approved Build Buds UID and entitlement status needed by Build Buds.
+
+Build Buds is responsible for minting the Custom Token for its own independent Firebase project.
+
+Jaystarbliss must never mint a Firebase Custom Token using Build Buds' Firebase service account.
+
+## 4.5 Support launch from the Jaystarbliss portal
+
+Add a clear **Open Build Buds** action in the appropriate student portal navigation or application launcher.
+
+It must not require students to register again.
+
+Use a secure initiation process:
+
+1. The authenticated student clicks Open Build Buds.
+2. The browser requests a new SSO start from the Build Buds server.
+3. Build Buds generates its own cryptographic state, nonce and callback binding.
+4. The user is redirected to the Jaystarbliss SSO handoff page.
+5. Jaystarbliss verifies the existing logged-in student.
+6. Jaystarbliss checks the approved identity mapping.
+7. Jaystarbliss issues the one-time authorization code.
+8. The student returns to the Build Buds callback.
+9. Build Buds exchanges the code and authenticates the existing Build Buds UID.
+
+Reuse the existing Build Buds start endpoint and existing Jaystarbliss handoff route where possible.
+
+Ensure that the student is returned to an appropriate Build Buds destination after successful authentication.
+
+## 4.6 Support launch from Build Buds to the Jaystarbliss portal
+
+The reciprocal direction must also work.
+
+An authenticated Build Buds user should be able to choose **Open Jaystarbliss Student Portal**.
+
+Build Buds must resolve the user's approved identity mapping and initiate a protected handoff.
+
+Jaystarbliss must verify the association before signing the user into the corresponding Jaystarbliss account.
+
+Do not use the Build Buds display name or email as an identity credential.
+
+If the Build Buds account is not linked, direct the user to the account-linking process.
+
+Do not silently sign the user into a different Jaystarbliss account because two accounts share an email address.
+
+Where the existing Firebase authentication system cannot securely complete a cross-project sign-in without a server-issued credential or approved identity handoff, implement the necessary secure token exchange. Do not simulate SSO by storing passwords or reusing ID tokens across Firebase projects.
+
+Test both launch directions with existing accounts.
+
+## 4.7 Clean up browser state
+
+After SSO:
+
+- Remove authorization code, state and nonce from the URL.
+- Do not persist bearer tokens in local storage.
+- Do not log sensitive callback parameters.
+- Prevent replay.
+- Prevent open redirects.
+- Provide actionable error messages for expired or invalid requests.
+
+---
+
+# PART 5 — P0: SYNCHRONIZE UNLINKING, REVOCATION AND SUSPENSION
+
+An approved identity association must be removable safely and consistently.
+
+Create or extend an authoritative unlink/revocation workflow.
+
+Possible request contract:
+
+`POST /api/v1/integrations/build-buds/identity-link-requests/{requestId}/unlink`
+
+The exact URL may follow the current routing conventions.
+
+When an authorized Jaystarbliss Super Admin revokes or unlinks a student:
+
+1. Update the canonical Jaystarbliss identity association.
+2. Record who performed the action and why.
+3. Mark the mapping revoked.
+4. Invalidate future SSO exchanges.
+5. Invalidate relevant existing Build Buds sessions through the integration's revocation mechanism.
+6. Send a signed `student.identity_link_revoked` webhook to Build Buds.
+7. Build Buds updates its local mapping and access state.
+8. Build Buds acknowledges successful processing.
+9. Jaystarbliss records the acknowledgement.
+
+Also synchronize these student events where applicable:
+
+- `student.entitlement_updated`
+- `student.entitlement_restored`
+- `student.suspended`
+- `student.revoked`
+- `student.session.logout`
+
+Entitlement revocation must not depend on unlinking the identity.
+
+A student may remain identity-linked while Private Hub access is revoked.
+
+Never delete audit history.
+
+If synchronization fails, retain the revocation event for retry and continue to deny access on the Jaystarbliss authorization endpoint.
+
+Revocation must fail closed. Do not leave an old active permission in place merely because Build Buds has not yet received its webhook.
+
+---
+
+# PART 6 — P1: RECEIVE PROJECT AND LINK SHARES FROM JAYSTARBLISS
+
+Build Buds must support receiving projects or submitted links from the Jaystarbliss student portal.
+
+Jaystarbliss should provide a secure sharing interface, but the receiving endpoint and destination enforcement must remain in Build Buds.
+
+## 6.1 Expose a safe destination-discovery endpoint
+
+Create a protected Build Buds API endpoint that allows Jaystarbliss to retrieve permitted destinations for the linked student.
+
+Potential contract:
+
+`GET /api/v1/integrations/jaystarbliss/share-destinations`
+
+Return only:
+
+- Permitted community feed availability.
+- Channels the student may use.
+- Groups the student may use.
+- Relevant destination identifiers.
+- Safe display labels.
+- Whether a destination is public, restricted or private.
+
+Do not expose private conversation messages, channel membership details unrelated to the request or the full internal community directory.
+
+Resolve the student's destination permissions using the approved Build Buds UID.
+
+## 6.2 Provide a protected sharing endpoint
+
+Implement an authenticated integration endpoint for receiving the share.
+
+A suggested route is:
+
+`POST /api/v1/integrations/jaystarbliss/share`
+
+Use the existing directional HMAC conventions or the agreed authenticated service-request contract.
+
+The endpoint must:
+
+- Authenticate the Jaystarbliss service.
+- Verify timestamp, nonce, signature and request body.
+- Require an active approved identity mapping.
+- Derive the author UID from the mapping.
+- Validate the source submission.
+- Validate ownership or explicit sharing permission.
+- Validate the requested destination.
+- Check destination-specific posting permissions.
+- Enforce Private Hub authorization for restricted publishing destinations.
+- Require secure HTTPS project URLs.
+- Sanitize the submitted title and description.
+- Preserve original student attribution.
+- Preserve the source submission identifier.
+- Prevent duplicate shares using an idempotency key.
+- Return a structured success or failure response.
+
+Never let Jaystarbliss choose an arbitrary Build Buds UID on behalf of a user.
+
+Do not allow a private student submission to be published to the public community feed.
+
+## 6.3 Support three destinations
+
+The sharing feature should support:
+
+**Community feed**
+
+Creates a community post using the verified Build Buds identity.
+
+**Community channel**
+
+Creates a permitted community message or post.
+
+**Community group or conversation**
+
+Creates a post only where the mapped student has permission to participate.
+
+The receiving endpoint must enforce all destination-specific permissions on the server.
+
+Do not rely on browser-side checks.
+
+Do not create a general-purpose endpoint that bypasses community rules.
+
+## 6.4 Preserve project information
+
+Where available, retain:
+
+- Original project title.
+- Project description.
+- Link URL.
+- Project category.
+- Submission ID.
+- Author identity.
+- Approved attribution preference.
+- Cover image.
+- Preview information.
+- Source application.
+- Original submission date.
+
+Avoid creating duplicate projects when the same submission is forwarded more than once.
+
+---
+
+# PART 7 — P1: IMPROVE LINK PREVIEWS FOR BUILD BUDS POSTS
+
+Inspect the existing Build Buds preview mechanism and coordinate the required metadata and response contract with Build Buds.
+
+The objective is that student posts containing external project links remain visually attractive even when the student has not uploaded a picture.
+
+Ensure the existing link-preview system prioritizes:
+
+1. A valid Open Graph image.
+2. A valid Twitter/X card image.
+3. Another verified preview image returned by the existing link-preview service.
+4. A polished fallback project card.
+
+Where no image exists, Build Buds must display an attractive fallback card rather than a broken image placeholder.
+
+Do not fabricate website screenshots or pretend a generated graphic is a real project screenshot.
+
+Ensure large preview images appear above the relevant post content where available, with responsive sizing and appropriate aspect ratios.
+
+Review:
+
+- Metadata extraction.
+- Image validation.
+- URL normalization.
+- SSRF protection.
+- Redirect handling.
+- Caching.
+- Error handling.
+- Preview rendering on mobile and desktop.
+
+Coordinate any necessary API contract with Build Buds. Do not duplicate its preview service in Jaystarbliss.
+
+---
+
+# PART 8 — P1: IMPROVE JAYSTARBLISS ECOSYSTEM INTERFACE
+
+## 8.1 Build Buds application launcher
+
+Add a recognizable Build Buds entry in the appropriate Jaystarbliss student portal navigation.
+
+The launcher should display:
+
+- Official Build Buds logo.
+- Build Buds name.
+- Short description.
+- Open Build Buds action.
+- Account-linking status where relevant.
+
+Display appropriate states:
+
+- Account linked.
+- Link request pending.
+- Link rejected.
+- Synchronization pending.
+- Account not yet linked.
+- Account revoked.
+
+Use the existing official Jaystarbliss design system.
+
+Do not unnecessarily redesign the entire student portal.
+
+## 8.2 Admin Ecosystem interface
+
+Improve the existing Admin Ecosystem section to provide:
+
+- Build Buds connection status.
+- API and contract version.
+- Authenticated communication status.
+- Pending identity-link requests.
+- Approved associations.
+- Rejected requests.
+- Revoked links.
+- Synchronization failures.
+- Failed webhook counts.
+- Recent integration diagnostics.
+- Last verified communication.
+- Last successful SSO.
+- Last successful webhook.
+- Last entitlement check.
+
+Add an identity-link approval queue with appropriate filters and clear actions.
+
+The interface must distinguish `APPROVED_SYNC_PENDING` from `ACTIVE`.
+
+A request is not fully synchronized merely because the Jaystarbliss side has approved it.
+
+Never display secrets or raw authorization values.
+
+## 8.3 Notifications
+
+Create in-app notifications for Jaystarbliss Super Administrators when a new Build Buds identity-link request arrives.
+
+Notifications should contain a safe summary and a direct link to the approval interface.
+
+Also provide notifications for:
+
+- Synchronization failures requiring administrator attention.
+- Successful identity-link synchronization where useful.
+- Revocation events.
+- Failed webhook processing.
+
+Do not expose sensitive student information in push notification previews.
+
+Do not send promotional emails for operational identity events.
+
+---
+
+# PART 9 — P1: KEEP OFFICIAL SHOWCASE FORWARDING WORKING
+
+Build Buds already has a Showcase submission process which forwards student projects to Jaystarbliss for editorial review.
+
+Preserve and verify this functionality.
+
+Inspect:
+
+- Existing Showcase submission API.
+- `api/_lib/ecosystem/showcase.ts`.
+- Existing Firestore adapters.
+- Build Buds webhook handling.
+- Jaystarbliss Showcase administration pages.
+- Showcase review and status updates.
+
+Ensure that:
+
+- Only permitted and eligible submissions can enter the Showcase queue.
+- Publicity consent is verified.
+- Attribution preferences are respected.
+- Original project ownership is preserved.
+- Duplicate submissions are prevented.
+- Admin review is required before public publication.
+- Status changes synchronize back to Build Buds.
+- Synchronization retries do not duplicate records.
+
+Do not automatically publish a Build Buds project simply because it has been submitted to the Showcase.
+
+Test the entire submission, review, approval, rejection, changes-requested and publication-status flow.
+
+---
+
+# PART 10 — P0: HMAC, WEBHOOKS AND INTEGRATION SECURITY
+
+Preserve the existing V1.1 directional security conventions.
+
+Jaystarbliss must authenticate outbound requests and sign outbound webhooks using the correct directional credentials.
+
+Review:
+
+- `api/_lib/ecosystem/security.ts`
+- The webhook dispatcher.
+- The existing Build Buds service-key verification.
+- Persistent nonce storage.
+- Webhook delivery tracking.
+- Existing API health checks.
+
+## 10.1 Directional credentials
+
+Verify that the mapping between the two environments is consistent.
+
+For Jaystarbliss outbound service authentication to Build Buds, coordinate with:
+
+- Build Buds `JBS_INBOUND_SERVICE_*` or agreed inbound credential configuration.
+
+For Jaystarbliss outbound webhooks to Build Buds, coordinate with:
+
+- Build Buds `JBS_INBOUND_WEBHOOK_*`.
+
+For Build Buds outbound service authentication to Jaystarbliss, coordinate with:
+
+- Jaystarbliss `BUILD_BUDS_API_KEY`
+- Jaystarbliss `BUILD_BUDS_KEY_ID`
+
+For Jaystarbliss webhook signing, coordinate with:
+
+- Jaystarbliss `BUILD_BUDS_WEBHOOK_SECRET`
+- Jaystarbliss `BUILD_BUDS_WEBHOOK_KEY_ID`
+
+Preserve independent key sets for service requests and webhook signing.
+
+Do not assume that the service-request key and webhook key are interchangeable.
+
+Verify the exact key ID, secret and canonical payload agreement on both repositories.
+
+## 10.2 Webhook security
+
+Every webhook must include and validate the agreed:
+
+- API version.
+- Service ID.
+- Key ID.
+- Timestamp.
+- Nonce.
+- Event ID.
+- Delivery ID.
+- HMAC signature.
+
+Preserve the exact raw request body for signature verification.
+
+Use persistent replay protection and event deduplication.
+
+Support retries safely.
+
+Use acknowledgements so the sender knows whether the receiver has processed the event.
+
+Never mark a failed webhook as successful merely because the HTTP endpoint responded.
+
+## 10.3 Retry and failure management
+
+Add or extend the integration retry mechanism.
+
+Support safe retries for:
+
+- Identity-link approvals.
+- Identity-link revocations.
+- Student entitlement changes.
+- Student suspension.
+- Student restoration.
+- Session invalidation.
+- Showcase status updates.
+
+Keep an event delivery record with:
+
+- Event ID.
+- Delivery ID.
+- Event type.
+- Attempt count.
+- Last attempt time.
+- Last response status.
+- Last error.
+- Next retry time.
+- Final delivery state.
+
+Provide administrators with a safe retry action where appropriate.
+
+Do not allow an administrator to modify the original event payload during retry.
+
+---
+
+# PART 11 — FIRESTORE SECURITY RULES AND DATA PROTECTION
+
+Inspect the existing `firestore.rules` and server-side access patterns.
+
+For the new identity-link collections:
+
+- Only Jaystarbliss Super Admins may approve or reject requests through the appropriate server-controlled workflow.
+- Students cannot write their own approved identity association.
+- Tutors and school administrators cannot approve Build Buds links.
+- Build Buds clients cannot directly write Jaystarbliss identity-link records.
+- Sensitive identity-link records must not be globally readable.
+- Pending requests must not be accessible to unrelated students or school users.
+- Audit records must not be editable or deletable through ordinary client access.
+- Server-owned records must be written through trusted server-side code.
+
+Do not rely on hiding UI buttons for authorization.
+
+All privileged operations must verify the authenticated actor's role on the server.
+
+Preserve existing legitimate student, parent, tutor and school portal permissions.
+
+Run the Firestore emulator security-rule suite after changes.
+
+---
+
+# PART 12 — ENVIRONMENT VARIABLES AND DEPLOYMENT CONFIGURATION
+
+The user believes the environment variables have already been configured.
+
+Do not ask for all secrets again.
+
+Do not change working production values without evidence.
+
+First inspect the actual code references and current environment-variable requirements.
+
+Verify the presence and configuration status of the relevant variables without printing their values.
+
+Review these existing Jaystarbliss integration variables and their actual usage:
+
+- `BUILD_BUDS_BASE_URL`
+- `BUILD_BUDS_API_KEY`
+- `BUILD_BUDS_KEY_ID`
+- `BUILD_BUDS_API_KEY_PREVIOUS`
+- `BUILD_BUDS_KEY_ID_PREVIOUS`
+- `BUILD_BUDS_WEBHOOK_URL`
+- `BUILD_BUDS_WEBHOOK_SECRET`
+- `BUILD_BUDS_WEBHOOK_KEY_ID`
+- `BUILD_BUDS_WEBHOOK_SECRET_PREVIOUS`
+- `BUILD_BUDS_WEBHOOK_KEY_ID_PREVIOUS`
+- `BUILD_BUDS_ALLOWED_REDIRECT_HOSTS`
+- `BUILD_BUDS_SSO_CALLBACK_URL`
+- `ECOSYSTEM_ALLOWED_ORIGINS`
+- `ECOSYSTEM_PSEUDONYM_SALT`
+- Any Firebase Admin credentials already required by the existing integration.
+
+Also verify the relevant service and webhook credentials against the exact Build Buds configuration documented in:
+
+`BUILDBUDS-INTEGRATION-SETUP.md`
+
+Ensure the default callback URL is consistent with:
+
+`https://buildbuds.jaystarblissstudios.com/auth/jaystarbliss/callback`
+
+Ensure production requests use HTTPS.
+
+Do not expose secret values in logs, the UI or the completion report.
+
+If a variable is missing, report:
+
+- Exact variable name.
+- Which application needs it.
+- Which side supplies the corresponding secret.
+- Whether it is required for SSO, service authentication or webhooks.
+- Whether it is a primary or rotation key.
+
+Do not invent additional environment variables unnecessarily.
+
+---
+
+# PART 13 — CORRECT THE EXISTING CI TYPE-CHECK FAILURE
+
+The repository's recent CI checks have reported failures in:
+
+`netlify/functions/examination-attempt.ts`
+
+The reported errors concern properties such as:
+
+- `examTitle`
+- `studentId`
+- `studentUid`
+- `studentName`
+- `schoolId`
+- `schoolName`
+- `className`
+- `subject`
+- `examId`
+
+The implementation must inspect the actual code and correct the TypeScript typing problem safely.
+
+Do not:
+
+- Disable the serverless function type-check.
+- Add broad `any` types merely to silence the compiler.
+- Remove examination functionality.
+- Weaken CI.
+- Hide the failure by skipping the build step.
+
+Make the smallest correct typing change and confirm that the original examination behaviour remains intact.
+
+Do not mix unrelated examination logic changes into the ecosystem integration implementation unless strictly necessary to repair the build.
+
+---
+
+# PART 14 — TESTING REQUIREMENTS
+
+Add or update automated tests for the entire integration.
+
+## Identity-search tests
+
+- Valid Build Buds service authentication.
+- Invalid HMAC rejected.
+- Invalid search input rejected.
+- Rate limits enforced.
+- Student ID matching.
+- Full-name matching.
+- Permitted email matching.
+- School matching.
+- Duplicate-name ambiguity.
+- Suspended student excluded or clearly restricted.
+- Already-linked student conflict.
+- Minimal response data.
+- No unrestricted directory export.
+
+## Identity-link approval tests
+
+- Valid Build Buds proposal creates pending request.
+- Invalid Build Buds service signature rejected.
+- Unverified student rejected.
+- Student not found rejected.
+- Already-linked student rejected.
+- Build Buds UID already linked elsewhere rejected.
+- Pending duplicate requests handled safely.
+- Only Jaystarbliss Super Admin can approve.
+- Tutor cannot approve.
+- School administrator cannot approve.
+- Build Buds administrator cannot approve.
+- Rejected request remains rejected.
+- Approval creates one authoritative mapping.
+- Duplicate approval is idempotent.
+- Failed synchronization remains pending.
+- Successful acknowledgement activates the link.
+- Conflicting mappings cannot be created through concurrent requests.
+
+## Entitlement tests
+
+- Identity approval does not grant Private Hub entitlement.
+- School affiliation alone does not grant access.
+- Generic programme enrolment alone does not grant access.
+- Explicit active Private Hub entitlement allows permitted publication.
+- Expired entitlement denies access.
+- Revoked entitlement denies access.
+- Suspension denies access.
+- Missing entitlement data fails closed.
+- Entitlement lookup failure fails closed.
+- A mismatched Build Buds UID is rejected.
+
+## SSO tests
+
+- Valid linked student can initiate SSO.
+- Unlinked student receives `IDENTITY_LINK_REQUIRED`.
+- Pending request cannot authenticate.
+- Rejected request cannot authenticate.
+- Revoked mapping cannot authenticate.
+- Invalid redirect URI rejected.
+- Invalid state rejected.
+- Invalid nonce rejected.
+- Expired authorization code rejected.
+- Replayed authorization code rejected.
+- Wrong service ID rejected.
+- Wrong client ID rejected.
+- Wrong Build Buds UID rejected.
+- Correct existing Build Buds UID is returned.
+- No duplicate account is created.
+- Email-only account adoption is rejected.
+- Entitlement is not granted by SSO.
+- Both launch directions work.
+
+## Webhook and synchronization tests
+
+- Valid webhook accepted.
+- Invalid signature rejected.
+- Event ID mismatch rejected.
+- Duplicate event safely deduplicated.
+- Replay nonce rejected.
+- Expired timestamp rejected.
+- Approval event updates Build Buds.
+- Revocation event updates Build Buds.
+- Entitlement changes synchronize.
+- Suspension synchronizes.
+- Restoration synchronizes.
+- Failed delivery can be retried.
+- Acknowledgement is recorded.
+- Retried events never create duplicate identities.
+
+## Cross-platform sharing tests
+
+- Valid Build Buds destination list returned.
+- Private channel is not exposed to unauthorized student.
+- Unauthorized destination rejected.
+- Unlinked student cannot share as a linked student.
+- Private submission cannot be publicly forwarded.
+- Original author attribution preserved.
+- Duplicate share deduplicated.
+- Unsafe URL rejected.
+- Unauthorized identity rejected.
+
+Run all relevant existing tests and the new tests.
+
+At minimum, execute:
+
+`npm run lint`
+
+`npm run test`
+
+`npm run test:ecosystem`
+
+Run the Firestore emulator security-rule suite and the production build.
+
+Also inspect the GitHub Actions results.
+
+Do not weaken or remove existing tests merely to obtain a passing result.
+
+---
+
+# PART 15 — LIVE INTEGRATION TEST PLAN
+
+After code changes, produce a practical staging test plan.
+
+The following complete sequence must eventually be tested using real staging environments:
+
+### Test A — Identity linking
+
+1. Create or select an existing Build Buds student account.
+2. Search for the official Jaystarbliss student.
+3. Select the correct match.
+4. Submit the proposed link.
+5. Confirm the request appears in Jaystarbliss Admin Center.
+6. Log in as a Jaystarbliss Super Admin.
+7. Review the request.
+8. Approve it.
+9. Confirm Build Buds receives the signed approval event.
+10. Confirm Build Buds writes the local mapping and reverse index.
+11. Confirm Jaystarbliss receives the synchronization acknowledgement.
+12. Confirm both platforms display the same active association.
+
+### Test B — SSO from Build Buds
+
+1. Start from the approved Build Buds account.
+2. Select Open Jaystarbliss.
+3. Complete the secure handoff.
+4. Confirm the correct Jaystarbliss student account is recognized.
+5. Confirm there is no duplicate account.
+
+### Test C — SSO from Jaystarbliss
+
+1. Start from the approved Jaystarbliss student portal.
+2. Select Open Build Buds.
+3. Complete the secure handoff.
+4. Confirm the existing Build Buds UID is authenticated.
+5. Confirm the student's existing projects, posts, messages and profile remain intact.
+
+### Test D — Entitlement
+
+1. Test an identity-linked student without Private Hub access.
+2. Confirm that the student cannot publish restricted content.
+3. Grant an explicit Private Hub entitlement through the appropriate Jaystarbliss authority.
+4. Verify that permitted publishing works.
+5. Revoke entitlement.
+6. Verify that restricted publishing is immediately denied by live authorization checks.
+
+### Test E — Revocation
+
+1. Revoke the identity association through Jaystarbliss.
+2. Confirm a signed webhook is delivered.
+3. Confirm Build Buds marks the link revoked.
+4. Confirm future SSO fails.
+5. Confirm protected publishing fails.
+6. Confirm the audit history is preserved.
+
+### Test F — Cross-platform sharing
+
+1. Select an existing eligible student project or link in Jaystarbliss.
+2. Retrieve permitted Build Buds destinations.
+3. Choose a community channel, group or community feed.
+4. Preview and confirm.
+5. Confirm Build Buds creates the correct destination record.
+6. Verify original authorship and source submission.
+7. Repeat the same request and verify deduplication.
+
+Never test by granting unrestricted real student data access or by using a real student's account without the required authorization.
+
+---
+
+# PART 16 — COMPLETION REPORT
+
+When implementation is complete, provide a precise report containing:
+
+1. Files inspected.
+2. Files changed.
+3. Existing modules reused.
+4. New endpoints created.
+5. New or modified Firestore collections.
+6. Identity-link request lifecycle.
+7. Super Admin notification and approval functionality.
+8. Synchronization and acknowledgement implementation.
+9. SSO in both directions.
+10. Entitlement enforcement.
+11. Revocation and suspension synchronization.
+12. Project-sharing integration.
+13. Firestore security-rule changes.
+14. Tests executed and exact results.
+15. GitHub Actions status.
+16. Environment variables confirmed as present or missing, without revealing secret values.
+17. Remaining Build Buds implementation requirements.
+18. Remaining manual Netlify or Firebase configuration.
+19. Live integration tests that are still outstanding.
+
+Clearly distinguish:
+
+- Implemented and tested locally.
+- Passing automated tests.
+- Configured but not live-verified.
+- Live-verified in staging.
+- Not yet implemented.
+
+Do not claim that the two applications are fully linked simply because the code compiles or environment variables exist.
+
+## Final acceptance criteria
+
+The integration is complete only when:
+
+- A Build Buds administrator can securely propose a match.
+- Jaystarbliss can authoritatively verify the student.
+- A Jaystarbliss Super Admin can approve or reject the request.
+- Both applications agree on the same approved account association.
+- The correct existing accounts remain intact.
+- SSO works in both directions without duplicate registrations.
+- Identity linking does not grant Private Hub access.
+- Private Hub publishing requires a separate active Jaystarbliss entitlement.
+- Revocations and suspensions synchronize safely.
+- Failed synchronization can be retried without duplication.
+- Build Buds projects can be shared from Jaystarbliss into permitted Build Buds destinations.
+- All privileged actions are authorized, auditable and protected.
+
+The desired result is a properly integrated ecosystem in which Jaystarbliss Studios remains the official student identity and entitlement authority, while Build Buds operates as an independent community and project-building platform.

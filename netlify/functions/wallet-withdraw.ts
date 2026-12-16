@@ -530,7 +530,7 @@ export const handler: Handler = async (event) => {
 
         await disbRef.set({
           staffId: decoded.uid,
-          staffName: `${user.name || decoded.email || "Admin"} (Treasury)`,
+          staffName: `${String((user as Record<string, any>).name || (user as Record<string, any>).fullName || decoded.email || "Admin")} (Treasury)`,
           source: "ADMIN_TREASURY_DISBURSAL",
           amount,
           grossAmount: amount,

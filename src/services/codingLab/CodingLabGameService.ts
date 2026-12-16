@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   setDoc,
   where,
@@ -32,7 +33,10 @@ import {
   executeCodingLabProgram,
 } from '../../../api/_lib/coding-lab-game/interpreter';
 import { fetchAcademicStudentsFallback } from '../../lib/academicFallback';
-import { createUnifiedAssignmentOrActivity } from '../../lib/academicSyncEngine';
+import {
+  createUnifiedAssignmentOrActivity,
+  resolveParentLinkedChildren,
+} from '../../lib/academicSyncEngine';
 import {
   buildStudentCodingLabReport,
   chunkIdsForFirestoreInQuery,
@@ -40,6 +44,16 @@ import {
   type TutorStudentCategory,
   type TutorStudentCodingLabReport,
 } from '../../lib/tutorCodingLabAnalytics';
+import {
+  buildAdminCodingLabReportRecord,
+  classifyAdminCodingLabSegment,
+  extractDateKeyFromIso,
+  extractMonthKeyFromIso,
+  normalizeTimestampToIso,
+  type AdminCodingLabGameRunMetric,
+  type AdminCodingLabLearnerProfile,
+  type AdminCodingLabReportRecord,
+} from '../../lib/adminCodingLabAnalytics';
 import type {
   CodingLabGameEvidence,
   CodingLabLearningPath,
@@ -1496,6 +1510,14 @@ export function subscribeStudentCompletedLevels(params: {
   );
 }
 
+export function buildTutorCodingLabReportsFromProgress(
+  assignedLearners: StudioAssignedLearner[],
+  progressByDocId: Map<string, StudentCodingLabProgressSummary>,
+  completedRecordsByDocId?: Map<string, StudentLevelCompletionRecord[]>
+): TutorStudentCodingLabReport[] {
+  return buildReportsFromProgressMap(assignedLearners, progressByDocId, completedRecordsByDocId);
+}
+
 /**
  * Quota-safe summary-only cohort loader (no N+1 `completedLevels` subcollection scans).
  */
@@ -1506,6 +1528,455 @@ export async function fetchTutorCodingLabStudentProgress(params: {
     assignedLearners: params.assignedLearners,
   });
   return buildReportsFromProgressMap(params.assignedLearners, progressByDocId);
+}
+
+export interface ParentCodingLabChild extends StudioAssignedLearner {
+  candidateProgressIds: string[];
+}
+
+export async function fetchParentChildrenForCodingLab(
+  parentUid?: string,
+  parentEmail?: string
+): Promise<ParentCodingLabChild[]> {
+  try {
+    const profiles = await resolveParentLinkedChildren(parentUid, parentEmail);
+    return profiles.map((p) => {
+      const candidateProgressIds = Array.from(
+        new Set(
+          [p.studentUid, p.id, ...(Array.isArray(p.allIds) ? p.allIds : [])]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 4);
+      const isSchoolStudent = Boolean(p.isSchoolStudent);
+      return {
+        id: p.id,
+        uid: String(p.studentUid || p.id).trim(),
+        fullName: p.fullName,
+        className: p.className || 'General',
+        schoolId: isSchoolStudent ? p.schoolId || 'school' : 'private',
+        schoolName: isSchoolStudent ? p.schoolName || 'Partner School' : 'Private / Family Track',
+        programName: p.programName || 'Coding & Technology',
+        isSchoolStudent,
+        learnerCategory: isSchoolStudent ? 'school' : 'private',
+        candidateProgressIds,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function buildParentChildrenCodingLabReports(
+  children: ParentCodingLabChild[],
+  progressByDocId: Map<string, StudentCodingLabProgressSummary>,
+  completedRecordsByDocId?: Map<string, StudentLevelCompletionRecord[]>
+): TutorStudentCodingLabReport[] {
+  return children
+    .map((child) => {
+      const matchedDocId =
+        child.candidateProgressIds.find((cid) => progressByDocId.has(cid)) || null;
+      const progress = matchedDocId ? progressByDocId.get(matchedDocId) || null : null;
+      const detailsLoaded = Boolean(matchedDocId && completedRecordsByDocId?.has(matchedDocId));
+      const completedRecords =
+        matchedDocId && completedRecordsByDocId?.has(matchedDocId)
+          ? completedRecordsByDocId.get(matchedDocId) || []
+          : [];
+
+      return buildStudentCodingLabReport({
+        learner: child,
+        progress,
+        completedRecords,
+        detailsLoaded,
+        progressDocId: matchedDocId || child.uid || child.id || null,
+      });
+    })
+    .sort((a, b) => {
+      if (b.completedCount !== a.completedCount) return b.completedCount - a.completedCount;
+      return a.learner.fullName.localeCompare(b.learner.fullName);
+    });
+}
+
+/**
+ * Quota-safe direct `getDoc` snapshot for a parent's linked children (uses `allow get` only; no collection scans).
+ */
+export async function fetchParentChildrenCodingLabSnapshot(params: {
+  children: ParentCodingLabChild[];
+}): Promise<Map<string, StudentCodingLabProgressSummary>> {
+  const uniqueIds = Array.from(
+    new Set(params.children.flatMap((c) => c.candidateProgressIds).filter(Boolean))
+  ).slice(0, 30);
+
+  const progressByDocId = new Map<string, StudentCodingLabProgressSummary>();
+  if (uniqueIds.length === 0) return progressByDocId;
+
+  await Promise.all(
+    uniqueIds.map(async (docId) => {
+      const snap = await getDoc(doc(db, 'codingLabProgress', docId)).catch(() => null);
+      if (snap?.exists()) {
+        progressByDocId.set(snap.id, {
+          ...(snap.data() as StudentCodingLabProgressSummary),
+          studentUid: snap.id,
+        });
+      }
+    })
+  );
+
+  return progressByDocId;
+}
+
+/**
+ * Direct document `onSnapshot` listeners for a parent's linked children (respects `allow get`, quota-safe).
+ */
+export function subscribeParentChildrenCodingLabProgress(params: {
+  children: ParentCodingLabChild[];
+  onUpdate: (progressByDocId: Map<string, StudentCodingLabProgressSummary>) => void;
+  onError?: (error: Error) => void;
+}): Unsubscribe {
+  const uniqueIds = Array.from(
+    new Set(params.children.flatMap((c) => c.candidateProgressIds).filter(Boolean))
+  ).slice(0, 30);
+
+  if (uniqueIds.length === 0) {
+    params.onUpdate(new Map());
+    return () => {};
+  }
+
+  const currentMap = new Map<string, StudentCodingLabProgressSummary>();
+  let active = true;
+  let settledCount = 0;
+
+  const emit = () => {
+    if (!active) return;
+    params.onUpdate(new Map(currentMap));
+  };
+
+  const unsubscribes = uniqueIds.map((docId) =>
+    onSnapshot(
+      doc(db, 'codingLabProgress', docId),
+      (snap) => {
+        if (snap.exists()) {
+          currentMap.set(snap.id, {
+            ...(snap.data() as StudentCodingLabProgressSummary),
+            studentUid: snap.id,
+          });
+        } else {
+          currentMap.delete(docId);
+        }
+        settledCount += 1;
+        if (settledCount >= uniqueIds.length || snap.exists()) {
+          emit();
+        }
+      },
+      () => {
+        // Ignore individual candidate IDs that do not belong to the parent or do not exist
+        settledCount += 1;
+        if (settledCount >= uniqueIds.length) {
+          emit();
+        }
+      }
+    )
+  );
+
+  return () => {
+    active = false;
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+  };
+}
+
+export interface AdminSystemCodingLabSnapshot {
+  records: AdminCodingLabReportRecord[];
+  gameRuns: AdminCodingLabGameRunMetric[];
+  schools: Array<{ id: string; name: string }>;
+}
+
+/**
+ * Bounded admin-only system-wide Coding Lab snapshot across partner schools, individual private
+ * learners, parent-linked private learners, and any orphan user accounts with Coding Lab activity.
+ */
+export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCodingLabSnapshot> {
+  const [studentsSnap, indivSnap, progressSnap, runsSnap, schoolsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'students'), limit(500))).catch(() => null),
+    getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => null),
+    getDocs(query(collection(db, 'codingLabProgress'), limit(500))).catch(() => null),
+    getDocs(
+      query(collection(db, 'codingLabGameRuns'), orderBy('createdAt', 'desc'), limit(500))
+    ).catch(() =>
+      getDocs(query(collection(db, 'codingLabGameRuns'), limit(500))).catch(() => null)
+    ),
+    getDocs(query(collection(db, 'schools'), limit(150))).catch(() => null),
+  ]);
+
+  const schoolNameById = new Map<string, string>();
+  const schoolsMap = new Map<string, string>();
+  if (schoolsSnap) {
+    for (const d of schoolsSnap.docs) {
+      const s = d.data() as Record<string, any>;
+      const name = String(s.schoolName || s.name || '').trim();
+      if (name) {
+        schoolNameById.set(d.id, name);
+        schoolsMap.set(d.id, name);
+      }
+    }
+  }
+
+  const progressByDocId = new Map<string, StudentCodingLabProgressSummary>();
+  if (progressSnap) {
+    for (const d of progressSnap.docs) {
+      progressByDocId.set(d.id, {
+        ...(d.data() as StudentCodingLabProgressSummary),
+        studentUid: d.id,
+      });
+    }
+  }
+
+  const gameRuns: AdminCodingLabGameRunMetric[] = [];
+  const runsByUid = new Map<string, AdminCodingLabGameRunMetric[]>();
+  const runStudentNameByUid = new Map<string, string>();
+  if (runsSnap) {
+    for (const d of runsSnap.docs) {
+      const raw = d.data() as Record<string, any>;
+      const studentUid = String(raw.studentUid || raw.uid || '').trim();
+      if (!studentUid) continue;
+      const createdAtIso = normalizeTimestampToIso(raw.createdAt || raw.timestamp);
+      const run: AdminCodingLabGameRunMetric = {
+        runId: String(raw.runId || d.id),
+        studentUid,
+        studentName: raw.studentName ? String(raw.studentName).trim() : undefined,
+        levelId: String(raw.levelId || ''),
+        levelTitle: String(raw.levelTitle || raw.levelId || ''),
+        worldNumber: Number(raw.worldNumber || 1) || 1,
+        chapterNumber: Number(raw.chapterNumber || 1) || 1,
+        levelNumber: Number(raw.levelNumber || 1) || 1,
+        passed: Boolean(raw.passed),
+        stars: Number(raw.stars || 0) || 0,
+        durationSeconds:
+          typeof raw.durationSeconds === 'number' && Number.isFinite(raw.durationSeconds)
+            ? raw.durationSeconds
+            : null,
+        retriesBeforePass: Number(raw.retriesBeforePass || 0) || 0,
+        createdAtIso,
+        dateKey: extractDateKeyFromIso(createdAtIso),
+        monthKey: extractMonthKeyFromIso(createdAtIso),
+      };
+      gameRuns.push(run);
+      const list = runsByUid.get(studentUid) || [];
+      list.push(run);
+      runsByUid.set(studentUid, list);
+      if (run.studentName && !runStudentNameByUid.has(studentUid)) {
+        runStudentNameByUid.set(studentUid, run.studentName);
+      }
+    }
+  }
+
+  const learnersByCanonicalKey = new Map<string, AdminCodingLabLearnerProfile>();
+  const matchedProgressDocIds = new Set<string>();
+
+  const registerRosterDoc = (
+    docId: string,
+    d: Record<string, any>,
+    sourceCollection: 'students' | 'individualStudents'
+  ) => {
+    const fullName = String(
+      d.fullName ||
+        d.studentName ||
+        d.name ||
+        [d.firstName, d.lastName].filter(Boolean).join(' ') ||
+        ''
+    ).trim();
+    if (!fullName) return;
+
+    const uid = String(d.firebaseUid || d.userId || d.uid || d.studentUid || docId).trim();
+    const rawSchoolId = String(d.schoolId || d.school_id || d.schoolDocId || '').trim();
+    const rawSchoolName = String(
+      d.schoolName || d.school || (rawSchoolId ? schoolNameById.get(rawSchoolId) : '') || ''
+    ).trim();
+
+    const { segment, hasParent } = classifyAdminCodingLabSegment({
+      isPrivate: Boolean(d.isPrivate),
+      isSchoolStudent: d.isSchoolStudent,
+      schoolId: rawSchoolId,
+      schoolName: rawSchoolName,
+      registrationType: d.registrationType,
+      studentType: d.studentType || d.type,
+      sourceCollection,
+      parentId: d.parentId,
+      parentUid: d.parentUid,
+      linkedParentId: d.linkedParentId,
+      parentEmail: d.parentEmail,
+      guardianEmail: d.guardianEmail,
+      managedByParent: d.managedByParent,
+    });
+
+    const isSchoolStudent = segment === 'school';
+    if (isSchoolStudent && rawSchoolId && rawSchoolName && !schoolsMap.has(rawSchoolId)) {
+      schoolsMap.set(rawSchoolId, rawSchoolName);
+    }
+
+    const profile: AdminCodingLabLearnerProfile = {
+      id: docId,
+      uid,
+      fullName,
+      className: String(d.className || d.class || d.grade || 'General').trim(),
+      schoolId: isSchoolStudent ? rawSchoolId || 'school' : 'private',
+      schoolName: isSchoolStudent
+        ? rawSchoolName || 'Partner School'
+        : segment === 'private_parent'
+          ? 'Private · Parent-Linked'
+          : 'Private · Individual',
+      programName: String(
+        d.programName || d.programTitle || d.track || d.plan || 'Coding & Technology'
+      ).trim(),
+      isSchoolStudent,
+      learnerCategory: isSchoolStudent ? 'school' : 'private',
+      segment,
+      hasParent,
+      email: String(d.email || d.studentEmail || '').trim() || undefined,
+      parentId: String(d.parentId || d.parentUid || d.linkedParentId || '').trim() || undefined,
+      parentName: String(d.parentName || d.guardianName || '').trim() || undefined,
+      parentEmail: String(d.parentEmail || d.guardianEmail || '').trim() || undefined,
+    };
+
+    const existing = learnersByCanonicalKey.get(uid) || learnersByCanonicalKey.get(docId);
+    if (existing) {
+      // Prefer explicit `students` school record if user appeared in both collections, otherwise merge
+      if (!existing.isSchoolStudent && profile.isSchoolStudent) {
+        learnersByCanonicalKey.set(uid, profile);
+      }
+      return;
+    }
+    learnersByCanonicalKey.set(uid, profile);
+  };
+
+  if (studentsSnap) {
+    studentsSnap.docs.forEach((d) =>
+      registerRosterDoc(d.id, (d.data() || {}) as Record<string, any>, 'students')
+    );
+  }
+  if (indivSnap) {
+    indivSnap.docs.forEach((d) =>
+      registerRosterDoc(d.id, (d.data() || {}) as Record<string, any>, 'individualStudents')
+    );
+  }
+
+  // Ensure any user with a `codingLabProgress` doc not in students/individualStudents is still represented
+  const unmatchedProgressIds: string[] = [];
+  for (const docId of progressByDocId.keys()) {
+    if (!learnersByCanonicalKey.has(docId)) {
+      let foundByDocId = false;
+      for (const l of learnersByCanonicalKey.values()) {
+        if (l.id === docId || l.uid === docId) {
+          foundByDocId = true;
+          break;
+        }
+      }
+      if (!foundByDocId) {
+        unmatchedProgressIds.push(docId);
+      }
+    }
+  }
+
+  if (unmatchedProgressIds.length > 0) {
+    const userInfoByUid = new Map<string, Record<string, any>>();
+    const userChunks = chunkIdsForFirestoreInQuery(unmatchedProgressIds, {
+      chunkSize: 30,
+      maxIds: 120,
+    });
+    await Promise.all(
+      userChunks.map(async (chunk) => {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where(documentId(), 'in', chunk), limit(30))
+        ).catch(() => null);
+        if (!snap) return;
+        snap.docs.forEach((u) => {
+          userInfoByUid.set(u.id, (u.data() || {}) as Record<string, any>);
+        });
+      })
+    );
+
+    for (const pId of unmatchedProgressIds) {
+      const u = userInfoByUid.get(pId) || {};
+      const roleStr = String(u.role || '').toLowerCase();
+      const fullName = String(
+        u.fullName || u.name || u.displayName || runStudentNameByUid.get(pId) || ''
+      ).trim();
+      if (!fullName && !progressByDocId.get(pId)?.completedCount) continue;
+
+      const { segment, hasParent } = classifyAdminCodingLabSegment({
+        schoolId: u.schoolId,
+        schoolName: u.schoolName,
+        parentId: u.parentId || u.parentUid || u.linkedParentId,
+        parentEmail: u.parentEmail,
+        managedByParent: u.managedByParent,
+        registrationType: u.registrationType,
+      });
+
+      learnersByCanonicalKey.set(pId, {
+        id: pId,
+        uid: pId,
+        fullName: fullName || `User ${pId.slice(0, 6)}`,
+        className: String(
+          u.className || u.grade || (roleStr && roleStr !== 'student' ? `Role: ${roleStr}` : 'Individual Track')
+        ).trim(),
+        schoolId: segment === 'school' ? String(u.schoolId || 'school') : 'private',
+        schoolName:
+          segment === 'school'
+            ? String(u.schoolName || 'Partner School')
+            : segment === 'private_parent'
+              ? 'Private · Parent-Linked'
+              : 'Private · Individual',
+        programName: String(u.programName || 'Coding & Technology').trim(),
+        isSchoolStudent: segment === 'school',
+        learnerCategory: segment === 'school' ? 'school' : 'private',
+        segment,
+        hasParent,
+        email: String(u.email || '').trim() || undefined,
+        parentId: String(u.parentId || u.parentUid || u.linkedParentId || '').trim() || undefined,
+        parentName: String(u.parentName || '').trim() || undefined,
+        parentEmail: String(u.parentEmail || '').trim() || undefined,
+      });
+    }
+  }
+
+  const records: AdminCodingLabReportRecord[] = Array.from(learnersByCanonicalKey.values()).map(
+    (learner) => {
+      const matchedDocId =
+        (learner.uid && progressByDocId.has(learner.uid) ? learner.uid : null) ||
+        (learner.id && progressByDocId.has(learner.id) ? learner.id : null);
+      if (matchedDocId) matchedProgressDocIds.add(matchedDocId);
+      const progress = matchedDocId ? progressByDocId.get(matchedDocId) || null : null;
+      const runsForLearner = [
+        ...(runsByUid.get(learner.uid) || []),
+        ...(learner.id !== learner.uid ? runsByUid.get(learner.id) || [] : []),
+      ];
+
+      return buildAdminCodingLabReportRecord({
+        learner,
+        progress,
+        progressDocId: matchedDocId || learner.uid || learner.id || null,
+        gameRunsForLearner: runsForLearner,
+      });
+    }
+  );
+
+  records.sort((a, b) => {
+    if (b.report.completedCount !== a.report.completedCount) {
+      return b.report.completedCount - a.report.completedCount;
+    }
+    return a.report.learner.fullName.localeCompare(b.report.learner.fullName);
+  });
+
+  const schools = Array.from(schoolsMap.entries())
+    .map(([id, name]) => ({ id, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    records,
+    gameRuns,
+    schools,
+  };
 }
 
 export async function assignStudioChallengeToLearners(params: {

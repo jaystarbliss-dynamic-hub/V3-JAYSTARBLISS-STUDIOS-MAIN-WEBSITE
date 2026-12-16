@@ -74,10 +74,14 @@ async function registerTutorReportReference(record: {
   }
 }
 
-export type AuthorizedReportRecipientScope = 'PARENT_GUARDIAN' | 'SCHOOL_ADMIN' | 'BOTH';
+export type AuthorizedReportRecipientScope =
+  | 'PARENT_GUARDIAN'
+  | 'SCHOOL_ADMIN'
+  | 'BOTH'
+  | 'STUDENT_SELF';
 
 export interface VerifiedReportRecipient {
-  role: 'PARENT_GUARDIAN' | 'SCHOOL_ADMIN';
+  role: 'PARENT_GUARDIAN' | 'SCHOOL_ADMIN' | 'STUDENT_SELF';
   uid?: string;
   name: string;
   email?: string;
@@ -97,6 +101,7 @@ export interface TutorProgressReportRecord {
   studentId: string;
   studentUid?: string;
   studentCode?: string;
+  studentEmail?: string;
   studentName: string;
   studentClass?: string;
   programmeName?: string;
@@ -136,6 +141,7 @@ export interface SaveTutorProgressDraftInput {
   studentId: string;
   studentUid?: string;
   studentCode?: string;
+  studentEmail?: string;
   studentName: string;
   studentClass?: string;
   programmeName?: string;
@@ -237,6 +243,7 @@ async function resolveVerifiedRecipientsFromFirestore(
   learnerCategory: 'SCHOOL' | 'PRIVATE';
   parentRecipient: VerifiedReportRecipient | null;
   schoolAdminRecipient: VerifiedReportRecipient | null;
+  studentSelfRecipient: VerifiedReportRecipient | null;
 }> {
   let studentData: Record<string, any> | null = null;
   if (input.studentId && !input.studentId.startsWith('custom_')) {
@@ -349,10 +356,38 @@ async function resolveVerifiedRecipientsFromFirestore(
     }
   }
 
+  // Strictly ONLY individually enrolled private learners (no parent linked) may receive reports directly
+  let studentSelfRecipient: VerifiedReportRecipient | null = null;
+  if (learnerCategory === 'PRIVATE' && !hasLinkedParent) {
+    const resolvedStudentUid = String(
+      studentData?.firebaseUid ||
+        studentData?.userId ||
+        studentData?.uid ||
+        input.studentUid ||
+        input.studentId ||
+        ''
+    ).trim();
+    const resolvedStudentEmail = String(
+      studentData?.email || studentData?.studentEmail || input.studentEmail || ''
+    )
+      .trim()
+      .toLowerCase();
+    const resolvedStudentName = String(
+      studentData?.fullName || studentData?.name || input.studentName || 'Private Learner'
+    ).trim();
+    studentSelfRecipient = {
+      role: 'STUDENT_SELF',
+      uid: resolvedStudentUid || undefined,
+      name: resolvedStudentName,
+      email: resolvedStudentEmail || undefined,
+    };
+  }
+
   return {
     learnerCategory,
     parentRecipient,
     schoolAdminRecipient,
+    studentSelfRecipient,
   };
 }
 
@@ -415,6 +450,7 @@ export async function saveTutorProgressReportDraft(
       studentId: input.studentId,
       studentUid: input.studentUid || '',
       studentCode: input.studentCode || '',
+      studentEmail: (input.studentEmail || '').trim().toLowerCase(),
       studentName: input.studentName,
       studentClass: input.studentClass || '',
       programmeName: input.programmeName || '',
@@ -503,6 +539,7 @@ export async function saveTutorProgressReportDraft(
     studentId: input.studentId,
     studentUid: input.studentUid || '',
     studentCode: input.studentCode || '',
+    studentEmail: (input.studentEmail || '').trim().toLowerCase(),
     studentName: input.studentName,
     studentClass: input.studentClass || '',
     programmeName: input.programmeName || '',
@@ -574,18 +611,46 @@ export async function sendTutorProgressReportToParent(
   // Enforce strict recipient eligibility rules against verified database records
   const verified = await resolveVerifiedRecipientsFromFirestore(input);
   const requestedScope: AuthorizedReportRecipientScope =
-    input.recipientScope || 'PARENT_GUARDIAN';
+    input.recipientScope ||
+    (verified.learnerCategory === 'PRIVATE' && !verified.parentRecipient
+      ? 'STUDENT_SELF'
+      : 'PARENT_GUARDIAN');
 
   if (
     verified.learnerCategory === 'PRIVATE' &&
     (requestedScope === 'SCHOOL_ADMIN' || requestedScope === 'BOTH')
   ) {
     throw new Error(
-      'Private learner performance reports can only be sent to the linked Parent or Guardian.'
+      'Private learner performance reports cannot be routed to a School Administrator.'
+    );
+  }
+
+  if (
+    verified.learnerCategory === 'PRIVATE' &&
+    verified.parentRecipient &&
+    requestedScope === 'STUDENT_SELF'
+  ) {
+    throw new Error(
+      'Parent-linked private learner performance reports must be delivered exclusively to the linked Parent or Guardian.'
+    );
+  }
+
+  if (verified.learnerCategory === 'SCHOOL' && requestedScope === 'STUDENT_SELF') {
+    throw new Error(
+      'School learner performance reports must be delivered to the School Administrator and/or linked Parent or Guardian.'
     );
   }
 
   const deliveredRecipients: VerifiedReportRecipient[] = [];
+
+  if (requestedScope === 'STUDENT_SELF') {
+    if (verified.learnerCategory !== 'PRIVATE' || verified.parentRecipient || !verified.studentSelfRecipient) {
+      throw new Error(
+        `Direct student delivery is only allowed for individually enrolled private learners with no linked parent.`
+      );
+    }
+    deliveredRecipients.push(verified.studentSelfRecipient);
+  }
 
   if (requestedScope === 'PARENT_GUARDIAN' || requestedScope === 'BOTH') {
     if (!verified.parentRecipient) {
@@ -636,6 +701,8 @@ export async function sendTutorProgressReportToParent(
     .map((r) =>
       r.role === 'SCHOOL_ADMIN'
         ? `School Admin (${r.name})`
+        : r.role === 'STUDENT_SELF'
+        ? `Individual Learner (${r.name})`
         : `Parent/Guardian (${r.name})`
     )
     .join(' & ');
@@ -688,11 +755,24 @@ export async function sendTutorProgressReportToParent(
 
   for (const recipient of deliveredRecipients) {
     const isSchoolAdmin = recipient.role === 'SCHOOL_ADMIN';
+    const isStudentSelf = recipient.role === 'STUDENT_SELF';
+    const targetRole = isSchoolAdmin ? 'school' : isStudentSelf ? 'student' : 'parent';
+    const targetLink = isSchoolAdmin
+      ? '/portal/school'
+      : isStudentSelf
+      ? '/portal/student/assessments'
+      : '/portal/parent';
+    const portalLabel = isSchoolAdmin
+      ? 'School Administrator'
+      : isStudentSelf
+      ? 'Student'
+      : 'Parent';
+
     if (recipient.uid) {
       await addDoc(collection(db, 'notifications'), {
         recipientId: recipient.uid,
         recipientUid: recipient.uid,
-        recipientRole: isSchoolAdmin ? 'school' : 'parent',
+        recipientRole: targetRole,
         type: 'tutor_progress_report',
         priority: 'high',
         title: wasAlreadySent
@@ -700,10 +780,8 @@ export async function sendTutorProgressReportToParent(
           : `New Progress Report for ${input.studentName}`,
         message: `${input.tutorName} ${wasAlreadySent ? 'updated' : 'shared'} "${
           input.title.trim() || 'Student Progress Report'
-        }" for ${input.studentName}. View or download the official A4 PDF from your ${
-          isSchoolAdmin ? 'School Administrator' : 'Parent'
-        } Portal.`,
-        link: isSchoolAdmin ? '/portal/school' : '/portal/parent',
+        }" for ${input.studentName}. View or download the official A4 PDF from your ${portalLabel} Portal.`,
+        link: targetLink,
         reportId: base.id,
         studentId: input.studentId,
         read: false,
@@ -726,15 +804,16 @@ export async function sendTutorProgressReportToParent(
             subject: `${
               wasAlreadySent ? 'Updated ' : ''
             }Student Progress Report — ${input.studentName} | Jaystarbliss Dynamic Institute`,
-            html: `<p>Dear ${recipient.name || (isSchoolAdmin ? 'School Administrator' : 'Parent / Guardian')},</p>
+            html: `<p>Dear ${
+              recipient.name ||
+              (isSchoolAdmin ? 'School Administrator' : isStudentSelf ? input.studentName : 'Parent / Guardian')
+            },</p>
               <p><strong>${input.tutorName}</strong> has ${
               wasAlreadySent ? 'issued an updated version of' : 'shared'
             } an official performance &amp; progress report for <strong>${
               input.studentName
             }</strong> titled <em>"${input.title.trim()}"</em>.</p>
-              <p>Please sign in to your Jaystarbliss ${
-                isSchoolAdmin ? 'Partner School' : 'Parent'
-              } Portal to review the complete report and download the official branded A4 PDF.</p>`,
+              <p>Please sign in to your Jaystarbliss ${portalLabel} Portal to review the complete report and download the official branded A4 PDF.</p>`,
           }),
         }).catch(() => undefined);
       } catch {
@@ -867,3 +946,66 @@ export async function listSentTutorProgressReportsForParent(
     return tb - ta;
   });
 }
+
+/**
+ * Loads sent tutor performance reports strictly for an individually enrolled private learner
+ * (no linked parent). Parent-managed students NEVER receive reports via this loader.
+ */
+export async function listSentTutorProgressReportsForIndividualStudent(
+  studentUid: string,
+  studentIds: string[] = []
+): Promise<TutorProgressReportRecord[]> {
+  const results = new Map<string, TutorProgressReportRecord>();
+  const cleanUid = String(studentUid || '').trim();
+  const cleanIds = Array.from(
+    new Set([cleanUid, ...studentIds.map((s) => String(s || '').trim())].filter(Boolean))
+  );
+  if (cleanIds.length === 0) return [];
+
+  const queries: Promise<any>[] = [];
+  if (cleanUid) {
+    queries.push(
+      getDocs(
+        query(
+          collection(db, COLLECTION_NAME),
+          where('studentUid', '==', cleanUid),
+          where('recipientScope', '==', 'STUDENT_SELF'),
+          where('status', '==', 'SENT'),
+          limit(50)
+        )
+      ).catch(() => null)
+    );
+  }
+  for (let i = 0; i < cleanIds.length; i += 10) {
+    const chunk = cleanIds.slice(i, i + 10);
+    queries.push(
+      getDocs(
+        query(
+          collection(db, COLLECTION_NAME),
+          where('studentId', 'in', chunk),
+          where('recipientScope', '==', 'STUDENT_SELF'),
+          where('status', '==', 'SENT'),
+          limit(50)
+        )
+      ).catch(() => null)
+    );
+  }
+
+  const snaps = await Promise.all(queries);
+  for (const snap of snaps) {
+    snap?.docs?.forEach((d: any) => {
+      const data = d.data() as Omit<TutorProgressReportRecord, 'id'>;
+      const hasParent = Boolean(String(data.parentUid || data.parentId || '').trim());
+      if (data.status === 'SENT' && data.recipientScope === 'STUDENT_SELF' && !hasParent) {
+        results.set(d.id, { id: d.id, ...data });
+      }
+    });
+  }
+
+  return Array.from(results.values()).sort((a, b) => {
+    const ta = Date.parse(a.sentAt || '') || a.updatedAt?.toMillis?.() || 0;
+    const tb = Date.parse(b.sentAt || '') || b.updatedAt?.toMillis?.() || 0;
+    return tb - ta;
+  });
+}
+

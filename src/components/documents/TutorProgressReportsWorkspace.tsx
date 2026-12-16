@@ -6,19 +6,11 @@ import {
   Edit3,
   Eye,
   FileDown,
-  ArrowLeft,
   CheckCircle2,
   Clock,
   Search,
   RefreshCw,
-  Building2,
-  UserCheck,
-  GraduationCap,
-  ShieldCheck,
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
@@ -43,35 +35,29 @@ import {
   type AuthorizedReportRecipientScope,
   type TutorProgressReportRecord,
 } from '../../lib/documents/tutorProgressReportsService';
+import {
+  classifyLearnerType,
+  isDocumentBodyEmpty,
+  resolveAuthorizedRecipientInfo,
+  revalidateRecipientForLearner,
+  type AuthorizedLearnerOption,
+  type AuthorizedSchoolOption,
+  type LearnerCategoryType,
+} from '../../lib/documents/manualReportWorkflow';
+import type {
+  PageOrientation,
+  PaperMarginPreset,
+  PaperSize,
+} from '../../lib/documents/paginationEngine';
 import { DocumentStudio } from './DocumentStudio';
 import { FullPagePreviewModal } from './FullPagePreviewModal';
+import {
+  ManualReportWizard,
+  type ManualReportWizardResult,
+} from './ManualReportWizard';
+import { ReportSettingsDrawer } from './ReportSettingsDrawer';
 
-export interface AuthorizedSchoolOption {
-  id: string;
-  name: string;
-  adminUid?: string;
-  adminName?: string;
-  adminEmail?: string;
-}
-
-export interface AuthorizedLearnerOption {
-  id: string;
-  uid?: string;
-  studentCode?: string;
-  name: string;
-  enrolmentCategory?: 'SCHOOL' | 'PRIVATE' | 'school' | 'parent' | 'individual' | string;
-  className?: string;
-  programmeName?: string;
-  schoolId?: string;
-  schoolName?: string;
-  schoolAdminUid?: string;
-  schoolAdminName?: string;
-  schoolAdminEmail?: string;
-  parentId?: string;
-  parentUid?: string;
-  parentEmail?: string;
-  parentName?: string;
-}
+export type { AuthorizedLearnerOption, AuthorizedSchoolOption };
 
 interface TutorProgressReportsWorkspaceProps {
   learners: AuthorizedLearnerOption[];
@@ -83,19 +69,16 @@ interface TutorProgressReportsWorkspaceProps {
   onEditingChange?: (editing: boolean) => void;
 }
 
-function classifyLearnerType(learner: AuthorizedLearnerOption): 'SCHOOL' | 'PRIVATE' {
-  const catUpper = String(learner.enrolmentCategory || '').trim().toUpperCase();
-  if (catUpper === 'SCHOOL') return 'SCHOOL';
-  if (catUpper === 'PRIVATE' || catUpper === 'PARENT' || catUpper === 'INDIVIDUAL') {
-    return 'PRIVATE';
-  }
-  const sName = String(learner.schoolName || '').trim().toLowerCase();
-  const hasRealSchool =
-    Boolean(learner.schoolId || sName) &&
-    sName !== 'private enrolment' &&
-    sName !== 'jaystarbliss dynamic institute';
-  return hasRealSchool ? 'SCHOOL' : 'PRIVATE';
-}
+type WorkspaceMode = 'list' | 'wizard' | 'editor';
+
+const EMPTY_STRUCTURED_SECTIONS: PerformanceReportStructuredSections = {
+  performanceIndicatorsSummary: '',
+  learningObjectivesCovered: '',
+  keyStrengths: '',
+  areasForImprovement: '',
+  tutorObservations: '',
+  recommendationsAndNextSteps: '',
+};
 
 export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspaceProps> = ({
   learners,
@@ -139,61 +122,84 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     firebaseUser?.email ||
     'Faculty Tutor';
 
+  // List & Firestore persistence state
   const [reports, setReports] = useState<TutorProgressReportRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DRAFT' | 'SENT'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Canonical refs for concurrency safety (manual save & publish serialization)
   const activeReportIdRef = useRef<string | undefined>(undefined);
   const saveInFlightRef = useRef<Promise<TutorProgressReportRecord | null> | null>(null);
+  const sendInFlightRef = useRef(false);
 
-  // Full-Page Document Studio state
-  const [editing, setEditing] = useState(false);
+  // Workspace mode: List -> Guided Wizard -> Clean Editor
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('list');
+  const [wizardInitialLearner, setWizardInitialLearner] =
+    useState<AuthorizedLearnerOption | null>(null);
+
+  // Active Document State (in-memory until user explicitly saves or publishes)
   const [activeReportId, setActiveReportId] = useState<string | undefined>(undefined);
+  const [activeReferenceNumber, setActiveReferenceNumber] = useState<string | undefined>(undefined);
   const [activeStatus, setActiveStatus] = useState<'DRAFT' | 'SENT'>('DRAFT');
   const [activeVersion, setActiveVersion] = useState<number>(1);
   const [activeVersions, setActiveVersions] = useState<TutorProgressReportRecord['versions']>([]);
 
-  // Step 1 & Step 2: Structured Learner Selection State (School Learner vs Private Learner)
-  const [learnerCategory, setLearnerCategory] = useState<'SCHOOL' | 'PRIVATE'>('SCHOOL');
-  const [learnerSearchText, setLearnerSearchText] = useState<string>('');
-  const [selectedSchoolKey, setSelectedSchoolKey] = useState<string>('');
-  const [selectedClassKey, setSelectedClassKey] = useState<string>('');
-  const [selectedProgrammeKey, setSelectedProgrammeKey] = useState<string>('ALL');
+  const [learnerCategory, setLearnerCategory] = useState<LearnerCategoryType>('SCHOOL');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('');
+  const [selectedClass, setSelectedClass] = useState<string>('');
   const [selectedLearnerId, setSelectedLearnerId] = useState<string>('');
-
-  // Step 3: Controlled Authorized Recipient Dropdown State
   const [recipientScope, setRecipientScope] =
-    useState<AuthorizedReportRecipientScope>('PARENT_GUARDIAN');
+    useState<AuthorizedReportRecipientScope | ''>('PARENT_GUARDIAN');
 
-  // Step 4: Report Details & Guided Performance Observation Fields
   const [title, setTitle] = useState<string>('');
   const [subjectOrProgramme, setSubjectOrProgramme] = useState<string>('');
   const [reportingPeriod, setReportingPeriod] = useState<string>('');
   const [reportDate, setReportDate] = useState<string>(() =>
     new Date().toISOString().slice(0, 10)
   );
-  const [showGuidedSections, setShowGuidedSections] = useState<boolean>(false);
   const [structuredSections, setStructuredSections] =
-    useState<PerformanceReportStructuredSections>({
-      performanceIndicatorsSummary: '',
-      learningObjectivesCovered: '',
-      keyStrengths: '',
-      areasForImprovement: '',
-      tutorObservations: '',
-      recommendationsAndNextSteps: '',
-    });
-
+    useState<PerformanceReportStructuredSections>(EMPTY_STRUCTURED_SECTIONS);
   const [contentHtml, setContentHtml] = useState<string>('');
+
+  // Layout settings shared between Settings Drawer, Ribbon, Editor Canvas, Preview & Exporters
+  const [paperSize, setPaperSize] = useState<PaperSize>('A4');
+  const [orientation, setOrientation] = useState<PageOrientation>('portrait');
+  const [marginPreset, setMarginPreset] = useState<PaperMarginPreset>('normal');
+  const [showMarginGuides, setShowMarginGuides] = useState<boolean>(false);
+  const [paperTheme, setPaperTheme] = useState<'light' | 'dark'>('light');
+
+  // Dirty / Unsaved Changes & Modals
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [lastSavedLabel, setLastSavedLabel] = useState<string>('');
   const [saving, setSaving] = useState(false);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
+  const [showGuidedOverwriteConfirm, setShowGuidedOverwriteConfirm] = useState(false);
   const [showSendConfirm, setShowSendConfirm] = useState(false);
   const [amendmentNote, setAmendmentNote] = useState('');
 
-  // Preview state from list
+  // List-view quick preview modal
   const [previewDoc, setPreviewDoc] = useState<OfficialStudioExportInput | null>(null);
 
   useEffect(() => {
-    onEditingChange?.(editing);
-  }, [editing, onEditingChange]);
+    onEditingChange?.(workspaceMode !== 'list');
+  }, [workspaceMode, onEditingChange]);
+
+  useEffect(() => {
+    activeReportIdRef.current = activeReportId;
+  }, [activeReportId]);
+
+  // Warn browser tab close/refresh when unsaved edits exist in the manual report editor
+  useEffect(() => {
+    if (workspaceMode !== 'editor' || !hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [workspaceMode, hasUnsavedChanges]);
 
   const loadReports = async () => {
     if (!authReady && !tutorUid && !isAdmin) return;
@@ -214,238 +220,15 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     void loadReports();
   }, [tutorUid, isAdmin, authReady]);
 
-  useEffect(() => {
-    activeReportIdRef.current = activeReportId;
-  }, [activeReportId]);
-
-  // Partition authorized learners into School Learners and Private Learners
-  const schoolLearners = useMemo(
-    () => learners.filter((l) => classifyLearnerType(l) === 'SCHOOL'),
-    [learners]
-  );
-
-  const privateLearners = useMemo(
-    () => learners.filter((l) => classifyLearnerType(l) === 'PRIVATE'),
-    [learners]
-  );
-
-  // Authorized School Options for the tutor
-  const availableSchools = useMemo(() => {
-    const map = new Map<
-      string,
-      { key: string; id: string; name: string; adminUid?: string; adminName?: string; adminEmail?: string; learnerCount: number }
-    >();
-
-    for (const s of schools) {
-      const key = s.id || s.name.toLowerCase();
-      map.set(key, {
-        key,
-        id: s.id,
-        name: s.name,
-        adminUid: s.adminUid,
-        adminName: s.adminName,
-        adminEmail: s.adminEmail,
-        learnerCount: 0,
-      });
-    }
-
-    for (const l of schoolLearners) {
-      const sName = (l.schoolName || '').trim();
-      const sId = (l.schoolId || '').trim();
-      if (!sName && !sId) continue;
-      const existingEntry =
-        (sId && map.get(sId)) ||
-        Array.from(map.values()).find(
-          (item) => item.name.toLowerCase() === sName.toLowerCase() || (sId && item.id === sId)
-        );
-      if (existingEntry) {
-        existingEntry.learnerCount += 1;
-        if (!existingEntry.adminUid && l.schoolAdminUid) existingEntry.adminUid = l.schoolAdminUid;
-        if (!existingEntry.adminName && l.schoolAdminName) existingEntry.adminName = l.schoolAdminName;
-        if (!existingEntry.adminEmail && l.schoolAdminEmail) existingEntry.adminEmail = l.schoolAdminEmail;
-      } else {
-        const key = sId || sName.toLowerCase();
-        map.set(key, {
-          key,
-          id: sId,
-          name: sName || 'Assigned Partner School',
-          adminUid: l.schoolAdminUid,
-          adminName: l.schoolAdminName,
-          adminEmail: l.schoolAdminEmail,
-          learnerCount: 1,
-        });
-      }
-    }
-
-    return Array.from(map.values())
-      .filter((s) => s.learnerCount > 0 || schools.some((raw) => raw.id === s.id))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [schools, schoolLearners]);
-
-  // Available Classes / Grades inside the currently selected Assigned School
-  const availableClassesForSchool = useMemo(() => {
-    if (!selectedSchoolKey) return [];
-    const targetSchool = availableSchools.find((s) => s.key === selectedSchoolKey);
-    const matchingLearners = schoolLearners.filter((l) => {
-      if (!targetSchool) return false;
-      if (targetSchool.id && l.schoolId && targetSchool.id === l.schoolId) return true;
-      return (l.schoolName || '').trim().toLowerCase() === targetSchool.name.trim().toLowerCase();
-    });
-    const set = new Set<string>();
-    matchingLearners.forEach((l) => {
-      set.add((l.className || 'Unassigned Class').trim());
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }, [selectedSchoolKey, availableSchools, schoolLearners]);
-
-  // Available Programmes for Private Learners
-  const availablePrivateProgrammes = useMemo(() => {
-    const set = new Set<string>(programmes.filter(Boolean));
-    privateLearners.forEach((l) => {
-      if (l.programmeName?.trim()) set.add(l.programmeName.trim());
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [programmes, privateLearners]);
-
-  // Filtered learners for the active category + school/class or programme + search query
-  const filteredCategoryLearners = useMemo(() => {
-    const basePool = learnerCategory === 'SCHOOL' ? schoolLearners : privateLearners;
-    const q = learnerSearchText.trim().toLowerCase();
-
-    return basePool.filter((l) => {
-      // If user typed a search query, search across the entire active category (School or Private)
-      if (q) {
-        const hay = `${l.name} ${l.studentCode || ''} ${l.className || ''} ${l.schoolName || ''} ${
-          l.programmeName || ''
-        }`.toLowerCase();
-        return hay.includes(q);
-      }
-
-      if (learnerCategory === 'SCHOOL') {
-        if (selectedSchoolKey) {
-          const targetSchool = availableSchools.find((s) => s.key === selectedSchoolKey);
-          const matchesSchool =
-            targetSchool &&
-            ((targetSchool.id && l.schoolId === targetSchool.id) ||
-              (l.schoolName || '').trim().toLowerCase() === targetSchool.name.trim().toLowerCase());
-          if (!matchesSchool) return false;
-        }
-        if (selectedClassKey && selectedClassKey !== 'ALL') {
-          const lClass = (l.className || 'Unassigned Class').trim();
-          if (lClass !== selectedClassKey) return false;
-        }
-      } else {
-        if (selectedProgrammeKey && selectedProgrammeKey !== 'ALL') {
-          if ((l.programmeName || '').trim() !== selectedProgrammeKey) return false;
-        }
-      }
-      return true;
-    });
-  }, [
-    learnerCategory,
-    schoolLearners,
-    privateLearners,
-    learnerSearchText,
-    selectedSchoolKey,
-    availableSchools,
-    selectedClassKey,
-    selectedProgrammeKey,
-  ]);
-
   const selectedLearner = useMemo(
     () => learners.find((l) => l.id === selectedLearnerId) || null,
     [learners, selectedLearnerId]
   );
 
-  // Verified Recipient Options derived strictly from the selected learner's database relationships
-  const verifiedRecipientInfo = useMemo(() => {
-    if (!selectedLearner) {
-      return {
-        hasParent: false,
-        parentLabel: 'No Parent / Guardian Linked',
-        hasSchoolAdmin: false,
-        schoolAdminLabel: 'No School Administrator Linked',
-        options: [] as Array<{ value: AuthorizedReportRecipientScope; label: string }>,
-      };
-    }
-
-    const cat = classifyLearnerType(selectedLearner);
-    const hasParent = Boolean(
-      selectedLearner.parentUid ||
-        selectedLearner.parentId ||
-        selectedLearner.parentEmail ||
-        selectedLearner.parentName
-    );
-    const parentLabel = hasParent
-      ? `Parent / Guardian — ${selectedLearner.parentName || 'Linked Guardian'}${
-          selectedLearner.parentEmail ? ` (${selectedLearner.parentEmail})` : ''
-        }`
-      : 'No Parent / Guardian linked to this learner record';
-
-    const matchedSchool = availableSchools.find(
-      (s) =>
-        (selectedLearner.schoolId && s.id === selectedLearner.schoolId) ||
-        (selectedLearner.schoolName &&
-          s.name.toLowerCase() === selectedLearner.schoolName.toLowerCase())
-    );
-    const schoolAdminUid = selectedLearner.schoolAdminUid || matchedSchool?.adminUid || selectedLearner.schoolId || '';
-    const schoolAdminName =
-      selectedLearner.schoolAdminName ||
-      matchedSchool?.adminName ||
-      (selectedLearner.schoolName ? `${selectedLearner.schoolName} Administrator` : '');
-    const schoolAdminEmail = selectedLearner.schoolAdminEmail || matchedSchool?.adminEmail || '';
-
-    const hasSchoolAdmin =
-      cat === 'SCHOOL' && Boolean(schoolAdminUid || schoolAdminEmail || selectedLearner.schoolName);
-    const schoolAdminLabel = hasSchoolAdmin
-      ? `School Administrator — ${schoolAdminName}${
-          schoolAdminEmail ? ` (${schoolAdminEmail})` : ''
-        }`
-      : 'No School Administrator linked';
-
-    const options: Array<{ value: AuthorizedReportRecipientScope; label: string }> = [];
-    if (cat === 'SCHOOL') {
-      if (hasParent) {
-        options.push({ value: 'PARENT_GUARDIAN', label: parentLabel });
-      }
-      if (hasSchoolAdmin) {
-        options.push({ value: 'SCHOOL_ADMIN', label: schoolAdminLabel });
-      }
-      if (hasParent && hasSchoolAdmin) {
-        options.push({
-          value: 'BOTH',
-          label: `Both Parent / Guardian & School Administrator (${
-            selectedLearner.parentName || 'Guardian'
-          } + ${selectedLearner.schoolName || 'School Admin'})`,
-        });
-      }
-    } else {
-      // Private Learner: ONLY Parent / Guardian is ever permitted
-      if (hasParent) {
-        options.push({ value: 'PARENT_GUARDIAN', label: parentLabel });
-      }
-    }
-
-    return {
-      hasParent,
-      parentLabel,
-      hasSchoolAdmin,
-      schoolAdminLabel,
-      schoolAdminUid,
-      schoolAdminName,
-      schoolAdminEmail,
-      options,
-    };
-  }, [selectedLearner, availableSchools]);
-
-  // Keep recipientScope synchronized with available verified options whenever learner changes
-  useEffect(() => {
-    if (verifiedRecipientInfo.options.length === 0) return;
-    const isCurrentValid = verifiedRecipientInfo.options.some((o) => o.value === recipientScope);
-    if (!isCurrentValid) {
-      setRecipientScope(verifiedRecipientInfo.options[0].value);
-    }
-  }, [verifiedRecipientInfo.options, recipientScope]);
+  const verifiedRecipientInfo = useMemo(
+    () => resolveAuthorizedRecipientInfo(selectedLearner, schools),
+    [selectedLearner, schools]
+  );
 
   const formattedReportDateLabel = useMemo(() => {
     if (!reportDate) {
@@ -465,79 +248,151 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   }, [reportDate]);
 
   const currentRecipientDisplayLabel = useMemo(() => {
-    const matched = verifiedRecipientInfo.options.find((o) => o.value === recipientScope);
-    if (matched) return matched.label;
-    if (!selectedLearner) return 'Select a verified learner first';
+    const matched = verifiedRecipientInfo.options.find((o) => o.scope === recipientScope);
+    if (matched) return matched.recipientDisplayName;
+    if (!selectedLearner) return 'No learner selected';
     return verifiedRecipientInfo.hasParent
       ? verifiedRecipientInfo.parentLabel
-      : 'No verified recipient linked to learner';
+      : 'No verified recipient linked';
   }, [verifiedRecipientInfo, recipientScope, selectedLearner]);
 
-  const applyLearnerSelection = (
-    learner: AuthorizedLearnerOption,
-    regenerateTemplate = true
-  ) => {
-    const cat = classifyLearnerType(learner);
-    setLearnerCategory(cat);
-    setSelectedLearnerId(learner.id);
-    setSubjectOrProgramme(learner.programmeName || '');
-
-    if (cat === 'SCHOOL') {
-      const matchedSchool = availableSchools.find(
-        (s) =>
-          (learner.schoolId && s.id === learner.schoolId) ||
-          (learner.schoolName && s.name.toLowerCase() === learner.schoolName.toLowerCase())
-      );
-      if (matchedSchool) {
-        setSelectedSchoolKey(matchedSchool.key);
-      }
-      setSelectedClassKey((learner.className || 'Unassigned Class').trim());
-    } else {
-      setSelectedProgrammeKey(learner.programmeName?.trim() || 'ALL');
-    }
-
-    const nextPeriod =
-      reportingPeriod.trim() ||
-      `Performance Report — ${new Date().toLocaleDateString('en-GB', {
-        month: 'long',
-        year: 'numeric',
-      })}`;
-    setReportingPeriod(nextPeriod);
-    setTitle(`${learner.name} — Performance & Progress Report`);
-
-    if (regenerateTemplate) {
-      const recipientGreeting =
-        learner.parentName ||
-        (cat === 'SCHOOL' && learner.schoolName
-          ? `${learner.schoolName} Administration / Parent`
-          : 'Parent / Guardian');
-      setContentHtml(
-        buildPerformanceReportTemplate({
-          studentName: learner.name,
-          studentClass: learner.className,
-          programmeName: learner.programmeName,
-          schoolName:
-            cat === 'SCHOOL'
-              ? learner.schoolName || 'Assigned Partner School'
-              : 'Jaystarbliss Dynamic Institute (Private Enrolment)',
-          tutorName,
-          parentName: recipientGreeting,
-          recipientName: recipientGreeting,
-          reportingPeriod: nextPeriod,
-          dateLabel: formattedReportDateLabel,
-          structuredSections: {
-            ...structuredSections,
-            subjectOrProgramme: learner.programmeName || '',
-            reportDate: formattedReportDateLabel,
-          },
-        })
-      );
-    }
+  // Start guided creation wizard (ZERO Firestore writes!)
+  const startNewReportWizard = (preselectedLearner?: AuthorizedLearnerOption) => {
+    setWizardInitialLearner(preselectedLearner || null);
+    setShowSettingsDrawer(false);
+    setShowLeaveConfirm(false);
+    setShowSendConfirm(false);
+    setWorkspaceMode('wizard');
   };
 
-  const handleApplyGuidedSectionsToDocument = () => {
+  useEffect(() => {
+    if (autoCreateTrigger > 0) {
+      startNewReportWizard();
+    }
+  }, [autoCreateTrigger]);
+
+  // Wizard completion enters editor purely in memory (ZERO Firestore writes!)
+  const handleWizardComplete = (result: ManualReportWizardResult) => {
+    activeReportIdRef.current = undefined;
+    setActiveReportId(undefined);
+    setActiveReferenceNumber(undefined);
+    setActiveStatus('DRAFT');
+    setActiveVersion(1);
+    setActiveVersions([]);
+
+    setLearnerCategory(result.learnerType);
+    setSelectedSchoolId(
+      result.learnerType === 'SCHOOL'
+        ? result.learner.schoolId || (result.learner.schoolName || '').trim().toLowerCase()
+        : ''
+    );
+    setSelectedClass(result.learnerType === 'SCHOOL' ? (result.learner.className || '').trim() : '');
+    setSelectedLearnerId(result.learner.id);
+    setRecipientScope(result.recipientScope);
+    setTitle(result.title);
+    setSubjectOrProgramme(result.subjectOrProgramme);
+    setReportingPeriod(result.reportingPeriod);
+    setReportDate(result.reportDate);
+    setStructuredSections(EMPTY_STRUCTURED_SECTIONS);
+    setContentHtml(sanitizeDocumentHtml(result.initialContentHtml));
+    setAmendmentNote('');
+    setLastSavedLabel('');
+    setHasUnsavedChanges(false);
+    setShowSettingsDrawer(false);
+    setWorkspaceMode('editor');
+  };
+
+  const openExistingReport = (report: TutorProgressReportRecord) => {
+    activeReportIdRef.current = report.id;
+    setActiveReportId(report.id);
+    setActiveReferenceNumber(report.referenceNumber);
+    setActiveStatus(report.status);
+    setActiveVersion(report.versionNumber || 1);
+    setActiveVersions(report.versions || []);
+
+    const matched = learners.find((l) => l.id === report.studentId) || null;
+    if (matched) {
+      const cat = classifyLearnerType(matched);
+      setLearnerCategory(cat);
+      setSelectedSchoolId(
+        cat === 'SCHOOL'
+          ? matched.schoolId || (matched.schoolName || '').trim().toLowerCase()
+          : ''
+      );
+      setSelectedClass(cat === 'SCHOOL' ? (matched.className || '').trim() : '');
+      setSelectedLearnerId(matched.id);
+      setRecipientScope(
+        revalidateRecipientForLearner(matched, report.recipientScope || 'PARENT_GUARDIAN', schools)
+      );
+    } else {
+      const cat = report.learnerCategory || (report.schoolName ? 'SCHOOL' : 'PRIVATE');
+      setLearnerCategory(cat);
+      setSelectedSchoolId(report.schoolId || '');
+      setSelectedClass(report.studentClass || '');
+      setSelectedLearnerId(report.studentId || '');
+      setRecipientScope(report.recipientScope || 'PARENT_GUARDIAN');
+    }
+
+    setSubjectOrProgramme(report.programmeName || matched?.programmeName || '');
+    setReportingPeriod(report.reportingPeriod || '');
+    setReportDate(report.reportDate || new Date().toISOString().slice(0, 10));
+    setStructuredSections(report.structuredSections || EMPTY_STRUCTURED_SECTIONS);
+    setTitle(report.title || 'Student Performance Report');
+    setContentHtml(sanitizeDocumentHtml(report.contentHtml || ''));
+    setAmendmentNote('');
+    setLastSavedLabel('');
+    setHasUnsavedChanges(false);
+    setShowSettingsDrawer(false);
+    setWorkspaceMode('editor');
+  };
+
+  // Settings Drawer: switch learner/type/school WITHOUT erasing document body!
+  const handleSettingsLearnerTypeChange = (nextType: LearnerCategoryType) => {
+    if (nextType === learnerCategory) return;
+    setLearnerCategory(nextType);
+    setSelectedSchoolId('');
+    setSelectedClass('');
+    setSelectedLearnerId('');
+    setRecipientScope('');
+    setHasUnsavedChanges(true);
+  };
+
+  const handleSettingsSchoolChange = (nextSchoolId: string) => {
+    setSelectedSchoolId(nextSchoolId);
+    setSelectedClass('');
+    if (
+      selectedLearner &&
+      nextSchoolId &&
+      selectedLearner.schoolId !== nextSchoolId &&
+      (selectedLearner.schoolName || '').trim().toLowerCase() !== nextSchoolId.trim().toLowerCase()
+    ) {
+      setSelectedLearnerId('');
+      setRecipientScope('');
+    }
+    setHasUnsavedChanges(true);
+  };
+
+  const handleSettingsSelectLearner = (nextLearner: AuthorizedLearnerOption) => {
+    const cat = classifyLearnerType(nextLearner);
+    const nextRecipient = revalidateRecipientForLearner(nextLearner, recipientScope, schools);
+    setLearnerCategory(cat);
+    setSelectedSchoolId(
+      cat === 'SCHOOL'
+        ? nextLearner.schoolId || (nextLearner.schoolName || '').trim().toLowerCase()
+        : ''
+    );
+    setSelectedClass(cat === 'SCHOOL' ? (nextLearner.className || '').trim() : '');
+    setSelectedLearnerId(nextLearner.id);
+    setRecipientScope(nextRecipient);
+    if (!subjectOrProgramme.trim() && nextLearner.programmeName) {
+      setSubjectOrProgramme(nextLearner.programmeName);
+    }
+    setHasUnsavedChanges(true);
+  };
+
+  const applyGuidedSectionsNow = (mode: 'replace' | 'append') => {
     if (!selectedLearner) {
-      toast.error('Please select a verified learner first.');
+      toast.error('Please select an authorized learner first.');
       return;
     }
     const cat = classifyLearnerType(selectedLearner);
@@ -548,16 +403,18 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
         ? `${selectedLearner.parentName || 'Parent / Guardian'} & ${
             verifiedRecipientInfo.schoolAdminName || 'School Administrator'
           }`
+        : recipientScope === 'STUDENT_SELF'
+        ? selectedLearner.name || 'Private Learner'
         : selectedLearner.parentName || 'Parent / Guardian';
 
-    const updatedHtml = buildPerformanceReportTemplate({
+    const generated = buildPerformanceReportTemplate({
       studentName: selectedLearner.name,
       studentClass: selectedLearner.className,
       programmeName: subjectOrProgramme || selectedLearner.programmeName,
       schoolName:
         cat === 'SCHOOL'
           ? selectedLearner.schoolName || 'Assigned Partner School'
-          : 'Jaystarbliss Dynamic Institute (Private Enrolment)',
+          : 'Jaystarbliss Dynamic Institute (Private Learner)',
       tutorName,
       parentName: recipientGreeting,
       recipientName: recipientGreeting,
@@ -569,98 +426,29 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
         reportDate: formattedReportDateLabel,
       },
     });
-    setContentHtml(updatedHtml);
-    toast.success('Guided observations applied to the official A4 report document.');
+
+    const nextHtml =
+      mode === 'append' && !isDocumentBodyEmpty(contentHtml)
+        ? sanitizeDocumentHtml(`${contentHtml}<hr data-page-break="true" />${generated}`)
+        : sanitizeDocumentHtml(generated);
+
+    setContentHtml(nextHtml);
+    setHasUnsavedChanges(true);
+    setShowGuidedOverwriteConfirm(false);
+    setShowSettingsDrawer(false);
+    toast.success('Guided sections inserted into the document.');
   };
 
-  const startNewReport = (preselectedLearner?: AuthorizedLearnerOption) => {
-    const defaultCategory: 'SCHOOL' | 'PRIVATE' =
-      preselectedLearner
-        ? classifyLearnerType(preselectedLearner)
-        : schoolLearners.length > 0
-        ? 'SCHOOL'
-        : 'PRIVATE';
-    const initialLearner =
-      preselectedLearner ||
-      (defaultCategory === 'SCHOOL' ? schoolLearners[0] : privateLearners[0]) ||
-      learners[0] ||
-      null;
-
-    setActiveReportId(undefined);
-    setActiveStatus('DRAFT');
-    setActiveVersion(1);
-    setActiveVersions([]);
-    setLearnerSearchText('');
-    setStructuredSections({
-      performanceIndicatorsSummary: '',
-      learningObjectivesCovered: '',
-      keyStrengths: '',
-      areasForImprovement: '',
-      tutorObservations: '',
-      recommendationsAndNextSteps: '',
-    });
-    setReportDate(new Date().toISOString().slice(0, 10));
-    setAmendmentNote('');
-
-    if (initialLearner) {
-      applyLearnerSelection(initialLearner, true);
-    } else {
-      setLearnerCategory(defaultCategory);
-      setSelectedLearnerId('');
-      const period = `Performance Report — ${new Date().toLocaleDateString('en-GB', {
-        month: 'long',
-        year: 'numeric',
-      })}`;
-      setReportingPeriod(period);
-      setTitle('Student Performance & Progress Report');
-      setContentHtml(
-        buildPerformanceReportTemplate({
-          tutorName,
-          reportingPeriod: period,
-          dateLabel: formattedReportDateLabel,
-        })
-      );
+  const handleRequestInsertGuidedSections = () => {
+    if (!selectedLearner) {
+      toast.error('Please select a verified learner first.');
+      return;
     }
-    setEditing(true);
-  };
-
-  useEffect(() => {
-    if (autoCreateTrigger > 0) {
-      startNewReport();
+    if (!isDocumentBodyEmpty(contentHtml)) {
+      setShowGuidedOverwriteConfirm(true);
+      return;
     }
-  }, [autoCreateTrigger]);
-
-  const openExistingReport = (report: TutorProgressReportRecord) => {
-    setActiveReportId(report.id);
-    setActiveStatus(report.status);
-    setActiveVersion(report.versionNumber || 1);
-    setActiveVersions(report.versions || []);
-    setLearnerSearchText('');
-    const matched = learners.find((l) => l.id === report.studentId) || null;
-    if (matched) {
-      applyLearnerSelection(matched, false);
-    } else {
-      setLearnerCategory(report.learnerCategory || (report.schoolName ? 'SCHOOL' : 'PRIVATE'));
-      setSelectedLearnerId(report.studentId || '');
-    }
-    setRecipientScope(report.recipientScope || 'PARENT_GUARDIAN');
-    setSubjectOrProgramme(report.programmeName || matched?.programmeName || '');
-    setReportingPeriod(report.reportingPeriod || '');
-    setReportDate(report.reportDate || new Date().toISOString().slice(0, 10));
-    setStructuredSections(
-      report.structuredSections || {
-        performanceIndicatorsSummary: '',
-        learningObjectivesCovered: '',
-        keyStrengths: '',
-        areasForImprovement: '',
-        tutorObservations: '',
-        recommendationsAndNextSteps: '',
-      }
-    );
-    setTitle(report.title || 'Student Progress Report');
-    setContentHtml(sanitizeDocumentHtml(report.contentHtml || ''));
-    setAmendmentNote('');
-    setEditing(true);
+    applyGuidedSectionsNow('replace');
   };
 
   const filteredReports = useMemo(() => {
@@ -677,7 +465,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     });
   }, [reports, statusFilter, searchQuery]);
 
-  const buildDraftPayload = (html: string, saveSnapshot = false) => {
+  const buildDraftPayload = (html: string, saveSnapshot = true) => {
     const fallbackReport = activeReportId
       ? reports.find((r) => r.id === activeReportId)
       : undefined;
@@ -687,13 +475,18 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       ? classifyLearnerType(selectedLearner)
       : fallbackReport?.learnerCategory || learnerCategory;
 
+    const effectiveScope: AuthorizedReportRecipientScope =
+      recipientScope ||
+      (cat === 'PRIVATE' && !verifiedRecipientInfo.hasParent ? 'STUDENT_SELF' : 'PARENT_GUARDIAN');
+
     return {
-      id: activeReportId,
+      id: activeReportIdRef.current || activeReportId,
       title: title.trim() || `${studentName || 'Learner'} — Performance Report`,
       learnerCategory: cat,
       studentId: effectiveStudentId,
       studentUid: selectedLearner?.uid || fallbackReport?.studentUid || '',
       studentCode: selectedLearner?.studentCode || fallbackReport?.studentCode || '',
+      studentEmail: selectedLearner?.studentEmail || fallbackReport?.studentEmail || '',
       studentName,
       studentClass: selectedLearner?.className || fallbackReport?.studentClass || '',
       programmeName:
@@ -721,11 +514,10 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       parentUid: selectedLearner?.parentUid || fallbackReport?.parentUid || '',
       parentEmail: selectedLearner?.parentEmail || fallbackReport?.parentEmail || '',
       parentName: selectedLearner?.parentName || fallbackReport?.parentName || '',
-      recipientScope,
+      recipientScope: effectiveScope,
       structuredSections: {
         ...structuredSections,
-        subjectOrProgramme:
-          subjectOrProgramme.trim() || selectedLearner?.programmeName || '',
+        subjectOrProgramme: subjectOrProgramme.trim() || selectedLearner?.programmeName || '',
         reportDate: formattedReportDateLabel,
       },
       reportDate,
@@ -738,41 +530,50 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     };
   };
 
-  const handleSaveDraft = async (html: string, silent = false) => {
+  /**
+   * EXPLICIT MANUAL SAVE ONLY.
+   * Never invoked by typing, wizard navigation, settings edits, preview, or export.
+   */
+  const handleManualSaveDraft = async (html: string) => {
     if (!selectedLearner && !activeReportIdRef.current) {
-      if (!silent) toast.error('Please select a verified learner before saving.');
+      toast.error('Please select a verified learner in Settings before saving.');
       return;
     }
     if (saveInFlightRef.current) {
       await saveInFlightRef.current.catch(() => null);
     }
-    if (!silent) setSaving(true);
-    const payload = {
-      ...buildDraftPayload(html, !silent),
-      id: activeReportIdRef.current || activeReportId,
-    };
+    setSaving(true);
+    const payload = buildDraftPayload(html, true);
+
     const task = saveTutorProgressReportDraft(payload)
       .then((saved) => {
         activeReportIdRef.current = saved.id;
         setActiveReportId(saved.id);
+        setActiveReferenceNumber(saved.referenceNumber);
         setActiveVersion(saved.versionNumber);
         setActiveVersions(saved.versions || []);
+        setHasUnsavedChanges(false);
+        setLastSavedLabel(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
         setReports((prev) => {
           const exists = prev.some((r) => r.id === saved.id);
           return exists ? prev.map((r) => (r.id === saved.id ? saved : r)) : [saved, ...prev];
         });
-        if (!silent) toast.success('Performance report draft saved.');
+        toast.success('Performance report draft saved.');
         return saved;
       })
-      .catch((err: any) => {
-        if (!silent) toast.error(err?.message || 'Unable to save performance report draft.');
+      .catch((err: unknown) => {
+        const message =
+          err instanceof Error ? err.message : 'Unable to save performance report draft.';
+        toast.error(message);
         throw err;
       })
       .finally(() => {
         if (saveInFlightRef.current === task) {
           saveInFlightRef.current = null;
         }
-        if (!silent) setSaving(false);
+        setSaving(false);
       });
 
     saveInFlightRef.current = task;
@@ -785,22 +586,44 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       await deleteTutorProgressReportDraft(rep.id);
       setReports((prev) => prev.filter((r) => r.id !== rep.id));
       toast.success('Draft report removed.');
-    } catch (err: any) {
-      toast.error(err?.message || 'Unable to delete draft report.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to delete draft report.');
     }
   };
 
+  /**
+   * EXPLICIT PUBLISH & SEND ONLY (with duplicate-send protection via sendInFlightRef).
+   */
   const handleConfirmSendToParent = async () => {
+    if (sendInFlightRef.current) return;
+    if (!selectedLearner && !activeReportIdRef.current) {
+      toast.error('Please select a verified learner before publishing.');
+      return;
+    }
+    if (verifiedRecipientInfo.options.length === 0 || !recipientScope) {
+      toast.error(
+        'No verified authorized recipient is selected. Open Settings to verify the recipient.'
+      );
+      return;
+    }
+
+    sendInFlightRef.current = true;
     setSaving(true);
     try {
       const sent = await sendTutorProgressReportToParent({
         ...buildDraftPayload(contentHtml, false),
         amendmentNote: amendmentNote.trim() || undefined,
       });
+      activeReportIdRef.current = sent.id;
       setActiveReportId(sent.id);
+      setActiveReferenceNumber(sent.referenceNumber);
       setActiveStatus('SENT');
       setActiveVersion(sent.versionNumber);
       setActiveVersions(sent.versions || []);
+      setHasUnsavedChanges(false);
+      setLastSavedLabel(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
       setShowSendConfirm(false);
       setAmendmentNote('');
       setReports((prev) => {
@@ -816,14 +639,44 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
           ? `Amended performance report (v${sent.versionNumber}) published & delivered to ${deliveredNames}.`
           : `Official performance report published & sent to ${deliveredNames}.`
       );
-    } catch (err: any) {
-      toast.error(err?.message || 'Unable to publish performance report.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Unable to publish performance report.');
     } finally {
+      sendInFlightRef.current = false;
       setSaving(false);
     }
   };
 
-  if (editing) {
+  const handleRequestLeaveEditor = () => {
+    if (hasUnsavedChanges) {
+      setShowLeaveConfirm(true);
+      return;
+    }
+    setShowSettingsDrawer(false);
+    setWorkspaceMode('list');
+  };
+
+  /* ==========================================================================
+   * MODE 1: GUIDED MULTI-STEP CREATION WIZARD
+   * ========================================================================== */
+  if (workspaceMode === 'wizard') {
+    return (
+      <ManualReportWizard
+        learners={learners}
+        schools={schools}
+        programmes={programmes}
+        tutorName={tutorName}
+        initialLearner={wizardInitialLearner}
+        onCancel={() => setWorkspaceMode('list')}
+        onComplete={handleWizardComplete}
+      />
+    );
+  }
+
+  /* ==========================================================================
+   * MODE 2: CLEAN, FOCUSED DOCUMENT STUDIO EDITOR + SETTINGS DRAWER
+   * ========================================================================== */
+  if (workspaceMode === 'editor') {
     const activeRecord = activeReportId ? reports.find((r) => r.id === activeReportId) : null;
     const learnerDisplayName =
       selectedLearner?.name || activeRecord?.studentName || 'Unselected Learner';
@@ -831,41 +684,38 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       ? classifyLearnerType(selectedLearner)
       : activeRecord?.learnerCategory || learnerCategory;
 
-    return (
-      <div className="space-y-4">
-        {/* Top Studio Navigation Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl px-4 py-3.5 sm:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(false);
-                void loadReports();
-              }}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <ArrowLeft size={14} />
-              Back to Academic Reporting
-            </button>
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Create Manual Performance Report — Official A4 Document Studio
-              </h2>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                {activeStatus === 'SENT'
-                  ? 'Published report — saving changes & sending creates an audited version amendment'
-                  : 'Select a verified School or Private learner, choose the authorized recipient, and draft on real multi-page A4 sheets'}
-              </p>
-            </div>
-          </div>
-        </div>
+    const settingsSummaryBadge = [
+      learnerDisplayName,
+      effectiveCategory === 'SCHOOL'
+        ? selectedLearner?.schoolName || activeRecord?.schoolName
+        : 'Private',
+      currentRecipientDisplayLabel,
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
+    const canPublish = Boolean(
+      selectedLearner &&
+        verifiedRecipientInfo.options.length > 0 &&
+        recipientScope &&
+        verifiedRecipientInfo.options.some((o) => o.scope === recipientScope)
+    );
+
+    return (
+      <div className="space-y-3">
         <DocumentStudio
           documentId={activeReportId}
+          referenceNumber={activeReferenceNumber}
           title={title}
-          onTitleChange={setTitle}
+          onTitleChange={(next) => {
+            setTitle(next);
+            setHasUnsavedChanges(true);
+          }}
           contentHtml={contentHtml}
-          onContentChange={setContentHtml}
+          onContentChange={(nextHtml) => {
+            setContentHtml(nextHtml);
+            setHasUnsavedChanges(true);
+          }}
           category="PERFORMANCE_REPORT"
           allowedCategories={['PERFORMANCE_REPORT']}
           versionNumber={activeVersion}
@@ -884,6 +734,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
               : 'Jaystarbliss Dynamic Institute (Private Learner)'
           }
           reportingPeriod={reportingPeriod}
+          dateLabel={formattedReportDateLabel}
           effectiveDate={formattedReportDateLabel}
           templateContext={{
             dateLabel: formattedReportDateLabel,
@@ -894,21 +745,26 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
             },
           }}
           isBusy={saving}
-          onSaveDraft={(html) => handleSaveDraft(html, false)}
-          onAutosave={
-            activeStatus === 'DRAFT' && Boolean(selectedLearner)
-              ? (html) => handleSaveDraft(html, true)
-              : undefined
-          }
+          manualSaveOnly={true}
+          onAutosave={undefined}
+          hasUnsavedChanges={hasUnsavedChanges}
+          lastSavedLabel={lastSavedLabel}
+          onBack={handleRequestLeaveEditor}
+          backLabel="Back to Reports"
+          onOpenSettings={() => setShowSettingsDrawer(true)}
+          settingsSummaryBadge={settingsSummaryBadge}
+          onSaveDraft={(html) => handleManualSaveDraft(html)}
           onPrimarySubmit={async (html) => {
             if (!selectedLearner) {
-              toast.error('Please select a verified learner before publishing.');
+              toast.error('Please select a verified learner in Settings before publishing.');
+              setShowSettingsDrawer(true);
               return;
             }
-            if (verifiedRecipientInfo.options.length === 0) {
+            if (!canPublish) {
               toast.error(
-                'No verified Parent/Guardian or School Administrator recipient is linked to this learner.'
+                'No verified Parent/Guardian or School Administrator recipient is selected. Open Settings to verify.'
               );
+              setShowSettingsDrawer(true);
               return;
             }
             setContentHtml(html);
@@ -917,590 +773,187 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
           primarySubmitLabel={
             activeStatus === 'SENT' ? 'Publish Amended Report' : 'Publish & Send Report'
           }
+          primarySubmitDisabled={!canPublish}
           saveDraftLabel={activeStatus === 'SENT' ? 'Save Revision' : 'Save Draft'}
-          headerSlot={
-            <div className="space-y-4">
-              {/* STEP 1: LEARNER CATEGORY TOGGLE (SCHOOL LEARNER vs PRIVATE LEARNER) + DIRECT NAME SEARCH */}
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-zinc-800">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 mr-1">
-                    1. Learner Type:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLearnerCategory('SCHOOL');
-                      setLearnerSearchText('');
-                      const firstSchool = availableSchools[0]?.key || '';
-                      setSelectedSchoolKey(firstSchool);
-                      setSelectedClassKey('ALL');
-                      const firstMatch = schoolLearners.find((l) => {
-                        if (!firstSchool) return true;
-                        const sObj = availableSchools.find((s) => s.key === firstSchool);
-                        return (
-                          sObj &&
-                          ((sObj.id && l.schoolId === sObj.id) ||
-                            (l.schoolName || '').toLowerCase() === sObj.name.toLowerCase())
-                        );
-                      });
-                      if (firstMatch) applyLearnerSelection(firstMatch, !activeReportId);
-                      else setSelectedLearnerId('');
-                    }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 border transition-colors cursor-pointer ${
-                      learnerCategory === 'SCHOOL'
-                        ? 'bg-[#0C2340] text-white border-[#0C2340]'
-                        : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    <Building2 size={14} />
-                    <span>School Learner ({schoolLearners.length})</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLearnerCategory('PRIVATE');
-                      setLearnerSearchText('');
-                      setSelectedProgrammeKey('ALL');
-                      if (privateLearners[0]) {
-                        applyLearnerSelection(privateLearners[0], !activeReportId);
-                      } else {
-                        setSelectedLearnerId('');
-                      }
-                    }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 border transition-colors cursor-pointer ${
-                      learnerCategory === 'PRIVATE'
-                        ? 'bg-[#991B1B] text-white border-[#991B1B]'
-                        : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    <UserCheck size={14} />
-                    <span>Private Learner ({privateLearners.length})</span>
-                  </button>
-                </div>
-
-                {/* Direct Learner Search within active category */}
-                <div className="relative w-full lg:w-80">
-                  <Search
-                    size={14}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                  />
-                  <input
-                    type="text"
-                    value={learnerSearchText}
-                    onChange={(e) => {
-                      const q = e.target.value;
-                      setLearnerSearchText(q);
-                      if (q.trim()) {
-                        const pool =
-                          learnerCategory === 'SCHOOL' ? schoolLearners : privateLearners;
-                        const hit = pool.find((l) =>
-                          `${l.name} ${l.studentCode || ''} ${l.className || ''} ${
-                            l.schoolName || ''
-                          }`
-                            .toLowerCase()
-                            .includes(q.trim().toLowerCase())
-                        );
-                        if (hit && hit.id !== selectedLearnerId) {
-                          applyLearnerSelection(hit, !activeReportId);
-                        }
-                      }
-                    }}
-                    placeholder={`Search ${
-                      learnerCategory === 'SCHOOL' ? 'school' : 'private'
-                    } learner by name or ID...`}
-                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                  />
-                </div>
-              </div>
-
-              {/* STEP 2: HIERARCHICAL LEARNER & RECIPIENT SELECTION GRID */}
-              {learnerCategory === 'SCHOOL' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {/* 2A. Select Assigned School */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      2. Select Assigned School
-                    </label>
-                    <select
-                      value={selectedSchoolKey}
-                      onChange={(e) => {
-                        const nextSchoolKey = e.target.value;
-                        setSelectedSchoolKey(nextSchoolKey);
-                        setSelectedClassKey('ALL');
-                        const targetSchool = availableSchools.find((s) => s.key === nextSchoolKey);
-                        const firstInSchool = schoolLearners.find(
-                          (l) =>
-                            targetSchool &&
-                            ((targetSchool.id && l.schoolId === targetSchool.id) ||
-                              (l.schoolName || '').toLowerCase() ===
-                                targetSchool.name.toLowerCase())
-                        );
-                        if (firstInSchool) {
-                          applyLearnerSelection(firstInSchool, !activeReportId);
-                        } else {
-                          setSelectedLearnerId('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    >
-                      <option value="">All Assigned Schools ({availableSchools.length})</option>
-                      {availableSchools.map((s) => (
-                        <option key={s.key} value={s.key}>
-                          {s.name} ({s.learnerCount} learner{s.learnerCount === 1 ? '' : 's'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* 2B. Select Class / Grade */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      3. Select Class / Grade
-                    </label>
-                    <select
-                      value={selectedClassKey}
-                      onChange={(e) => {
-                        const nextClass = e.target.value;
-                        setSelectedClassKey(nextClass);
-                        const targetSchool = availableSchools.find(
-                          (s) => s.key === selectedSchoolKey
-                        );
-                        const firstInClass = schoolLearners.find((l) => {
-                          const schoolMatch =
-                            !targetSchool ||
-                            (targetSchool.id && l.schoolId === targetSchool.id) ||
-                            (l.schoolName || '').toLowerCase() === targetSchool.name.toLowerCase();
-                          const classMatch =
-                            nextClass === 'ALL' ||
-                            !nextClass ||
-                            (l.className || 'Unassigned Class').trim() === nextClass;
-                          return schoolMatch && classMatch;
-                        });
-                        if (firstInClass) {
-                          applyLearnerSelection(firstInClass, !activeReportId);
-                        } else {
-                          setSelectedLearnerId('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    >
-                      <option value="ALL">All Classes / Grades</option>
-                      {availableClassesForSchool.map((cls) => (
-                        <option key={cls} value={cls}>
-                          {cls}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* 2C. Select School Learner */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      4. Select School Learner ({filteredCategoryLearners.length})
-                    </label>
-                    <select
-                      value={selectedLearnerId}
-                      onChange={(e) => {
-                        const found = learners.find((l) => l.id === e.target.value);
-                        if (found) applyLearnerSelection(found, !activeReportId);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    >
-                      {filteredCategoryLearners.length === 0 ? (
-                        <option value="">No school learners match filter</option>
-                      ) : (
-                        filteredCategoryLearners.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
-                            {l.className ? ` • ${l.className}` : ''}
-                            {l.studentCode ? ` (${l.studentCode})` : ''}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-
-                  {/* 2D. Controlled Recipient Dropdown (Parent/Guardian or School Admin) */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      5. Authorized Report Recipient
-                    </label>
-                    <select
-                      value={recipientScope}
-                      onChange={(e) =>
-                        setRecipientScope(e.target.value as AuthorizedReportRecipientScope)
-                      }
-                      disabled={verifiedRecipientInfo.options.length === 0}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold text-[#0C2340] dark:text-zinc-100 focus:outline-none focus:border-[#991B1B] disabled:opacity-60"
-                    >
-                      {verifiedRecipientInfo.options.length === 0 ? (
-                        <option value="PARENT_GUARDIAN">
-                          No verified Parent or School Admin linked
-                        </option>
-                      ) : (
-                        verifiedRecipientInfo.options.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {/* Private 2A. Filter by Registered Programme (or All) */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      2. Filter by Registered Programme
-                    </label>
-                    <select
-                      value={selectedProgrammeKey}
-                      onChange={(e) => {
-                        const nextProg = e.target.value;
-                        setSelectedProgrammeKey(nextProg);
-                        const firstInProg = privateLearners.find(
-                          (l) =>
-                            nextProg === 'ALL' || (l.programmeName || '').trim() === nextProg
-                        );
-                        if (firstInProg) {
-                          applyLearnerSelection(firstInProg, !activeReportId);
-                        } else {
-                          setSelectedLearnerId('');
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    >
-                      <option value="ALL">
-                        All Private Learners ({privateLearners.length})
-                      </option>
-                      {availablePrivateProgrammes.map((prog) => (
-                        <option key={prog} value={prog}>
-                          Programme: {prog}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Private 2B. Select Private Learner */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      3. Select Private Learner ({filteredCategoryLearners.length})
-                    </label>
-                    <select
-                      value={selectedLearnerId}
-                      onChange={(e) => {
-                        const found = learners.find((l) => l.id === e.target.value);
-                        if (found) applyLearnerSelection(found, !activeReportId);
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    >
-                      {filteredCategoryLearners.length === 0 ? (
-                        <option value="">No private learners match filter</option>
-                      ) : (
-                        filteredCategoryLearners.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}
-                            {l.programmeName ? ` • ${l.programmeName}` : ''}
-                            {l.className ? ` (${l.className})` : ''}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-
-                  {/* Private 2C. Controlled Parent/Guardian Recipient Dropdown */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      4. Authorized Parent / Guardian Recipient
-                    </label>
-                    <select
-                      value={recipientScope}
-                      onChange={(e) =>
-                        setRecipientScope(e.target.value as AuthorizedReportRecipientScope)
-                      }
-                      disabled={verifiedRecipientInfo.options.length === 0}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold text-[#0C2340] dark:text-zinc-100 focus:outline-none focus:border-[#991B1B] disabled:opacity-60"
-                    >
-                      {verifiedRecipientInfo.options.length === 0 ? (
-                        <option value="PARENT_GUARDIAN">
-                          No Parent / Guardian linked to this private learner
-                        </option>
-                      ) : (
-                        verifiedRecipientInfo.options.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              {/* STEP 3: AUTO-POPULATED VERIFIED LEARNER & RECIPIENT SUMMARY STRIP */}
-              {selectedLearner ? (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/90 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-                    <span className="inline-flex items-center gap-1.5 font-bold text-[#0C2340] dark:text-white">
-                      <ShieldCheck size={14} className="text-emerald-600 shrink-0" />
-                      <span>Verified Learner:</span>
-                      <span>{selectedLearner.name}</span>
-                      {selectedLearner.studentCode && (
-                        <span className="font-mono text-[11px] text-slate-500">
-                          ({selectedLearner.studentCode})
-                        </span>
-                      )}
-                    </span>
-
-                    <span className="text-slate-600 dark:text-zinc-300">
-                      <strong className="text-slate-500 dark:text-zinc-400">
-                        {effectiveCategory === 'SCHOOL' ? 'School & Class:' : 'Enrolment & Level:'}
-                      </strong>{' '}
-                      {effectiveCategory === 'SCHOOL'
-                        ? [selectedLearner.schoolName, selectedLearner.className]
-                            .filter(Boolean)
-                            .join(' • ')
-                        : [
-                            'Private Enrolment',
-                            selectedLearner.className,
-                            selectedLearner.programmeName,
-                          ]
-                            .filter(Boolean)
-                            .join(' • ')}
-                    </span>
-
-                    <span className="text-slate-600 dark:text-zinc-300">
-                      <strong className="text-slate-500 dark:text-zinc-400">Linked Guardian:</strong>{' '}
-                      {verifiedRecipientInfo.hasParent ? (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                          {selectedLearner.parentName || 'Verified Parent'}
-                          {selectedLearner.parentEmail ? ` (${selectedLearner.parentEmail})` : ''}
-                        </span>
-                      ) : (
-                        <span className="text-amber-600 dark:text-amber-400 font-semibold inline-flex items-center gap-1">
-                          <AlertTriangle size={12} /> Not Linked
-                        </span>
-                      )}
-                    </span>
-                  </div>
-
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
-                    Identity fields are locked to verified portal records
-                  </span>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                  <AlertTriangle size={14} className="shrink-0" />
-                  <span>
-                    No learner selected. Choose a School Learner or Private Learner above to
-                    auto-populate verified student and recipient details.
-                  </span>
-                </div>
-              )}
-
-              {/* STEP 4: REPORT DETAILS & COLLAPSIBLE GUIDED PERFORMANCE BUILDER */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                    Subject / Programme Covered
-                  </label>
-                  <input
-                    type="text"
-                    value={subjectOrProgramme}
-                    onChange={(e) => setSubjectOrProgramme(e.target.value)}
-                    placeholder="e.g. Robotics & Physical Computing"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                    Assessment Period / Duration
-                  </label>
-                  <input
-                    type="text"
-                    value={reportingPeriod}
-                    onChange={(e) => setReportingPeriod(e.target.value)}
-                    placeholder="e.g. Term 2 Progress Report • Weeks 1–6"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                  />
-                </div>
-
-                <div className="flex items-end gap-2">
-                  <div className="flex-1">
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      Report Date
-                    </label>
-                    <input
-                      type="date"
-                      value={reportDate}
-                      onChange={(e) => setReportDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowGuidedSections((prev) => !prev)}
-                    className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-                      showGuidedSections
-                        ? 'bg-[#0C2340] text-white border-[#0C2340]'
-                        : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                    }`}
-                    title="Toggle Guided Observations & Performance Builder"
-                  >
-                    <SlidersHorizontal size={13} />
-                    <span>Guided Sections</span>
-                    {showGuidedSections ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                  </button>
-                </div>
-              </div>
-
-              {/* Collapsible Guided Observations & Performance Builder */}
-              {showGuidedSections && (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        Guided Performance &amp; Observations Builder
-                      </h4>
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                        Fill in any of these structured sections and click &ldquo;Apply to A4
-                        Document&rdquo; to populate the official report layout below.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleApplyGuidedSectionsToDocument}
-                      className="px-3.5 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <GraduationCap size={13} />
-                      <span>Apply to A4 Document</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Performance Indicators &amp; Executive Summary
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.performanceIndicatorsSummary || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            performanceIndicatorsSummary: e.target.value,
-                          }))
-                        }
-                        placeholder="Summarize overall progress, assessment trajectory, and engagement..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Learning Objectives &amp; Competencies Covered
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.learningObjectivesCovered || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            learningObjectivesCovered: e.target.value,
-                          }))
-                        }
-                        placeholder="Core modules, technical concepts, or creative skills covered this period..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Key Strengths &amp; Milestones (one bullet per line)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.keyStrengths || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            keyStrengths: e.target.value,
-                          }))
-                        }
-                        placeholder="e.g. Completed autonomous sensor challenge ahead of schedule"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Areas for Improvement (one bullet per line)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.areasForImprovement || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            areasForImprovement: e.target.value,
-                          }))
-                        }
-                        placeholder="e.g. Debugging syntax errors independently before requesting hints"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Tutor Observations, Conduct &amp; Practical Projects
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.tutorObservations || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            tutorObservations: e.target.value,
-                          }))
-                        }
-                        placeholder="Classroom focus, collaboration, practical builds, and participation..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-zinc-300 mb-1">
-                        Recommendations &amp; Next Steps (one item per line)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={structuredSections.recommendationsAndNextSteps || ''}
-                        onChange={(e) =>
-                          setStructuredSections((prev) => ({
-                            ...prev,
-                            recommendationsAndNextSteps: e.target.value,
-                          }))
-                        }
-                        placeholder="e.g. Practice 30 minutes of weekly algorithm drills on the student portal"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+          paperSize={paperSize}
+          onPaperSizeChange={setPaperSize}
+          orientation={orientation}
+          onOrientationChange={setOrientation}
+          marginPreset={marginPreset}
+          onMarginPresetChange={setMarginPreset}
+          showMarginGuides={showMarginGuides}
+          onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
+          paperTheme={paperTheme}
+          onTogglePaperTheme={() =>
+            setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
           }
         />
 
-        {/* Send Confirmation Modal */}
+        {/* Dedicated Report Settings Drawer */}
+        <ReportSettingsDrawer
+          isOpen={showSettingsDrawer}
+          onClose={() => setShowSettingsDrawer(false)}
+          learners={learners}
+          schools={schools}
+          selectedLearner={selectedLearner}
+          learnerType={learnerCategory}
+          selectedSchoolId={selectedSchoolId}
+          selectedClass={selectedClass}
+          recipientScope={recipientScope}
+          title={title}
+          subjectOrProgramme={subjectOrProgramme}
+          reportingPeriod={reportingPeriod}
+          reportDate={reportDate}
+          guidedSections={structuredSections}
+          paperSize={paperSize}
+          orientation={orientation}
+          marginPreset={marginPreset}
+          showMarginGuides={showMarginGuides}
+          paperTheme={paperTheme}
+          onLearnerTypeChange={handleSettingsLearnerTypeChange}
+          onSchoolChange={handleSettingsSchoolChange}
+          onClassChange={(next) => {
+            setSelectedClass(next);
+            setHasUnsavedChanges(true);
+          }}
+          onSelectLearner={handleSettingsSelectLearner}
+          onRecipientScopeChange={(next) => {
+            setRecipientScope(next);
+            setHasUnsavedChanges(true);
+          }}
+          onTitleChange={(next) => {
+            setTitle(next);
+            setHasUnsavedChanges(true);
+          }}
+          onSubjectChange={(next) => {
+            setSubjectOrProgramme(next);
+            setHasUnsavedChanges(true);
+          }}
+          onReportingPeriodChange={(next) => {
+            setReportingPeriod(next);
+            setHasUnsavedChanges(true);
+          }}
+          onReportDateChange={(next) => {
+            setReportDate(next);
+            setHasUnsavedChanges(true);
+          }}
+          onGuidedSectionsChange={(next) => {
+            setStructuredSections(next);
+            setHasUnsavedChanges(true);
+          }}
+          onInsertGuidedSections={handleRequestInsertGuidedSections}
+          onPaperSizeChange={setPaperSize}
+          onOrientationChange={setOrientation}
+          onMarginPresetChange={setMarginPreset}
+          onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
+          onTogglePaperTheme={() =>
+            setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
+          }
+        />
+
+        {/* Guided Sections Overwrite Protection Modal */}
+        {showGuidedOverwriteConfirm && (
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm guided sections insertion"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141418] border border-slate-200 dark:border-zinc-800 shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Document already has content
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">
+                    Would you like to append your guided report sections on a new page or replace the existing body?
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setShowGuidedOverwriteConfirm(false)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyGuidedSectionsNow('append')}
+                  className="px-3.5 py-2 rounded-xl border border-[#0C2340] text-xs font-bold text-[#0C2340] dark:text-sky-300 dark:border-sky-700"
+                >
+                  Append on New Page
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyGuidedSectionsNow('replace')}
+                  className="px-3.5 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold"
+                >
+                  Replace Content
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Unsaved Changes Leave Guard Modal (Never silently auto-saves!) */}
+        {showLeaveConfirm && (
+          <div
+            className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Unsaved changes warning"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#141418] border border-slate-200 dark:border-zinc-800 shadow-2xl p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    You have unsaved changes
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-zinc-400 mt-1">
+                    Manual performance reports are never saved automatically. Stay in the editor to click Save Draft, or discard your unsaved edits and return to Reports.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveConfirm(false)}
+                  className="px-4 py-2 rounded-xl bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-bold"
+                >
+                  Stay in Editor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLeaveConfirm(false);
+                    setShowSettingsDrawer(false);
+                    setHasUnsavedChanges(false);
+                    setWorkspaceMode('list');
+                  }}
+                  className="px-4 py-2 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-[#991B1B] dark:text-red-400 text-xs font-bold"
+                >
+                  Discard Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Publish & Send Confirmation Modal */}
         {showSendConfirm && (
           <div
             className="fixed inset-0 z-[85] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
             role="dialog"
             aria-modal="true"
+            aria-label="Confirm publish and send report"
           >
             <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-4">
               <div>
@@ -1518,7 +971,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
               </div>
 
               <p className="text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
-                This will publish the report immediately in the official Jaystarbliss A4 format,
+                This will publish the report immediately in the official Jaystarbliss format,
                 record an immutable version snapshot (v
                 {activeStatus === 'SENT' ? activeVersion + 1 : activeVersion}), and notify the
                 selected authorized recipient(s).
@@ -1565,6 +1018,9 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     );
   }
 
+  /* ==========================================================================
+   * MODE 3: SAVED REPORTS LIST VIEW
+   * ========================================================================== */
   return (
     <div className="space-y-5">
       {/* Header Strip */}
@@ -1574,9 +1030,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
             Manual Tutor Performance &amp; Progress Reports
           </h2>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Select an assigned School Learner or Private Learner, compose structured observations in
-            the multi-page A4 Document Studio, and deliver to verified Parents/Guardians or School
-            Administrators.
+            Create individualized performance reports for your assigned School or Private learners through a clean guided workflow and full-page document editor.
           </p>
         </div>
 
@@ -1591,7 +1045,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
           </button>
           <button
             type="button"
-            onClick={() => startNewReport()}
+            onClick={() => startNewReportWizard()}
             className="px-4 py-2.5 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Plus size={15} />
@@ -1649,12 +1103,11 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
             No manual tutor performance reports yet
           </h3>
           <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
-            Use the Official A4 Document Studio to draft personalized performance reports for your
-            School or Private learners and deliver them to verified recipients.
+            Start the guided report wizard to pick a learner, confirm the authorized recipient, and draft cleanly on official Jaystarbliss letterhead.
           </p>
           <button
             type="button"
-            onClick={() => startNewReport()}
+            onClick={() => startNewReportWizard()}
             className="px-4 py-2 rounded-xl bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus size={14} /> Create First Performance Report
@@ -1681,13 +1134,17 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                           .map((r) =>
                             r.role === 'SCHOOL_ADMIN'
                               ? `School Admin (${r.name})`
+                              : r.role === 'STUDENT_SELF'
+                              ? `Individual Learner (${r.name})`
                               : `Parent (${r.name})`
                           )
                           .join(' & ')
                       : rep.recipientScope === 'SCHOOL_ADMIN'
                       ? `School Admin (${rep.schoolAdminName || rep.schoolName || 'School'})`
                       : rep.recipientScope === 'BOTH'
-                      ? `Parent & School Admin`
+                      ? 'Parent & School Admin'
+                      : rep.recipientScope === 'STUDENT_SELF'
+                      ? `Individual Learner (${rep.studentName})`
                       : rep.parentName || rep.parentEmail || 'Parent / Guardian';
 
                   return (
@@ -1766,6 +1223,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                             onClick={() =>
                               setPreviewDoc({
                                 id: rep.id,
+                                referenceNumber: rep.referenceNumber,
                                 title: rep.title,
                                 category: 'PERFORMANCE_REPORT',
                                 contentHtml: rep.contentHtml,
@@ -1781,7 +1239,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                               })
                             }
                             className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300"
-                            title="Preview Official A4"
+                            title="Preview Official Document"
                           >
                             <Eye size={13} />
                           </button>
@@ -1790,6 +1248,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                             onClick={() =>
                               void exportStudioDocumentAsPdf({
                                 id: rep.id,
+                                referenceNumber: rep.referenceNumber,
                                 title: rep.title,
                                 category: 'PERFORMANCE_REPORT',
                                 contentHtml: rep.contentHtml,

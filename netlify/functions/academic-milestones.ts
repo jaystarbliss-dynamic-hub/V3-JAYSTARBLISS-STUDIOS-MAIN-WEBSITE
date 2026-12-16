@@ -26,7 +26,7 @@ const findStudent = async (studentId: string) => {
 const assignedTo = (s: Record<string, any>, uid: string) => [s.tutorId, s.staffId, s.assignedTutorId, s.assignedStaffId, s.instructorId].some(v => String(v || '') === uid);
 const adminRole = (role: string) => ['ADMIN', 'SUPER_ADMIN', 'CONTENT_ADMIN', 'EDUCATION_ADMIN', 'SERVICES_ADMIN', 'MARKETING_ADMIN', 'SUPPORT_ADMIN'].includes(role);
 
-const serialise = (id: string, data: Record<string, any>) => ({ id, ...data,
+const serialise = (id: string, data: Record<string, any>): Record<string, any> => ({ id, ...data,
   targetType: data.targetType || 'STUDENT',
   createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : data.createdAt || null,
   updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString() : data.updatedAt || null,

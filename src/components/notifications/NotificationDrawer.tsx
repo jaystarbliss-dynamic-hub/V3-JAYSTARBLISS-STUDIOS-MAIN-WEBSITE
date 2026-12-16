@@ -156,6 +156,22 @@ export const NotificationDrawer: React.FC = () => {
   };
 
   const getRecipientBadge = (n: AppNotification) => {
+    const targetRole = String(n.targetRole || '').trim().toLowerCase();
+    if (
+      n.recipientType === 'super_admins' ||
+      n.recipientId === 'super_admins' ||
+      targetRole === 'super_admin' ||
+      targetRole === 'superadmin'
+    ) {
+      return { label: 'Super Admin Only', bg: 'text-[#B91C1C] dark:text-red-400' };
+    }
+    if (
+      n.recipientType === 'all_admins' ||
+      n.recipientId === 'all_admins' ||
+      targetRole === 'admin'
+    ) {
+      return { label: 'Admin Alert', bg: 'text-[#B91C1C] dark:text-red-400' };
+    }
     if (n.recipientType === 'all' || n.recipientId === 'all') {
       return { label: 'Universal Broadcast', bg: 'text-[#B91C1C] dark:text-red-400' };
     }

@@ -7,6 +7,10 @@ import { auth, db } from '../lib/firebase';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { AppNotification, NotificationFilter } from '../types/notifications';
 import { useToast } from './ToastContext';
+import {
+  isNotificationRelevantForUser,
+  normalizeNotificationRole,
+} from '../lib/notificationAudience';
 
 interface NotificationContextType {
   notifications: AppNotification[];
@@ -149,12 +153,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     let cancelled = false;
     const uid = currentUser.uid;
     const email = currentUser.email?.toLowerCase() || '';
-    const role = userRole;
+    const role = normalizeNotificationRole(userRole);
     const currentSchoolId = schoolId;
     const currentStudentDocId = studentDocId;
-    const isAdmin = ['super_admin', 'superadmin', 'admin'].includes(role);
+    const isAdmin = ['super_admin', 'superadmin', 'admin', 'content_admin', 'education_admin', 'services_admin', 'marketing_admin', 'support_admin'].includes(role);
+    const isStaff = ['staff', 'tutor', 'instructor', 'faculty', 'teacher'].includes(role);
 
-    const CACHE_KEY = `jaystar_notif_cache_v1_${uid}_${role || 'user'}`;
+    const CACHE_KEY = `jaystar_notif_cache_v2_${uid}_${role || 'user'}`;
     const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
     try {
@@ -206,33 +211,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           senderRole: data.senderRole || 'Administration'
         };
 
-        let isRelevant = false;
-        if (notif.id.startsWith("jdi:")) {
-          isRelevant = data.recipientUid === uid;
-        } else if (notif.recipientId === 'all' || notif.recipientType === 'all') {
-          const targetRole = String(notif.targetRole || '').trim().toLowerCase();
-          const roleMatches = !targetRole || targetRole === 'all' || targetRole === role ||
-            (targetRole === 'super_admin' && ['super_admin', 'superadmin'].includes(role)) ||
-            (targetRole === 'admin' && ['admin', 'super_admin', 'superadmin'].includes(role));
-          isRelevant = roleMatches;
-        } else if (notif.recipientId === uid || notif.targetUid === uid) {
-          isRelevant = true;
-        } else if (notif.targetEmail && email && notif.targetEmail.toLowerCase() === email) {
-          isRelevant = true;
-        } else if (isAdmin) {
-          isRelevant = false;
-        } else if (role === 'student') {
-          if (notif.recipientId === 'all_students' || notif.recipientType === 'all_students') isRelevant = true;
-          if (currentStudentDocId && notif.recipientId === currentStudentDocId) isRelevant = true;
-          if (currentSchoolId && (notif.recipientId === `school_students_${currentSchoolId}` || (notif.schoolId === currentSchoolId && notif.recipientType === 'school_students'))) isRelevant = true;
-        } else if (role === 'parent') {
-          if (notif.recipientId === 'all_parents' || notif.recipientType === 'all_parents') isRelevant = true;
-        } else if (['staff', 'tutor', 'instructor'].includes(role)) {
-          if (notif.recipientId === 'all_staff' || notif.recipientType === 'all_staff') isRelevant = true;
-        } else if (role === 'school') {
-          if (notif.recipientId === 'all_schools' || notif.recipientType === 'all_schools') isRelevant = true;
-          if (currentSchoolId && (notif.recipientId === currentSchoolId || notif.recipientId === `school_${currentSchoolId}` || notif.schoolId === currentSchoolId)) isRelevant = true;
-        }
+        const isRelevant = isNotificationRelevantForUser(notif, {
+          uid,
+          email,
+          role,
+          schoolId: currentSchoolId,
+          studentDocId: currentStudentDocId,
+        });
 
         if (isRelevant) {
           notificationMap.set(notif.id, notif);
@@ -272,13 +257,24 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             query(collection(db, 'notifications'), where('recipientId', '==', uid), limit(25)),
             query(collection(db, 'notifications'), where('targetUid', '==', uid), limit(25)),
             query(collection(db, 'jdiNotifications'), where('recipientUid', '==', uid), limit(30)),
+            query(collection(db, 'notifications'), where('recipientType', '==', 'all'), where('targetRole', '==', 'all'), limit(20)),
           ];
-          if (role === 'student' && currentStudentDocId && currentStudentDocId !== uid) {
-            queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', currentStudentDocId), limit(25)));
-          } else if (role === 'school' && currentSchoolId) {
-            queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', currentSchoolId), limit(25)));
-            queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', `school_${currentSchoolId}`), limit(25)));
-            queryList.push(query(collection(db, 'notifications'), where('schoolId', '==', currentSchoolId), limit(25)));
+          if (isStaff) {
+            queryList.push(query(collection(db, 'notifications'), where('recipientType', '==', 'all_staff'), limit(20)));
+          } else if (role === 'student') {
+            queryList.push(query(collection(db, 'notifications'), where('recipientType', '==', 'all_students'), limit(20)));
+            if (currentStudentDocId && currentStudentDocId !== uid) {
+              queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', currentStudentDocId), limit(25)));
+            }
+          } else if (role === 'parent') {
+            queryList.push(query(collection(db, 'notifications'), where('recipientType', '==', 'all_parents'), limit(20)));
+          } else if (role === 'school') {
+            queryList.push(query(collection(db, 'notifications'), where('recipientType', '==', 'all_schools'), limit(20)));
+            if (currentSchoolId) {
+              queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', currentSchoolId), limit(25)));
+              queryList.push(query(collection(db, 'notifications'), where('recipientId', '==', `school_${currentSchoolId}`), limit(25)));
+              queryList.push(query(collection(db, 'notifications'), where('schoolId', '==', currentSchoolId), limit(25)));
+            }
           }
           const snaps = await Promise.allSettled(queryList.map(q => getDocs(q)));
           const allDocs: any[] = [];
@@ -428,10 +424,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // bypass the audience filtering used by the live listeners.
     try {
       const uid = currentUser.uid;
-      const role = userRole;
+      const email = currentUser.email?.toLowerCase() || '';
+      const role = normalizeNotificationRole(userRole);
       const currentSchoolId = schoolId;
       const currentStudentDocId = studentDocId;
       const isAdmin = ['super_admin', 'superadmin', 'admin', 'content_admin', 'education_admin', 'services_admin', 'marketing_admin', 'support_admin'].includes(role);
+      const isStaff = ['staff', 'tutor', 'instructor', 'faculty', 'teacher'].includes(role);
       const queries = isAdmin
         ? [
             getDocs(query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(100))),
@@ -442,14 +440,30 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             getDocs(query(collection(db, 'jdiNotifications'), where('recipientUid', '==', uid), limit(50))),
             getDocs(query(collection(db, 'notifications'), where('targetUid', '==', uid), limit(50))),
             getDocs(query(collection(db, 'notifications'), where('recipientType', '==', 'all'), where('targetRole', '==', 'all'), limit(30))),
-            ...(role === 'student' && currentStudentDocId && currentStudentDocId !== uid
-              ? [getDocs(query(collection(db, 'notifications'), where('recipientId', '==', currentStudentDocId), limit(50)))]
+            ...(isStaff
+              ? [getDocs(query(collection(db, 'notifications'), where('recipientType', '==', 'all_staff'), limit(30)))]
               : []),
-            ...(role === 'school' && currentSchoolId
+            ...(role === 'student'
               ? [
-                  getDocs(query(collection(db, 'notifications'), where('recipientId', '==', currentSchoolId), limit(50))),
-                  getDocs(query(collection(db, 'notifications'), where('recipientId', '==', `school_${currentSchoolId}`), limit(50))),
-                  getDocs(query(collection(db, 'notifications'), where('schoolId', '==', currentSchoolId), limit(50))),
+                  getDocs(query(collection(db, 'notifications'), where('recipientType', '==', 'all_students'), limit(30))),
+                  ...(currentStudentDocId && currentStudentDocId !== uid
+                    ? [getDocs(query(collection(db, 'notifications'), where('recipientId', '==', currentStudentDocId), limit(50)))]
+                    : []),
+                ]
+              : []),
+            ...(role === 'parent'
+              ? [getDocs(query(collection(db, 'notifications'), where('recipientType', '==', 'all_parents'), limit(30)))]
+              : []),
+            ...(role === 'school'
+              ? [
+                  getDocs(query(collection(db, 'notifications'), where('recipientType', '==', 'all_schools'), limit(30))),
+                  ...(currentSchoolId
+                    ? [
+                        getDocs(query(collection(db, 'notifications'), where('recipientId', '==', currentSchoolId), limit(50))),
+                        getDocs(query(collection(db, 'notifications'), where('recipientId', '==', `school_${currentSchoolId}`), limit(50))),
+                        getDocs(query(collection(db, 'notifications'), where('schoolId', '==', currentSchoolId), limit(50))),
+                      ]
+                    : []),
                 ]
               : []),
           ];
@@ -463,7 +477,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           message: data.message || '',
           type: data.type || 'system',
           priority: data.priority || 'normal',
-          recipientType: data.recipientType,
+          recipientType: data.recipientType || (data.recipientId === 'all' ? 'all' : undefined),
           recipientId: data.recipientId || data.recipientUid || uid,
           schoolId: data.schoolId,
           schoolName: data.schoolName,
@@ -486,24 +500,33 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           senderRole: data.senderRole || 'Administration'
         };
       };
-      const refreshed: AppNotification[] = [];
+      const byId = new Map<string, AppNotification>();
       settled.forEach((res) => {
         if (res.status !== 'fulfilled' || !res.value) return;
         res.value.docs.forEach((d) => {
           const isJdi = d.ref.parent.id === 'jdiNotifications';
-          refreshed.push(toNotification(d, isJdi));
+          const candidate = toNotification(d, isJdi);
+          if (
+            isNotificationRelevantForUser(candidate, {
+              uid,
+              email,
+              role,
+              schoolId: currentSchoolId,
+              studentDocId: currentStudentDocId,
+            })
+          ) {
+            byId.set(candidate.id, candidate);
+          }
         });
       });
 
-      const byId = new Map<string, AppNotification>();
-      refreshed.forEach(n => byId.set(n.id, n));
       const sorted = Array.from(byId.values()).sort((a, b) => {
         const time = (value: any) => value instanceof Timestamp ? value.toMillis() : new Date(value || 0).getTime() || 0;
         return time(b.timestamp) - time(a.timestamp);
       });
       setNotifications(sorted);
       try {
-        const CACHE_KEY = `jaystar_notif_cache_v1_${uid}_${role || 'user'}`;
+        const CACHE_KEY = `jaystar_notif_cache_v2_${uid}_${role || 'user'}`;
         sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), items: sorted }));
       } catch {
         // Ignore storage quota

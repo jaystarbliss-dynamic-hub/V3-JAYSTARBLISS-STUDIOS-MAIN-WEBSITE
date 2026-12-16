@@ -4,7 +4,7 @@
  */
 
 // Regular expression matching any combination of generic titles/roles
-const GENERIC_TITLES_REGEX = /^(tutor|instructor|faculty|staff|teacher|mentor|educator|admin|superadmin|super admin|user|member|cadet|student|parent|guardian|account|anonymous|guest|undefined|null|none|n\/a|unassigned)(\s*[,/&|+\-–—:\\]\s*(tutor|instructor|faculty|staff|teacher|mentor|educator|admin|superadmin|user|member|lead|cadet|student|account|[0-9#_\-]+))*$/i;
+const GENERIC_TITLES_REGEX = /^(tutor|instructor|faculty|staff|teacher|mentor|educator|admin|superadmin|super admin|user|member|cadet|student|parent|guardian|account|anonymous|guest|undefined|null|none|n\/a|unassigned)(\s*[,/&|+–—:\\-]\s*(tutor|instructor|faculty|staff|teacher|mentor|educator|admin|superadmin|user|member|lead|cadet|student|account|[0-9#_-]+))*$/i;
 
 const GENERIC_PLACEHOLDERS_SET = new Set([
   'tutor',

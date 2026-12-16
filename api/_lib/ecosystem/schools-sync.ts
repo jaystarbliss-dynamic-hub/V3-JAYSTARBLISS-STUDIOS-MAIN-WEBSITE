@@ -228,6 +228,7 @@ export function buildSchoolsDirectoryResponse(params: {
 }
 
 export interface SyncEventStore {
+  getEventById?(eventId: string): Promise<EcosystemSyncEventRecord | null>;
   getEventByIdempotencyKey(idempotencyKey: string): Promise<EcosystemSyncEventRecord | null>;
   saveEvent(record: EcosystemSyncEventRecord): Promise<void>;
   listRetryableEvents(limit?: number): Promise<EcosystemSyncEventRecord[]>;
@@ -244,6 +245,10 @@ export class InMemorySyncEventStore implements SyncEventStore {
   public events = new Map<string, EcosystemSyncEventRecord>();
   public byIdempotencyKey = new Map<string, string>();
   public integrationState: Record<string, unknown> = {};
+
+  async getEventById(eventId: string): Promise<EcosystemSyncEventRecord | null> {
+    return this.events.get(eventId) || null;
+  }
 
   async getEventByIdempotencyKey(idempotencyKey: string): Promise<EcosystemSyncEventRecord | null> {
     const id = this.byIdempotencyKey.get(idempotencyKey);
@@ -277,6 +282,11 @@ export type WebhookFetchFn = (
   init: { method: string; headers: Record<string, string>; body: string }
 ) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
 
+function computeNextRetryAt(attempts: number, now: Date): string {
+  const backoffSeconds = Math.min(3600, Math.max(30, Math.pow(2, Math.max(0, attempts - 1)) * 30));
+  return new Date(now.getTime() + backoffSeconds * 1000).toISOString();
+}
+
 export async function dispatchSyncEventRecord(params: {
   record: EcosystemSyncEventRecord;
   store: SyncEventStore;
@@ -290,12 +300,15 @@ export async function dispatchSyncEventRecord(params: {
   const nowIso = now.toISOString();
   const webhookUrl = String(env.BUILD_BUDS_WEBHOOK_URL || "").trim();
   const { current: webhookKey } = getBuildBudsWebhookKeys(env);
+  const deliveryId = params.record.deliveryId || params.record.eventId;
 
   if (!webhookUrl || !webhookKey) {
     const skipped: EcosystemSyncEventRecord = {
       ...params.record,
+      deliveryId,
       status: "SKIPPED_UNCONFIGURED",
       lastAttemptAt: nowIso,
+      nextRetryAt: null,
       lastError: "BUILD_BUDS_WEBHOOK_URL or BUILD_BUDS_WEBHOOK_SECRET is not configured.",
       updatedAt: nowIso,
     };
@@ -309,11 +322,14 @@ export async function dispatchSyncEventRecord(params: {
   }
 
   if (!isSafePublicHttpsUrl(webhookUrl, { allowHttpLocalhost: env.NODE_ENV === "test" })) {
+    const nextAttempts = params.record.attempts + 1;
     const invalidUrl: EcosystemSyncEventRecord = {
       ...params.record,
+      deliveryId,
       status: "FAILED",
-      attempts: params.record.attempts + 1,
+      attempts: nextAttempts,
       lastAttemptAt: nowIso,
+      nextRetryAt: nextAttempts < params.record.maxAttempts ? computeNextRetryAt(nextAttempts, now) : null,
       lastError: "Configured BUILD_BUDS_WEBHOOK_URL failed HTTPS/SSRF validation.",
       updatedAt: nowIso,
     };
@@ -329,6 +345,7 @@ export async function dispatchSyncEventRecord(params: {
   const envelope = {
     apiVersion: ECOSYSTEM_API_VERSION,
     eventId: params.record.eventId,
+    deliveryId,
     idempotencyKey: params.record.idempotencyKey,
     sourceSystem: ECOSYSTEM_SOURCE_SYSTEM,
     targetApp: params.record.targetApp,
@@ -378,7 +395,7 @@ export async function dispatchSyncEventRecord(params: {
         "X-JBS-Key-Id": webhookKey.keyId,
         "X-JBS-Event": params.record.eventType,
         "X-JBS-Event-Id": envelope.eventId,
-        "X-JBS-Delivery-Id": params.record.eventId,
+        "X-JBS-Delivery-Id": envelope.eventId,
         "X-JBS-Timestamp": timestamp,
         "X-JBS-Nonce": nonce,
         "X-JBS-Signature": signature,
@@ -387,13 +404,41 @@ export async function dispatchSyncEventRecord(params: {
       body: rawBody,
     });
 
-    if (res.ok) {
+    const responseText = await res.text().catch(() => "");
+    let parsedAckBody: Record<string, unknown> | null = null;
+    if (responseText && responseText.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(responseText);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          parsedAckBody = parsed as Record<string, unknown>;
+        }
+      } catch {
+        parsedAckBody = null;
+      }
+    }
+
+    const explicitlyRejected =
+      parsedAckBody !== null &&
+      (parsedAckBody.acknowledged === false ||
+        parsedAckBody.ok === false ||
+        parsedAckBody.success === false);
+
+    if (res.ok && !explicitlyRejected) {
+      const explicitlyAcknowledged = Boolean(
+        parsedAckBody &&
+          (parsedAckBody.acknowledged === true ||
+            parsedAckBody.status === "acknowledged" ||
+            parsedAckBody.synced === true)
+      );
       const delivered: EcosystemSyncEventRecord = {
         ...params.record,
+        deliveryId,
         status: "DELIVERED",
         attempts: params.record.attempts + 1,
         lastAttemptAt: nowIso,
+        nextRetryAt: null,
         deliveredAt: nowIso,
+        acknowledgedAt: explicitlyAcknowledged ? nowIso : params.record.acknowledgedAt || null,
         lastHttpStatus: res.status,
         lastError: null,
         updatedAt: nowIso,
@@ -409,14 +454,22 @@ export async function dispatchSyncEventRecord(params: {
       return delivered;
     }
 
-    const errText = sanitizePlainText(await res.text().catch(() => ""), 240);
+    const errText = sanitizePlainText(
+      (parsedAckBody && typeof parsedAckBody.error === "string" ? parsedAckBody.error : responseText) || "",
+      240
+    );
+    const nextAttempts = params.record.attempts + 1;
     const failed: EcosystemSyncEventRecord = {
       ...params.record,
+      deliveryId,
       status: "FAILED",
-      attempts: params.record.attempts + 1,
+      attempts: nextAttempts,
       lastAttemptAt: nowIso,
+      nextRetryAt: nextAttempts < params.record.maxAttempts ? computeNextRetryAt(nextAttempts, now) : null,
       lastHttpStatus: res.status,
-      lastError: `Build Buds webhook responded with HTTP ${res.status}${errText ? `: ${errText}` : ""}`,
+      lastError: explicitlyRejected
+        ? `Build Buds webhook rejected acknowledgement (HTTP ${res.status})${errText ? `: ${errText}` : ""}`
+        : `Build Buds webhook responded with HTTP ${res.status}${errText ? `: ${errText}` : ""}`,
       updatedAt: nowIso,
     };
     await params.store.saveEvent(failed);
@@ -427,11 +480,14 @@ export async function dispatchSyncEventRecord(params: {
     });
     return failed;
   } catch (err: any) {
+    const nextAttempts = params.record.attempts + 1;
     const failed: EcosystemSyncEventRecord = {
       ...params.record,
+      deliveryId,
       status: "FAILED",
-      attempts: params.record.attempts + 1,
+      attempts: nextAttempts,
       lastAttemptAt: nowIso,
+      nextRetryAt: nextAttempts < params.record.maxAttempts ? computeNextRetryAt(nextAttempts, now) : null,
       lastHttpStatus: null,
       lastError: sanitizePlainText(err?.message || "Network error delivering sync webhook", 240),
       updatedAt: nowIso,
@@ -444,6 +500,7 @@ export async function dispatchSyncEventRecord(params: {
     });
     logEcosystemEvent("error", "sync_webhook_delivery_failed", {
       eventId: failed.eventId,
+      deliveryId,
       eventType: failed.eventType,
       entityId: failed.entityId,
       attempts: failed.attempts,
@@ -476,8 +533,10 @@ export async function enqueueAndDispatchSyncEvent(params: {
     return { deduplicated: true, record: existing };
   }
 
+  const eventId = existing?.eventId || `evt_${crypto.randomBytes(10).toString("hex")}`;
   const record: EcosystemSyncEventRecord = existing || {
-    eventId: `evt_${crypto.randomBytes(10).toString("hex")}`,
+    eventId,
+    deliveryId: `dlv_${eventId}`,
     idempotencyKey,
     targetApp: BUILD_BUDS_APP_ID,
     eventType: params.eventType,
@@ -488,7 +547,9 @@ export async function enqueueAndDispatchSyncEvent(params: {
     attempts: 0,
     maxAttempts: 5,
     lastAttemptAt: null,
+    nextRetryAt: null,
     deliveredAt: null,
+    acknowledgedAt: null,
     lastHttpStatus: null,
     lastError: null,
     createdAt: nowIso,

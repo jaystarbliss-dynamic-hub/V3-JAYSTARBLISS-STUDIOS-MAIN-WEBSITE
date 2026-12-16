@@ -10,7 +10,6 @@ import {
   Clock,
   ExternalLink,
   FileText,
-  Globe,
   Link as LinkIcon,
   Loader2,
   Lock,
@@ -20,6 +19,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { BuildBudsLogoContainer, BuildBudsWordmark } from '../../components/common/BuildBudsBrand';
 import {
   collection,
   doc,
@@ -91,7 +91,12 @@ import {
   Cell,
   Tooltip as RechartsTooltip,
 } from 'recharts';
-import { launchBuildBudsStudentSso } from '../../services/ecosystemService';
+import {
+  fetchStudentBuildBudsLinkStatus,
+  launchBuildBudsStudentSso,
+  type StudentBuildBudsLinkStatusResponse,
+} from '../../services/ecosystemService';
+import BuildBudsShareModal from '../../components/portal/BuildBudsShareModal';
 
 interface StudentInfo {
   id?: string;
@@ -300,6 +305,9 @@ export const StudentDashboard: React.FC = () => {
   const [submissionNotes, setSubmissionNotes] = useState('');
   const [isSubmittingLink, setIsSubmittingLink] = useState(false);
   const [launchingBuildBuds, setLaunchingBuildBuds] = useState(false);
+  const [buildBudsStatus, setBuildBudsStatus] = useState<StudentBuildBudsLinkStatusResponse | null>(null);
+  const [buildBudsStatusLoading, setBuildBudsStatusLoading] = useState(false);
+  const [shareBuildBudsOpen, setShareBuildBudsOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
 
@@ -1708,6 +1716,26 @@ export const StudentDashboard: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (getActiveImpersonation()?.isMasquerading || !student) return;
+    let cancelled = false;
+    const loadStatus = async () => {
+      setBuildBudsStatusLoading(true);
+      try {
+        const status = await fetchStudentBuildBudsLinkStatus();
+        if (!cancelled) setBuildBudsStatus(status);
+      } catch {
+        // non-fatal: keep neutral fallback state
+      } finally {
+        if (!cancelled) setBuildBudsStatusLoading(false);
+      }
+    };
+    void loadStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, [student?.id]);
+
   const handleLaunchBuildBudsSso = async () => {
     setLaunchingBuildBuds(true);
     try {
@@ -1772,7 +1800,7 @@ export const StudentDashboard: React.FC = () => {
       />
 
       {!student ? (
-        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-8 text-center shadow-xs">
+        <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-8 text-center shadow-sm">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-red/10 text-brand-red">
             <Lock size={26} aria-hidden="true" />
           </div>
@@ -1834,45 +1862,100 @@ export const StudentDashboard: React.FC = () => {
             }
           />
 
-          {/* Jaystarbliss Ecosystem — Build Buds Single Sign-On Launch Card */}
+          {/* Jaystarbliss Ecosystem — Build Buds Connected Launcher & Project Sharing */}
           {!getActiveImpersonation()?.isMasquerading && !inHistoricalMode && (
-            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#1E293B] text-white flex items-center justify-center shrink-0">
-                  <Globe size={18} aria-hidden="true" />
-                </div>
-                <div>
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#FFCB05]/[0.09] via-white to-[#D4006A]/[0.08] dark:from-[#FFCB05]/[0.08] dark:via-slate-900 dark:to-[#D4006A]/[0.14] border border-[#F97316]/35 dark:border-[#FFCB05]/25 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#FFCB05] via-[#F97316] to-[#D4006A]" />
+              <div className="flex items-start gap-3.5 min-w-0">
+                <BuildBudsLogoContainer size="md" active={Boolean(buildBudsStatus?.linked)} />
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                      Build Buds Student Community
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white flex flex-wrap items-baseline gap-1.5">
+                      <BuildBudsWordmark className="text-lg sm:text-xl leading-none" />
+                      <span>Student Community</span>
                     </h2>
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      · Verified SSO
-                    </span>
+                    {buildBudsStatusLoading ? (
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Checking link status…
+                      </span>
+                    ) : buildBudsStatus?.linked ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/50">
+                        <CheckCircle2 size={11} aria-hidden="true" />
+                        Account Linked
+                      </span>
+                    ) : buildBudsStatus?.identityStatus === 'PENDING_JAYSTARBLISS_APPROVAL' ||
+                      buildBudsStatus?.identityStatus === 'ADDITIONAL_VERIFICATION_REQUESTED' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900/50">
+                        <Clock size={11} aria-hidden="true" />
+                        Link Pending Approval
+                      </span>
+                    ) : buildBudsStatus?.identityStatus === 'REVOKED' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-red-50 text-[#B91C1C] border border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-900/50">
+                        <AlertCircle size={11} aria-hidden="true" />
+                        Link Revoked
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-white/80 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700">
+                        Not Yet Linked
+                      </span>
+                    )}
+                    {buildBudsStatus && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                          buildBudsStatus.privateHubEligible
+                            ? 'bg-slate-900 text-white dark:bg-slate-700'
+                            : 'bg-white/80 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {buildBudsStatus.privateHubEligible
+                          ? 'Private Hub Entitled'
+                          : 'Public Community Access'}
+                      </span>
+                    )}
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                    Sign in seamlessly with your existing Jaystarbliss Studios student account—no extra password needed—to share projects and access the Private Hub.
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed">
+                    {buildBudsStatus?.linked
+                      ? 'Your official Jaystarbliss student account is verified and linked with Build Buds. Launch Build Buds with one click or share a project directly to your community.'
+                      : buildBudsStatus?.identityStatus === 'PENDING_JAYSTARBLISS_APPROVAL' ||
+                        buildBudsStatus?.identityStatus === 'ADDITIONAL_VERIFICATION_REQUESTED'
+                      ? 'Your Build Buds identity-link request is awaiting Jaystarbliss Super Admin approval. Once approved, single sign-on and direct project sharing will unlock automatically.'
+                      : buildBudsStatus?.identityStatus === 'REVOKED'
+                      ? 'Your Build Buds identity link has been revoked by an administrator. Contact support if you need your link reviewed.'
+                      : 'Ask your Build Buds administrator to submit an identity-link request for your official Jaystarbliss student account to unlock single sign-on and direct project sharing.'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={launchingBuildBuds}
-                onClick={() => void handleLaunchBuildBudsSso()}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition-colors shrink-0 cursor-pointer disabled:opacity-60"
-              >
-                {launchingBuildBuds ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" aria-hidden="true" />
-                    <span>Connecting...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Open Build Buds</span>
-                    <ExternalLink size={13} aria-hidden="true" />
-                  </>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {buildBudsStatus?.linked && (
+                  <button
+                    type="button"
+                    onClick={() => setShareBuildBudsOpen(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[#D4006A]/35 dark:border-[#D4006A]/50 bg-white dark:bg-slate-800 hover:bg-[#D4006A]/10 dark:hover:bg-[#D4006A]/20 text-slate-900 dark:text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Send size={13} className="text-[#D4006A] dark:text-[#FF6EB4]" aria-hidden="true" />
+                    <span>Share Project</span>
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  disabled={launchingBuildBuds || (buildBudsStatus !== null && !buildBudsStatus.linked)}
+                  onClick={() => void handleLaunchBuildBudsSso()}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#111827] hover:bg-[#1E293B] dark:bg-[#1E293B] dark:hover:bg-slate-700 border border-[#FFCB05]/60 text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                >
+                  {launchingBuildBuds ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin text-[#FFCB05]" aria-hidden="true" />
+                      <span>Connecting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Open</span>
+                      <BuildBudsWordmark variant="on-dark" className="text-sm leading-none" />
+                      <ExternalLink size={13} className="text-[#FFCB05]" aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           )}
 
@@ -2589,7 +2672,7 @@ export const StudentDashboard: React.FC = () => {
 
           {/* Modal: Submit Assignment via Google Link */}
           {submittingAssignment && (
-            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
               <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-2xl p-6">
                 <div className="flex items-center justify-between mb-4">
                   <div>
@@ -2669,6 +2752,13 @@ export const StudentDashboard: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Modal: Share Project Directly to Build Buds */}
+          <BuildBudsShareModal
+            open={shareBuildBudsOpen}
+            onClose={() => setShareBuildBudsOpen(false)}
+            privateHubEligible={Boolean(buildBudsStatus?.privateHubEligible)}
+          />
         </>
       )}
     </div>

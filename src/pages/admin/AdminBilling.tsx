@@ -33,6 +33,7 @@ import type { UnifiedParentStudent } from '../../components/portal/ParentTuition
 import { TutorAllocationModal } from '../../components/portal/TutorAllocationModal';
 import { AdminSubscriptionGuardrailsPanel } from '../../components/admin/AdminSubscriptionGuardrailsPanel';
 import { FinancialReconciliationCenter } from '../../components/admin/FinancialReconciliationCenter';
+import { AdminFamilyLinkingPanel } from '../../components/admin/AdminFamilyLinkingPanel';
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 
@@ -2655,6 +2656,9 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
             <p className="text-[11px] text-slate-500 mt-0.5">Enrolled with active instructor</p>
           </div>
         </div>
+
+        {/* Family Account Linking & Billing Transfer */}
+        <AdminFamilyLinkingPanel onLinkedChanged={() => void load()} />
 
         {/* Enrollments & Billing Ledger Table */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-6">

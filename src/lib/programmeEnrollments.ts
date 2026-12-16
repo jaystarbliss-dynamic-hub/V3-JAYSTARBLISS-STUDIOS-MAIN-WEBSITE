@@ -270,17 +270,22 @@ export function resolveStudentPortalEligibility(input: {
   const rawType = String(input.registrationType || '').trim().toLowerCase();
   const rawSource = String(input.registrationSource || '').trim().toLowerCase();
   const hasParentId = Boolean(String(input.parentId || input.parentUid || '').trim());
-  const hasSchoolId = Boolean(String(input.schoolId || '').trim());
+  const normalizedSchoolId = String(input.schoolId || '').trim().toLowerCase();
+  const hasSchoolId =
+    Boolean(normalizedSchoolId) &&
+    normalizedSchoolId !== 'private' &&
+    normalizedSchoolId !== 'individual' &&
+    normalizedSchoolId !== 'none';
 
   const isParentSource =
     rawSource.includes('parent') || rawType === 'parent' || rawType === 'parent-enrolled';
 
   if (hasParentId || isParentSource) {
     return {
-      registrationType: 'parent',
+      registrationType: hasSchoolId ? 'school' : 'parent',
       canSelfDiscoverAndEnroll: false,
       isParentManagedChild: true,
-      isSchoolStudent: false,
+      isSchoolStudent: hasSchoolId,
     };
   }
 

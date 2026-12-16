@@ -141,3 +141,32 @@ test('codingLabAccessOverride is protected against non-Super-Admin writes across
   }
 });
 
+test('isParentOfStudent supports linked private and school children and Coding Lab progress access', () => {
+  const fnBlock = extractMatchBlock(rules, 'function isParentOfStudent(studentId)');
+  assert.ok(fnBlock.includes('individualStudents/$(studentId)'));
+  assert.ok(fnBlock.includes('students/$(studentId)'));
+  assert.ok(fnBlock.includes('parents/$(request.auth.uid)'));
+  assert.ok(fnBlock.includes("get(stdPath).data.get('parentUid', '') == request.auth.uid"));
+
+  const codingLabBlock = extractMatchBlock(rules, 'match /codingLabProgress/{studentUid} {');
+  assert.ok(codingLabBlock.includes('isParentOfStudent(studentUid)'));
+  assert.equal(
+    /allow list:.*isParentOfStudent/.test(codingLabBlock),
+    false,
+    'Parents must use direct get on codingLabProgress/{studentUid}, not collection list'
+  );
+  const completedLevelsBlock = extractMatchBlock(codingLabBlock, 'match /completedLevels/{levelId} {');
+  assert.ok(completedLevelsBlock.includes('isParentOfStudent(studentUid)'));
+});
+
+test('tutorProgressReports permits STUDENT_SELF only when unlinked from parents and never leaks via userParentId', () => {
+  const block = extractMatchBlock(rules, 'match /tutorProgressReports/{reportId} {');
+  assert.equal(
+    block.includes('userParentId()'),
+    false,
+    'tutorProgressReports MUST NOT grant student reads via userParentId()'
+  );
+  assert.ok(block.includes("resource.data.get('recipientScope', '') == 'STUDENT_SELF'"));
+  assert.ok(block.includes("resource.data.get('parentUid', '') == ''"));
+  assert.ok(block.includes("resource.data.get('parentId', '') == ''"));
+});

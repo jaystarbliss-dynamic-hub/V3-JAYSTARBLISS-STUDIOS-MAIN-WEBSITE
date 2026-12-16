@@ -1,7 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
-import { sendActionableNotificationEmail } from '../../api/_lib/email';
+import { sendDirectClientEmail } from '../../api/_lib/email';
 import { CANONICAL_CLASSES, normalizeClassName } from '../../api/_lib/school-programme-entitlement';
 
 const cleanText = (value: unknown, maxLength = 500): string =>
@@ -330,13 +330,13 @@ export const handler: Handler = async (event) => {
       await notifyBatch.commit().catch(() => undefined);
 
       for (const adminEmail of adminEmails) {
-        await sendActionableNotificationEmail({
+        await sendDirectClientEmail({
           to: adminEmail,
+          recipientName: 'Administrator',
           subject: `[Action Required] ${notifTitle} — ${schoolName}`,
-          title: notifTitle,
-          body: `${notifMsg}\n\nTarget Classes: ${targetClasses.join(', ') || 'Not specified'}\nEstimated Learners: ${estimatedStudents || 'Not specified'}\nLocation: ${locationSummary}`,
+          message: `${notifMsg}\n\nTarget Classes: ${targetClasses.join(', ') || 'Not specified'}\nEstimated Learners: ${estimatedStudents || 'Not specified'}\nLocation: ${locationSummary}`,
           actionText: 'Review & Configure Programmes',
-          actionUrl: 'https://jaystarbliss.com/admin/inquiries',
+          actionUrl: 'https://jaystarblissstudios.com/admin/inquiries',
         }).catch((e) => console.warn('Email notify failed:', e));
       }
     }

@@ -9,6 +9,7 @@ import {
   ChartNoAxesColumn, UserRoundCog, Wallet, Headset, Settings, Menu, Lock, Loader2,
   Pin, PinOff, Code2, Compass, ShieldCheck
 } from 'lucide-react';
+import { BuildBudsLogoContainer, BuildBudsWordmark } from '../common/BuildBudsBrand';
 import { CODING_LAB_CONFIG } from '../../config/codingLabConfig';
 import { signOut } from 'firebase/auth';
 import { auth, db } from '../../lib/firebase';
@@ -116,6 +117,7 @@ function resolvePortalPageTitle(pathname: string, role: string, navGroups: NavGr
   if (clean.endsWith('/achievements')) return 'Achievements';
   if (clean.endsWith('/edge-club')) return 'Ed Club';
   if (clean === '/portal/staff/coding-lab') return 'Coding Lab Studio';
+  if (clean === '/portal/parent/coding-lab') return 'Coding Lab Progress';
   if (clean.endsWith('/coding-lab')) return 'Coding Lab';
   if (clean.endsWith('/roster')) return 'Learners Roster';
   if (clean.endsWith('/learner-progress')) return 'Learner Progress';
@@ -204,6 +206,9 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     if (raw === 'school') return 'school';
     return 'individual';
   });
+  const [studentHasLinkedParent, setStudentHasLinkedParent] = useState<boolean>(
+    () => Boolean(sessionStorage.getItem('parentId') || sessionStorage.getItem('studentParentId'))
+  );
   const [tourReplayToken, setTourReplayToken] = useState(0);
   const [sidebarBadgeCounts, setSidebarBadgeCounts] = useState<Record<string, number>>({});
   const [staffCodingStudioAccess, setStaffCodingStudioAccess] = useState<boolean>(false);
@@ -571,6 +576,17 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
 
         resolvedEligibility = eligibility;
         setStudentOriginType(eligibility.registrationType);
+        setStudentHasLinkedParent(
+          eligibility.isParentManagedChild ||
+            Boolean(
+              studentData?.parentId ||
+                studentData?.parentUid ||
+                userData?.parentId ||
+                userData?.parentUid ||
+                studentData?.managedByParent === true ||
+                userData?.managedByParent === true
+            )
+        );
 
         const isSchoolStudent =
           eligibility.registrationType === 'school' ||
@@ -809,8 +825,10 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   }, [role, activeSessionScope]);
 
   const parentEnrolledStudent = role === 'student' && (
+    studentHasLinkedParent ||
     studentOriginType === 'parent' ||
     studentFeatures.registrationSource === 'parent-enrollment-approved' ||
+    studentFeatures.registrationSource === 'admin-family-linked' ||
     !!sessionStorage.getItem('parentId') ||
     !!sessionStorage.getItem('studentParentId')
   );
@@ -965,7 +983,8 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         label: 'Progress & Materials',
         items: [
           { name: 'Achievements & Badges', path: '/portal/student/achievements', icon: <Trophy size={19} />, desc: 'Mastery, badges & certificates', tourId: 'nav-achievements' },
-          { name: 'Lesson Resources', path: '/portal/student/resources', icon: <BookOpen size={19} />, desc: 'Lesson notes & materials', tourId: 'nav-resources' }
+          { name: 'Lesson Resources', path: '/portal/student/resources', icon: <BookOpen size={19} />, desc: 'Lesson notes & materials', tourId: 'nav-resources' },
+          { name: 'Build Buds', path: '/sso/build-buds', icon: <BuildBudsLogoContainer size="xs" />, desc: 'Linked student community & project showcase', tourId: 'nav-build-buds' }
         ]
       });
 
@@ -1071,6 +1090,17 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         {
           label: 'Academics & Performance',
           items: [
+            ...(CODING_LAB_CONFIG.enabled
+              ? [
+                  {
+                    name: 'Coding Lab Progress',
+                    path: '/portal/parent/coding-lab',
+                    icon: <Code2 size={19} />,
+                    desc: 'Monitor children’s Coding Lab levels, speed & timestamps',
+                    tourId: 'nav-coding-lab',
+                  },
+                ]
+              : []),
             { name: 'Assignments', path: '/portal/parent/assignments', icon: <ClipboardCheck size={19} />, desc: 'Track assigned work', tourId: 'nav-assignments' },
             { name: 'Assessments & Quizzes', path: '/portal/parent/assessments', icon: <ClipboardCheck size={19} />, desc: 'View learning assessments', tourId: 'nav-assessments' },
             { name: 'Assessment Results', path: '/portal/parent/examinations', icon: <FileCheck2 size={19} />, desc: 'View released results for linked children', tourId: 'nav-examinations' }
@@ -1173,16 +1203,22 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
             aria-label={item.name}
             className={`relative flex items-center justify-center w-11 h-11 mx-auto my-0.5 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B91C1C] focus-visible:ring-offset-1 ${
               active
-                ? 'bg-[#1E293B] dark:bg-white/10 text-white font-semibold shadow-xs'
+                ? 'bg-[#1E293B] dark:bg-white/10 text-white font-semibold shadow-sm'
                 : 'text-[#64748B] dark:text-slate-400 hover:bg-[#F1F5F9] dark:hover:bg-white/5 hover:text-[#1E293B] dark:hover:text-white'
             }`}
           >
             {active && (
               <span className="absolute left-1 w-1 h-5 rounded-sm bg-[#B91C1C]" />
             )}
-            <span className="shrink-0 flex items-center justify-center">{item.icon}</span>
+            <span className="shrink-0 flex items-center justify-center">
+              {item.tourId === 'nav-build-buds' ? (
+                <BuildBudsLogoContainer size="nav" active={active} />
+              ) : (
+                item.icon
+              )}
+            </span>
             {count > 0 && (
-              <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-xs">
+              <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
                 {count > 99 ? '99+' : count}
               </span>
             )}
@@ -1232,7 +1268,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           onClick={() => { if (mobile) setMobileMenuOpen(false); }}
           className={`w-full relative group flex items-center justify-between h-11 min-h-[44px] px-3 my-0.5 rounded-xl text-xs transition-colors overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B91C1C] focus-visible:ring-offset-1 ${
             active
-              ? 'bg-[#1E293B] dark:bg-white/10 text-white font-semibold shadow-xs'
+              ? 'bg-[#1E293B] dark:bg-white/10 text-white font-semibold shadow-sm'
               : 'text-[#14284B] dark:text-zinc-200 hover:bg-[#F1F5F9] dark:hover:bg-white/10 hover:text-[#1E293B] dark:hover:text-white font-medium'
           }`}
         >
@@ -1243,9 +1279,19 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
             <span className={`w-8 h-8 flex items-center justify-center shrink-0 ml-1 transition-colors ${
               active ? 'text-white' : 'text-[#64748B] dark:text-zinc-400 group-hover:text-[#1E293B] dark:group-hover:text-white'
             }`}>
-              {item.icon}
+              {item.tourId === 'nav-build-buds' ? (
+                <BuildBudsLogoContainer size="nav" active={active} />
+              ) : (
+                item.icon
+              )}
             </span>
-            <span className="min-w-0 truncate pl-2.5 text-[13px]">{item.name}</span>
+            <span className="min-w-0 truncate pl-2.5 text-[13px]">
+              {item.tourId === 'nav-build-buds' ? (
+                <BuildBudsWordmark variant={active ? 'on-dark' : 'brand'} className="text-[15px] leading-none" />
+              ) : (
+                item.name
+              )}
+            </span>
           </span>
           {count > 0 && (
             <span className="ml-2 px-1.5 py-0.5 rounded-md bg-[#B91C1C] text-white text-[10px] font-black tabular-nums leading-none shrink-0">
@@ -1286,7 +1332,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
           <div className="md:hidden fixed inset-0 z-50">
             <motion.button
               aria-label="Close menu"
-              className="absolute inset-0 bg-black/75 backdrop-blur-xs"
+              className="absolute inset-0 bg-black/75 backdrop-blur-sm"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -1305,7 +1351,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
                 >
-                  <JaystarblissIcon className="w-8 h-8 shrink-0 drop-shadow-xs" />
+                  <JaystarblissIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
                   <div className="min-w-0">
                     <span className="block text-xs font-extrabold tracking-tight text-[#14284B] dark:text-white leading-tight truncate">
                       Jaystarbliss Studios
@@ -1353,7 +1399,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         transition={{ type: 'spring', stiffness: 360, damping: 32, mass: 0.8 }}
         onMouseEnter={() => setIsHoverExpanded(true)}
         onMouseLeave={() => setIsHoverExpanded(false)}
-        className="hidden md:flex bg-white dark:bg-[#111114] text-[#14284B] dark:text-white flex-col h-full border-r border-[#E2E8F0] dark:border-zinc-800 shrink-0 select-none overflow-hidden relative z-30 shadow-xs"
+        className="hidden md:flex bg-white dark:bg-[#111114] text-[#14284B] dark:text-white flex-col h-full border-r border-[#E2E8F0] dark:border-zinc-800 shrink-0 select-none overflow-hidden relative z-30 shadow-sm"
       >
         {/* Top Header: Organization Logo + Jaystarbliss Studios + User Identity & Role + Pin Toggle */}
         <div className="min-h-16 px-4 py-2 border-b border-[#E2E8F0] dark:border-zinc-800 flex items-center justify-between gap-2 shrink-0 overflow-hidden">
@@ -1369,7 +1415,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               aria-label={sidebarPinned ? 'Unpin sidebar' : 'Pin sidebar open'}
             >
               <span className="w-10 h-10 flex items-center justify-center shrink-0">
-                <JaystarblissIcon className="w-8 h-8 shrink-0 group-hover:scale-105 transition-transform drop-shadow-xs" />
+                <JaystarblissIcon className="w-8 h-8 shrink-0 group-hover:scale-105 transition-transform drop-shadow-sm" />
               </span>
               {sidebarExpanded && (
                 <motion.span

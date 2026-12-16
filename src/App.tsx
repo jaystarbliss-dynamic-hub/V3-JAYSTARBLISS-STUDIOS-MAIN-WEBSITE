@@ -73,6 +73,7 @@ const StudentExamAttempt = lazy(() => import("./pages/portal/StudentExamAttempt"
 const ResourceLibrary = lazy(() => import("./pages/portal/ResourceLibrary"));
 const PortalCourses = lazy(() => import("./pages/portal/PortalCourses"));
 const ParentLearningTracksPage = lazy(() => import("./pages/portal/ParentLearningTracksPage"));
+const ParentCodingLabPage = lazy(() => import("./pages/portal/ParentCodingLabPage"));
 const PortalLiveClasses = lazy(() => import("./pages/portal/PortalLiveClasses"));
 const PortalCalendar = lazy(() => import("./pages/portal/PortalCalendar"));
 const PortalSettings = lazy(() => import("./pages/portal/PortalSettings"));
@@ -126,6 +127,7 @@ const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceV
 const AdminEcosystem = lazy(() => import("./pages/admin/AdminEcosystem"));
 const AdminShowcaseSubmissions = lazy(() => import("./pages/admin/AdminShowcaseSubmissions"));
 const BuildBudsSsoStart = lazy(() => import("./pages/BuildBudsSsoStart"));
+const BuildBudsPortalReturn = lazy(() => import("./pages/BuildBudsPortalReturn"));
 import RestrictedStudentRouteGuard from "./components/portal/RestrictedStudentRouteGuard";
 import { getPortalCache } from "./lib/portalDataCache";
 import { isMasqueradingActive } from "./utils/impersonation";
@@ -152,42 +154,68 @@ const StudentBillingGate = () => {
           if (active) setDecision("deny");
           return;
         }
-        const [userSnap, studentSnap, enrollments] = await Promise.all([
+        const [userSnap, studentSnap, indStudentSnap, enrollments] = await Promise.all([
           getDoc(doc(db, "users", uid)).catch(() => null),
           studentDocId ? getDoc(doc(db, "students", studentDocId)).catch(() => null) : Promise.resolve(null),
+          getDoc(doc(db, "individualStudents", studentDocId || uid)).catch(() => null),
           fetchStudentProgrammeEnrollments(uid).catch(() => []),
         ]);
         const userDoc = userSnap?.exists() ? (userSnap.data() as Record<string, any>) : null;
         const studentDoc = studentSnap?.exists() ? (studentSnap.data() as Record<string, any>) : null;
+        const indStudentDoc = indStudentSnap?.exists() ? (indStudentSnap.data() as Record<string, any>) : null;
+
+        const linkedParentId = String(
+          indStudentDoc?.parentId ||
+            indStudentDoc?.parentUid ||
+            studentDoc?.parentId ||
+            studentDoc?.parentUid ||
+            userDoc?.parentId ||
+            userDoc?.parentUid ||
+            ""
+        ).trim();
+        const isManagedByParent =
+          Boolean(linkedParentId) ||
+          indStudentDoc?.managedByParent === true ||
+          studentDoc?.managedByParent === true ||
+          userDoc?.managedByParent === true;
+
+        if (isManagedByParent) {
+          if (active) setDecision("deny");
+          return;
+        }
+
         if (
           userDoc?.onboardingManaged === true ||
           studentDoc?.onboardingManaged === true ||
+          indStudentDoc?.onboardingManaged === true ||
           userDoc?.registrationType === "individual" ||
-          studentDoc?.registrationType === "individual"
+          studentDoc?.registrationType === "individual" ||
+          indStudentDoc?.registrationType === "individual"
         ) {
           if (active) setDecision("allow");
           return;
         }
         const eligibility = resolveStudentPortalEligibility({
           registrationType:
+            indStudentDoc?.registrationType ||
             userDoc?.studentRegistrationType ||
             studentDoc?.registrationType ||
             sessionStorage.getItem("studentRegistrationType"),
           registrationSource:
+            indStudentDoc?.registrationSource ||
             studentDoc?.registrationSource ||
             userDoc?.registrationSource ||
             sessionStorage.getItem("studentRegistrationSource"),
           parentId:
-            studentDoc?.parentId ||
-            userDoc?.parentId ||
+            linkedParentId ||
             sessionStorage.getItem("parentId") ||
             sessionStorage.getItem("studentParentId"),
-          parentUid: studentDoc?.parentUid || userDoc?.parentUid,
+          parentUid: indStudentDoc?.parentUid || studentDoc?.parentUid || userDoc?.parentUid,
           schoolId:
             studentDoc?.schoolId ||
             userDoc?.schoolId ||
             sessionStorage.getItem("schoolId"),
-          isIndependent: userDoc?.isIndependent ?? studentDoc?.isIndependent,
+          isIndependent: indStudentDoc?.isIndependent ?? userDoc?.isIndependent ?? studentDoc?.isIndependent,
         });
         const unlocked = shouldUnlockStudentBillingTab({
           eligibility,
@@ -402,6 +430,7 @@ function AnimatedRoutes() {
         <Route path="/register" element={<PageTransition><Register /></PageTransition>} />
         <Route path="/sso/build-buds" element={<BuildBudsSsoStart />} />
         <Route path="/auth/build-buds/start" element={<BuildBudsSsoStart />} />
+        <Route path="/sso/build-buds/return" element={<BuildBudsPortalReturn />} />
 
         <Route
           path="/portal/student/exams/:attemptId"
@@ -469,6 +498,7 @@ function AnimatedRoutes() {
         <Route path="/portal/parent" element={<ProtectedRoute allowedRoles={['PARENT']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="parent" />} />
           <Route path="learning-tracks" element={<ParentLearningTracksPage />} />
+          <Route path="coding-lab" element={<ParentCodingLabPage />} />
           <Route path="resources" element={<ResourceLibrary role="parent" />} />
           <Route path="assignments" element={<AssignmentCenter role="parent" />} />
           <Route path="milestones" element={<MilestoneCenter role="parent" />} />

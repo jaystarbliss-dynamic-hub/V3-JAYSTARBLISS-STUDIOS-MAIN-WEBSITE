@@ -324,3 +324,38 @@ Jaystarbliss Admin Center queries `BUILD_BUDS_COMMUNITY_STATISTICS_URL` using ca
 - `CLOUDINARY_BUILD_BUDS_FOLDER`, `CLOUDINARY_JBS_FOLDER`
 - `CLOUDINARY_PRESET_BB_STUDENT_PROJECTS`, `CLOUDINARY_PRESET_BB_PROFILE_MEDIA`, `CLOUDINARY_PRESET_JBS_SHOWCASE`, `CLOUDINARY_PRESET_JBS_OFFICIAL_SITE`
 - Optional public browser variable (non-secret): `VITE_BUILD_BUDS_BASE_URL`
+
+
+---
+
+## 11. Two-Sided Identity Linking, Bidirectional SSO & Cross-Platform Project Sharing (V1.1 Extension)
+
+### 11.1 Authoritative Two-Sided Student Identity Linking
+- **Official Student Search (HMAC auth, rate-limited 30 req/min):**
+  - `POST /api/v1/integrations/build-buds/students/search`
+  - Returns minimal fields (`jaystarblissStudentId`, `displayName`, `schoolId`, `schoolName`, `verificationStatus`, `maskedEmail`, `alreadyLinked`, `existingLinkStatus`, `accountRestrictionState`), never raw emails, passwords, or billing details.
+- **Submit Identity-Link Request (HMAC auth, idempotent):**
+  - `POST /api/v1/integrations/build-buds/identity-link-requests`
+  - Creates a `PENDING_JAYSTARBLISS_APPROVAL` request in `buildBudsIdentityLinkRequests` and notifies Jaystarbliss Super Admins (`recipientId: "super_admins"`).
+- **Jaystarbliss Super Admin Review (`ecosystem-admin`):**
+  - Strict Super Admin only (`SUPER_ADMIN_REQUIRED` 403 for ordinary admins, tutors, or Build Buds admins).
+  - Enforces canonical 1-to-1 uniqueness via atomic transaction on `ecosystemIdentityLinks/{jaystarblissStudentId}` and `ecosystemIdentityLinkReverseIndex/{sha256(buildBudsUid)}`.
+  - Lifecycle: `PENDING_JAYSTARBLISS_APPROVAL` → `APPROVED_SYNC_PENDING` → `ACTIVE` (upon Build Buds webhook acknowledgement or `POST /identity-link-requests/:requestId/ack`) or `SYNC_FAILED` (safely retryable via `retry_identity_link_sync`).
+  - **Strict Entitlement Separation:** Approving an identity link NEVER grants Build Buds Private Hub access.
+- **Unlink / Revoke:**
+  - Strict Super Admin via `ecosystem-admin` (`unlink_identity_link`) or `POST /api/v1/integrations/build-buds/identity-link-requests/:requestId/unlink`.
+  - Immediately marks canonical link `REVOKED` (fail-closed) and dispatches signed `student.identity_link_revoked` webhook.
+
+### 11.2 Bidirectional SSO
+- **Jaystarbliss → Build Buds (`/sso/authorize`, `/sso/exchange`, `/sso/build-buds`):**
+  - Requires an active Super Admin-approved identity link (`403 IDENTITY_LINK_REQUIRED` / `IDENTITY_LINK_PENDING` / `IDENTITY_LINK_REVOKED` otherwise).
+  - Binds `buildBudsUid` on authorization code issuance and verifies match on exchange. Never silently creates a link on exchange.
+- **Build Buds → Jaystarbliss Portal (Reciprocal Handoff):**
+  - `POST /api/v1/integrations/build-buds/sso/portal-handoff` (HMAC auth): resolves strictly by canonical `buildBudsUid` (never email/name), verifies active student status, and returns a single-use 60-second opaque handoff URL (`/sso/build-buds/return?token=...`).
+  - `POST /api/v1/integrations/build-buds/sso/portal-handoff/complete`: atomically consumes token (stored hashed in `ecosystemPortalHandoffTokens`), re-verifies link and student status, and returns a short-lived Jaystarbliss Firebase Custom Token.
+
+### 11.3 Direct Student Project Sharing (Jaystarbliss → Build Buds)
+- `GET /api/v1/integrations/build-buds/student/link-status` (Student Bearer)
+- `GET /api/v1/integrations/build-buds/student/share-destinations` (Student Bearer → signed outbound `GET /api/v1/integrations/jaystarbliss/share-destinations`)
+- `POST /api/v1/integrations/build-buds/student/share` (Student Bearer → signed outbound `POST /api/v1/integrations/jaystarbliss/share`)
+- Enforces active approved link, HTTPS-only SSRF-safe project & cover URLs, project ownership & visibility checks, live Private Hub entitlement for restricted destinations, and idempotent deduplication (`ecosystemProjectShares`).

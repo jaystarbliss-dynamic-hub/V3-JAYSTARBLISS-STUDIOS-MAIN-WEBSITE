@@ -149,9 +149,10 @@ export function sanitizeDocumentHtml(html: string): string {
       'rel',
       'data-page-break',
       'data-jdi-page-start',
+      'data-indent',
     ],
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ['data-page-break', 'data-jdi-page-start'],
+    ADD_ATTR: ['data-page-break', 'data-jdi-page-start', 'data-indent'],
   });
 }
 

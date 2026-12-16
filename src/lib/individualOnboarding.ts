@@ -140,8 +140,10 @@ export function isSelfRegisteredIndividualStudent(
   record: Record<string, any> | null | undefined
 ): boolean {
   if (!record || typeof record !== 'object') return false;
-  const regType = String(record.registrationType || '').trim().toLowerCase();
-  const hasParent = Boolean(String(record.parentId || '').trim());
+  const regType = String(record.registrationType || record.studentRegistrationType || '').trim().toLowerCase();
+  const hasParent =
+    Boolean(String(record.parentId || record.parentUid || '').trim()) ||
+    record.managedByParent === true;
   const hasSchool = Boolean(String(record.schoolId || '').trim());
   if (regType === 'school' || regType === 'parent' || hasParent || hasSchool) {
     return false;

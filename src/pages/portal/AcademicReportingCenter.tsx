@@ -2785,6 +2785,7 @@ export const AcademicReportingCenter: React.FC = () => {
               id: l.id,
               name: l.fullName,
               studentCode: l.studentCode,
+              studentEmail: l.email,
               enrolmentCategory: l.enrolmentCategory,
               className: l.className,
               programmeName: l.programName,

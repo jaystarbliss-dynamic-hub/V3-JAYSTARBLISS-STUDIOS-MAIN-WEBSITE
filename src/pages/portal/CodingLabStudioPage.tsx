@@ -68,6 +68,7 @@ import {
 } from '../../services/codingLab/CodingLabGameService';
 import { CodingLabGamePlayer } from '../../components/coding-lab/game/CodingLabGamePlayer';
 import { TutorCodingLabProgressPanel } from '../../components/coding-lab/TutorCodingLabProgressPanel';
+import { AdminCodingLabAnalyticsPanel } from '../../components/coding-lab/AdminCodingLabAnalyticsPanel';
 import { MazeScene3D } from '../../components/coding-lab/game/MazeScene3D';
 import { BlocklyWorkspacePanel } from '../../components/coding-lab/game/BlocklyWorkspacePanel';
 
@@ -811,7 +812,9 @@ const CodingLabStudioPage: React.FC = () => {
         {[
           {
             id: 'progress',
-            label: `Student Progress (${assignedLearners.length})`,
+            label: isAdmin
+              ? 'System Analytics & All Users'
+              : `Student Progress (${assignedLearners.length})`,
             icon: <BarChart3 className="w-4 h-4" />,
           },
           {
@@ -861,13 +864,16 @@ const CodingLabStudioPage: React.FC = () => {
           {/* =============================================================== */}
           {/* TAB 0: STUDENT PROGRESS MONITOR (CHARTS, SPEED & RETRIES)       */}
           {/* =============================================================== */}
-          {activeTab === 'progress' && (
-            <TutorCodingLabProgressPanel
-              isAdmin={isAdmin}
-              initialAssignedLearners={assignedLearners}
-              compactHeader
-            />
-          )}
+          {activeTab === 'progress' &&
+            (isAdmin ? (
+              <AdminCodingLabAnalyticsPanel />
+            ) : (
+              <TutorCodingLabProgressPanel
+                isAdmin={false}
+                initialAssignedLearners={assignedLearners}
+                compactHeader
+              />
+            ))}
 
           {/* =============================================================== */}
           {/* TAB 1: TEMPLATES & LIBRARY (WITH RELEVANT IMAGES & ASSIGN CTA)  */}

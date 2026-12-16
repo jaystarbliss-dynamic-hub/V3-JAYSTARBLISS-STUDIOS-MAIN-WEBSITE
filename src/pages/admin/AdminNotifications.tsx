@@ -211,6 +211,13 @@ const AdminNotifications: React.FC = () => {
 
   const getRecipientLabel = (n: AppNotification) => {
     const id = n.recipientId || n.recipientType;
+    const targetRole = String(n.targetRole || '').trim().toLowerCase();
+    if (id === 'super_admins' || n.recipientType === 'super_admins' || targetRole === 'super_admin' || targetRole === 'superadmin') {
+      return '🛡️ Super Admin Only';
+    }
+    if (id === 'all_admins' || n.recipientType === 'all_admins' || targetRole === 'admin') {
+      return '🔒 Platform Admins Only';
+    }
     if (id === 'all' || n.recipientType === 'all') return '🌐 Everyone (Universal)';
     if (id === 'all_staff' || n.recipientType === 'all_staff') return '👨‍🏫 All Faculty & Staff';
     if (id === 'all_students' || n.recipientType === 'all_students') return '👥 All Students';
@@ -240,9 +247,18 @@ const AdminNotifications: React.FC = () => {
   };
 
   const filteredHistory = notifications.filter(n => {
+    const targetRole = String(n.targetRole || '').trim().toLowerCase();
+    const isAdminOnly =
+      n.recipientType === 'all_admins' ||
+      n.recipientId === 'all_admins' ||
+      n.recipientType === 'super_admins' ||
+      n.recipientId === 'super_admins' ||
+      targetRole === 'admin' ||
+      targetRole === 'super_admin' ||
+      targetRole === 'superadmin';
     if (historyFilter === 'all') return true;
     if (historyFilter === 'urgent') return n.priority === 'urgent' || n.priority === 'high';
-    if (historyFilter === 'broadcast') return n.recipientType === 'all' || n.recipientId === 'all';
+    if (historyFilter === 'broadcast') return !isAdminOnly && (n.recipientType === 'all' || n.recipientId === 'all');
     if (historyFilter === 'schools') return n.recipientType === 'school' || n.recipientType === 'school_students' || n.recipientType === 'all_schools';
     if (historyFilter === 'students') return n.recipientType === 'all_students' || n.recipientType === 'specific_student';
     if (historyFilter === 'parents') return n.recipientType === 'all_parents' || n.recipientType === 'specific_parent';

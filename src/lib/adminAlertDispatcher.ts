@@ -72,8 +72,8 @@ export async function dispatchActionableAlert(input: ActionableAlertInput): Prom
     if (notifyAdmins) {
       const payload = {
         ...basePayload,
-        recipientId: 'all',
-        recipientType: 'all',
+        recipientId: 'all_admins',
+        recipientType: 'all_admins',
         targetRole: 'admin',
       };
       writeOps.push(

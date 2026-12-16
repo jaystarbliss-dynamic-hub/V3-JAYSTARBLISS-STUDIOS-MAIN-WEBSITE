@@ -2,11 +2,14 @@ import { Timestamp } from 'firebase/firestore';
 
 export type NotificationRecipientType = 
   | 'all'
+  | 'all_admins'
+  | 'super_admins'
   | 'all_students'
   | 'all_parents'
   | 'all_staff'
   | 'all_schools'
   | 'school'
+  | 'school_admin'
   | 'school_students'
   | 'specific_student'
   | 'specific_parent'
@@ -21,6 +24,8 @@ export type NotificationCategory =
   | 'academic' 
   | 'billing' 
   | 'exam' 
+  | 'ecosystem'
+  | 'build_buds_identity_link'
   | 'system';
 
 export interface AppNotification {

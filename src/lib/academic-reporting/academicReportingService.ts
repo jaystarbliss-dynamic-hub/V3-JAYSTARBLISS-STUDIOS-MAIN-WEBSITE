@@ -9,6 +9,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { auth, db, getAllClientDatabases } from '../firebase';
 import { getEffectiveAuth } from '../../utils/impersonation';
@@ -309,11 +310,30 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
   }
 
   // Inspect students & individualStudents for Tutor / Parent / Student bindings
-  const [studentsList, indivList, fallbackStudents] = await Promise.all([
+  const [studentsList, indivList, fallbackStudents, parentProfileSnap] = await Promise.all([
     queryDocsAcrossDbs('students'),
     queryDocsAcrossDbs('individualStudents'),
     fetchAcademicStudentsFallback().catch(() => []),
+    isParent && uid ? getDoc(doc(db, 'parents', uid)).catch(() => null) : Promise.resolve(null),
   ]);
+
+  if (isParent) {
+    const registerLinkedIds = (src: any) => {
+      if (!src || typeof src !== 'object') return;
+      [src.children, src.linkedStudentIds, src.linkedStudentUids].forEach((arr) => {
+        if (Array.isArray(arr)) {
+          arr.forEach((id) => {
+            const cleaned = norm(id);
+            if (cleaned) parentLinkedStudentIds.add(cleaned);
+          });
+        }
+      });
+    };
+    registerLinkedIds(userDocData);
+    if (parentProfileSnap?.exists()) {
+      registerLinkedIds(parentProfileSnap.data());
+    }
+  }
 
   const allStudentRows: Array<{ id: string; data: Record<string, any> }> = [
     ...studentsList,
@@ -324,7 +344,15 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
   ];
 
   allStudentRows.forEach(({ id, data }) => {
-    const allIds = [id, norm(data.id), norm(data.uid), norm(data.studentId), norm(data.studentUid)].filter(Boolean);
+    const allIds = [
+      id,
+      norm(data.id),
+      norm(data.uid),
+      norm(data.firebaseUid),
+      norm(data.userId),
+      norm(data.studentId),
+      norm(data.studentUid),
+    ].filter(Boolean);
 
     if (isAuthorizedTutor) {
       const assignedTutorMatch =
@@ -345,7 +373,8 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     if (isParent) {
       const parentMatch =
         norm(data.parentId || data.parentUid || data.clientId) === uid ||
-        (email && normLower(data.parentEmail || data.guardianEmail || data.email) === email);
+        allIds.some((sid) => parentLinkedStudentIds.has(sid)) ||
+        (email && normLower(data.parentEmail || data.guardianEmail) === email);
       if (parentMatch) {
         allIds.forEach((sid) => parentLinkedStudentIds.add(sid));
       }
@@ -503,6 +532,12 @@ export function canUserViewReportSnapshot(
   }
 
   if (authority.isStudent) {
+    // Parent-enrolled / parent-linked learners must NOT view performance reports directly;
+    // those reports are delivered exclusively to their linked Parent / Guardian.
+    const catStr = String(report.enrolmentCategory || '');
+    if (Boolean(norm(report.parentId)) || catStr === 'private_parent' || catStr === 'parent') {
+      return false;
+    }
     return (
       authority.ownStudentIds.has(norm(report.studentId)) ||
       norm(report.studentId) === authority.uid ||
@@ -880,10 +915,10 @@ export async function consolidateLearnerAcademicData(
       }).catch(() => null);
       if (res && res.ok) {
         const payload = await res.json().catch(() => null);
-        if (payload && Array.isArray(payload.attempts)) {
+        if (payload && !payload.fallback && Array.isArray(payload.attempts)) {
           serverAttemptsDocs = payload.attempts.map((a: any) => ({ id: String(a.id || ''), data: a }));
         }
-        if (payload && payload.exams && typeof payload.exams === 'object') {
+        if (payload && !payload.fallback && payload.exams && typeof payload.exams === 'object') {
           serverExamsDocs = Object.entries(payload.exams).map(([id, data]) => ({
             id,
             data: (data || {}) as Record<string, any>,
@@ -2591,28 +2626,285 @@ export async function fetchAcademicReports(options?: {
  *   to the tutor or school administrator, returns an explicit `accessRestricted: true` item so the UI
  *   informs the user that the record is not assigned to their account and advises contacting administration.
  */
-export async function runAdminReferenceBackfill(batchSize = 150): Promise<{
+export interface ReferenceBackfillResult {
   ok: boolean;
+  mode?: 'server' | 'client_fallback';
   scanned: number;
   updatedDocs: number;
   indexedRefs: number;
   countsByCollection?: Record<string, { scanned: number; indexed: number }>;
-}> {
+  note?: string;
+}
+
+async function runClientFallbackReferenceBackfill(batchSize = 150): Promise<ReferenceBackfillResult> {
+  const authority = await resolveReportAuthorityContext();
+  if (!authority.isPlatformAdmin) {
+    throw new Error('Only Platform Administrators can synchronize historical references.');
+  }
+
+  const boundedLimit = Math.min(Math.max(Number(batchSize) || 150, 20), 400);
+  const specs: Array<{
+    name: string;
+    prefix: string;
+    recordType: (data: Record<string, any>) => string;
+  }> = [
+    {
+      name: 'academicPerformanceReports',
+      prefix: 'JDI-RPT',
+      recordType: (d) => norm(d.reportType) || 'PERFORMANCE_REPORT',
+    },
+    {
+      name: 'tutorProgressReports',
+      prefix: 'JDI-RPT',
+      recordType: () => 'TUTOR_PROGRESS_REPORT',
+    },
+    {
+      name: 'schoolExams',
+      prefix: 'JDI',
+      recordType: () => 'EXAM_PAPER',
+    },
+    {
+      name: 'agreements',
+      prefix: 'JDI-AGR',
+      recordType: () => 'INSTITUTIONAL_DOCUMENT',
+    },
+    {
+      name: 'assignments',
+      prefix: 'JDI',
+      recordType: () => 'ASSIGNMENT',
+    },
+    {
+      name: 'assignmentSubmissions',
+      prefix: 'JDI',
+      recordType: () => 'ASSIGNMENT_SUBMISSION',
+    },
+    {
+      name: 'academic_assessments',
+      prefix: 'JDI',
+      recordType: () => 'ASSESSMENT_ATTEMPT',
+    },
+    {
+      name: 'resources',
+      prefix: 'JDI',
+      recordType: () => 'CURRICULUM_RESOURCE',
+    },
+    {
+      name: 'schoolResources',
+      prefix: 'JDI',
+      recordType: () => 'CURRICULUM_RESOURCE',
+    },
+    {
+      name: 'personalResources',
+      prefix: 'JDI',
+      recordType: () => 'CURRICULUM_RESOURCE',
+    },
+  ];
+
+  let scanned = 0;
+  let updatedDocs = 0;
+  let indexedRefs = 0;
+  const countsByCollection: Record<string, { scanned: number; indexed: number }> = {};
+
+  let batch = writeBatch(db);
+  let pendingOps = 0;
+  const flushBatch = async (force = false) => {
+    if (pendingOps === 0) return;
+    if (force || pendingOps >= 350) {
+      await batch.commit();
+      batch = writeBatch(db);
+      pendingOps = 0;
+    }
+  };
+
+  for (const spec of specs) {
+    let colScanned = 0;
+    let colIndexed = 0;
+    try {
+      const snap = await getDocs(query(collection(db, spec.name), limit(boundedLimit)));
+      for (const docSnap of snap.docs) {
+        colScanned += 1;
+        scanned += 1;
+        const data = (docSnap.data() || {}) as Record<string, any>;
+        const versionNum = Math.max(1, Number(data.version || 1) || 1);
+
+        const storedRef = norm(
+          data.reportRef || data.referenceNumber || data.refNo || data.documentRef
+        );
+        const canonicalRef = (
+          storedRef && storedRef.toUpperCase().startsWith('JDI')
+            ? storedRef
+            : spec.name === 'agreements'
+            ? formatDocumentRefNo(spec.prefix, `${docSnap.id}:v${versionNum}`)
+            : formatDocumentRefNo(spec.prefix, docSnap.id)
+        ).toUpperCase();
+
+        const normalizedRef = normalizeReferenceCode(canonicalRef);
+        if (!normalizedRef) continue;
+
+        const existingNorm = normalizeReferenceCode(
+          data.normalizedRef || data.referenceNumber || data.reportRef
+        );
+        if (!storedRef || existingNorm !== normalizedRef) {
+          const patch: Record<string, any> = {
+            referenceNumber: canonicalRef,
+            normalizedRef,
+          };
+          if (spec.name === 'academicPerformanceReports' && !data.reportRef) {
+            patch.reportRef = canonicalRef;
+          }
+          batch.set(doc(db, spec.name, docSnap.id), patch, { merge: true });
+          pendingOps += 1;
+          updatedDocs += 1;
+        }
+
+        const generatedAt =
+          toIso(data.issuedAt) ||
+          toIso(data.submittedAt) ||
+          toIso(data.generatedAt) ||
+          toIso(data.createdAt) ||
+          new Date().toISOString();
+
+        const indexPayload: Record<string, any> = {
+          refNo: canonicalRef,
+          normalizedRef,
+          recordType: spec.recordType(data),
+          sourceCollection: spec.name,
+          sourceId: docSnap.id,
+          title: norm(data.title || data.examTitle || data.documentTitle || data.name) || 'Official Document',
+          studentId: norm(data.studentId),
+          studentUid: norm(data.studentUid),
+          studentName: norm(data.studentName || data.learnerName || data.fullName),
+          schoolId: norm(data.schoolId || data.school_id),
+          schoolName: norm(data.schoolName || data.partnerSchool),
+          className: norm(data.className || data.classLevel || data.grade),
+          programName: norm(data.programName || data.courseName),
+          periodLabel: norm(data.periodLabel || data.termLabel || data.term),
+          enrolmentCategory: norm(data.enrolmentCategory),
+          enrolmentLabel: norm(data.enrolmentLabel),
+          examId: norm(data.examId),
+          attemptId: norm(data.attemptId),
+          tutorId: norm(data.tutorId || data.authorUid || data.createdBy),
+          parentId: norm(data.parentId),
+          status: norm(data.status) || 'RECORDED',
+          scoreSummary: norm(data.scoreSummary) || '—',
+          percentage:
+            typeof data.percentage === 'number'
+              ? data.percentage
+              : typeof data.overallPercentage === 'number'
+              ? data.overallPercentage
+              : null,
+          grade: norm(data.overallGrade || data.grade) || '—',
+          version: versionNum,
+          generatedAt,
+          generatedBy: norm(data.generatedBy || data.issuedBy || data.authorName || data.createdByName),
+          updatedAt: new Date().toISOString(),
+        };
+
+        batch.set(doc(db, 'academicReferenceIndex', normalizedRef), indexPayload, { merge: true });
+        pendingOps += 1;
+        colIndexed += 1;
+        indexedRefs += 1;
+
+        // Index legacy versioned aliases for tutorProgressReports / agreements so older PDFs resolve cleanly
+        if (spec.name === 'tutorProgressReports' || spec.name === 'agreements') {
+          const legacyAliases = [
+            formatDocumentRefNo(spec.prefix, `${docSnap.id}:v${versionNum}`),
+            formatDocumentRefNo(spec.prefix, `${docSnap.id}:v1`),
+            formatDocumentRefNo(spec.prefix, docSnap.id),
+          ];
+          const seenAliases = new Set<string>([normalizedRef]);
+          for (const aliasRef of legacyAliases) {
+            const aliasNorm = normalizeReferenceCode(aliasRef);
+            if (!aliasNorm || seenAliases.has(aliasNorm)) continue;
+            seenAliases.add(aliasNorm);
+            batch.set(
+              doc(db, 'academicReferenceIndex', aliasNorm),
+              {
+                ...indexPayload,
+                aliasOfNormalizedRef: normalizedRef,
+                aliasRefNo: aliasRef.toUpperCase(),
+              },
+              { merge: true }
+            );
+            pendingOps += 1;
+            colIndexed += 1;
+            indexedRefs += 1;
+          }
+        }
+
+        await flushBatch(false);
+      }
+      countsByCollection[spec.name] = { scanned: colScanned, indexed: colIndexed };
+    } catch {
+      countsByCollection[spec.name] = { scanned: colScanned, indexed: colIndexed };
+    }
+  }
+
+  await flushBatch(true);
+
+  return {
+    ok: true,
+    mode: 'client_fallback',
+    scanned,
+    updatedDocs,
+    indexedRefs,
+    countsByCollection,
+    note: 'Synced directly via Firestore preview mode. Server-only examination scripts (jdiExams & jdiExamAttempts) will also be indexed automatically when run on the live Netlify deployment.',
+  };
+}
+
+export async function runAdminReferenceBackfill(batchSize = 150): Promise<ReferenceBackfillResult> {
   const token = await auth.currentUser?.getIdToken().catch(() => null);
   if (!token) throw new Error('Authentication required to run reference backfill.');
-  const res = await fetch('/.netlify/functions/reference-lookup', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ action: 'backfill', batchSize }),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.error || 'Unable to synchronize historical report references.');
+
+  try {
+    const res = await fetch('/.netlify/functions/reference-lookup', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'backfill', batchSize }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    const body = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+
+    // Genuine server-side Netlify Function backfill response
+    if (
+      res.ok &&
+      body &&
+      !body.fallback &&
+      typeof body.indexedRefs === 'number' &&
+      typeof body.scanned === 'number'
+    ) {
+      return {
+        ok: true,
+        mode: 'server',
+        scanned: Number(body.scanned) || 0,
+        updatedDocs: Number(body.updatedDocs) || 0,
+        indexedRefs: Number(body.indexedRefs) || 0,
+        countsByCollection: body.countsByCollection,
+      };
+    }
+
+    // Real authorization / server error from the live Netlify Function (not dev-server fallback or 404)
+    if (!res.ok && res.status !== 404 && body && !body.fallback && typeof body.error === 'string') {
+      throw new Error(body.error);
+    }
+  } catch (err: any) {
+    // Re-throw explicit API permission/validation errors; fall back on network/preview unavailability
+    if (
+      err instanceof Error &&
+      err.message &&
+      !err.message.toLowerCase().includes('fetch') &&
+      !err.message.toLowerCase().includes('network')
+    ) {
+      throw err;
+    }
   }
-  return body;
+
+  return runClientFallbackReferenceBackfill(batchSize);
 }
 
 export async function searchAcademicRecordsByReference(
@@ -2638,7 +2930,7 @@ export async function searchAcademicRecordsByReference(
       }).catch(() => null);
       if (res && res.ok) {
         const payload = await res.json().catch(() => null);
-        if (payload && Array.isArray(payload.items)) {
+        if (payload && !payload.fallback && Array.isArray(payload.items)) {
           return payload.items as AcademicReferenceLookupItem[];
         }
       }

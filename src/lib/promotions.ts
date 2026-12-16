@@ -141,7 +141,7 @@ export function resolvePromotionCtaDestination(
       const rootKey = normalizeCanonicalRootKey(promo.programRootKey);
       if (!rootKey) {
         return {
-          href: '/programs?tab=catalog',
+          href: '/programs?tab=catalog#catalog-section',
           isExternal: false,
         };
       }
@@ -670,7 +670,10 @@ export async function savePromotionCampaign(
     endAt: campaign.endAt || null,
     popupFrequency: campaign.popupFrequency || 'ONCE_PER_BROWSER',
     popupIntervalDays: Math.max(1, Number(campaign.popupIntervalDays) || 7),
-    popupDelayMs: Math.max(0, Number(campaign.popupDelayMs) ?? 2200),
+    popupDelayMs: Math.max(
+      0,
+      Number.isFinite(Number(campaign.popupDelayMs)) ? Number(campaign.popupDelayMs) : 2200
+    ),
     updatedByUid: actorUid || '',
     updatedAt: serverTimestamp(),
   };

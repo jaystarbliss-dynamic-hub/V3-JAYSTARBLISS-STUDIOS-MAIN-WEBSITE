@@ -13,13 +13,15 @@
     "test:portal-login": "node --test tests/student-login-compat.test.mjs",
     "test:admin": "node --test tests/admin-roles-and-deletion.test.mjs",
     "test:friendly-errors": "node --experimental-strip-types --test tests/friendly-errors.test.mjs",
-    "test:ecosystem": "node --experimental-strip-types --test tests/ecosystem-build-buds.test.mjs",
+    "test:ecosystem": "node --experimental-strip-types --test tests/ecosystem-build-buds.test.mjs tests/ecosystem-identity-and-sharing.test.mjs",
+    "test:notifications": "node --experimental-strip-types --test tests/notification-audience.test.mjs",
     "test:schedules": "node --experimental-strip-types --test tests/unified-class-schedules-calendar.test.mjs",
     "test:rules-static": "node --test tests/firestore-rules-static.test.mjs",
     "test:coding-lab-access": "node --experimental-strip-types --test tests/coding-lab-access-override.test.mjs",
     "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs",
     "test:coding-lab-edclub": "node --experimental-strip-types --test tests/coding-lab-edclub-entitlement.test.mjs",
-    "test:tutor-coding-lab": "node --experimental-strip-types --test tests/tutor-coding-lab-progress.test.mjs"
+    "test:tutor-coding-lab": "node --experimental-strip-types --test tests/tutor-coding-lab-progress.test.mjs",
+    "test:manual-reports": "node --experimental-strip-types --test tests/manual-report-redesign.test.mjs tests/tutor-report-drafts.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

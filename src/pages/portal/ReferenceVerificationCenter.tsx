@@ -36,9 +36,13 @@ export const ReferenceVerificationCenter: React.FC = () => {
     setSyncMessage(null);
     try {
       const res = await runAdminReferenceBackfill(200);
+      const indexedCount = Number(res?.indexedRefs ?? 0);
+      const scannedCount = Number(res?.scanned ?? 0);
+      const updatedCount = Number(res?.updatedDocs ?? 0);
+      const summary = `Indexed ${indexedCount.toLocaleString()} official references across ${scannedCount.toLocaleString()} historical records (${updatedCount.toLocaleString()} records updated with permanent JDI references).`;
       setSyncMessage({
         type: 'success',
-        text: `Indexed ${res.indexedRefs.toLocaleString()} official references across ${res.scanned.toLocaleString()} historical records (${res.updatedDocs.toLocaleString()} records updated with permanent JDI references).`,
+        text: res?.note ? `${summary} ${res.note}` : summary,
       });
     } catch (err: any) {
       setSyncMessage({

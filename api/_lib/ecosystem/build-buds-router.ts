@@ -21,15 +21,34 @@ import {
 } from "./security.ts";
 import {
   authorizePrivateHubAction,
+  evaluateStudentRecordPrivateHub,
   verifyStudentIdentityForBuildBuds,
   type StudentAuthorityLookupAdapter,
 } from "./private-hub.ts";
 import {
   buildSsoStartHandoffUrl,
+  completePortalHandoffToken,
   exchangeBuildBudsSsoCode,
   issueBuildBudsSsoCode,
+  issuePortalHandoffToken,
+  type PortalHandoffStore,
   type SsoCodeStore,
 } from "./sso.ts";
+import {
+  acknowledgeIdentityLinkSync,
+  isLinkUsableForStudent,
+  searchOfficialStudentsForBuildBuds,
+  submitBuildBudsIdentityLinkRequest,
+  unlinkOrRevokeIdentityLink,
+  type IdentityLinkStore,
+  type SuperAdminActor,
+} from "./identity-links.ts";
+import {
+  fetchPermittedBuildBudsShareDestinations,
+  shareStudentProjectToBuildBuds,
+  type BuildBudsOutboundFetchFn,
+  type ProjectShareStore,
+} from "./project-sharing.ts";
 import {
   buildSchoolsDirectoryResponse,
   enqueueAndDispatchSyncEvent,
@@ -54,11 +73,21 @@ export interface BuildBudsApiDependencies {
   rateLimiter: SlidingWindowRateLimiter;
   studentAdapter: StudentAuthorityLookupAdapter;
   ssoStore: SsoCodeStore;
+  identityLinkStore?: IdentityLinkStore;
+  handoffStore?: PortalHandoffStore;
+  shareStore?: ProjectShareStore;
   syncStore: SyncEventStore;
   showcaseStore: ShowcaseSubmissionStore;
   mediaOwnershipStore: MediaUploadOwnershipStore;
   listRawSchools: () => Promise<RawSchoolDoc[]>;
   verifyFirebaseIdToken: (token: string) => Promise<{ uid: string; email?: string | null }>;
+  verifySuperAdminToken?: (token: string) => Promise<SuperAdminActor | null>;
+  createFirebaseCustomToken?: (
+    uid: string,
+    developerClaims?: Record<string, unknown>
+  ) => Promise<string>;
+  outboundFetchFn?: BuildBudsOutboundFetchFn;
+  recordEntitlementCheckAt?: (iso: string) => Promise<void>;
   isBackendReady: () => boolean;
 }
 
@@ -126,9 +155,11 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       getHeader(event.headers, "x-forwarded-for").split(",")[0].trim() ||
       "unknown";
     const serviceHeader = getHeader(event.headers, "x-jbs-service-id").toLowerCase() || "public";
+    const maxPerMinute =
+      subpath.startsWith("/sso/") || subpath === "/students/search" ? 30 : 120;
     const limitResult = deps.rateLimiter.check(
       `${serviceHeader}:${clientIp}:${subpath}`,
-      subpath.startsWith("/sso/") ? 30 : 120,
+      maxPerMinute,
       60_000,
       now.getTime()
     );
@@ -177,6 +208,11 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
               cloudinary.cloudName && cloudinary.apiKey && cloudinary.apiSecret
             ),
             ssoConfigured: serviceAuthConfigured,
+            identityLinkingConfigured: Boolean(deps.identityLinkStore),
+            reciprocalPortalHandoffConfigured: Boolean(
+              deps.handoffStore && deps.createFirebaseCustomToken
+            ),
+            projectSharingConfigured: Boolean(deps.shareStore && serviceAuthConfigured),
           },
         },
         env
@@ -219,8 +255,73 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       };
     }
 
-    // 2B. STUDENT SSO AUTHORIZE (authenticated Jaystarbliss student session -> short-lived code)
-    if (method === "POST" && subpath === "/sso/authorize") {
+    // 2B. RECIPROCAL SSO COMPLETION (Browser on /sso/build-buds/return exchanges single-use token -> Custom Token)
+    if (method === "POST" && subpath === "/sso/portal-handoff/complete") {
+      if (!deps.handoffStore || !deps.identityLinkStore || !deps.createFirebaseCustomToken) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "PORTAL_HANDOFF_UNAVAILABLE",
+            error: "Build Buds to Jaystarbliss Portal SSO handoff is not configured.",
+          },
+          env
+        );
+      }
+
+      const parsed = parseJsonBody(event.body);
+      if (!parsed.ok) {
+        return jsonResponse(
+          event,
+          400,
+          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_JSON", error: "Malformed JSON request body." },
+          env
+        );
+      }
+
+      const completed = await completePortalHandoffToken({
+        token: parsed.data.token,
+        identityLinkStore: deps.identityLinkStore,
+        studentAdapter: deps.studentAdapter,
+        handoffStore: deps.handoffStore,
+        createFirebaseCustomToken: deps.createFirebaseCustomToken,
+        env,
+        now,
+      });
+
+      if ("errorCode" in completed) {
+        logEcosystemEvent("warn", "portal_handoff_complete_rejected", {
+          errorCode: completed.errorCode,
+        });
+        return jsonResponse(
+          event,
+          completed.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: completed.errorCode,
+            error: completed.message,
+          },
+          env
+        );
+      }
+
+      logEcosystemEvent("info", "portal_handoff_completed", {
+        jaystarblissStudentId: completed.data.jaystarblissStudentId,
+        destinationPath: completed.data.destinationPath,
+      });
+      return jsonResponse(event, 200, completed.data as unknown as Record<string, unknown>, env);
+    }
+
+    // 2C. STUDENT-AUTHENTICATED ENDPOINTS (Firebase ID Token Bearer)
+    const isStudentBearerRoute =
+      (method === "POST" && subpath === "/sso/authorize") ||
+      (method === "POST" && subpath === "/sso/logout") ||
+      (method === "GET" && subpath === "/student/link-status") ||
+      (method === "GET" && subpath === "/student/share-destinations") ||
+      (method === "POST" && subpath === "/student/share");
+
+    if (isStudentBearerRoute) {
       const authHeader = getHeader(event.headers, "authorization");
       const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
       if (!idToken) {
@@ -252,6 +353,309 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         );
       }
 
+      // 2C-1. POST /sso/authorize
+      if (method === "POST" && subpath === "/sso/authorize") {
+        const parsed = parseJsonBody(event.body);
+        if (!parsed.ok) {
+          return jsonResponse(
+            event,
+            400,
+            { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_JSON", error: "Malformed JSON request body." },
+            env
+          );
+        }
+
+        const issued = await issueBuildBudsSsoCode({
+          firebaseUid: decoded.uid,
+          redirectUri: parsed.data.redirectUri || parsed.data.redirect_uri,
+          state: parsed.data.state,
+          nonce: parsed.data.nonce,
+          studentAdapter: deps.studentAdapter,
+          ssoStore: deps.ssoStore,
+          identityLinkStore: deps.identityLinkStore,
+          env,
+          now,
+        });
+
+        if ("errorCode" in issued) {
+          logEcosystemEvent("warn", "sso_authorize_denied", {
+            uid: decoded.uid,
+            errorCode: issued.errorCode,
+          });
+          return jsonResponse(
+            event,
+            issued.statusCode,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              errorCode: issued.errorCode,
+              error: issued.message,
+            },
+            env
+          );
+        }
+
+        logEcosystemEvent("info", "sso_code_issued", {
+          uid: decoded.uid,
+          expiresAt: issued.data.expiresAt,
+        });
+        return jsonResponse(event, 200, issued.data as unknown as Record<string, unknown>, env);
+      }
+
+      // 2C-2. POST /sso/logout
+      if (method === "POST" && subpath === "/sso/logout") {
+        const student = await deps.studentAdapter.findStudentByUid(decoded.uid);
+        if (student) {
+          const link = deps.identityLinkStore
+            ? await deps.identityLinkStore.getLinkByStudentId(student.canonicalStudentId)
+            : null;
+          await enqueueAndDispatchSyncEvent({
+            eventType: "student.session.logout",
+            entityType: "student",
+            entityId: student.canonicalStudentId,
+            payload: {
+              jaystarblissStudentId: student.canonicalStudentId,
+              jaystarblissUid: decoded.uid,
+              buildBudsUid: link?.buildBudsUid || null,
+              loggedOutAt: now.toISOString(),
+            },
+            store: deps.syncStore,
+            env,
+            now,
+          });
+        }
+
+        return jsonResponse(
+          event,
+          200,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            signedOut: true,
+            processedAt: now.toISOString(),
+          },
+          env
+        );
+      }
+
+      // 2C-3. GET /student/link-status
+      if (method === "GET" && subpath === "/student/link-status") {
+        const student = await deps.studentAdapter.findStudentByUid(decoded.uid);
+        const evaluated = evaluateStudentRecordPrivateHub(student, { env, now });
+        if (!student || !evaluated.verified || !evaluated.studentId) {
+          return jsonResponse(
+            event,
+            200,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              verifiedStudent: false,
+              linked: false,
+              identityStatus: "NOT_LINKED",
+              privateHubEligible: false,
+              entitlementStatus: evaluated.entitlementStatus,
+              reasonCode: evaluated.reasonCode,
+              buildBudsBaseUrl: String(
+                env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com"
+              ).replace(/\/+$/, ""),
+            },
+            env
+          );
+        }
+
+        const link = deps.identityLinkStore
+          ? await deps.identityLinkStore.getLinkByStudentId(evaluated.studentId)
+          : deps.ssoStore.getIdentityLinkByStudentId
+          ? await deps.ssoStore.getIdentityLinkByStudentId(evaluated.studentId)
+          : null;
+
+        let latestRequestStatus: string | null = null;
+        let reviewNote: string | null = null;
+        if (deps.identityLinkStore) {
+          const allReqs = await deps.identityLinkStore.listRequests("all", 50);
+          const studentReq = allReqs.find((r) => r.jaystarblissStudentId === evaluated.studentId);
+          if (studentReq) {
+            latestRequestStatus = studentReq.status;
+            reviewNote = studentReq.reviewNote;
+          }
+        }
+
+        const linked = Boolean(link && isLinkUsableForStudent(link));
+        const identityStatus = linked
+          ? link!.linkStatus || "ACTIVE"
+          : link && (link.revokedAt || link.linkStatus === "REVOKED" || link.verificationStatus === "REVOKED")
+          ? "REVOKED"
+          : latestRequestStatus || "NOT_LINKED";
+
+        return jsonResponse(
+          event,
+          200,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            verifiedStudent: true,
+            jaystarblissStudentId: evaluated.studentId,
+            linked,
+            identityStatus,
+            syncStatus: link?.syncStatus || null,
+            buildBudsLinked: linked,
+            privateHubEligible: evaluated.privateHubEligible,
+            entitlementStatus: evaluated.entitlementStatus,
+            reasonCode: evaluated.reasonCode,
+            reviewNote,
+            lastSsoAt: link?.lastSsoAt || null,
+            buildBudsBaseUrl: String(
+              env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com"
+            ).replace(/\/+$/, ""),
+          },
+          env
+        );
+      }
+
+      // 2C-4. GET /student/share-destinations
+      if (method === "GET" && subpath === "/student/share-destinations") {
+        if (!deps.identityLinkStore) {
+          return jsonResponse(
+            event,
+            503,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              errorCode: "SHARING_UNAVAILABLE",
+              error: "Build Buds identity-link store is not configured.",
+            },
+            env
+          );
+        }
+
+        const result = await fetchPermittedBuildBudsShareDestinations({
+          firebaseUid: decoded.uid,
+          studentAdapter: deps.studentAdapter,
+          identityLinkStore: deps.identityLinkStore,
+          fetchFn: deps.outboundFetchFn,
+          env,
+          now,
+        });
+
+        if ("errorCode" in result) {
+          return jsonResponse(
+            event,
+            result.statusCode,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              errorCode: result.errorCode,
+              error: result.message,
+            },
+            env
+          );
+        }
+
+        return jsonResponse(event, 200, result.data as unknown as Record<string, unknown>, env);
+      }
+
+      // 2C-5. POST /student/share
+      if (method === "POST" && subpath === "/student/share") {
+        if (!deps.identityLinkStore || !deps.shareStore) {
+          return jsonResponse(
+            event,
+            503,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              errorCode: "SHARING_UNAVAILABLE",
+              error: "Build Buds project sharing is not configured.",
+            },
+            env
+          );
+        }
+
+        const parsed = parseJsonBody(event.body);
+        if (!parsed.ok) {
+          return jsonResponse(
+            event,
+            400,
+            { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_JSON", error: "Malformed JSON request body." },
+            env
+          );
+        }
+
+        const result = await shareStudentProjectToBuildBuds({
+          firebaseUid: decoded.uid,
+          payload: parsed.data,
+          idempotencyKeyHeader: getHeader(event.headers, "x-idempotency-key"),
+          studentAdapter: deps.studentAdapter,
+          identityLinkStore: deps.identityLinkStore,
+          shareStore: deps.shareStore,
+          fetchFn: deps.outboundFetchFn,
+          env,
+          now,
+        });
+
+        if ("errorCode" in result) {
+          return jsonResponse(
+            event,
+            result.statusCode,
+            {
+              apiVersion: ECOSYSTEM_API_VERSION,
+              errorCode: result.errorCode,
+              error: result.message,
+            },
+            env
+          );
+        }
+
+        return jsonResponse(
+          event,
+          result.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            deduplicated: result.deduplicated,
+            share: result.share,
+          },
+          env
+        );
+      }
+    }
+
+    // 2D. SUPER-ADMIN DIRECT UNLINK ENDPOINT (`POST /identity-link-requests/:requestId/unlink`)
+    // Strictly requires Jaystarbliss Super Admin bearer auth — Build Buds admins can NEVER unlink unilaterally.
+    const unlinkMatch = subpath.match(/^\/identity-link-requests\/([^/]+)\/unlink$/);
+    if (method === "POST" && unlinkMatch) {
+      const authHeader = getHeader(event.headers, "authorization");
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token || !deps.verifySuperAdminToken || !deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          403,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "SUPER_ADMIN_REQUIRED",
+            error: "Only Jaystarbliss Super Admins can unlink or revoke an approved Build Buds identity mapping.",
+          },
+          env
+        );
+      }
+
+      const actor = await deps.verifySuperAdminToken(token).catch(() => null);
+      if (!actor || !actor.isSuperAdmin) {
+        return jsonResponse(
+          event,
+          403,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "SUPER_ADMIN_REQUIRED",
+            error: "Only Jaystarbliss Super Admins can unlink or revoke an approved Build Buds identity mapping.",
+          },
+          env
+        );
+      }
+
+      let requestId = "";
+      try {
+        requestId = sanitizePlainText(decodeURIComponent(unlinkMatch[1]), 128);
+      } catch {
+        return jsonResponse(
+          event,
+          400,
+          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_REQUEST_ID", error: "Invalid requestId." },
+          env
+        );
+      }
+
       const parsed = parseJsonBody(event.body);
       if (!parsed.ok) {
         return jsonResponse(
@@ -262,81 +666,28 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         );
       }
 
-      const issued = await issueBuildBudsSsoCode({
-        firebaseUid: decoded.uid,
-        redirectUri: parsed.data.redirectUri || parsed.data.redirect_uri,
-        state: parsed.data.state,
-        nonce: parsed.data.nonce,
-        studentAdapter: deps.studentAdapter,
-        ssoStore: deps.ssoStore,
+      const unlinked = await unlinkOrRevokeIdentityLink({
+        requestId,
+        jaystarblissStudentId: parsed.data.jaystarblissStudentId || parsed.data.studentId,
+        reason: parsed.data.reason,
+        actor,
+        identityStore: deps.identityLinkStore,
+        syncStore: deps.syncStore,
         env,
         now,
       });
 
-      if ("errorCode" in issued) {
-        logEcosystemEvent("warn", "sso_authorize_denied", {
-          uid: decoded.uid,
-          errorCode: issued.errorCode,
-        });
+      if ("errorCode" in unlinked) {
         return jsonResponse(
           event,
-          issued.statusCode,
+          unlinked.statusCode,
           {
             apiVersion: ECOSYSTEM_API_VERSION,
-            errorCode: issued.errorCode,
-            error: issued.message,
+            errorCode: unlinked.errorCode,
+            error: unlinked.message,
           },
           env
         );
-      }
-
-      logEcosystemEvent("info", "sso_code_issued", {
-        uid: decoded.uid,
-        expiresAt: issued.data.expiresAt,
-      });
-      return jsonResponse(event, 200, issued.data as unknown as Record<string, unknown>, env);
-    }
-
-    // 3. STUDENT CLEAN SSO LOGOUT HOOK
-    if (method === "POST" && subpath === "/sso/logout") {
-      const authHeader = getHeader(event.headers, "authorization");
-      const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      if (!idToken) {
-        return jsonResponse(
-          event,
-          401,
-          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "AUTH_REQUIRED", error: "Authentication required." },
-          env
-        );
-      }
-
-      let decoded: { uid: string };
-      try {
-        decoded = await deps.verifyFirebaseIdToken(idToken);
-      } catch {
-        return jsonResponse(
-          event,
-          401,
-          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_SESSION_TOKEN", error: "Invalid session token." },
-          env
-        );
-      }
-
-      const student = await deps.studentAdapter.findStudentByUid(decoded.uid);
-      if (student) {
-        await enqueueAndDispatchSyncEvent({
-          eventType: "student.session.logout",
-          entityType: "student",
-          entityId: student.canonicalStudentId,
-          payload: {
-            jaystarblissStudentId: student.canonicalStudentId,
-            jaystarblissUid: decoded.uid,
-            loggedOutAt: now.toISOString(),
-          },
-          store: deps.syncStore,
-          env,
-          now,
-        });
       }
 
       return jsonResponse(
@@ -344,8 +695,10 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         200,
         {
           apiVersion: ECOSYSTEM_API_VERSION,
-          signedOut: true,
-          processedAt: now.toISOString(),
+          revoked: true,
+          syncStatus: unlinked.syncStatus,
+          link: unlinked.link,
+          request: unlinked.request,
         },
         env
       );
@@ -459,6 +812,214 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
     }
     const body = parsedBody.data;
 
+    // 5B. POST /students/search (Protected official student search for Build Buds admin identity linking)
+    if (method === "POST" && subpath === "/students/search") {
+      if (!deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "IDENTITY_LINKING_UNAVAILABLE",
+            error: "Identity-linking service store is not configured.",
+          },
+          env
+        );
+      }
+
+      const result = await searchOfficialStudentsForBuildBuds({
+        query: body.query,
+        searchType: body.searchType,
+        schoolId: body.schoolId,
+        limit: body.limit,
+        requestedByAdminId: body.requestedByAdminId || body.requestedBy?.adminId,
+        requestedByAdminName: body.requestedByAdminName || body.requestedBy?.adminName,
+        studentAdapter: deps.studentAdapter,
+        identityStore: deps.identityLinkStore,
+        now,
+      });
+
+      if ("errorCode" in result) {
+        return jsonResponse(
+          event,
+          result.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: result.errorCode,
+            error: result.message,
+          },
+          env
+        );
+      }
+
+      return jsonResponse(event, 200, result.data as unknown as Record<string, unknown>, env);
+    }
+
+    // 5C. POST /identity-link-requests (Submit a Build Buds identity-link request for Super Admin approval)
+    if (method === "POST" && subpath === "/identity-link-requests") {
+      if (!deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "IDENTITY_LINKING_UNAVAILABLE",
+            error: "Identity-linking service store is not configured.",
+          },
+          env
+        );
+      }
+
+      const result = await submitBuildBudsIdentityLinkRequest({
+        payload: body,
+        studentAdapter: deps.studentAdapter,
+        identityStore: deps.identityLinkStore,
+        env,
+        now,
+      });
+
+      if ("errorCode" in result) {
+        return jsonResponse(
+          event,
+          result.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: result.errorCode,
+            error: result.message,
+          },
+          env
+        );
+      }
+
+      return jsonResponse(
+        event,
+        result.statusCode,
+        {
+          apiVersion: ECOSYSTEM_API_VERSION,
+          deduplicated: result.deduplicated,
+          request: {
+            requestId: result.request.requestId,
+            buildBudsUid: result.request.buildBudsUid,
+            jaystarblissStudentId: result.request.jaystarblissStudentId,
+            status: result.request.status,
+            syncStatus: result.request.syncStatus,
+            requestedAt: result.request.requestedAt,
+          },
+        },
+        env
+      );
+    }
+
+    // 5D. POST /identity-link-requests/:requestId/ack (Build Buds confirms applying approval/revocation)
+    const ackMatch = subpath.match(/^\/identity-link-requests\/([^/]+)\/ack$/);
+    if (method === "POST" && ackMatch) {
+      if (!deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "IDENTITY_LINKING_UNAVAILABLE",
+            error: "Identity-linking service store is not configured.",
+          },
+          env
+        );
+      }
+
+      let requestId = "";
+      try {
+        requestId = sanitizePlainText(decodeURIComponent(ackMatch[1]), 128);
+      } catch {
+        return jsonResponse(
+          event,
+          400,
+          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: "INVALID_REQUEST_ID", error: "Invalid requestId." },
+          env
+        );
+      }
+
+      const acked = await acknowledgeIdentityLinkSync({
+        requestId,
+        buildBudsUid: body.buildBudsUid,
+        jaystarblissStudentId: body.jaystarblissStudentId,
+        acknowledged: body.acknowledged !== false,
+        syncError: body.syncError || body.error,
+        identityStore: deps.identityLinkStore,
+        now,
+      });
+
+      if ("errorCode" in acked) {
+        return jsonResponse(
+          event,
+          acked.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: acked.errorCode,
+            error: acked.message,
+          },
+          env
+        );
+      }
+
+      return jsonResponse(
+        event,
+        200,
+        {
+          apiVersion: ECOSYSTEM_API_VERSION,
+          acknowledged: true,
+          requestId: acked.request.requestId,
+          status: acked.request.status,
+          syncStatus: acked.request.syncStatus,
+          buildBudsAcknowledgedAt: acked.request.buildBudsAcknowledgedAt,
+        },
+        env
+      );
+    }
+
+    // 5E. POST /sso/portal-handoff (Reciprocal SSO: Build Buds -> Jaystarbliss Portal)
+    if (method === "POST" && subpath === "/sso/portal-handoff") {
+      if (!deps.handoffStore || !deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "PORTAL_HANDOFF_UNAVAILABLE",
+            error: "Build Buds to Jaystarbliss Portal SSO handoff is not configured.",
+          },
+          env
+        );
+      }
+
+      const handoff = await issuePortalHandoffToken({
+        buildBudsUid: body.buildBudsUid,
+        destinationPath: body.destinationPath || body.destination,
+        identityLinkStore: deps.identityLinkStore,
+        studentAdapter: deps.studentAdapter,
+        handoffStore: deps.handoffStore,
+        env,
+        now,
+      });
+
+      if ("errorCode" in handoff) {
+        logEcosystemEvent("warn", "portal_handoff_issue_denied", {
+          errorCode: handoff.errorCode,
+        });
+        return jsonResponse(
+          event,
+          handoff.statusCode,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: handoff.errorCode,
+            error: handoff.message,
+          },
+          env
+        );
+      }
+
+      return jsonResponse(event, 200, handoff.data as unknown as Record<string, unknown>, env);
+    }
+
     // 6. POST /students/verify
     if (method === "POST" && subpath === "/students/verify") {
       const decision = await verifyStudentIdentityForBuildBuds({
@@ -488,12 +1049,19 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
       const decision = await authorizePrivateHubAction({
         jaystarblissStudentId: body.jaystarblissStudentId || body.studentId,
         jaystarblissUid: body.jaystarblissUid || body.uid,
+        buildBudsUid: body.buildBudsUid,
         fullName: body.fullName,
         action,
         adapter: deps.studentAdapter,
+        identityLinkStore: deps.identityLinkStore,
+        requireApprovedIdentityLink: Boolean(body.buildBudsUid || body.requireApprovedIdentityLink),
         env,
         now,
       });
+
+      if (deps.recordEntitlementCheckAt) {
+        await deps.recordEntitlementCheckAt(now.toISOString()).catch(() => undefined);
+      }
 
       const statusCode =
         decision.reasonCode === "IDENTIFIER_REQUIRED_NAME_ONLY_DENIED" ? 400 : 200;
@@ -511,6 +1079,7 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         serviceId: serviceAuth.serviceId || "build-buds",
         studentAdapter: deps.studentAdapter,
         ssoStore: deps.ssoStore,
+        identityLinkStore: deps.identityLinkStore,
         nonceStore: deps.nonceStore,
         env,
         now,
@@ -609,8 +1178,11 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         const authz = await authorizePrivateHubAction({
           jaystarblissStudentId: body.jaystarblissStudentId || body.studentId || body.ownerId,
           jaystarblissUid: body.jaystarblissUid,
+          buildBudsUid: body.buildBudsUid,
           action: "UPLOAD_MEDIA",
           adapter: deps.studentAdapter,
+          identityLinkStore: deps.identityLinkStore,
+          requireApprovedIdentityLink: Boolean(body.buildBudsUid),
           env,
           now,
         });

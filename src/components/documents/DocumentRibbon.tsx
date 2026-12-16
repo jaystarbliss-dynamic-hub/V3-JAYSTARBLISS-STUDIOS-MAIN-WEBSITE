@@ -37,8 +37,16 @@ import {
   ChevronUp,
   ChevronDown,
   LayoutTemplate,
+  Link2,
+  Unlink,
+  IndentIncrease,
+  IndentDecrease,
 } from 'lucide-react';
-import type { PaperMarginPreset } from './OfficialA4PageFrame';
+import type {
+  PageOrientation,
+  PaperMarginPreset,
+  PaperSize,
+} from './OfficialA4PageFrame';
 
 export type RibbonTabId = 'home' | 'insert' | 'table' | 'layout';
 
@@ -47,6 +55,10 @@ export interface DocumentRibbonProps {
   authorName?: string;
   paperTheme?: 'light' | 'dark';
   onTogglePaperTheme?: () => void;
+  paperSize?: PaperSize;
+  onPaperSizeChange?: (next: PaperSize) => void;
+  orientation?: PageOrientation;
+  onOrientationChange?: (next: PageOrientation) => void;
   marginPreset?: PaperMarginPreset;
   onMarginPresetChange?: (next: PaperMarginPreset) => void;
   showMarginGuides?: boolean;
@@ -82,11 +94,35 @@ const HIGHLIGHT_COLORS = [
   { label: 'Mint Green', value: '#D1FAE5' },
 ];
 
+const FONT_SIZES = [
+  { label: 'Default', value: '' },
+  { label: '10 pt', value: '10pt' },
+  { label: '11 pt', value: '11pt' },
+  { label: '12 pt', value: '12pt' },
+  { label: '14 pt', value: '14pt' },
+  { label: '16 pt', value: '16pt' },
+  { label: '18 pt', value: '18pt' },
+  { label: '20 pt', value: '20pt' },
+  { label: '24 pt', value: '24pt' },
+];
+
+const LINE_HEIGHTS = [
+  { label: 'Line: Default', value: '' },
+  { label: '1.15 (Tight)', value: '1.15' },
+  { label: '1.4 (Normal)', value: '1.4' },
+  { label: '1.6 (Relaxed)', value: '1.6' },
+  { label: '2.0 (Double)', value: '2.0' },
+];
+
 export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
   editor,
   authorName,
   paperTheme = 'light',
   onTogglePaperTheme,
+  paperSize = 'A4',
+  onPaperSizeChange,
+  orientation = 'portrait',
+  onOrientationChange,
   marginPreset = 'normal',
   onMarginPresetChange,
   showMarginGuides = false,
@@ -98,6 +134,8 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
   const [activeTab, setActiveTab] = useState<RibbonTabId>('home');
   const [collapsed, setCollapsed] = useState(false);
   const [showImageDialog, setShowImageDialog] = useState(false);
+  const [showLinkDialog, setShowLinkDialog] = useState(false);
+  const [linkUrl, setLinkUrl] = useState('');
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
@@ -212,11 +250,33 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
   };
 
   const insertPageBreak = () => {
+    editor.chain().focus().insertPageBreak().run();
+  };
+
+  const openLinkDialog = () => {
+    const existingHref = String(editor.getAttributes('link')?.href || '');
+    setLinkUrl(existingHref);
+    setShowLinkDialog((prev) => !prev);
+  };
+
+  const handleApplyLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = linkUrl.trim();
+    if (!trimmed) {
+      editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      setShowLinkDialog(false);
+      return;
+    }
+    const normalized = /^https?:\/\/|^mailto:|^tel:/i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
     editor
       .chain()
       .focus()
-      .insertContent('<hr data-page-break="true" /><p></p>')
+      .extendMarkRange('link')
+      .setLink({ href: normalized, target: '_blank', rel: 'noopener noreferrer' })
       .run();
+    setShowLinkDialog(false);
   };
 
   const handleReplaceAll = (e: React.FormEvent) => {
@@ -380,6 +440,42 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
                 ))}
               </select>
 
+              {/* Font Size */}
+              <select
+                aria-label="Font size"
+                value={editor.getAttributes('textStyle').fontSize || ''}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) editor.chain().focus().unsetFontSize().run();
+                  else editor.chain().focus().setFontSize(v).run();
+                }}
+                className="h-7 px-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-slate-800 dark:text-zinc-200 focus:outline-none"
+              >
+                {FONT_SIZES.map((s) => (
+                  <option key={s.label} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+
+              {/* Line Spacing */}
+              <select
+                aria-label="Line spacing"
+                value={editor.getAttributes('textStyle').lineHeight || ''}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (!v) editor.chain().focus().unsetLineHeight().run();
+                  else editor.chain().focus().setLineHeight(v).run();
+                }}
+                className="h-7 px-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-slate-800 dark:text-zinc-200 focus:outline-none hidden md:block"
+              >
+                {LINE_HEIGHTS.map((lh) => (
+                  <option key={lh.label} value={lh.value}>
+                    {lh.label}
+                  </option>
+                ))}
+              </select>
+
               <span className="w-px h-5 bg-slate-200 dark:bg-zinc-700 mx-1" />
 
               {/* Inline formatting */}
@@ -500,7 +596,7 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
 
               <span className="w-px h-5 bg-slate-200 dark:bg-zinc-700 mx-1" />
 
-              {/* Lists & Quote */}
+              {/* Lists, Indent & Quote */}
               <button
                 type="button"
                 onClick={() => editor.chain().focus().toggleBulletList().run()}
@@ -519,6 +615,22 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => editor.chain().focus().decreaseIndent().run()}
+                className={btnClass()}
+                title="Decrease Indent"
+              >
+                <IndentDecrease size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().increaseIndent().run()}
+                className={btnClass()}
+                title="Increase Indent"
+              >
+                <IndentIncrease size={14} />
+              </button>
+              <button
+                type="button"
                 onClick={() => editor.chain().focus().toggleBlockquote().run()}
                 className={btnClass(editor.isActive('blockquote'))}
                 title="Callout / Blockquote"
@@ -529,6 +641,14 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
               <span className="w-px h-5 bg-slate-200 dark:bg-zinc-700 mx-1" />
 
               {/* Quick Insert Shortcuts on Home tab */}
+              <button
+                type="button"
+                onClick={openLinkDialog}
+                className={btnClass(editor.isActive('link') || showLinkDialog)}
+                title="Insert / Edit Hyperlink"
+              >
+                <Link2 size={14} />
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -588,6 +708,15 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
               >
                 <ImageIcon size={13} className="text-[#991B1B] dark:text-red-400" />
                 <span>Image / Stamp</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={openLinkDialog}
+                className={labeledBtnClass(editor.isActive('link') || showLinkDialog)}
+              >
+                <Link2 size={13} className="text-[#0C2340] dark:text-sky-400" />
+                <span>Hyperlink</span>
               </button>
 
               <button
@@ -757,10 +886,52 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
           {/* TAB 4: PAGE LAYOUT & VIEW */}
           {activeTab === 'layout' && (
             <div className="flex flex-wrap items-center gap-3 text-xs">
+              {/* Paper Size */}
+              {onPaperSizeChange && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-600 dark:text-zinc-400">Paper:</span>
+                  {(['A4', 'LETTER'] as PaperSize[]).map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => onPaperSizeChange(size)}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                        paperSize === size
+                          ? 'bg-[#0C2340] text-white'
+                          : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      {size === 'A4' ? 'A4' : 'US Letter'}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Orientation */}
+              {onOrientationChange && (
+                <div className="inline-flex items-center gap-1.5">
+                  <span className="font-semibold text-slate-600 dark:text-zinc-400">Orientation:</span>
+                  {(['portrait', 'landscape'] as PageOrientation[]).map((orient) => (
+                    <button
+                      key={orient}
+                      type="button"
+                      onClick={() => onOrientationChange(orient)}
+                      className={`px-2.5 py-1 rounded-lg font-bold capitalize transition-colors ${
+                        orientation === orient
+                          ? 'bg-[#0C2340] text-white'
+                          : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      {orient}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {/* Margins Preset */}
               {onMarginPresetChange && (
                 <div className="inline-flex items-center gap-1.5">
-                  <span className="font-semibold text-slate-600 dark:text-zinc-400">Page Margins:</span>
+                  <span className="font-semibold text-slate-600 dark:text-zinc-400">Margins:</span>
                   {(['normal', 'narrow', 'wide'] as PaperMarginPreset[]).map((preset) => (
                     <button
                       key={preset}
@@ -971,6 +1142,49 @@ export const DocumentRibbon: React.FC<DocumentRibbonProps> = ({
               <button
                 type="button"
                 onClick={() => setShowImageDialog(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+              >
+                <X size={14} />
+              </button>
+            </form>
+          )}
+          {/* Inline Hyperlink Inserter */}
+          {showLinkDialog && (
+            <form
+              onSubmit={handleApplyLink}
+              className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-zinc-800"
+            >
+              <Link2 size={14} className="text-[#0C2340] dark:text-sky-400 shrink-0" />
+              <input
+                type="text"
+                value={linkUrl}
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder="https://example.com or mailto:parent@example.com"
+                className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#991B1B]"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-lg bg-[#0C2340] text-white text-xs font-semibold hover:bg-[#193B68]"
+              >
+                Apply Link
+              </button>
+              {editor.isActive('link') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    editor.chain().focus().extendMarkRange('link').unsetLink().run();
+                    setLinkUrl('');
+                    setShowLinkDialog(false);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 text-[#991B1B] dark:text-red-400 text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  <Unlink size={12} />
+                  <span>Remove</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowLinkDialog(false)}
                 className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
               >
                 <X size={14} />

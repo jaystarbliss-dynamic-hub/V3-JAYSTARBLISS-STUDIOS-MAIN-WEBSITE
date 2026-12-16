@@ -48,6 +48,7 @@ import {
 } from '../../components/ui/RowActionMenu';
 import { StudentCodingLabAccessPanel } from '../../components/admin/StudentCodingLabAccessPanel';
 import { StudentProgrammePaymentsPanel } from '../../components/admin/StudentProgrammePaymentsPanel';
+import { AdminStudentFamilyLinkCard } from '../../components/admin/AdminFamilyLinkingPanel';
 import { pickLatestStudentCodingLabOverride, type StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
 import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 
@@ -167,7 +168,7 @@ const AdminStudents: React.FC = () => {
   // Modals & Drawers
   const [showCreate, setShowCreate] = useState(false);
   const [managingStudent, setManagingStudent] = useState<UnifiedStudent | null>(null);
-  const [manageModalTab, setManageModalTab] = useState<'overview' | 'academics' | 'coding-lab' | 'payments'>('overview');
+  const [manageModalTab, setManageModalTab] = useState<'overview' | 'academics' | 'family' | 'coding-lab' | 'payments'>('overview');
   const [inspectedStudent, setInspectedStudent] = useState<UnifiedStudent | null>(null);
   const [showResourceModal, setShowResourceModal] = useState(false);
   const [showSchoolExplorer, setShowSchoolExplorer] = useState(false);
@@ -2821,9 +2822,10 @@ const AdminStudents: React.FC = () => {
           ? managingStudent.assignedTutors.length
           : managingStudent.tutorName ? 1 : 0;
 
-        const tabs: { id: 'overview' | 'academics' | 'coding-lab' | 'payments'; label: string }[] = [
+        const tabs: { id: 'overview' | 'academics' | 'family' | 'coding-lab' | 'payments'; label: string }[] = [
           { id: 'overview', label: 'Overview & Access' },
           { id: 'academics', label: `Mentors & Pathway (${mentorCount})` },
+          { id: 'family', label: managingStudent.parentId ? 'Family (Linked)' : 'Family / Parent' },
           ...(isSuperAdmin
             ? [
                 { id: 'coding-lab' as const, label: 'Coding Lab' },
@@ -3343,6 +3345,46 @@ const AdminStudents: React.FC = () => {
                       </div>
                     </div>
                   </>
+                )}
+
+                {manageModalTab === 'family' && (
+                  <AdminStudentFamilyLinkCard
+                    student={{
+                      id: managingStudent.id,
+                      docSource: managingStudent.docSource,
+                      studentsDocId: managingStudent.studentsDocId,
+                      individualStudentDocId: managingStudent.individualStudentDocId,
+                      firebaseUid: managingStudent.firebaseUid,
+                      fullName: managingStudent.fullName,
+                      email: managingStudent.email,
+                      username: managingStudent.username,
+                      className: managingStudent.class,
+                      programName: managingStudent.track,
+                      schoolId: managingStudent.schoolId,
+                      schoolName: managingStudent.schoolName,
+                      parentId: managingStudent.parentId,
+                      parentUid: managingStudent.parentId,
+                      parentName: managingStudent.parentName,
+                      parentEmail: managingStudent.parentEmail,
+                      parentPhone: managingStudent.parentPhone,
+                      studentType: managingStudent.studentType,
+                    }}
+                    onLinkUpdated={(nextParent) => {
+                      setManagingStudent((prev) => {
+                        if (!prev) return null;
+                        const isSchool = prev.studentType === 'school' || Boolean(prev.schoolId);
+                        return {
+                          ...prev,
+                          parentId: nextParent?.uid || '',
+                          parentName: nextParent?.fullName || '',
+                          parentEmail: nextParent?.email || '',
+                          parentPhone: nextParent?.phone || '',
+                          studentType: isSchool ? 'school' : nextParent ? 'parent' : 'personal',
+                        };
+                      });
+                      void loadAllData();
+                    }}
+                  />
                 )}
 
                 {manageModalTab === 'coding-lab' && isSuperAdmin && (() => {

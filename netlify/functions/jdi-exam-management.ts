@@ -431,8 +431,8 @@ export const handler: Handler = async event => {
   try {
     const c = await authUser(event);
     if (schoolRoles.includes(c.role)) {
-      const lockCheck = await enforceEntitlementOrLock(event);
-      if ("response" in lockCheck) return lockCheck.response;
+      const lockCheck: Record<string, any> = await enforceEntitlementOrLock(event);
+      if (!lockCheck.ok) return lockCheck.response;
     }
     const method = event.httpMethod || "GET";
     const body = event.body ? JSON.parse(event.body || "{}") : {};
@@ -1090,8 +1090,9 @@ export const handler: Handler = async event => {
           const mode = String(updates.gradingMode || exam.gradingMode || "automatic");
           const normalized = normalizeQuestions(updates.questions, mode);
           if (normalized.error) return json(400, { error: normalized.error });
-          patch.questions = normalized.questions;
-          patch.questionCount = normalized.questions.length;
+          const normalizedQuestions = normalized.questions || [];
+          patch.questions = normalizedQuestions;
+          patch.questionCount = normalizedQuestions.length;
           patch.maxScore = normalized.maxScore;
         }
         if (String(exam.deliveryMode || "NATIVE") !== "CODING_LAB") {
@@ -1242,7 +1243,7 @@ export const handler: Handler = async event => {
           if (!Array.isArray(body.correctOptionIds) || !body.correctOptionIds.length) {
             return json(400, { error: "Provide at least one correct option ID." });
           }
-          const ids = [...new Set(body.correctOptionIds.map(String))];
+          const ids: string[] = [...new Set<string>(body.correctOptionIds.map(String))];
           const valid = new Set((Array.isArray(q.options) ? q.options : []).map((o: any) => String(o.id)));
           if (ids.some((id: string) => !valid.has(id)) || (q.type === "single_choice" && ids.length !== 1)) {
             return json(400, { error: "Correct option IDs must match this question's options." });

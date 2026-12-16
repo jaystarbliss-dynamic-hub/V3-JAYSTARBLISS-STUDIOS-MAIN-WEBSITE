@@ -14,6 +14,7 @@ import {
 } from "../api/_lib/ecosystem/security.ts";
 import { evaluateStudentRecordPrivateHub } from "../api/_lib/ecosystem/private-hub.ts";
 import { InMemorySsoCodeStore } from "../api/_lib/ecosystem/sso.ts";
+import { InMemoryIdentityLinkStore } from "../api/_lib/ecosystem/identity-links.ts";
 import {
   InMemorySyncEventStore,
   enqueueAndDispatchSyncEvent,
@@ -197,10 +198,41 @@ function createTestHarness() {
   const nonceStore = new InMemoryNonceStore();
   const rateLimiter = new SlidingWindowRateLimiter();
   const ssoStore = new InMemorySsoCodeStore();
+  const identityLinkStore = new InMemoryIdentityLinkStore();
   const syncStore = new InMemorySyncEventStore();
   const showcaseStore = new InMemoryShowcaseSubmissionStore();
   const mediaOwnershipStore = new InMemoryMediaUploadOwnershipStore();
   let currentTimeMs = Date.parse("2026-12-11T12:00:00.000Z");
+
+  // Seed canonical approved 1-to-1 identity link ONLY for stu_active_001 <-> bb_user_555
+  // (stu_school_only_002 intentionally remains unlinked to verify fail-closed SSO enforcement)
+  identityLinkStore.links.set("stu_active_001", {
+    jaystarblissStudentId: "stu_active_001",
+    jaystarblissUid: "uid_active_001",
+    buildBudsUid: "bb_user_555",
+    pseudonymousId: "jbs_pseudo_active_001",
+    displayName: "Adaeze Okafor",
+    schoolId: "sch_approved_01",
+    schoolName: "Greenfield Academy",
+    verificationStatus: "VERIFIED",
+    linkStatus: "ACTIVE",
+    syncStatus: "ACKNOWLEDGED",
+    privateHubEligible: true,
+    entitlementStatus: "ACTIVE_ELIGIBLE",
+    approvedAt: "2026-12-11T11:00:00.000Z",
+    approvedBySuperAdminUid: "super_admin_1",
+    approvedBySuperAdminName: "John Rufai",
+    linkedAt: "2026-12-11T11:00:00.000Z",
+    lastVerifiedAt: "2026-12-11T11:00:00.000Z",
+    lastSsoAt: null,
+    revokedAt: null,
+    updatedAt: "2026-12-11T11:00:00.000Z",
+  });
+  identityLinkStore.reverseIndex.set(sha256Hex("bb_user_555"), {
+    jaystarblissStudentId: "stu_active_001",
+    buildBudsUid: "bb_user_555",
+    active: true,
+  });
 
   const studentAdapter = {
     async findStudentByCanonicalId(studentId) {
@@ -221,6 +253,7 @@ function createTestHarness() {
     rateLimiter,
     studentAdapter,
     ssoStore,
+    identityLinkStore,
     syncStore,
     showcaseStore,
     mediaOwnershipStore,
@@ -660,6 +693,20 @@ test("SSO V1.1: /sso/start redirect, >256-char cryptographic state + nonce prese
   });
   assert.equal(expRes.statusCode, 401);
   assert.equal(JSON.parse(expRes.body).errorCode, "SSO_CODE_EXPIRED");
+
+  // 8. Unlinked student MUST be blocked from SSO (403 IDENTITY_LINK_REQUIRED)
+  const unlinkedAuthRes = await h.handler({
+    httpMethod: "POST",
+    path: "/api/v1/integrations/build-buds/sso/authorize",
+    headers: {
+      "x-forwarded-proto": "https",
+      origin: "https://jaystarblissstudios.com",
+      authorization: "Bearer fb_token_school_only_002",
+    },
+    body: JSON.stringify({ redirect_uri: redirectUri, state: "state_unlinked_1", nonce: "nonce_unlinked_1" }),
+  });
+  assert.equal(unlinkedAuthRes.statusCode, 403);
+  assert.equal(JSON.parse(unlinkedAuthRes.body).errorCode, "IDENTITY_LINK_REQUIRED");
 });
 
 test("Private Hub API endpoints: school-affiliated-only denied, immediate revocation, and full-name-only denied", async () => {
@@ -1271,6 +1318,11 @@ test("Firestore rules deny direct client writes to all ecosystem collections & P
     "ecosystemShowcaseIdemLocks",
     "ecosystemShowcaseProjectLocks",
     "ecosystemMediaUploads",
+    "buildBudsIdentityLinkRequests",
+    "ecosystemIdentityLinkReverseIndex",
+    "ecosystemIdentityAuditLogs",
+    "ecosystemPortalHandoffTokens",
+    "ecosystemProjectShares",
   ]) {
     assert.ok(rules.includes(`match /${col}/`), `firestore.rules must cover ${col}`);
   }

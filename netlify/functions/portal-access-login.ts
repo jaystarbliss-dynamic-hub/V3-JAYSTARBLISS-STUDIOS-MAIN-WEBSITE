@@ -800,6 +800,6 @@ export const handler: Handler = async (event) => {
     };
   } catch (error) {
     console.error("Portal access login notice (engaging client fallback):", error);
-    return { statusCode: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fallback: true, error: "Direct client resolver active." }) };
+    return { statusCode: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" }, body: JSON.stringify({ fallback: true, error: "Direct client resolver active." }) };
   }
 };

@@ -117,3 +117,26 @@ test('Exam management and attempt endpoints eliminate 502 bottlenecks and persis
   assert.ok(refLookupFn.includes('isRecordAuthorized'), 'Must enforce RBAC & tenant scoping server-side');
   assert.ok(refLookupFn.includes('academicReferenceIndex'), 'Must perform O(1) indexed lookup first');
 });
+
+test('runAdminReferenceBackfill handles Vite dev fallback responses safely without throwing toLocaleString errors', () => {
+  const serviceCode = readWorkspaceFile('src/lib/academic-reporting/academicReportingService.ts');
+  assert.ok(
+    serviceCode.includes('!body.fallback') && serviceCode.includes("typeof body.indexedRefs === 'number'"),
+    'runAdminReferenceBackfill must reject Vite dev-plugin { ok: true, fallback: true } payloads'
+  );
+  assert.ok(
+    serviceCode.includes('runClientFallbackReferenceBackfill'),
+    'runAdminReferenceBackfill must fall back to Platform Admin client-side Firestore indexing in preview mode'
+  );
+
+  const pageCode = readWorkspaceFile('src/pages/portal/ReferenceVerificationCenter.tsx');
+  assert.ok(
+    !pageCode.includes('res.indexedRefs.toLocaleString()'),
+    'ReferenceVerificationCenter must never call .toLocaleString() on unguarded res.indexedRefs'
+  );
+  assert.ok(
+    pageCode.includes('Number(res?.indexedRefs ?? 0)'),
+    'ReferenceVerificationCenter must coerce counts defensively before formatting'
+  );
+});
+

@@ -11,7 +11,7 @@ import {
   ExternalLink, CalendarDays, Library, ShieldCheck,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
   HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
-  Globe, Compass
+  Globe, Compass, Code2
 } from 'lucide-react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
@@ -24,6 +24,7 @@ import { Tooltip } from '../ui/Tooltip';
 import SearchModal from '../ui/SearchModal';
 import ImpersonateUserModal from './ImpersonateUserModal';
 import { JaystarblissIcon } from '../common/JaystarblissLogo';
+import { BuildBudsLogoContainer } from '../common/BuildBudsBrand';
 import NotificationBell from '../common/NotificationBell';
 import SEO from '../ui/SEO';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
@@ -85,6 +86,7 @@ function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string
   if (clean === '/admin/examinations') return 'Assessments';
   if (clean === '/admin/examination-history') return 'Assessment History';
   if (clean === '/admin/academic-reporting') return 'Academic Reporting';
+  if (clean === '/admin/coding-lab') return 'Coding Lab & Analytics';
   if (clean === '/admin/reference-lookup') return 'Reference Lookup';
   if (clean === '/admin/billing') return 'Billing';
   if (clean === '/admin/ecosystem/showcase-submissions') return 'Incoming Showcase Submissions';
@@ -446,6 +448,7 @@ const AdminLayout: React.FC = () => {
         { name: "Affiliated Schools", href: "/admin/schools", icon: School, desc: "Partner school portals & exams" },
         { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring school classes & attendance history" },
         { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "General downloads, links & tests" },
+        { name: "Coding Lab & Analytics", href: "/admin/coding-lab", icon: Code2, desc: "System-wide Coding Lab usage, monthly charts & learner progress" },
       ]
     },
     {
@@ -500,6 +503,7 @@ const AdminLayout: React.FC = () => {
             { name: "Affiliated Schools", href: "/admin/schools", icon: School, desc: "Partner school portals & exams" },
             { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring school classes & attendance history" },
             { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "General downloads, links & tests" },
+            { name: "Coding Lab & Analytics", href: "/admin/coding-lab", icon: Code2, desc: "System-wide Coding Lab usage, monthly charts & learner progress" },
           ]
         },
         {
@@ -630,7 +634,7 @@ const AdminLayout: React.FC = () => {
               exit={{ opacity: 0 }} 
               transition={{ duration: 0.2 }}
               onClick={() => setSidebarOpen(false)}
-              className="fixed inset-0 bg-black/75 backdrop-blur-xs"
+              className="fixed inset-0 bg-black/75 backdrop-blur-sm"
             />
 
             {/* Side Drawer from Left */}
@@ -645,7 +649,7 @@ const AdminLayout: React.FC = () => {
                 {/* Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
                   <button type="button" onClick={() => setSidebarOpen(false)} className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer">
-                    <JaystarblissIcon className="w-8 h-8 shrink-0 drop-shadow-xs" />
+                    <JaystarblissIcon className="w-8 h-8 shrink-0 drop-shadow-sm" />
                     <div className="min-w-0">
                       <span className="block font-extrabold text-xs tracking-tight text-slate-900 dark:text-white leading-tight truncate">
                         Jaystarbliss Studios
@@ -709,7 +713,11 @@ const AdminLayout: React.FC = () => {
                               }`}
                             >
                               <span className="flex items-center gap-2.5 min-w-0">
-                                <Icon size={15} className={`shrink-0 ${isActive ? 'text-white' : ''}`} />
+                                {item.href === '/admin/ecosystem' ? (
+                                  <BuildBudsLogoContainer size="xs" active={isActive} />
+                                ) : (
+                                  <Icon size={15} className={`shrink-0 ${isActive ? 'text-white' : ''}`} />
+                                )}
                                 <span className="truncate">{item.name}</span>
                               </span>
                               {count > 0 && (
@@ -737,7 +745,7 @@ const AdminLayout: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-red-600/90 text-white text-xs font-bold shadow-xs hover:bg-red-600"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-red-600/90 text-white text-xs font-bold shadow-sm hover:bg-red-600"
                 >
                   <LogOut size={14} />
                   <span>Exit Session</span>
@@ -759,7 +767,7 @@ const AdminLayout: React.FC = () => {
         onMouseLeave={() => {
           if (!sidebarPinned) setIsHoverExpanded(false);
         }}
-        className="hidden lg:flex bg-white dark:bg-[#111114] text-slate-900 dark:text-zinc-100 flex-col h-full max-h-screen border-r border-slate-200 dark:border-zinc-800 shrink-0 select-none overflow-hidden relative z-30 shadow-xs"
+        className="hidden lg:flex bg-white dark:bg-[#111114] text-slate-900 dark:text-zinc-100 flex-col h-full max-h-screen border-r border-slate-200 dark:border-zinc-800 shrink-0 select-none overflow-hidden relative z-30 shadow-sm"
       >
         {/* Header with Organization Logo, Jaystarbliss Studios, Admin Name & Role, & Pin Toggle */}
         <div className="flex items-center justify-between gap-2 min-h-16 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 shrink-0 overflow-hidden bg-white dark:bg-[#111114]">
@@ -776,7 +784,7 @@ const AdminLayout: React.FC = () => {
               aria-label={sidebarPinned ? "Unpin sidebar" : "Pin sidebar open"}
             >
               <div className="w-10 h-10 flex items-center justify-center shrink-0">
-                <JaystarblissIcon className="w-8 h-8 group-hover:scale-105 transition-transform shrink-0 drop-shadow-xs" />
+                <JaystarblissIcon className="w-8 h-8 group-hover:scale-105 transition-transform shrink-0 drop-shadow-sm" />
               </div>
               {isSidebarExpanded && (
                 <motion.div 
@@ -893,7 +901,7 @@ const AdminLayout: React.FC = () => {
                           data-tour-id={getAdminNavTourId(item.href)}
                           className={`relative group flex items-center w-full h-10 px-2.5 rounded-xl transition-colors ${
                             isActive 
-                              ? 'bg-[#1E293B] text-white dark:bg-zinc-800 dark:text-white font-semibold shadow-2xs' 
+                              ? 'bg-[#1E293B] text-white dark:bg-zinc-800 dark:text-white font-semibold shadow-sm' 
                               : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-white font-medium'
                           }`}
                         >
@@ -901,13 +909,17 @@ const AdminLayout: React.FC = () => {
                             <span className="absolute left-1 w-1 h-5 rounded-sm bg-[#B91C1C]" />
                           )}
                           <div className="relative w-8 h-8 flex items-center justify-center shrink-0">
-                            <Icon 
-                              className={`h-4 w-4 transition-colors ${
-                                isActive ? 'text-white' : 'text-slate-400 dark:text-zinc-400 group-hover:text-slate-900 dark:group-hover:text-white'
-                              }`} 
-                            />
+                            {item.href === '/admin/ecosystem' ? (
+                              <BuildBudsLogoContainer size="xs" active={isActive} />
+                            ) : (
+                              <Icon 
+                                className={`h-4 w-4 transition-colors ${
+                                  isActive ? 'text-white' : 'text-slate-400 dark:text-zinc-400 group-hover:text-slate-900 dark:group-hover:text-white'
+                                }`} 
+                              />
+                            )}
                             {!isSidebarExpanded && count > 0 && (
-                              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-xs">
+                              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
                                 {count > 99 ? '99+' : count}
                               </span>
                             )}
@@ -959,7 +971,7 @@ const AdminLayout: React.FC = () => {
       {/* Main content Area on Neutral SaaS Canvas */}
       <div className="flex-1 h-full max-h-screen flex flex-col min-w-0 overflow-hidden relative bg-[#F8FAFC] dark:bg-[#09090B]">
         {/* Standardised Compact Route-Aware Topbar (56px height, only current page title visible as text) */}
-        <header className="relative z-40 flex-shrink-0 flex items-center justify-between h-14 bg-white dark:bg-[#111114] border-b border-slate-200 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 transition-colors shadow-2xs">
+        <header className="relative z-40 flex-shrink-0 flex items-center justify-between h-14 bg-white dark:bg-[#111114] border-b border-slate-200 dark:border-zinc-800 px-4 sm:px-6 lg:px-8 transition-colors shadow-sm">
           <div className="flex items-center gap-2.5 min-w-0">
             <Tooltip content="Toggle navigation menu" placement="right">
               <button 
@@ -1059,7 +1071,7 @@ const AdminLayout: React.FC = () => {
                       referrerPolicy="no-referrer"
                     />
                   ) : (
-                    <div className="w-8 h-8 rounded-lg bg-[#1E293B] dark:bg-[#B91C1C] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                    <div className="w-8 h-8 rounded-lg bg-[#1E293B] dark:bg-[#B91C1C] text-white flex items-center justify-center font-bold text-xs shadow-sm">
                       {adminDisplayName.charAt(0).toUpperCase()}
                     </div>
                   )}

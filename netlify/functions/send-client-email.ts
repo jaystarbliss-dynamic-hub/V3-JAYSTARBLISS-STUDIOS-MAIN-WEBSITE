@@ -195,8 +195,8 @@ export const handler: Handler = async (event) => {
               adminRef,
               {
                 ...baseNotif,
-                recipientId: 'all',
-                recipientType: 'all',
+                recipientId: 'all_admins',
+                recipientType: 'all_admins',
                 targetRole: 'admin',
               },
               { merge: true }

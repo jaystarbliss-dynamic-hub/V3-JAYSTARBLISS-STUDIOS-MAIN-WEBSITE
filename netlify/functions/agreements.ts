@@ -49,7 +49,10 @@ export const handler: Handler = async event => {
 
     if (method === 'GET') {
       const snap = await adminDb.collection('agreements').limit(250).get();
-      const allRecords = snap.docs.map(d => ({ id: d.id, ...(d.data() as Record<string, any>) }));
+      const allRecords: Array<Record<string, any>> = snap.docs.map(d => ({
+        id: d.id,
+        ...(d.data() as Record<string, any>),
+      }));
       const visible = allRecords
         .filter(item => canAccessAgreement(item, actor))
         .sort((a, b) =>
@@ -401,11 +404,15 @@ export const handler: Handler = async event => {
       const title = String(body.title || '').trim();
       if (!title) return json(400, { error: 'Agreement title is required.' });
 
-      const category = AGREEMENT_CATEGORIES.includes(String(body.category || '').toUpperCase())
+      const category = (AGREEMENT_CATEGORIES as readonly string[]).includes(
+        String(body.category || '').toUpperCase()
+      )
         ? String(body.category).toUpperCase()
         : 'PROPOSAL';
 
-      const status = AGREEMENT_STATUSES.includes(String(body.status || '').toUpperCase())
+      const status = (AGREEMENT_STATUSES as readonly string[]).includes(
+        String(body.status || '').toUpperCase()
+      )
         ? String(body.status).toUpperCase()
         : 'DRAFT';
 

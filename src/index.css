@@ -124,6 +124,10 @@ html.high-contrast.dark input:focus-visible {
   .bg-brand-slate { background-color: #1E293B; }
   .bg-brand-red { background-color: #B91C1C; }
   .bg-brand-neutral { background-color: #F8FAFC; }
+  .font-chewy {
+    font-family: 'Chewy', cursive;
+    letter-spacing: 0.02em;
+  }
 
   /* Glassmorphism Classes */
   .glass-card {
@@ -643,6 +647,57 @@ html.dark :is(.dashboard-interface, .admin-schools-command) .text-slate-500:not(
   padding: 1px 8px;
   border-radius: 4px;
   white-space: nowrap;
+}
+
+/* Smooth Word-like text selection & non-blocking live pagination spacers */
+.jdi-a4-paper-sheet .ProseMirror {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  outline: none;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.jdi-a4-paper-sheet .ProseMirror ::selection,
+.jdi-a4-paper-sheet .ProseMirror::selection {
+  background-color: rgba(12, 35, 64, 0.22);
+  color: inherit;
+}
+
+.jdi-a4-paper-sheet.jdi-a4-paper-dark .ProseMirror ::selection,
+.jdi-a4-paper-sheet.jdi-a4-paper-dark .ProseMirror::selection {
+  background-color: rgba(147, 197, 253, 0.32);
+}
+
+.jdi-a4-paper-sheet .jdi-live-page-spacer {
+  display: block;
+  width: 100%;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+}
+
+.jdi-a4-paper-sheet tr.jdi-live-table-spacer,
+.jdi-a4-paper-sheet tr.jdi-live-table-spacer td {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.jdi-a4-paper-sheet .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #94A3B8;
+  pointer-events: none;
+  height: 0;
 }
 
 /* Wireframe-consistent interactive form inputs and selects */

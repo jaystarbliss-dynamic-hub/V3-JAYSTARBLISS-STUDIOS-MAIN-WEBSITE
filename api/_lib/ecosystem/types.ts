@@ -57,6 +57,9 @@ export type PrivateHubReasonCode =
   | "PRIVATE_HUB_ELIGIBLE"
   | "UNAUTHENTICATED_REQUEST"
   | "IDENTIFIER_REQUIRED_NAME_ONLY_DENIED"
+  | "IDENTITY_LINK_REQUIRED"
+  | "IDENTITY_LINK_REVOKED"
+  | "IDENTITY_LINK_UID_MISMATCH"
   | "STUDENT_NOT_FOUND"
   | "STUDENT_ROLE_INVALID"
   | "ACCOUNT_DISABLED_OR_SUSPENDED"
@@ -69,6 +72,21 @@ export type PrivateHubReasonCode =
   | "ACCOUNT_LOCKED_OR_RESTRICTED"
   | "HISTORICAL_ONLY_NO_ACTIVE_ENTITLEMENT"
   | "NO_ACTIVE_ENROLMENT";
+
+export type IdentityLinkStatus =
+  | "PENDING_JAYSTARBLISS_APPROVAL"
+  | "ADDITIONAL_VERIFICATION_REQUESTED"
+  | "APPROVED_SYNC_PENDING"
+  | "ACTIVE"
+  | "REJECTED"
+  | "SYNC_FAILED"
+  | "REVOKED";
+
+export type IdentityLinkSyncStatus =
+  | "NOT_SYNCED"
+  | "PENDING_ACK"
+  | "SYNCHRONIZED"
+  | "FAILED";
 
 export interface StudentVerificationDecision {
   apiVersion: typeof ECOSYSTEM_API_VERSION;
@@ -88,9 +106,15 @@ export interface StudentVerificationDecision {
 export interface PrivateHubAuthorizationDecision {
   apiVersion: typeof ECOSYSTEM_API_VERSION;
   authorized: boolean;
+  jaystarblissStudentId: string | null;
   studentId: string | null;
   pseudonymousId: string | null;
+  identityStatus: IdentityLinkStatus | "NOT_LINKED" | "UNVERIFIED";
+  privateHubAccess: boolean;
+  explicitPrivateHubGrant: boolean;
+  schoolAffiliationOnly: boolean;
   entitlementStatus: PrivateHubEntitlementStatus;
+  entitlementLastUpdatedAt: string | null;
   reasonCode: PrivateHubReasonCode;
   action: "CREATE_POST" | "PUBLISH_PROJECT" | "UPLOAD_MEDIA" | "GENERAL_PUBLISH";
   checkedAt: string;
@@ -104,12 +128,25 @@ export interface SsoAuthorizationCodeRecord {
   nonce: string;
   jaystarblissUid: string;
   canonicalStudentId: string;
+  buildBudsUid: string;
   pseudonymousId: string;
   issuedAt: string;
   expiresAt: string;
   consumed: boolean;
   consumedAt: string | null;
   consumedByService: string | null;
+}
+
+export interface PortalHandoffTokenRecord {
+  tokenHash: string;
+  jaystarblissStudentId: string;
+  jaystarblissUid: string;
+  buildBudsUid: string;
+  destinationPath: string;
+  issuedAt: string;
+  expiresAt: string;
+  consumed: boolean;
+  consumedAt: string | null;
 }
 
 export interface SsoAuthorizeResponse {
@@ -127,12 +164,14 @@ export interface SsoExchangeResponse {
   authenticated: boolean;
   student: {
     jaystarblissStudentId: string;
+    buildBudsUid: string;
     pseudonymousId: string;
     displayName: string;
     schoolId: string | null;
     schoolName: string | null;
     schoolAffiliationActive: boolean;
     verificationStatus: "VERIFIED";
+    identityStatus: IdentityLinkStatus;
     privateHubEligible: boolean;
     entitlementStatus: PrivateHubEntitlementStatus;
     reasonCode: PrivateHubReasonCode;
@@ -155,6 +194,15 @@ export interface EcosystemIdentityLinkRecord {
   schoolId: string | null;
   schoolName: string | null;
   verificationStatus: "VERIFIED" | "REVOKED" | "SUSPENDED";
+  linkStatus?: IdentityLinkStatus;
+  approvalRequestId?: string | null;
+  approvedBySuperAdminUid?: string | null;
+  approvedBySuperAdminName?: string | null;
+  approvedAt?: string | null;
+  syncStatus?: IdentityLinkSyncStatus;
+  buildBudsAcknowledgedAt?: string | null;
+  revokedByUid?: string | null;
+  revokedReason?: string | null;
   privateHubEligible: boolean;
   entitlementStatus: PrivateHubEntitlementStatus;
   linkedAt: string;
@@ -164,12 +212,114 @@ export interface EcosystemIdentityLinkRecord {
   updatedAt: string;
 }
 
+export interface BuildBudsIdentityLinkRequestRecord {
+  requestId: string;
+  buildBudsUid: string;
+  buildBudsDisplayName: string;
+  buildBudsEmail: string | null;
+  jaystarblissStudentId: string;
+  jaystarblissUid: string | null;
+  studentDisplayName: string;
+  schoolId: string | null;
+  schoolName: string | null;
+  studentVerificationStatus: "VERIFIED" | "UNVERIFIED" | "SUSPENDED";
+  verificationEvidence: {
+    matchMethod: string;
+    summary: string;
+    submittedIndicators: string[];
+  };
+  requestedByBuildBudsAdmin: {
+    adminId: string;
+    adminName: string;
+    adminEmail?: string | null;
+  };
+  requestedAt: string;
+  reviewedBy: {
+    adminUid: string;
+    adminName: string;
+    adminEmail?: string | null;
+  } | null;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  status: IdentityLinkStatus;
+  syncStatus: IdentityLinkSyncStatus;
+  syncEventId?: string | null;
+  lastSyncError?: string | null;
+  buildBudsAcknowledgedAt: string | null;
+  decisionHistory: Array<{
+    at: string;
+    actorUid: string;
+    actorName: string;
+    actorSystem: "build-buds" | "jaystarbliss-studios";
+    action: string;
+    fromStatus: IdentityLinkStatus | null;
+    toStatus: IdentityLinkStatus;
+    note?: string | null;
+  }>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EcosystemIdentityAuditLogRecord {
+  auditId: string;
+  action:
+    | "STUDENT_SEARCH_PERFORMED"
+    | "IDENTITY_LINK_REQUEST_SUBMITTED"
+    | "IDENTITY_LINK_APPROVED"
+    | "IDENTITY_LINK_REJECTED"
+    | "IDENTITY_LINK_VERIFICATION_REQUESTED"
+    | "IDENTITY_LINK_CREATED"
+    | "IDENTITY_LINK_SYNC_ATTEMPTED"
+    | "IDENTITY_LINK_SYNC_ACKNOWLEDGED"
+    | "IDENTITY_LINK_SYNC_FAILED"
+    | "IDENTITY_LINK_SYNC_RETRIED"
+    | "IDENTITY_LINK_REPLACEMENT_REQUESTED"
+    | "IDENTITY_LINK_UNLINKED"
+    | "IDENTITY_LINK_REVOKED";
+  actorUid: string;
+  actorName: string;
+  actorRole: string;
+  actorSystem: "build-buds" | "jaystarbliss-studios";
+  requestId: string | null;
+  jaystarblissStudentId: string | null;
+  jaystarblissUid: string | null;
+  buildBudsUid: string | null;
+  previousStatus: string | null;
+  resultingStatus: string | null;
+  reason: string | null;
+  metadata?: Record<string, string | number | boolean | null>;
+  createdAt: string;
+}
+
+export interface BuildBudsStudentSearchCandidate {
+  jaystarblissStudentId: string;
+  displayName: string;
+  schoolId: string | null;
+  schoolName: string | null;
+  verificationStatus: "VERIFIED" | "UNVERIFIED";
+  maskedEmail: string | null;
+  alreadyLinked: boolean;
+  existingLinkStatus: IdentityLinkStatus | "NOT_LINKED";
+  accountRestrictionState: "ACTIVE" | "RESTRICTED" | "SUSPENDED";
+  sourceCollection: "students" | "individualStudents";
+}
+
+export interface BuildBudsShareDestination {
+  id: string;
+  type: "community_feed" | "channel" | "group";
+  label: string;
+  visibility: "public" | "restricted" | "private";
+  requiresPrivateHub: boolean;
+}
+
 export type EcosystemSyncEventType =
   | "school.approved"
   | "school.updated"
   | "school.suspended"
   | "school.deaffiliated"
   | "school.reactivated"
+  | "student.identity_link_approved"
+  | "student.identity_link_revoked"
   | "student.entitlement_updated"
   | "student.suspended"
   | "student.revoked"
@@ -177,7 +327,7 @@ export type EcosystemSyncEventType =
   | "student.session.logout"
   | "showcase.status_updated";
 
-export type EcosystemSyncEntityType = "school" | "student" | "showcase";
+export type EcosystemSyncEntityType = "school" | "student" | "showcase" | "identity_link";
 
 export type EcosystemSyncDeliveryStatus =
   | "PENDING"
@@ -187,6 +337,7 @@ export type EcosystemSyncDeliveryStatus =
 
 export interface EcosystemSyncEventRecord {
   eventId: string;
+  deliveryId?: string;
   idempotencyKey: string;
   targetApp: EcosystemAppId;
   eventType: EcosystemSyncEventType;
@@ -197,7 +348,9 @@ export interface EcosystemSyncEventRecord {
   attempts: number;
   maxAttempts: number;
   lastAttemptAt: string | null;
+  nextRetryAt?: string | null;
   deliveredAt: string | null;
+  acknowledgedAt?: string | null;
   lastHttpStatus: number | null;
   lastError: string | null;
   createdAt: string;

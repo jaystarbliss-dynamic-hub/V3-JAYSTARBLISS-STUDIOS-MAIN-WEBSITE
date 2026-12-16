@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { rmSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const SELF_UNREGISTER_SW_SCRIPT = `
 self.addEventListener('install', () => {
@@ -44,11 +46,8 @@ const STALE_ASSET_RECOVERY_SCRIPT = `
 })();
 `;
 
-function netlifyDevFunctionsPlugin() {
-  return {
-    name: 'netlify-dev-functions-fallback',
-    configureServer(server: any) {
-      server.middlewares.use((req: any, res: any, next: any) => {
+function createNetlifyDevMiddleware() {
+  return (req: any, res: any, next: any) => {
         const rawUrl = req.url || '';
         const url = rawUrl.split('?')[0];
 
@@ -165,8 +164,40 @@ function netlifyDevFunctionsPlugin() {
           return;
         }
         next();
-      });
-    }
+      };
+}
+
+function netlifyDevFunctionsPlugin() {
+  const middleware = createNetlifyDevMiddleware();
+  return {
+    name: 'netlify-dev-functions-fallback',
+    configureServer(server: any) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server: any) {
+      server.middlewares.use(middleware);
+    },
+  };
+}
+
+function pruneUnreferencedDistArtifactsPlugin() {
+  return {
+    name: 'prune-unreferenced-dist-artifacts',
+    apply: 'build' as const,
+    closeBundle() {
+      const distRoot = resolve(process.cwd(), 'dist');
+      for (const relPath of [
+        'assets/aistudio',
+        'err_script.js',
+        'easy_stars_early_years_academy_credentials.csv',
+      ]) {
+        try {
+          rmSync(resolve(distRoot, relPath), { recursive: true, force: true });
+        } catch {
+          // Ignore if already absent
+        }
+      }
+    },
   };
 }
 
@@ -176,12 +207,13 @@ export default defineConfig({
   plugins: [
     react(),
     netlifyDevFunctionsPlugin(),
+    pruneUnreferencedDistArtifactsPlugin(),
   ],
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         manualChunks(id) {
           if (id.includes('node_modules/firebase/')) return 'firebase'

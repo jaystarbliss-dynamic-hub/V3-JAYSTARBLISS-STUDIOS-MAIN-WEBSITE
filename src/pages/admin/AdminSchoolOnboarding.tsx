@@ -133,13 +133,16 @@ const AdminSchoolOnboarding: React.FC = () => {
         timestamp: new Date().toISOString()
       }).catch(() => {});
 
-      // 6. Notification
+      // 6. Notification (platform admins only)
       await addDoc(collection(db, 'notifications'), {
-        recipientId: 'all',
+        recipientId: 'all_admins',
+        recipientType: 'all_admins',
+        targetRole: 'admin',
         type: 'school_onboarded',
         title: `New School Onboarded: ${name}`,
         message: `School ${name} (${generatedCode}) has been successfully created.`,
         schoolId,
+        timestamp: serverTimestamp(),
         createdAt: serverTimestamp()
       }).catch(() => {});
 

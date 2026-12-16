@@ -33,6 +33,7 @@ import {
   Copy,
   BarChart3,
   BookOpen,
+  Code2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -931,6 +932,14 @@ const ParentDashboard: React.FC = () => {
             >
               <PlusCircle size={13} aria-hidden="true" />
               <span>Enroll New Child</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/portal/parent/coding-lab')}
+              className={PORTAL_BANNER_BTN_LIGHT}
+            >
+              <Code2 size={13} aria-hidden="true" />
+              <span>Coding Lab Progress</span>
             </button>
             <button
               type="button"

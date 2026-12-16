@@ -28,6 +28,7 @@ import {
 } from "../../components/ui/RowActionMenu";
 import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
 import { ReleasedOfficialReportsSection } from "../../components/academic-reporting/ReleasedOfficialReportsSection";
+import { IndividualStudentProgressReportsSection } from "../../components/documents/ParentProgressReportsSection";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth, db, getAllClientDatabases } from "../../lib/firebase";
 import {
@@ -185,6 +186,7 @@ export default function StudentExaminations() {
     schoolName: string;
     class: string;
     name: string;
+    hasLinkedParent?: boolean;
     programIds?: string[];
     programTitles?: string[];
   }>({
@@ -196,6 +198,7 @@ export default function StudentExaminations() {
     schoolName: "",
     class: "",
     name: "",
+    hasLinkedParent: Boolean(sessionStorage.getItem("parentId") || sessionStorage.getItem("studentParentId")),
     programIds: [],
     programTitles: [],
   });
@@ -291,6 +294,9 @@ export default function StudentExaminations() {
     let resolvedSchName = cachedSchName;
     let resolvedClass = pickRealClass(cachedClass);
     let resolvedName = cachedName;
+    let resolvedHasLinkedParent = Boolean(
+      !isMasquerading && (sessionStorage.getItem("parentId") || sessionStorage.getItem("studentParentId"))
+    );
     const studentIdSet = new Set<string>();
     const addStudentId = (val: unknown) => {
       const s = String(val ?? "").trim();
@@ -430,6 +436,13 @@ export default function StudentExaminations() {
                 resolvedClass = pickRealClass(userRealClass, resolvedClass);
               }
               if (udata.name || udata.fullName) resolvedName = udata.name || udata.fullName;
+              if (
+                Boolean(String(udata.parentId || udata.parentUid || "").trim()) ||
+                udata.managedByParent === true ||
+                String(udata.studentRegistrationType || udata.registrationType || "").toLowerCase() === "parent"
+              ) {
+                resolvedHasLinkedParent = true;
+              }
             }
           }
         }
@@ -453,6 +466,13 @@ export default function StudentExaminations() {
         if (sData.uid) addStudentId(sData.uid);
         if (sData.studentDocId) addStudentId(sData.studentDocId);
         if (!resolvedDocId || resolvedDocId === resolvedUid) resolvedDocId = docId;
+        if (
+          Boolean(String(sData.parentId || sData.parentUid || "").trim()) ||
+          sData.managedByParent === true ||
+          String(sData.studentType || sData.registrationType || "").toLowerCase() === "parent"
+        ) {
+          resolvedHasLinkedParent = true;
+        }
         collectPrograms(sData);
         const docRealClass = pickRealClass(
           sData.class,
@@ -715,11 +735,12 @@ export default function StudentExaminations() {
       schoolName: cleanSchoolName,
       class: canonicalClass,
       name: resolvedName,
+      hasLinkedParent: resolvedHasLinkedParent,
       programIds: Array.from(programIdSet),
       programTitles: Array.from(programTitleSet),
     };
     setStudentInfo(ctx);
-    setPortalCache("student_exam_context_v5", ctx, { roleHint: "student", sessionOnly: true });
+    setPortalCache("student_exam_context_v6", ctx, { roleHint: "student", sessionOnly: true });
     return ctx;
   };
 
@@ -1765,12 +1786,22 @@ export default function StudentExaminations() {
 
   return (
     <main className="mx-auto w-full max-w-6xl space-y-5 p-3 sm:p-5 md:p-8 overflow-x-hidden">
-      {/* OFFICIAL RELEASED ACADEMIC PERFORMANCE REPORTS */}
-      <ReleasedOfficialReportsSection
-        viewerRole="STUDENT"
-        studentId={studentInfo.id || undefined}
-        schoolId={studentInfo.schoolId || undefined}
-      />
+      {/* OFFICIAL RELEASED ACADEMIC PERFORMANCE REPORTS (Hidden for parent-linked learners — delivered exclusively to Parent/Guardian) */}
+      {!studentInfo.hasLinkedParent && (
+        <>
+          <ReleasedOfficialReportsSection
+            viewerRole="STUDENT"
+            studentId={studentInfo.id || undefined}
+            schoolId={studentInfo.schoolId || undefined}
+          />
+          {!studentInfo.schoolId && (
+            <IndividualStudentProgressReportsSection
+              studentUid={studentInfo.uid || studentInfo.id}
+              studentIds={studentInfo.studentIds}
+            />
+          )}
+        </>
+      )}
 
       {/* TABS & REFRESH */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-4">

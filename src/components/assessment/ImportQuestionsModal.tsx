@@ -275,7 +275,7 @@ export const ImportQuestionsModal: React.FC<ImportQuestionsModalProps> = ({
         const rows = lines.slice(1);
         for (let i = 0; i < rows.length; i++) {
           // Simple CSV splitter respecting quotes
-          const match = rows[i].match(/(?:\"[^\"]*\"|[^,])+/g);
+          const match = rows[i].match(/(?:"[^"]*"|[^,])+/g);
           if (!match || match.length < 2) continue;
           const cleaned = match.map((c) => c.replace(/^"|"$/g, '').trim());
 

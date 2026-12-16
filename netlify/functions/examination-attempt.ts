@@ -240,8 +240,8 @@ async function notifyStaff(a: any, exam: any, attemptId: string) {
   batch.set(
     adminDb.collection("notifications").doc(`adm_exam_sub_${attemptId}`),
     {
-      recipientId: "all",
-      recipientType: "all",
+      recipientId: "all_admins",
+      recipientType: "all_admins",
       targetRole: "admin",
       type: "exam_submitted",
       priority: "normal",
@@ -937,22 +937,39 @@ export const handler: Handler = async event => {
         if (submission.kind === "active") {
           return json(403, { error: "The assessment timer has not expired yet." });
         }
-        const persistedRefNo = resolveAttemptReferenceNumber(id, submission.attempt);
+        interface ExaminationAttemptSnapshot {
+          studentId?: string;
+          studentUid?: string;
+          studentName?: string;
+          schoolId?: string;
+          schoolName?: string;
+          className?: string;
+          examId?: string;
+          examTitle?: string;
+          subject?: string;
+          referenceNumber?: string;
+          normalizedRef?: string;
+        }
+        const attemptData: ExaminationAttemptSnapshot =
+          submission.attempt && typeof submission.attempt === "object"
+            ? (submission.attempt as ExaminationAttemptSnapshot)
+            : {};
+        const persistedRefNo = resolveAttemptReferenceNumber(id, attemptData);
         await upsertAcademicReferenceIndex(adminDb, {
           refNo: persistedRefNo,
           normalizedRef: normalizeReferenceCode(persistedRefNo),
           recordType: "ASSESSMENT_ATTEMPT_REPORT",
           sourceCollection: "jdiExamAttempts",
           sourceId: id,
-          title: String(exam.title || submission.attempt.examTitle || "Official Assessment Script"),
-          studentId: String(submission.attempt.studentId || ""),
-          studentUid: String(submission.attempt.studentUid || ""),
-          studentName: String(submission.attempt.studentName || "Learner"),
-          schoolId: String(submission.attempt.schoolId || exam.schoolId || ""),
-          schoolName: String(submission.attempt.schoolName || exam.schoolName || ""),
-          className: String(submission.attempt.className || ""),
-          programName: String(exam.programName || exam.subject || submission.attempt.subject || ""),
-          examId: String(submission.attempt.examId || ""),
+          title: String(exam.title || attemptData.examTitle || "Official Assessment Script"),
+          studentId: String(attemptData.studentId || ""),
+          studentUid: String(attemptData.studentUid || ""),
+          studentName: String(attemptData.studentName || "Learner"),
+          schoolId: String(attemptData.schoolId || exam.schoolId || ""),
+          schoolName: String(attemptData.schoolName || exam.schoolName || ""),
+          className: String(attemptData.className || ""),
+          programName: String(exam.programName || exam.subject || attemptData.subject || ""),
+          examId: String(attemptData.examId || ""),
           attemptId: id,
           tutorId: String(exam.tutorId || exam.createdBy || ""),
           status: submission.kind === "expired" ? "EXPIRED" : String(submission.status || "SUBMITTED").toUpperCase(),

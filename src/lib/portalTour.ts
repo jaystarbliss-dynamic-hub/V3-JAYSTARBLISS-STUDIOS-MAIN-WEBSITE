@@ -396,6 +396,19 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         routeLabel: 'Open Class Schedules',
       },
       {
+        id: 'parent-coding-lab',
+        targetId: 'nav-coding-lab',
+        category: 'Academics & Performance',
+        title: 'Children Coding Lab Progress',
+        body: 'Track each child’s live Coding Lab stages, completions, challenge speeds, and recent practice timestamps.',
+        highlights: [
+          'Inspect per-child Coding Lab milestones across tracks.',
+          'Review practice consistency and latest activity timestamps.',
+        ],
+        routePath: '/portal/parent/coding-lab',
+        routeLabel: 'Open Coding Lab Progress',
+      },
+      {
         id: 'parent-results',
         targetId: 'nav-examinations',
         category: 'Academics & Performance',
@@ -515,6 +528,32 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         routeLabel: 'Open Learners Roster',
       },
       {
+        id: 'school-credentials',
+        targetId: 'nav-credentials',
+        category: 'People',
+        title: 'Student Portal Access Codes',
+        body: 'Retrieve, verify, or share generated usernames and access passcodes so every enrolled student can sign into their learning workspace cleanly.',
+        highlights: [
+          'Copy verified learner usernames and temporary passcodes in one click.',
+          'Keep institutional login credentials organised by class and term.',
+        ],
+        routePath: '/portal/school/credentials',
+        routeLabel: 'Open Student Access',
+      },
+      {
+        id: 'school-resources',
+        targetId: 'nav-resources',
+        category: 'Academics',
+        title: 'School Lesson Resources',
+        body: 'Access shared term handouts, curriculum guides, and downloadable media prepared for your partner school cohorts.',
+        highlights: [
+          'Filter shared instructional guides by subject or class.',
+          'Verify revision notes and study links distributed to learners.',
+        ],
+        routePath: '/portal/school/resources',
+        routeLabel: 'Open Lesson Resources',
+      },
+      {
         id: 'school-payments',
         targetId: 'nav-payments',
         category: 'Finance & Agreements',
@@ -600,6 +639,19 @@ export function buildPortalTourSteps(options: BuildPortalTourOptions): PortalTou
         correctIndex: 0,
         explanation: 'Preview mode renders the assessment layout exactly as students will receive it.',
       },
+    },
+    {
+      id: 'staff-coding-lab',
+      targetId: 'nav-coding-lab',
+      category: 'Academics & Assessments',
+      title: 'Learner Coding Lab Progress',
+      body: 'Monitor live Coding Lab stage completions, solve durations, and learner mastery across your assigned classes.',
+      highlights: [
+        'Inspect exact completion timestamps and stage counts per learner.',
+        'Compare school cohorts and private students side by side.',
+      ],
+      routePath: '/portal/staff/coding-lab',
+      routeLabel: 'Open Coding Lab Progress',
     },
     {
       id: 'staff-academic-reporting',

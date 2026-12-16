@@ -1,5 +1,7 @@
 import {
   ECOSYSTEM_API_VERSION,
+  type EcosystemIdentityLinkRecord,
+  type IdentityLinkStatus,
   type PrivateHubAuthorizationDecision,
   type PrivateHubEntitlementStatus,
   type PrivateHubReasonCode,
@@ -26,6 +28,8 @@ export interface AuthoritativeStudentRecord {
   privateHubStatus: string | null;
   /** Optional ISO-8601 expiration timestamp for a time-bound Private Hub entitlement. */
   privateHubExpiresAt?: string | null;
+  /** Timestamp when Private Hub entitlement was last updated in Jaystarbliss. */
+  privateHubUpdatedAt?: string | null;
   /** Explicit policy override allowing Private Hub access despite historical-only account mode. */
   privateHubOverrideHistorical?: boolean;
   /**
@@ -44,11 +48,23 @@ export interface AuthoritativeStudentRecord {
   hasActiveRestriction: boolean;
   basicHistoricalOnlyMode: boolean;
   isVerifiedOfficialStudent: boolean;
+  sourceCollection?: "students" | "individualStudents";
 }
 
 export interface StudentAuthorityLookupAdapter {
   findStudentByUid(uid: string): Promise<AuthoritativeStudentRecord | null>;
   findStudentByCanonicalId(studentId: string): Promise<AuthoritativeStudentRecord | null>;
+  searchStudents?(params: {
+    query: string;
+    searchType?: "student_id" | "email" | "name" | "auto";
+    schoolId?: string | null;
+    limit?: number;
+  }): Promise<AuthoritativeStudentRecord[]>;
+}
+
+export interface IdentityLinkLookupAdapter {
+  getLinkByStudentId(jaystarblissStudentId: string): Promise<EcosystemIdentityLinkRecord | null>;
+  getLinkByBuildBudsUid?(buildBudsUid: string): Promise<EcosystemIdentityLinkRecord | null>;
 }
 
 const VALID_STUDENT_ROLES = new Set([
@@ -111,6 +127,7 @@ function isEntitlementExpired(
  * Security invariants:
  * - Active school affiliation alone NEVER grants Private Hub eligibility.
  * - Generic programme enrolment alone NEVER grants Private Hub eligibility.
+ * - Identity linking alone NEVER grants Private Hub eligibility.
  * - Requires an explicit authoritative Private Hub grant (explicit admin grant or an active,
  *   non-expired entitlement source explicitly authorizing Private Hub).
  * - Explicit revocation ALWAYS overrides any previous approval.
@@ -124,7 +141,10 @@ export function evaluateStudentRecordPrivateHub(
 ): {
   verified: boolean;
   privateHubEligible: boolean;
+  explicitPrivateHubGrant: boolean;
+  schoolAffiliationOnly: boolean;
   entitlementStatus: PrivateHubEntitlementStatus;
+  entitlementLastUpdatedAt: string | null;
   reasonCode: PrivateHubReasonCode;
   studentId: string | null;
   pseudonymousId: string | null;
@@ -142,7 +162,10 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: false,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: false,
       entitlementStatus: "NOT_FOUND",
+      entitlementLastUpdatedAt: null,
       reasonCode: "STUDENT_NOT_FOUND",
       studentId: null,
       pseudonymousId: null,
@@ -158,6 +181,7 @@ export function evaluateStudentRecordPrivateHub(
   const studentId = record.canonicalStudentId;
   const pseudonymousId = computePseudonymousStudentId(studentId, options?.env);
   const displayName = sanitizePlainText(record.displayName || record.fullName || "Jaystarbliss Student", 120);
+  const entitlementLastUpdatedAt = record.privateHubUpdatedAt || null;
 
   const baseIdentity = {
     studentId,
@@ -166,6 +190,7 @@ export function evaluateStudentRecordPrivateHub(
     schoolId: record.schoolId,
     schoolName: record.schoolName,
     schoolAffiliationActive: record.schoolAffiliationActive,
+    entitlementLastUpdatedAt,
     checkedAt,
   };
 
@@ -174,6 +199,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: false,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: false,
       entitlementStatus: "UNVERIFIED",
       reasonCode: "STUDENT_ROLE_INVALID",
       ...baseIdentity,
@@ -186,6 +213,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: false,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: false,
       entitlementStatus: accountStatus === "REVOKED" ? "REVOKED" : "SUSPENDED",
       reasonCode: "ACCOUNT_DISABLED_OR_SUSPENDED",
       ...baseIdentity,
@@ -198,6 +227,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "REVOKED",
       reasonCode: "PORTAL_ACCESS_RESTRICTED",
       ...baseIdentity,
@@ -210,6 +241,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "REVOKED",
       reasonCode: "PRIVATE_HUB_EXPLICITLY_REVOKED",
       ...baseIdentity,
@@ -221,6 +254,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "EXPIRED",
       reasonCode: "PRIVATE_HUB_ENTITLEMENT_EXPIRED",
       ...baseIdentity,
@@ -232,6 +267,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "LOCKED_BILLING",
       reasonCode: "ACCOUNT_LOCKED_OR_RESTRICTED",
       ...baseIdentity,
@@ -243,6 +280,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "UNVERIFIED",
       reasonCode: "ENTITLEMENT_DATA_INCONSISTENT",
       ...baseIdentity,
@@ -252,6 +291,7 @@ export function evaluateStudentRecordPrivateHub(
   const hasExplicitAdminGrant =
     record.privateHubAccess === true || ACTIVE_PRIVATE_HUB_STATUSES.has(explicitHubStatus);
   const hasExplicitEntitlementGrant = record.entitlementAuthorizesPrivateHub === true;
+  const hasExplicitGrant = hasExplicitAdminGrant || hasExplicitEntitlementGrant;
 
   // 8. Historical-only mode denies unless an explicit policy override is granted
   if (record.basicHistoricalOnlyMode) {
@@ -261,6 +301,8 @@ export function evaluateStudentRecordPrivateHub(
       return {
         verified: true,
         privateHubEligible: false,
+        explicitPrivateHubGrant: false,
+        schoolAffiliationOnly: record.schoolAffiliationActive,
         entitlementStatus: "INACTIVE_NOT_ENROLLED",
         reasonCode: "HISTORICAL_ONLY_NO_ACTIVE_ENTITLEMENT",
         ...baseIdentity,
@@ -273,6 +315,8 @@ export function evaluateStudentRecordPrivateHub(
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "UNVERIFIED",
       reasonCode: "MISSING_ENTITLEMENT_RECORD",
       ...baseIdentity,
@@ -281,10 +325,12 @@ export function evaluateStudentRecordPrivateHub(
 
   // 10. Explicit authoritative Private Hub entitlement required
   // (School affiliation alone and generic enrolment NEVER grant Private Hub access)
-  if (!hasExplicitAdminGrant && !hasExplicitEntitlementGrant) {
+  if (!hasExplicitGrant) {
     return {
       verified: true,
       privateHubEligible: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: record.schoolAffiliationActive,
       entitlementStatus: "INACTIVE_NOT_ENROLLED",
       reasonCode: "PRIVATE_HUB_NOT_ENTITLED",
       ...baseIdentity,
@@ -294,6 +340,8 @@ export function evaluateStudentRecordPrivateHub(
   return {
     verified: true,
     privateHubEligible: true,
+    explicitPrivateHubGrant: true,
+    schoolAffiliationOnly: false,
     entitlementStatus: "ACTIVE_ELIGIBLE",
     reasonCode: "PRIVATE_HUB_ELIGIBLE",
     ...baseIdentity,
@@ -348,41 +396,184 @@ export async function verifyStudentIdentityForBuildBuds(params: {
 
   return {
     apiVersion: ECOSYSTEM_API_VERSION,
-    ...evaluated,
+    verified: evaluated.verified,
+    studentId: evaluated.studentId,
+    pseudonymousId: evaluated.pseudonymousId,
+    displayName: evaluated.displayName,
+    schoolId: evaluated.schoolId,
+    schoolName: evaluated.schoolName,
+    schoolAffiliationActive: evaluated.schoolAffiliationActive,
+    privateHubEligible: evaluated.privateHubEligible,
+    entitlementStatus: evaluated.entitlementStatus,
+    reasonCode: evaluated.reasonCode,
+    checkedAt: evaluated.checkedAt,
   };
 }
 
 /**
  * Real-time Private Hub posting / publishing / protected-upload authorization endpoint logic.
- * Enforces fail-closed live authority checks against Jaystarbliss Studios records.
+ * Strictly separates Identity Linking from Private Hub Entitlement:
+ * - When an identityLinkStore is supplied (or buildBudsUid is supplied), enforces an active
+ *   approved identity link AND verifies buildBudsUid matches the approved mapping.
+ * - Even with an active approved identity link, Private Hub access STILL requires an explicit
+ *   authoritative Private Hub grant (school affiliation or link approval alone NEVER grants it).
  */
 export async function authorizePrivateHubAction(params: {
   jaystarblissStudentId?: string | null;
   jaystarblissUid?: string | null;
+  buildBudsUid?: string | null;
   fullName?: string | null;
   action?: PrivateHubAuthorizationDecision["action"];
   adapter: StudentAuthorityLookupAdapter;
+  identityLinkStore?: IdentityLinkLookupAdapter;
+  requireApprovedIdentityLink?: boolean;
   env?: NodeJS.ProcessEnv;
   now?: Date;
 }): Promise<PrivateHubAuthorizationDecision> {
   const action = params.action || "CREATE_POST";
-  const verified = await verifyStudentIdentityForBuildBuds({
-    jaystarblissStudentId: params.jaystarblissStudentId,
-    jaystarblissUid: params.jaystarblissUid,
-    fullName: params.fullName,
-    adapter: params.adapter,
+  const checkedAt = (params.now ?? new Date()).toISOString();
+  const canonicalId = sanitizePlainText(params.jaystarblissStudentId || "", 128);
+  const uid = sanitizePlainText(params.jaystarblissUid || "", 128);
+  const buildBudsUid = sanitizePlainText(params.buildBudsUid || "", 128);
+
+  if (!canonicalId && !uid && !buildBudsUid) {
+    return {
+      apiVersion: ECOSYSTEM_API_VERSION,
+      authorized: false,
+      jaystarblissStudentId: null,
+      studentId: null,
+      pseudonymousId: null,
+      identityStatus: "UNVERIFIED",
+      privateHubAccess: false,
+      explicitPrivateHubGrant: false,
+      schoolAffiliationOnly: false,
+      entitlementStatus: "UNVERIFIED",
+      entitlementLastUpdatedAt: null,
+      reasonCode: "IDENTIFIER_REQUIRED_NAME_ONLY_DENIED",
+      action,
+      checkedAt,
+    };
+  }
+
+  let resolvedLink: EcosystemIdentityLinkRecord | null = null;
+  if (params.identityLinkStore) {
+    if (canonicalId) {
+      resolvedLink = await params.identityLinkStore.getLinkByStudentId(canonicalId);
+    } else if (buildBudsUid && params.identityLinkStore.getLinkByBuildBudsUid) {
+      resolvedLink = await params.identityLinkStore.getLinkByBuildBudsUid(buildBudsUid);
+    }
+  }
+
+  const effectiveStudentId = canonicalId || resolvedLink?.jaystarblissStudentId || "";
+  let record: AuthoritativeStudentRecord | null = null;
+  if (effectiveStudentId) {
+    record = await params.adapter.findStudentByCanonicalId(effectiveStudentId);
+  }
+  if (!record && uid) {
+    record = await params.adapter.findStudentByUid(uid);
+  }
+
+  // If link was not yet resolved by canonicalId, resolve via discovered student record ID
+  if (!resolvedLink && record && params.identityLinkStore) {
+    resolvedLink = await params.identityLinkStore.getLinkByStudentId(record.canonicalStudentId);
+  }
+
+  const evaluated = evaluateStudentRecordPrivateHub(record, {
     env: params.env,
     now: params.now,
   });
 
+  const resolvedIdentityStatus: IdentityLinkStatus | "NOT_LINKED" | "UNVERIFIED" = !record
+    ? "UNVERIFIED"
+    : !resolvedLink
+    ? "NOT_LINKED"
+    : resolvedLink.revokedAt || resolvedLink.verificationStatus === "REVOKED" || resolvedLink.linkStatus === "REVOKED"
+    ? "REVOKED"
+    : resolvedLink.linkStatus || "ACTIVE";
+
+  const enforceIdentityLink = Boolean(
+    params.identityLinkStore && (params.requireApprovedIdentityLink || buildBudsUid)
+  );
+
+  if (enforceIdentityLink) {
+    if (!resolvedLink) {
+      return {
+        apiVersion: ECOSYSTEM_API_VERSION,
+        authorized: false,
+        jaystarblissStudentId: evaluated.studentId,
+        studentId: evaluated.studentId,
+        pseudonymousId: evaluated.pseudonymousId,
+        identityStatus: "NOT_LINKED",
+        privateHubAccess: false,
+        explicitPrivateHubGrant: evaluated.explicitPrivateHubGrant,
+        schoolAffiliationOnly: evaluated.schoolAffiliationOnly,
+        entitlementStatus: evaluated.entitlementStatus,
+        entitlementLastUpdatedAt: evaluated.entitlementLastUpdatedAt,
+        reasonCode: "IDENTITY_LINK_REQUIRED",
+        action,
+        checkedAt: evaluated.checkedAt,
+      };
+    }
+
+    if (
+      resolvedIdentityStatus === "REVOKED" ||
+      resolvedLink.verificationStatus !== "VERIFIED" ||
+      !resolvedLink.buildBudsUid
+    ) {
+      return {
+        apiVersion: ECOSYSTEM_API_VERSION,
+        authorized: false,
+        jaystarblissStudentId: evaluated.studentId,
+        studentId: evaluated.studentId,
+        pseudonymousId: evaluated.pseudonymousId,
+        identityStatus: "REVOKED",
+        privateHubAccess: false,
+        explicitPrivateHubGrant: evaluated.explicitPrivateHubGrant,
+        schoolAffiliationOnly: evaluated.schoolAffiliationOnly,
+        entitlementStatus: evaluated.entitlementStatus,
+        entitlementLastUpdatedAt: evaluated.entitlementLastUpdatedAt,
+        reasonCode: "IDENTITY_LINK_REVOKED",
+        action,
+        checkedAt: evaluated.checkedAt,
+      };
+    }
+
+    if (buildBudsUid && resolvedLink.buildBudsUid !== buildBudsUid) {
+      return {
+        apiVersion: ECOSYSTEM_API_VERSION,
+        authorized: false,
+        jaystarblissStudentId: evaluated.studentId,
+        studentId: evaluated.studentId,
+        pseudonymousId: evaluated.pseudonymousId,
+        identityStatus: resolvedIdentityStatus,
+        privateHubAccess: false,
+        explicitPrivateHubGrant: evaluated.explicitPrivateHubGrant,
+        schoolAffiliationOnly: evaluated.schoolAffiliationOnly,
+        entitlementStatus: evaluated.entitlementStatus,
+        entitlementLastUpdatedAt: evaluated.entitlementLastUpdatedAt,
+        reasonCode: "IDENTITY_LINK_UID_MISMATCH",
+        action,
+        checkedAt: evaluated.checkedAt,
+      };
+    }
+  }
+
+  const authorized = Boolean(evaluated.verified && evaluated.privateHubEligible);
+
   return {
     apiVersion: ECOSYSTEM_API_VERSION,
-    authorized: Boolean(verified.verified && verified.privateHubEligible),
-    studentId: verified.studentId,
-    pseudonymousId: verified.pseudonymousId,
-    entitlementStatus: verified.entitlementStatus,
-    reasonCode: verified.reasonCode,
+    authorized,
+    jaystarblissStudentId: evaluated.studentId,
+    studentId: evaluated.studentId,
+    pseudonymousId: evaluated.pseudonymousId,
+    identityStatus: resolvedIdentityStatus,
+    privateHubAccess: authorized,
+    explicitPrivateHubGrant: evaluated.explicitPrivateHubGrant,
+    schoolAffiliationOnly: evaluated.schoolAffiliationOnly,
+    entitlementStatus: evaluated.entitlementStatus,
+    entitlementLastUpdatedAt: evaluated.entitlementLastUpdatedAt,
+    reasonCode: evaluated.reasonCode,
     action,
-    checkedAt: verified.checkedAt,
+    checkedAt: evaluated.checkedAt,
   };
 }

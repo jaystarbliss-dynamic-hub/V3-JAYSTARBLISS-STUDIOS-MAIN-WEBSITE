@@ -48,7 +48,7 @@ export function parseExamScript(source: string, defaultPoints = 1): ExamQuestion
     let points = Math.max(0.25, Number(defaultPoints) || 1);
 
     // Check for explicit mark annotations in the prompt, e.g. "[2 marks]", "(3 marks)", "[5 pts]"
-    const markMatch = rawPrompt.match(/[\[(]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\])]/i);
+    const markMatch = rawPrompt.match(/[[(]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\])]/i);
     if (markMatch) {
       const parsedPts = Number(markMatch[1]);
       if (Number.isFinite(parsedPts) && parsedPts > 0 && parsedPts <= 1000) {

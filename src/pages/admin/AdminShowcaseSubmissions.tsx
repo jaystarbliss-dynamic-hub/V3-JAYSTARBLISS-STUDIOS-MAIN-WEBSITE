@@ -29,6 +29,7 @@ import type {
   ShowcaseSubmissionStatus,
 } from '../../../api/_lib/ecosystem/types';
 import { useToast } from '../../contexts/ToastContext';
+import { BuildBudsLogoContainer, BuildBudsWordmark } from '../../components/common/BuildBudsBrand';
 
 const STATUS_TABS: Array<{ key: ShowcaseSubmissionStatus | 'all'; label: string }> = [
   { key: 'all', label: 'All' },
@@ -208,33 +209,38 @@ const AdminShowcaseSubmissions: React.FC = () => {
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-5">
       {/* Header */}
-      <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Link
-              to="/admin/ecosystem"
-              className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white"
-            >
-              <ArrowLeft size={13} />
-              Jaystarbliss Ecosystem
-            </Link>
-            <span className="text-slate-300 dark:text-zinc-700">/</span>
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-              Incoming Showcase Submissions
-            </span>
+      <div className="relative overflow-hidden bg-gradient-to-br from-[#FFCB05]/[0.08] via-white to-[#D4006A]/[0.08] dark:from-[#FFCB05]/[0.07] dark:via-[#111114] dark:to-[#D4006A]/[0.12] border border-[#F97316]/35 dark:border-[#FFCB05]/25 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#FFCB05] via-[#F97316] to-[#D4006A]" />
+        <div className="flex items-start gap-3.5 min-w-0">
+          <BuildBudsLogoContainer size="md" active />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Link
+                to="/admin/ecosystem"
+                className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white"
+              >
+                <ArrowLeft size={13} />
+                Jaystarbliss Ecosystem
+              </Link>
+              <span className="text-slate-300 dark:text-zinc-700">/</span>
+              <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
+                Incoming Showcase Submissions
+              </span>
+            </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1.5 tracking-tight flex flex-wrap items-baseline gap-1.5">
+              <BuildBudsWordmark className="text-2xl sm:text-[26px] leading-none" />
+              <span>Showcase Submission Review Center</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-300 mt-1">
+              Projects forwarded from Build Buds always enter as <span className="font-mono font-semibold">pending_review</span>. Nothing goes live on the Jaystarbliss Showcase until reviewed, approved, and explicitly published.
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1.5 tracking-tight">
-            Build Buds Showcase Submission Review Center
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-zinc-400 mt-1">
-            Projects forwarded from Build Buds always enter as <span className="font-mono font-semibold">pending_review</span>. Nothing goes live on the Jaystarbliss Showcase until reviewed, approved, and explicitly published.
-          </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <Link
             to="/admin/portfolio"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-bold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-bold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
           >
             <Globe size={14} />
             Existing Showcase CMS
@@ -243,7 +249,7 @@ const AdminShowcaseSubmissions: React.FC = () => {
             type="button"
             onClick={() => void loadSubmissions(true)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1E293B] text-white text-xs font-bold hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             Refresh Queue

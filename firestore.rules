@@ -83,6 +83,39 @@ service cloud.firestore {
         (request.auth.token.email != null && request.auth.token.email in ['johnrufai242@gmail.com','admin@jaystarbliss.com','admin@jaystar.com'])
       );
     }
+    function isStrictSuperAdmin() {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuth() && (
+        request.auth.token.super_admin == true ||
+        (request.auth.token.email != null && (
+          request.auth.token.email.lower() == 'johnrufai242@gmail.com' ||
+          request.auth.token.email.lower() == 'admin@jaystarbliss.com'
+        )) ||
+        (exists(userPath) &&
+          get(userPath).data.get('role', '') in ['SUPER_ADMIN', 'super_admin', 'SUPERADMIN', 'superadmin'])
+      );
+    }
+    function isSuperAdminOnlyNotification(data) {
+      return data.get('recipientId', '') == 'super_admins' ||
+        data.get('recipientType', '') == 'super_admins' ||
+        data.get('targetRole', '') in ['super_admin', 'superadmin', 'SUPER_ADMIN', 'SUPERADMIN'] ||
+        data.get('type', '') in ['build_buds_identity_link', 'build_buds_identity_link_request'];
+    }
+    function isAdminOnlyNotification(data) {
+      return isSuperAdminOnlyNotification(data) ||
+        data.get('recipientId', '') == 'all_admins' ||
+        data.get('recipientType', '') == 'all_admins' ||
+        data.get('targetRole', '') in ['admin', 'ADMIN'] ||
+        data.get('type', '') in [
+          'registration',
+          'tutor_application',
+          'client_inquiry',
+          'new_school_partnership',
+          'school_onboarded',
+          'system_alert',
+          'admin_alert'
+        ];
+    }
     function notificationTargetRoleMatches(targetRole) {
       // Broadcasts must explicitly name their audience. Missing/empty roles
       // are not a public broadcast and must never match every signed-in user.
@@ -226,7 +259,29 @@ service cloud.firestore {
     function isOwnParent(data) { return isAuth() && (data.get('parentId', '') == request.auth.uid || data.get('userId', '') == request.auth.uid || data.get('firebaseUid', '') == request.auth.uid); }
     function isParentOfStudent(studentId) {
       let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
-      return isAuth() && exists(indPath) && get(indPath).data.get('parentId', '') == request.auth.uid;
+      let stdPath = /databases/$(database)/documents/students/$(studentId);
+      let parentPath = /databases/$(database)/documents/parents/$(request.auth.uid);
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return isAuth() && studentId != null && studentId != '' && (
+        (exists(indPath) && (
+          get(indPath).data.get('parentId', '') == request.auth.uid ||
+          get(indPath).data.get('parentUid', '') == request.auth.uid
+        )) ||
+        (exists(stdPath) && (
+          get(stdPath).data.get('parentId', '') == request.auth.uid ||
+          get(stdPath).data.get('parentUid', '') == request.auth.uid
+        )) ||
+        (exists(parentPath) && (
+          studentId in get(parentPath).data.get('children', []) ||
+          studentId in get(parentPath).data.get('linkedStudentIds', []) ||
+          studentId in get(parentPath).data.get('linkedStudentUids', [])
+        )) ||
+        (exists(userPath) && (
+          studentId in get(userPath).data.get('children', []) ||
+          studentId in get(userPath).data.get('linkedStudentIds', []) ||
+          studentId in get(userPath).data.get('linkedStudentUids', [])
+        ))
+      );
     }
     function isOwnLearner(studentId) {
       let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
@@ -1029,24 +1084,28 @@ service cloud.firestore {
       ) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt', 'updatedAt']);
     }
     match /notifications/{notificationId} {
-      allow read: if isNotificationAdmin() || isAnyAdmin() || (
-        isAuth() && (
-          resource.data.get('recipientId', '') == request.auth.uid ||
-          resource.data.get('recipientUid', '') == request.auth.uid ||
-          resource.data.get('targetUid', '') == request.auth.uid ||
-          resource.data.get('userId', '') == request.auth.uid ||
-          (userStudentDocId() != null && resource.data.get('recipientId', '') == userStudentDocId()) ||
-          (userSchoolId() != null && (
-            resource.data.get('recipientId', '') == userSchoolId() ||
-            resource.data.get('recipientId', '') == 'school_' + userSchoolId() ||
-            resource.data.get('schoolId', '') == userSchoolId()
-          )) ||
+      allow read: if isStrictSuperAdmin() ||
+        (!isSuperAdminOnlyNotification(resource.data) && (isNotificationAdmin() || isAnyAdmin())) ||
+        (
+          isAuth() &&
+          !isAdminOnlyNotification(resource.data) &&
           (
-            (resource.data.get('recipientId', '') == 'all' || resource.data.get('recipientType', '') == 'all') &&
-            notificationTargetRoleMatches(resource.data.get('targetRole', ''))
+            resource.data.get('recipientId', '') == request.auth.uid ||
+            resource.data.get('recipientUid', '') == request.auth.uid ||
+            resource.data.get('targetUid', '') == request.auth.uid ||
+            resource.data.get('userId', '') == request.auth.uid ||
+            (userStudentDocId() != null && resource.data.get('recipientId', '') == userStudentDocId()) ||
+            (userSchoolId() != null && (
+              resource.data.get('recipientId', '') == userSchoolId() ||
+              resource.data.get('recipientId', '') == 'school_' + userSchoolId() ||
+              resource.data.get('schoolId', '') == userSchoolId()
+            )) ||
+            (
+              (resource.data.get('recipientId', '') == 'all' || resource.data.get('recipientType', '') == 'all') &&
+              notificationTargetRoleMatches(resource.data.get('targetRole', ''))
+            )
           )
-        )
-      );
+        );
       allow create: if isNotificationAdmin() || isAnyAdmin() || isStaffOrTutor() || isSchoolUser();
       // Ordinary recipients must not mutate shared notification documents (e.g., readBy).
       allow update, delete: if isNotificationAdmin() || isAnyAdmin();
@@ -1412,10 +1471,18 @@ service cloud.firestore {
             resource.data.get('parentId', '') == request.auth.uid ||
             resource.data.get('schoolAdminUid', '') == request.auth.uid ||
             (isSchoolUser() && resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', ''))) ||
-            (userParentId() != null && resource.data.get('parentId', '') == userParentId()) ||
             (request.auth.token.email != null && resource.data.get('parentEmail', '').lower() == request.auth.token.email.lower()) ||
             (request.auth.token.email != null && resource.data.get('schoolAdminEmail', '').lower() == request.auth.token.email.lower()) ||
-            isParentOfStudent(resource.data.get('studentId', ''))
+            isParentOfStudent(resource.data.get('studentId', '')) ||
+            (
+              resource.data.get('recipientScope', '') == 'STUDENT_SELF' &&
+              resource.data.get('parentUid', '') == '' &&
+              resource.data.get('parentId', '') == '' && (
+                resource.data.get('studentUid', '') == request.auth.uid ||
+                resource.data.get('studentId', '') == request.auth.uid ||
+                isOwnLearner(resource.data.get('studentId', ''))
+              )
+            )
           ));
       allow create: if isAnyAdmin() || (
         isStaffOrTutor() &&
@@ -1616,7 +1683,8 @@ service cloud.firestore {
     match /codingLabProgress/{studentUid} {
       allow get: if isAnyAdmin() ||
         isStaffOrTutor() ||
-        (isAuth() && studentUid == request.auth.uid);
+        (isAuth() && studentUid == request.auth.uid) ||
+        isParentOfStudent(studentUid);
       allow list: if isAnyAdmin() || isStaffOrTutor();
       allow create, update: if isAnyAdmin() ||
         isStaffOrTutor() ||
@@ -1626,7 +1694,8 @@ service cloud.firestore {
       match /completedLevels/{levelId} {
         allow get, list: if isAnyAdmin() ||
           isStaffOrTutor() ||
-          (isAuth() && studentUid == request.auth.uid);
+          (isAuth() && studentUid == request.auth.uid) ||
+          isParentOfStudent(studentUid);
         allow create, update: if isAnyAdmin() ||
           isStaffOrTutor() ||
           (isAuth() && studentUid == request.auth.uid);
@@ -1801,6 +1870,30 @@ service cloud.firestore {
 
     match /ecosystemMediaUploads/{uploadId} {
       allow read: if isAnyAdmin();
+      allow write: if false;
+    }
+
+    match /buildBudsIdentityLinkRequests/{requestId} {
+      allow read: if isStrictSuperAdmin();
+      allow write: if false;
+    }
+
+    match /ecosystemIdentityLinkReverseIndex/{reverseKey} {
+      allow read, write: if false;
+    }
+
+    match /ecosystemIdentityAuditLogs/{auditId} {
+      allow read: if isStrictSuperAdmin();
+      allow write: if false;
+    }
+
+    match /ecosystemPortalHandoffTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /ecosystemProjectShares/{shareId} {
+      allow read: if isAnyAdmin() ||
+        (isAuth() && resource.data.get('jaystarblissUid', '') == request.auth.uid);
       allow write: if false;
     }
 

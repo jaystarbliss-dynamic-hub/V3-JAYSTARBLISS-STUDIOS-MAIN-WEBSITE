@@ -1456,7 +1456,7 @@ export async function resolveEntitlementForUser(params: {
           }).filter(
             (entry) =>
               !matchedSchoolProgKeys.has(entry.programmeId) &&
-              !matchedSchoolProgKeys.has(entry.programmeName.toLowerCase())
+              !matchedSchoolProgKeys.has(String(entry.programmeName || "").toLowerCase())
           );
           childCapEntries.push(...extraCatalogEntries);
         }
@@ -2000,7 +2000,7 @@ export async function resolveEntitlementForUser(params: {
       }).filter(
         (entry) =>
           !matchedSchoolProgKeys.has(entry.programmeId) &&
-          !matchedSchoolProgKeys.has(entry.programmeName.toLowerCase())
+          !matchedSchoolProgKeys.has(String(entry.programmeName || "").toLowerCase())
       );
       schoolCapEntries.push(...assignedCatalogEntries);
     }
