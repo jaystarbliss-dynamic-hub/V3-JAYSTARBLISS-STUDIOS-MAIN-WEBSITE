@@ -33,7 +33,7 @@ const TEST_ENV = {
   BUILD_BUDS_BASE_URL: "https://buildbuds.jaystarblissstudios.com",
   BUILD_BUDS_SSO_CALLBACK_URL: "https://buildbuds.jaystarblissstudios.com/auth/jaystarbliss/callback",
   BUILD_BUDS_ALLOWED_REDIRECT_HOSTS: "buildbuds.jaystarblissstudios.com",
-  BUILD_BUDS_WEBHOOK_URL: "https://buildbuds.jaystarblissstudios.com/api/webhooks/jaystarbliss",
+  BUILD_BUDS_WEBHOOK_URL: "https://buildbuds.jaystarblissstudios.com/api/v1/integrations/jaystarbliss/webhooks",
   BUILD_BUDS_KEY_ID: "jbs-bb-k1",
   BUILD_BUDS_API_KEY: "jbs_bb_current_key_test_9876543210",
   BUILD_BUDS_WEBHOOK_KEY_ID: "jbs-wh-k1",
@@ -837,6 +837,36 @@ test("14.5 Webhook dispatcher fails closed on 2xx { acknowledged: false } and sc
   assert.equal(res.record.acknowledgedAt, null);
   assert.ok(res.record.nextRetryAt, "Failed webhook must record nextRetryAt backoff timestamp");
   assert.ok(res.record.deliveryId, "Webhook must record deliveryId");
+});
+
+test("14.5b Webhook dispatcher uses the canonical Build Buds receiver when no URL override is configured", async () => {
+  const h = createHarness();
+  let deliveredUrl = "";
+  const env = { ...TEST_ENV, BUILD_BUDS_WEBHOOK_URL: "" };
+  const result = await enqueueAndDispatchSyncEvent({
+    eventType: "identity_link.approved",
+    entityType: "identity_link",
+    entityId: "req_default_webhook_url_01",
+    payload: { requestId: "req_default_webhook_url_01" },
+    idempotencyKey: "idem_default_webhook_url_01",
+    store: h.syncStore,
+    fetchFn: async (url) => {
+      deliveredUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ received: true, acknowledged: true }),
+      };
+    },
+    env,
+    now: h.getNow(),
+  });
+  assert.equal(
+    deliveredUrl,
+    "https://buildbuds.jaystarblissstudios.com/api/v1/integrations/jaystarbliss/webhooks"
+  );
+  assert.equal(result.record.status, "DELIVERED");
+  assert.ok(result.record.acknowledgedAt);
 });
 
 // =============================================================================
