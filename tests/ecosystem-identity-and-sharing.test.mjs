@@ -531,6 +531,11 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
     studentAdapter: h.studentAdapter,
     identityStore: h.identityLinkStore,
     syncStore: h.syncStore,
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ received: true, acknowledged: true }),
+    }),
     env: TEST_ENV,
     now: h.getNow(),
   });
