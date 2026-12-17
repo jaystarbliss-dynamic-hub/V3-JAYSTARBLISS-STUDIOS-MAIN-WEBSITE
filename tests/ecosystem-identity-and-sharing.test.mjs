@@ -547,6 +547,94 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
   ));
 });
 
+test("14.2b Super Admin rejection and additional-verification decisions dispatch Build Buds updates", async () => {
+  const h = createHarness();
+  const reqPath = "/api/v1/integrations/build-buds/identity-link-requests";
+
+  async function submit(requestId, studentId, buildBudsUid) {
+    const payload = {
+      requestId,
+      idempotencyKey: requestId,
+      buildBudsUid,
+      buildBudsDisplayName: "Build Buds Student",
+      jaystarblissStudentId: studentId,
+      requestedByBuildBudsAdmin: {
+        adminId: "bb_admin_01",
+        adminName: "Build Buds Moderator",
+        adminEmail: "moderator@buildbuds.example",
+      },
+      verificationEvidence: {
+        matchMethod: "admin_verified_search",
+        summary: "Matched the official student directory.",
+        submittedIndicators: ["official_student_directory_match"],
+      },
+    };
+    const rawBody = JSON.stringify(payload);
+    const result = await h.handler({
+      httpMethod: "POST",
+      path: reqPath,
+      headers: h.signHeaders({ method: "POST", path: reqPath, rawBody }),
+      body: rawBody,
+    });
+    assert.equal(result.statusCode, 201);
+  }
+
+  const actor = {
+    adminUid: "sa_01",
+    adminName: "John Rufai",
+    adminEmail: "johnrufai242@gmail.com",
+    role: "super_admin",
+    isSuperAdmin: true,
+  };
+  const ackFetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ received: true, acknowledged: true }),
+  });
+
+  await submit("bb_req_rejected_01", "stu_001", "bb_rejected_uid");
+  const rejected = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_req_rejected_01",
+    decision: "reject",
+    reviewNote: "The submitted student details did not match the official record.",
+    actor,
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    fetchFn: ackFetch,
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in rejected, false);
+  assert.equal(rejected.request.status, "REJECTED");
+
+  await submit("bb_req_verify_01", "stu_002", "bb_verification_uid");
+  const verification = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_req_verify_01",
+    decision: "request_more_verification",
+    reviewNote: "Please provide a clearer proof of enrolment.",
+    actor,
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    fetchFn: ackFetch,
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in verification, false);
+  assert.equal(verification.request.status, "ADDITIONAL_VERIFICATION_REQUESTED");
+
+  const events = Array.from(h.syncStore.events.values());
+  assert.ok(events.some((event) =>
+    event.eventType === "identity_link.rejected" &&
+    event.payload.requestId === "bb_req_rejected_01"
+  ));
+  assert.ok(events.some((event) =>
+    event.eventType === "identity_link.verification_requested" &&
+    event.payload.requestId === "bb_req_verify_01"
+  ));
+});
+
 // =============================================================================
 // 14.3 Private Hub Entitlement Separation & 14.4 Bidirectional SSO
 // =============================================================================

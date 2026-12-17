@@ -1168,11 +1168,38 @@ export async function reviewBuildBudsIdentityLinkRequest(params: {
       createdAt: nowIso,
     });
 
+    // Keep the Build Buds request queue consistent with the authoritative Super Admin decision.
+    const decisionEventType =
+      params.decision === "reject"
+        ? "identity_link.rejected"
+        : "identity_link.verification_requested";
+    await enqueueAndDispatchSyncEvent({
+      eventType: decisionEventType,
+      entityType: "identity_link",
+      entityId: updatedReq.requestId,
+      idempotencyKey: `${decisionEventType}_${updatedReq.requestId}`,
+      payload: {
+        requestId: updatedReq.requestId,
+        buildBudsUid: updatedReq.buildBudsUid,
+        jaystarblissStudentId: updatedReq.jaystarblissStudentId,
+        reason: reviewNote,
+        decisionAt: nowIso,
+        reviewedBy: {
+          adminUid: params.actor.adminUid,
+          adminName: params.actor.adminName,
+        },
+      },
+      store: params.syncStore,
+      fetchFn: params.fetchFn,
+      env,
+      now,
+    });
+
     return {
       ok: true,
       request: updatedReq,
       link: null,
-      syncDispatched: false,
+      syncDispatched: true,
       syncStatus: updatedReq.syncStatus,
     };
   }

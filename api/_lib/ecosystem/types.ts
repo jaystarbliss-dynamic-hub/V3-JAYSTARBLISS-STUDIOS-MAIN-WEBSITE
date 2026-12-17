@@ -321,6 +321,8 @@ export type EcosystemSyncEventType =
   | "school.reactivated"
   | "identity_link.approved"
   | "identity_link.revoked"
+  | "identity_link.rejected"
+  | "identity_link.verification_requested"
   // Legacy aliases remain available for already queued events.
   | "student.identity_link_approved"
   | "student.identity_link_revoked"
