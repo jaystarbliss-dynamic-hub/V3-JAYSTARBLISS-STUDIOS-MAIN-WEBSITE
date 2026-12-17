@@ -39,6 +39,7 @@ import {
   isLinkUsableForStudent,
   searchOfficialStudentsForBuildBuds,
   submitBuildBudsIdentityLinkRequest,
+  submitBuildBudsIdentityUnlinkRequest,
   unlinkOrRevokeIdentityLink,
   type IdentityLinkStore,
   type SuperAdminActor,
@@ -891,6 +892,53 @@ export function createBuildBudsApiHandler(deps: BuildBudsApiDependencies) {
         );
       }
 
+      return jsonResponse(
+        event,
+        result.statusCode,
+        {
+          apiVersion: ECOSYSTEM_API_VERSION,
+          deduplicated: result.deduplicated,
+          request: {
+            requestId: result.request.requestId,
+            buildBudsUid: result.request.buildBudsUid,
+            jaystarblissStudentId: result.request.jaystarblissStudentId,
+            status: result.request.status,
+            syncStatus: result.request.syncStatus,
+            requestedAt: result.request.requestedAt,
+          },
+        },
+        env
+      );
+    }
+
+    // 5C-2. POST /identity-link-revoke-requests (Build Buds admin requests JBS Super Admin approval)
+    if (method === "POST" && subpath === "/identity-link-revoke-requests") {
+      if (!deps.identityLinkStore) {
+        return jsonResponse(
+          event,
+          503,
+          {
+            apiVersion: ECOSYSTEM_API_VERSION,
+            errorCode: "IDENTITY_LINKING_UNAVAILABLE",
+            error: "Identity-linking service store is not configured.",
+          },
+          env
+        );
+      }
+
+      const result = await submitBuildBudsIdentityUnlinkRequest({
+        payload: body,
+        identityStore: deps.identityLinkStore,
+        now,
+      });
+      if ("errorCode" in result) {
+        return jsonResponse(
+          event,
+          result.statusCode,
+          { apiVersion: ECOSYSTEM_API_VERSION, errorCode: result.errorCode, error: result.message },
+          env
+        );
+      }
       return jsonResponse(
         event,
         result.statusCode,

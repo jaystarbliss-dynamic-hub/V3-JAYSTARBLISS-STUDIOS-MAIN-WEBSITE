@@ -853,6 +853,165 @@ export async function submitBuildBudsIdentityLinkRequest(params: {
 }
 
 /**
+ * Queues a Build Buds admin's unlink request for Jaystarbliss Super Admin approval.
+ * The requesting Build Buds admin can never revoke the canonical link directly.
+ */
+export async function submitBuildBudsIdentityUnlinkRequest(params: {
+  payload: Record<string, any>;
+  identityStore: IdentityLinkStore;
+  now?: Date;
+}): Promise<
+  | { ok: true; statusCode: number; deduplicated: boolean; request: BuildBudsIdentityLinkRequestRecord }
+  | { ok: false; statusCode: number; errorCode: string; message: string }
+> {
+  const now = params.now ?? new Date();
+  const nowIso = now.toISOString();
+  const body = params.payload || {};
+  const buildBudsUid = sanitizePlainText(body.buildBudsUid || "", 128);
+  const jaystarblissStudentId = sanitizePlainText(
+    body.jaystarblissStudentId || body.studentId || "",
+    128
+  );
+  const reason =
+    sanitizePlainText(body.reason || body.adminNote || "", 300) ||
+    "Build Buds administrator requested identity unlink for Jaystarbliss Super Admin review.";
+  const requestedBy = body.requestedByBuildBudsAdmin || body.requestedBy || {};
+  const adminId = sanitizePlainText(requestedBy.adminId || requestedBy.uid || "", 128);
+  const adminName = sanitizePlainText(requestedBy.adminName || requestedBy.name || "", 120);
+  const adminEmail = sanitizePlainText(requestedBy.adminEmail || requestedBy.email || "", 200) || null;
+  const requestId =
+    sanitizePlainText(body.requestId || "", 96) || `ilr_unlink_${crypto.randomBytes(10).toString("hex")}`;
+
+  if (!buildBudsUid || !jaystarblissStudentId || !adminId || !adminName) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCode: "INVALID_IDENTITY_UNLINK_REQUEST",
+      message:
+        "buildBudsUid, jaystarblissStudentId, and requestedByBuildBudsAdmin (adminId, adminName) are required.",
+    };
+  }
+
+  const [studentLink, buildBudsLink, studentRequests, buildBudsRequests] = await Promise.all([
+    params.identityStore.getLinkByStudentId(jaystarblissStudentId),
+    params.identityStore.getLinkByBuildBudsUid(buildBudsUid),
+    params.identityStore.findPendingOrActiveRequestsForStudent(jaystarblissStudentId),
+    params.identityStore.findPendingOrActiveRequestsForBuildBudsUid(buildBudsUid),
+  ]);
+
+  if (
+    !studentLink ||
+    !buildBudsLink ||
+    !isLinkUsableForStudent(studentLink) ||
+    !isLinkUsableForStudent(buildBudsLink) ||
+    studentLink.buildBudsUid !== buildBudsUid ||
+    buildBudsLink.jaystarblissStudentId !== jaystarblissStudentId
+  ) {
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: "ACTIVE_IDENTITY_LINK_REQUIRED",
+      message: "An active matching Jaystarbliss ↔ Build Buds identity link is required before requesting unlink.",
+    };
+  }
+
+  const existingPending = studentRequests.find(
+    (request) =>
+      request.requestType === "unlink" &&
+      request.buildBudsUid === buildBudsUid &&
+      PENDING_REQUEST_STATUSES.has(request.status)
+  );
+  if (existingPending) {
+    return { ok: true, statusCode: 200, deduplicated: true, request: existingPending };
+  }
+
+  if (
+    studentRequests.some((request) => PENDING_REQUEST_STATUSES.has(request.status)) ||
+    buildBudsRequests.some((request) => PENDING_REQUEST_STATUSES.has(request.status))
+  ) {
+    return {
+      ok: false,
+      statusCode: 409,
+      errorCode: "CONFLICTING_PENDING_IDENTITY_REQUEST",
+      message: "Another identity-link change is already awaiting Jaystarbliss Super Admin review.",
+    };
+  }
+
+  const request: BuildBudsIdentityLinkRequestRecord = {
+    requestId,
+    requestType: "unlink",
+    buildBudsUid,
+    buildBudsDisplayName: studentLink.displayName || "Build Buds Student",
+    buildBudsEmail: null,
+    jaystarblissStudentId,
+    jaystarblissUid: studentLink.jaystarblissUid,
+    studentDisplayName: studentLink.displayName || "Jaystarbliss Student",
+    schoolId: studentLink.schoolId,
+    schoolName: studentLink.schoolName,
+    studentVerificationStatus: "VERIFIED",
+    verificationEvidence: {
+      matchMethod: "existing_approved_identity_link",
+      summary: reason,
+      submittedIndicators: ["existing_approved_identity_link", "admin_unlink_request"],
+    },
+    requestedByBuildBudsAdmin: { adminId, adminName, adminEmail },
+    requestedAt: nowIso,
+    reviewedBy: null,
+    reviewedAt: null,
+    reviewNote: null,
+    status: "PENDING_JAYSTARBLISS_APPROVAL",
+    syncStatus: "NOT_SYNCED",
+    syncEventId: null,
+    lastSyncError: null,
+    buildBudsAcknowledgedAt: null,
+    decisionHistory: [
+      {
+        at: nowIso,
+        actorUid: adminId,
+        actorName: adminName,
+        actorSystem: "build-buds",
+        action: "UNLINK_REQUEST_SUBMITTED",
+        fromStatus: null,
+        toStatus: "PENDING_JAYSTARBLISS_APPROVAL",
+        note: reason,
+      },
+    ],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  await params.identityStore.saveRequest(request);
+  await params.identityStore.appendAuditLog({
+    auditId: `aud_${crypto.randomBytes(10).toString("hex")}`,
+    action: "IDENTITY_LINK_UNLINK_REQUEST_SUBMITTED",
+    actorUid: adminId,
+    actorName: adminName,
+    actorRole: "build_buds_admin",
+    actorSystem: "build-buds",
+    requestId,
+    jaystarblissStudentId,
+    jaystarblissUid: studentLink.jaystarblissUid,
+    buildBudsUid,
+    previousStatus: "ACTIVE",
+    resultingStatus: "PENDING_JAYSTARBLISS_APPROVAL",
+    reason,
+    createdAt: nowIso,
+  });
+
+  if (params.identityStore.notifySuperAdmins) {
+    await params.identityStore.notifySuperAdmins({
+      title: "Build Buds Identity Unlink Approval Needed",
+      message: `${adminName} requested unlinking Build Buds account "${studentLink.displayName}" from official student ${jaystarblissStudentId}. Review the request before revocation.`,
+      type: "build_buds_identity_link",
+      link: "/admin/ecosystem?tab=identity-links",
+      metadata: { requestId, jaystarblissStudentId, buildBudsUid, requestType: "unlink" },
+    }).catch(() => undefined);
+  }
+
+  return { ok: true, statusCode: 201, deduplicated: false, request };
+}
+
+/**
  * Super-Admin-only decision handler for Build Buds identity-link requests.
  * Enforces:
  * - Strict Super Admin RBAC
@@ -912,6 +1071,30 @@ export async function reviewBuildBudsIdentityLinkRequest(params: {
       statusCode: 404,
       errorCode: "IDENTITY_LINK_REQUEST_NOT_FOUND",
       message: "Identity-link request was not found.",
+    };
+  }
+
+  // An unlink request requires explicit Jaystarbliss Super Admin approval.
+  // Approval revokes the JBS mapping immediately and dispatches a signed Build Buds webhook.
+  if (params.decision === "approve" && existingReq.requestType === "unlink") {
+    const revoked = await unlinkOrRevokeIdentityLink({
+      jaystarblissStudentId: existingReq.jaystarblissStudentId,
+      requestId: existingReq.requestId,
+      reason: reviewNote || "Unlink request approved by Jaystarbliss Super Admin.",
+      actor: params.actor,
+      identityStore: params.identityStore,
+      syncStore: params.syncStore,
+      fetchFn: params.fetchFn,
+      env,
+      now,
+    });
+    if ("errorCode" in revoked) return revoked;
+    return {
+      ok: true,
+      request: revoked.request || existingReq,
+      link: revoked.link,
+      syncDispatched: true,
+      syncStatus: revoked.syncStatus,
     };
   }
 
@@ -985,11 +1168,38 @@ export async function reviewBuildBudsIdentityLinkRequest(params: {
       createdAt: nowIso,
     });
 
+    // Keep the Build Buds request queue consistent with the authoritative Super Admin decision.
+    const decisionEventType =
+      params.decision === "reject"
+        ? "identity_link.rejected"
+        : "identity_link.verification_requested";
+    await enqueueAndDispatchSyncEvent({
+      eventType: decisionEventType,
+      entityType: "identity_link",
+      entityId: updatedReq.requestId,
+      idempotencyKey: `${decisionEventType}_${updatedReq.requestId}`,
+      payload: {
+        requestId: updatedReq.requestId,
+        buildBudsUid: updatedReq.buildBudsUid,
+        jaystarblissStudentId: updatedReq.jaystarblissStudentId,
+        reason: reviewNote,
+        decisionAt: nowIso,
+        reviewedBy: {
+          adminUid: params.actor.adminUid,
+          adminName: params.actor.adminName,
+        },
+      },
+      store: params.syncStore,
+      fetchFn: params.fetchFn,
+      env,
+      now,
+    });
+
     return {
       ok: true,
       request: updatedReq,
       link: null,
-      syncDispatched: false,
+      syncDispatched: true,
       syncStatus: updatedReq.syncStatus,
     };
   }
@@ -1103,9 +1313,9 @@ export async function reviewBuildBudsIdentityLinkRequest(params: {
     createdAt: nowIso,
   });
 
-  // Dispatch signed authoritative `student.identity_link_approved` webhook
+  // Dispatch the canonical identity_link.approved event (Build Buds accepts legacy aliases too).
   const syncResult = await enqueueAndDispatchSyncEvent({
-    eventType: "student.identity_link_approved",
+    eventType: "identity_link.approved",
     entityType: "identity_link",
     entityId: approvedRequest.requestId,
     idempotencyKey: `identity_link_approved_${approvedRequest.requestId}`,
@@ -1118,9 +1328,11 @@ export async function reviewBuildBudsIdentityLinkRequest(params: {
       displayName: approvedLink.displayName,
       schoolId: approvedLink.schoolId,
       schoolName: approvedLink.schoolName,
-      identityStatus: "APPROVED_SYNC_PENDING",
-      // Explicitly communicate live entitlement — approval itself NEVER grants Private Hub
+      linkStatus: "APPROVED_SYNC_PENDING",
+      // Identity-link approval and Private Hub entitlement are separate decisions.
+      identityStatus: approvedLink.privateHubEligible ? "active_private_hub" : "identity_verified",
       privateHubAccess: approvedLink.privateHubEligible,
+      explicitPrivateHubGrant: approvedLink.privateHubEligible,
       entitlementStatus: approvedLink.entitlementStatus,
       approvedAt: nowIso,
       approvedBy: {
@@ -1428,9 +1640,9 @@ export async function unlinkOrRevokeIdentityLink(params: {
     createdAt: nowIso,
   });
 
-  // Dispatch signed `student.identity_link_revoked` + `student.session.logout` webhooks
+  // Dispatch canonical identity_link.revoked + student.session.logout webhooks.
   const revokeSync = await enqueueAndDispatchSyncEvent({
-    eventType: "student.identity_link_revoked",
+    eventType: "identity_link.revoked",
     entityType: "identity_link",
     entityId: req?.requestId || studentId,
     idempotencyKey: `identity_link_revoked_${sha256Hex(`${studentId}:${link?.buildBudsUid || ""}:${nowIso}`).slice(0, 20)}`,
@@ -1580,13 +1792,13 @@ export async function retryIdentityLinkSync(params: {
     });
   } else {
     const link = await params.identityStore.getLinkByStudentId(req.jaystarblissStudentId);
-    const eventType = req.status === "REVOKED" ? "student.identity_link_revoked" : "student.identity_link_approved";
+    const eventType = req.status === "REVOKED" ? "identity_link.revoked" : "identity_link.approved";
     const enqueued = await enqueueAndDispatchSyncEvent({
       eventType,
       entityType: "identity_link",
       entityId: req.requestId,
       idempotencyKey:
-        eventType === "student.identity_link_approved"
+        eventType === "identity_link.approved"
           ? `identity_link_approved_${req.requestId}`
           : `identity_link_revoked_retry_${req.requestId}`,
       payload: {
@@ -1598,8 +1810,14 @@ export async function retryIdentityLinkSync(params: {
         displayName: req.studentDisplayName,
         schoolId: req.schoolId,
         schoolName: req.schoolName,
-        identityStatus: req.status === "REVOKED" ? "REVOKED" : "APPROVED_SYNC_PENDING",
+        linkStatus: req.status === "REVOKED" ? "REVOKED" : "APPROVED_SYNC_PENDING",
+        identityStatus: req.status === "REVOKED"
+          ? "suspended_or_revoked"
+          : link?.privateHubEligible
+            ? "active_private_hub"
+            : "identity_verified",
         privateHubAccess: Boolean(link?.privateHubEligible),
+        explicitPrivateHubGrant: Boolean(link?.privateHubEligible),
         entitlementStatus: link?.entitlementStatus || "INACTIVE_NOT_ENROLLED",
       },
       store: params.syncStore,

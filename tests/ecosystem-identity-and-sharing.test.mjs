@@ -33,7 +33,7 @@ const TEST_ENV = {
   BUILD_BUDS_BASE_URL: "https://buildbuds.jaystarblissstudios.com",
   BUILD_BUDS_SSO_CALLBACK_URL: "https://buildbuds.jaystarblissstudios.com/auth/jaystarbliss/callback",
   BUILD_BUDS_ALLOWED_REDIRECT_HOSTS: "buildbuds.jaystarblissstudios.com",
-  BUILD_BUDS_WEBHOOK_URL: "https://buildbuds.jaystarblissstudios.com/api/webhooks/jaystarbliss",
+  BUILD_BUDS_WEBHOOK_URL: "https://buildbuds.jaystarblissstudios.com/api/v1/integrations/jaystarbliss/webhooks",
   BUILD_BUDS_KEY_ID: "jbs-bb-k1",
   BUILD_BUDS_API_KEY: "jbs_bb_current_key_test_9876543210",
   BUILD_BUDS_WEBHOOK_KEY_ID: "jbs-wh-k1",
@@ -407,6 +407,13 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
   assert.equal("errorCode" in approveFail, false);
   assert.equal(approveFail.request.status, "SYNC_FAILED");
   assert.equal(approveFail.link.privateHubEligible, false, "Approving identity link MUST NOT grant Private Hub access");
+  const approvalEvent = Array.from(h.syncStore.events.values()).find(
+    (event) => event.eventType === "identity_link.approved"
+  );
+  assert.ok(approvalEvent, "Approval must emit the canonical identity_link.approved event");
+  assert.equal(approvalEvent.payload.linkStatus, "APPROVED_SYNC_PENDING");
+  assert.equal(approvalEvent.payload.identityStatus, "identity_verified");
+  assert.equal(approvalEvent.payload.privateHubAccess, false);
 
   // 6. Retry sync succeeds (HTTP 200 without explicit ack -> APPROVED_SYNC_PENDING; then explicit /ack -> ACTIVE)
   const retryPending = await retryIdentityLinkSync({
@@ -485,6 +492,147 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
   assert.ok(actions.includes("IDENTITY_LINK_APPROVED"));
   assert.ok(actions.includes("IDENTITY_LINK_SYNC_RETRIED"));
   assert.ok(actions.includes("IDENTITY_LINK_SYNC_ACKNOWLEDGED"));
+
+  // 10. Build Buds admins can request unlink, but only Jaystarbliss Super Admin can approve it.
+  const unlinkPath = "/api/v1/integrations/build-buds/identity-link-revoke-requests";
+  const unlinkPayload = {
+    requestId: "bb_unlink_req_001",
+    idempotencyKey: "bb_unlink_req_001",
+    buildBudsUid: "bb_uid_zainab_1",
+    jaystarblissStudentId: "stu_001",
+    reason: "Guardian requested account unlink.",
+    requestedByBuildBudsAdmin: {
+      adminId: "bb_admin_1",
+      adminName: "Build Buds Moderator",
+      adminEmail: "moderator@buildbuds.example",
+    },
+  };
+  const unlinkBody = JSON.stringify(unlinkPayload);
+  const unlinkSubmission = await h.handler({
+    httpMethod: "POST",
+    path: unlinkPath,
+    headers: h.signHeaders({ method: "POST", path: unlinkPath, rawBody: unlinkBody }),
+    body: unlinkBody,
+  });
+  assert.equal(unlinkSubmission.statusCode, 201);
+  assert.equal(JSON.parse(unlinkSubmission.body).request.status, "PENDING_JAYSTARBLISS_APPROVAL");
+
+  const unlinkApproval = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_unlink_req_001",
+    decision: "approve",
+    reviewNote: "Unlink approved after identity verification.",
+    actor: {
+      adminUid: "sa_01",
+      adminName: "John Rufai",
+      adminEmail: "johnrufai242@gmail.com",
+      role: "super_admin",
+      isSuperAdmin: true,
+    },
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ received: true, acknowledged: true }),
+    }),
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in unlinkApproval, false);
+  assert.equal(unlinkApproval.request.status, "REVOKED");
+  assert.equal(unlinkApproval.link?.linkStatus, "REVOKED");
+  assert.ok(Array.from(h.syncStore.events.values()).some(
+    (event) => event.eventType === "identity_link.revoked"
+  ));
+});
+
+test("14.2b Super Admin rejection and additional-verification decisions dispatch Build Buds updates", async () => {
+  const h = createHarness();
+  const reqPath = "/api/v1/integrations/build-buds/identity-link-requests";
+
+  async function submit(requestId, studentId, buildBudsUid) {
+    const payload = {
+      requestId,
+      idempotencyKey: requestId,
+      buildBudsUid,
+      buildBudsDisplayName: "Build Buds Student",
+      jaystarblissStudentId: studentId,
+      requestedByBuildBudsAdmin: {
+        adminId: "bb_admin_01",
+        adminName: "Build Buds Moderator",
+        adminEmail: "moderator@buildbuds.example",
+      },
+      verificationEvidence: {
+        matchMethod: "admin_verified_search",
+        summary: "Matched the official student directory.",
+        submittedIndicators: ["official_student_directory_match"],
+      },
+    };
+    const rawBody = JSON.stringify(payload);
+    const result = await h.handler({
+      httpMethod: "POST",
+      path: reqPath,
+      headers: h.signHeaders({ method: "POST", path: reqPath, rawBody }),
+      body: rawBody,
+    });
+    assert.equal(result.statusCode, 201);
+  }
+
+  const actor = {
+    adminUid: "sa_01",
+    adminName: "John Rufai",
+    adminEmail: "johnrufai242@gmail.com",
+    role: "super_admin",
+    isSuperAdmin: true,
+  };
+  const ackFetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ received: true, acknowledged: true }),
+  });
+
+  await submit("bb_req_rejected_01", "stu_001", "bb_rejected_uid");
+  const rejected = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_req_rejected_01",
+    decision: "reject",
+    reviewNote: "The submitted student details did not match the official record.",
+    actor,
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    fetchFn: ackFetch,
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in rejected, false);
+  assert.equal(rejected.request.status, "REJECTED");
+
+  await submit("bb_req_verify_01", "stu_002", "bb_verification_uid");
+  const verification = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_req_verify_01",
+    decision: "request_more_verification",
+    reviewNote: "Please provide a clearer proof of enrolment.",
+    actor,
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    fetchFn: ackFetch,
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in verification, false);
+  assert.equal(verification.request.status, "ADDITIONAL_VERIFICATION_REQUESTED");
+
+  const events = Array.from(h.syncStore.events.values());
+  assert.ok(events.some((event) =>
+    event.eventType === "identity_link.rejected" &&
+    event.payload.requestId === "bb_req_rejected_01"
+  ));
+  assert.ok(events.some((event) =>
+    event.eventType === "identity_link.verification_requested" &&
+    event.payload.requestId === "bb_req_verify_01"
+  ));
 });
 
 // =============================================================================
@@ -689,6 +837,36 @@ test("14.5 Webhook dispatcher fails closed on 2xx { acknowledged: false } and sc
   assert.equal(res.record.acknowledgedAt, null);
   assert.ok(res.record.nextRetryAt, "Failed webhook must record nextRetryAt backoff timestamp");
   assert.ok(res.record.deliveryId, "Webhook must record deliveryId");
+});
+
+test("14.5b Webhook dispatcher uses the canonical Build Buds receiver when no URL override is configured", async () => {
+  const h = createHarness();
+  let deliveredUrl = "";
+  const env = { ...TEST_ENV, BUILD_BUDS_WEBHOOK_URL: "" };
+  const result = await enqueueAndDispatchSyncEvent({
+    eventType: "identity_link.approved",
+    entityType: "identity_link",
+    entityId: "req_default_webhook_url_01",
+    payload: { requestId: "req_default_webhook_url_01" },
+    idempotencyKey: "idem_default_webhook_url_01",
+    store: h.syncStore,
+    fetchFn: async (url) => {
+      deliveredUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ received: true, acknowledged: true }),
+      };
+    },
+    env,
+    now: h.getNow(),
+  });
+  assert.equal(
+    deliveredUrl,
+    "https://buildbuds.jaystarblissstudios.com/api/v1/integrations/jaystarbliss/webhooks"
+  );
+  assert.equal(result.record.status, "DELIVERED");
+  assert.ok(result.record.acknowledgedAt);
 });
 
 // =============================================================================

@@ -298,7 +298,16 @@ export async function dispatchSyncEventRecord(params: {
   const env = params.env || process.env;
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
-  const webhookUrl = String(env.BUILD_BUDS_WEBHOOK_URL || "").trim();
+  // The Build Buds receiver is a stable, first-party endpoint. Keep the URL
+  // overridable for staging/custom deployments, but never silently skip production
+  // identity/school events just because this non-secret URL was omitted in Netlify.
+  const configuredWebhookUrl = String(env.BUILD_BUDS_WEBHOOK_URL || "").trim();
+  const buildBudsBaseUrl = String(
+    env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com"
+  ).trim().replace(/\/+$/, "");
+  const webhookUrl =
+    configuredWebhookUrl ||
+    `${buildBudsBaseUrl}/api/v1/integrations/jaystarbliss/webhooks`;
   const { current: webhookKey } = getBuildBudsWebhookKeys(env);
   const deliveryId = params.record.deliveryId || params.record.eventId;
 
@@ -309,7 +318,7 @@ export async function dispatchSyncEventRecord(params: {
       status: "SKIPPED_UNCONFIGURED",
       lastAttemptAt: nowIso,
       nextRetryAt: null,
-      lastError: "BUILD_BUDS_WEBHOOK_URL or BUILD_BUDS_WEBHOOK_SECRET is not configured.",
+      lastError: "BUILD_BUDS_WEBHOOK_SECRET is not configured.",
       updatedAt: nowIso,
     };
     await params.store.saveEvent(skipped);

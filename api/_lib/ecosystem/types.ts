@@ -214,6 +214,7 @@ export interface EcosystemIdentityLinkRecord {
 
 export interface BuildBudsIdentityLinkRequestRecord {
   requestId: string;
+  requestType?: "link" | "unlink";
   buildBudsUid: string;
   buildBudsDisplayName: string;
   buildBudsEmail: string | null;
@@ -274,6 +275,7 @@ export interface EcosystemIdentityAuditLogRecord {
     | "IDENTITY_LINK_SYNC_FAILED"
     | "IDENTITY_LINK_SYNC_RETRIED"
     | "IDENTITY_LINK_REPLACEMENT_REQUESTED"
+    | "IDENTITY_LINK_UNLINK_REQUEST_SUBMITTED"
     | "IDENTITY_LINK_UNLINKED"
     | "IDENTITY_LINK_REVOKED";
   actorUid: string;
@@ -318,6 +320,11 @@ export type EcosystemSyncEventType =
   | "school.suspended"
   | "school.deaffiliated"
   | "school.reactivated"
+  | "identity_link.approved"
+  | "identity_link.revoked"
+  | "identity_link.rejected"
+  | "identity_link.verification_requested"
+  // Legacy aliases remain available for already queued events.
   | "student.identity_link_approved"
   | "student.identity_link_revoked"
   | "student.entitlement_updated"
