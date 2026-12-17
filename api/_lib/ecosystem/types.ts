@@ -214,6 +214,7 @@ export interface EcosystemIdentityLinkRecord {
 
 export interface BuildBudsIdentityLinkRequestRecord {
   requestId: string;
+  requestType?: "link" | "unlink";
   buildBudsUid: string;
   buildBudsDisplayName: string;
   buildBudsEmail: string | null;
@@ -318,6 +319,9 @@ export type EcosystemSyncEventType =
   | "school.suspended"
   | "school.deaffiliated"
   | "school.reactivated"
+  | "identity_link.approved"
+  | "identity_link.revoked"
+  // Legacy aliases remain available for already queued events.
   | "student.identity_link_approved"
   | "student.identity_link_revoked"
   | "student.entitlement_updated"

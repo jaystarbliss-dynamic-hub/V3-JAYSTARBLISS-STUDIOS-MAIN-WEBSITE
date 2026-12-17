@@ -407,6 +407,13 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
   assert.equal("errorCode" in approveFail, false);
   assert.equal(approveFail.request.status, "SYNC_FAILED");
   assert.equal(approveFail.link.privateHubEligible, false, "Approving identity link MUST NOT grant Private Hub access");
+  const approvalEvent = Array.from(h.syncStore.events.values()).find(
+    (event) => event.eventType === "identity_link.approved"
+  );
+  assert.ok(approvalEvent, "Approval must emit the canonical identity_link.approved event");
+  assert.equal(approvalEvent.payload.linkStatus, "APPROVED_SYNC_PENDING");
+  assert.equal(approvalEvent.payload.identityStatus, "identity_verified");
+  assert.equal(approvalEvent.payload.privateHubAccess, false);
 
   // 6. Retry sync succeeds (HTTP 200 without explicit ack -> APPROVED_SYNC_PENDING; then explicit /ack -> ACTIVE)
   const retryPending = await retryIdentityLinkSync({
@@ -485,6 +492,54 @@ test("14.2 Identity-link two-sided approval workflow, Super Admin RBAC, 1-to-1 u
   assert.ok(actions.includes("IDENTITY_LINK_APPROVED"));
   assert.ok(actions.includes("IDENTITY_LINK_SYNC_RETRIED"));
   assert.ok(actions.includes("IDENTITY_LINK_SYNC_ACKNOWLEDGED"));
+
+  // 10. Build Buds admins can request unlink, but only Jaystarbliss Super Admin can approve it.
+  const unlinkPath = "/api/v1/integrations/build-buds/identity-link-revoke-requests";
+  const unlinkPayload = {
+    requestId: "bb_unlink_req_001",
+    idempotencyKey: "bb_unlink_req_001",
+    buildBudsUid: "bb_uid_zainab_1",
+    jaystarblissStudentId: "stu_001",
+    reason: "Guardian requested account unlink.",
+    requestedByBuildBudsAdmin: {
+      adminId: "bb_admin_1",
+      adminName: "Build Buds Moderator",
+      adminEmail: "moderator@buildbuds.example",
+    },
+  };
+  const unlinkBody = JSON.stringify(unlinkPayload);
+  const unlinkSubmission = await h.handler({
+    httpMethod: "POST",
+    path: unlinkPath,
+    headers: h.signHeaders({ method: "POST", path: unlinkPath, rawBody: unlinkBody }),
+    body: unlinkBody,
+  });
+  assert.equal(unlinkSubmission.statusCode, 201);
+  assert.equal(JSON.parse(unlinkSubmission.body).request.status, "PENDING_JAYSTARBLISS_APPROVAL");
+
+  const unlinkApproval = await reviewBuildBudsIdentityLinkRequest({
+    requestId: "bb_unlink_req_001",
+    decision: "approve",
+    reviewNote: "Unlink approved after identity verification.",
+    actor: {
+      adminUid: "sa_01",
+      adminName: "John Rufai",
+      adminEmail: "johnrufai242@gmail.com",
+      role: "super_admin",
+      isSuperAdmin: true,
+    },
+    studentAdapter: h.studentAdapter,
+    identityStore: h.identityLinkStore,
+    syncStore: h.syncStore,
+    env: TEST_ENV,
+    now: h.getNow(),
+  });
+  assert.equal("errorCode" in unlinkApproval, false);
+  assert.equal(unlinkApproval.request.status, "REVOKED");
+  assert.equal(unlinkApproval.link?.linkStatus, "REVOKED");
+  assert.ok(Array.from(h.syncStore.events.values()).some(
+    (event) => event.eventType === "identity_link.revoked"
+  ));
 });
 
 // =============================================================================
