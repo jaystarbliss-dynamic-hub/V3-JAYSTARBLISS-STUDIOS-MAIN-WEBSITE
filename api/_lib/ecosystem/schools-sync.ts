@@ -304,7 +304,7 @@ export async function dispatchSyncEventRecord(params: {
   const configuredWebhookUrl = String(env.BUILD_BUDS_WEBHOOK_URL || "").trim();
   const buildBudsBaseUrl = String(
     env.BUILD_BUDS_BASE_URL || "https://buildbuds.jaystarblissstudios.com"
-  ).trim().replace(/\\/+$/, "");
+  ).trim().replace(/\/+$/, "");
   const webhookUrl =
     configuredWebhookUrl ||
     `${buildBudsBaseUrl}/api/v1/integrations/jaystarbliss/webhooks`;
