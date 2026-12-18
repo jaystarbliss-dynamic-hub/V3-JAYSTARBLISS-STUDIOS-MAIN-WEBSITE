@@ -36,6 +36,11 @@ import {
   deduplicatePendingRequest,
   invalidatePortalCacheByTag,
 } from './portalDataCache';
+import {
+  doesStudentDocBelongToParent,
+  isValidIdentityToken,
+  namesAreCompatible,
+} from './parentChildHelpers';
 
 const toIso = (val: any): string | null => {
   if (!val) return null;
@@ -598,6 +603,7 @@ export async function resolveParentLinkedChildren(
       const arr = [
         ...(Array.isArray(uData.children) ? uData.children : []),
         ...(Array.isArray(uData.linkedStudentIds) ? uData.linkedStudentIds : []),
+        ...(Array.isArray(uData.linkedStudentUids) ? uData.linkedStudentUids : []),
         ...(Array.isArray(uData.studentIds) ? uData.studentIds : []),
       ];
       arr.forEach((cid: any) => {
@@ -611,6 +617,7 @@ export async function resolveParentLinkedChildren(
       const arr = [
         ...(Array.isArray(pData.children) ? pData.children : []),
         ...(Array.isArray(pData.linkedStudentIds) ? pData.linkedStudentIds : []),
+        ...(Array.isArray(pData.linkedStudentUids) ? pData.linkedStudentUids : []),
         ...(Array.isArray(pData.studentIds) ? pData.studentIds : []),
       ];
       arr.forEach((cid: any) => {
@@ -685,7 +692,7 @@ export async function resolveParentLinkedChildren(
       const raw = d.data() || {};
       if (path === 'enrollment_requests') {
         enrollmentDocs.push({ id: d.id, data: raw });
-      } else if (!isInactiveChild(raw)) {
+      } else if (!isInactiveChild(raw) && doesStudentDocBelongToParent(raw, parentUid, parentEmail)) {
         recordDocEntry(d.id, raw);
       }
     });
@@ -708,11 +715,13 @@ export async function resolveParentLinkedChildren(
             getDoc(doc(db, 'individualStudents', cid)).catch(() => null),
             getDoc(doc(db, 'students', cid)).catch(() => null),
           ]);
-          if (indDoc?.exists() && !isInactiveChild(indDoc.data() || {})) {
-            recordDocEntry(indDoc.id, indDoc.data() || {});
+          const indData = indDoc?.exists() ? indDoc.data() || {} : null;
+          if (indData && !isInactiveChild(indData) && doesStudentDocBelongToParent(indData, parentUid, parentEmail)) {
+            recordDocEntry(indDoc!.id, indData);
           }
-          if (stdDoc?.exists() && !isInactiveChild(stdDoc.data() || {})) {
-            recordDocEntry(stdDoc.id, stdDoc.data() || {});
+          const stdData = stdDoc?.exists() ? stdDoc.data() || {} : null;
+          if (stdData && !isInactiveChild(stdData) && doesStudentDocBelongToParent(stdData, parentUid, parentEmail)) {
+            recordDocEntry(stdDoc!.id, stdData);
           }
         })()
       );
@@ -751,17 +760,38 @@ export async function resolveParentLinkedChildren(
     ).replace(/\s+/g, ' ');
     if (!fullNameNorm) return;
 
-    const linkedId = norm(data.studentDocId || data.linkedStudentId || '');
-    const uidKey = norm(data.firebaseUid || data.userId || data.studentUid || '');
+    const parentIds = new Set(
+      [
+        norm(data.parentId),
+        norm(data.parentUid),
+        norm(data.parentUserId),
+        norm(data.guardianId),
+        norm(parentUid),
+      ].filter(Boolean)
+    );
+    const rawLinkedId = norm(data.studentDocId || data.linkedStudentId || '');
+    const linkedId =
+      rawLinkedId && isValidIdentityToken(rawLinkedId) && !parentIds.has(rawLinkedId)
+        ? rawLinkedId
+        : '';
+    const rawUid = norm(data.firebaseUid || data.studentUid || '');
+    const uidKey =
+      rawUid && isValidIdentityToken(rawUid) && !parentIds.has(rawUid)
+        ? rawUid
+        : '';
     const schoolKey = normLower(data.schoolId || 'private');
 
-    // Find if an existing entry matches by ID, UID, or same child name in same school
+    // Find if an existing entry matches by exact doc ID, verified linked ID/UID with compatible name, or same child name in same school
     let matchedKey: string | null = null;
     for (const [k, existing] of mergedByCanonicalKey.entries()) {
+      const sameDocId = existing.extraIds.has(docId) && existing.primaryId === docId;
+      const sameName = namesAreCompatible(existing.data, data);
       if (
-        existing.extraIds.has(docId) ||
-        (linkedId && existing.extraIds.has(linkedId)) ||
-        (uidKey && existing.extraIds.has(uidKey))
+        sameDocId ||
+        (sameName &&
+          (existing.extraIds.has(docId) ||
+            (linkedId && existing.extraIds.has(linkedId)) ||
+            (uidKey && existing.extraIds.has(uidKey))))
       ) {
         matchedKey = k;
         break;

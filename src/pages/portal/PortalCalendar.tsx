@@ -40,6 +40,7 @@ import {
   resolveOccurrenceMeetingLink,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
+import { doesStudentDocBelongToParent } from '../../lib/parentChildHelpers';
 
 type Schedule = CalendarScheduleItem & {
   id: string;
@@ -307,43 +308,53 @@ const PortalCalendar: React.FC = () => {
           };
 
           if (uid) {
-            const [iSnap, sSnap, pDoc, uDoc] = await Promise.all([
-              getDocs(query(collection(db, 'individualStudents'), where('parentId', '==', uid))).catch(() => ({ docs: [] } as any)),
-              getDocs(query(collection(db, 'students'), where('parentId', '==', uid))).catch(() => ({ docs: [] } as any)),
+            const linkFields = ['parentId', 'parentUid', 'parentUserId', 'guardianId'];
+            const [pDoc, uDoc, ...snaps] = await Promise.all([
               getDoc(doc(db, 'parents', uid)).catch(() => null),
               getDoc(doc(db, 'users', uid)).catch(() => null),
+              ...linkFields.flatMap((field) => [
+                getDocs(query(collection(db, 'individualStudents'), where(field, '==', uid))).catch(() => ({ docs: [] } as any)),
+                getDocs(query(collection(db, 'students'), where(field, '==', uid))).catch(() => ({ docs: [] } as any)),
+              ]),
             ]);
-            iSnap.docs.forEach((d: any) => absorbChildDoc(d.id, d.data()));
-            sSnap.docs.forEach((d: any) => absorbChildDoc(d.id, d.data()));
+            snaps.forEach((snap: any) => {
+              snap?.docs?.forEach((d: any) => absorbChildDoc(d.id, d.data()));
+            });
 
             const extraChildIds = new Set<string>();
             const collectChildEntry = (entry: any) => {
               const cid = typeof entry === 'string' ? entry : entry?.id || entry?.studentId || entry?.uid;
               if (cid) extraChildIds.add(String(cid).trim());
             };
-            if (pDoc?.exists() && Array.isArray(pDoc.data()?.children)) {
-              pDoc.data()!.children.forEach(collectChildEntry);
-            }
-            if (uDoc?.exists() && Array.isArray(uDoc.data()?.children)) {
-              uDoc.data()!.children.forEach(collectChildEntry);
-            }
+            const collectParentArrays = (data: any) => {
+              if (!data) return;
+              for (const key of ['children', 'linkedStudentIds', 'linkedStudentUids', 'studentIds']) {
+                if (Array.isArray(data[key])) data[key].forEach(collectChildEntry);
+              }
+            };
+            if (pDoc?.exists()) collectParentArrays(pDoc.data());
+            if (uDoc?.exists()) collectParentArrays(uDoc.data());
             for (const cid of Array.from(extraChildIds)) {
               const [cIndiv, cStud] = await Promise.all([
                 getDoc(doc(db, 'individualStudents', cid)).catch(() => null),
                 getDoc(doc(db, 'students', cid)).catch(() => null),
               ]);
-              if (cIndiv?.exists()) absorbChildDoc(cIndiv.id, cIndiv.data());
-              if (cStud?.exists()) absorbChildDoc(cStud.id, cStud.data());
+              if (cIndiv?.exists() && doesStudentDocBelongToParent(cIndiv.data(), uid, email)) absorbChildDoc(cIndiv.id, cIndiv.data());
+              if (cStud?.exists() && doesStudentDocBelongToParent(cStud.data(), uid, email)) absorbChildDoc(cStud.id, cStud.data());
             }
           }
 
           if (email) {
-            const [iByEmail, sByEmail] = await Promise.all([
-              getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', email))).catch(() => ({ docs: [] } as any)),
-              getDocs(query(collection(db, 'students'), where('parentEmail', '==', email))).catch(() => ({ docs: [] } as any)),
+            const emailLower = email.toLowerCase();
+            const [iByEmail, sByEmail, iByGuardian, sByGuardian] = await Promise.all([
+              getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', emailLower))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'students'), where('parentEmail', '==', emailLower))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'individualStudents'), where('guardianEmail', '==', emailLower))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'students'), where('guardianEmail', '==', emailLower))).catch(() => ({ docs: [] } as any)),
             ]);
-            iByEmail.docs.forEach((d: any) => absorbChildDoc(d.id, d.data()));
-            sByEmail.docs.forEach((d: any) => absorbChildDoc(d.id, d.data()));
+            [iByEmail, sByEmail, iByGuardian, sByGuardian].forEach((snap: any) => {
+              snap?.docs?.forEach((d: any) => absorbChildDoc(d.id, d.data()));
+            });
           }
 
           const resolvedChildren = Array.from(childrenMap.values());

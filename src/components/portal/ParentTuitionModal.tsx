@@ -24,6 +24,10 @@ export interface UnifiedParentStudent {
   tutorName?: string;
   tutorPayoutRate?: number;
   status: string;
+  parentId?: string;
+  parentUid?: string;
+  isSchoolStudent?: boolean;
+  schoolId?: string;
   schoolName?: string;
   age?: string;
   grade?: string;

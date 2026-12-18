@@ -84,7 +84,7 @@ export const handler: Handler = async (event) => {
 
     const body = JSON.parse(event.body || "{}");
     const action = normLower(body.action);
-    const childId = norm(body.childId);
+    const childId = norm(body.childId || body.studentId);
     const confirmText = norm(body.confirmText);
 
     if (!childId) {
@@ -103,7 +103,7 @@ export const handler: Handler = async (event) => {
     const explicitChildIds = new Set<string>();
     const collectExplicit = (data: Record<string, any> | undefined) => {
       if (!data) return;
-      for (const field of ["children", "linkedStudentIds", "studentIds"]) {
+      for (const field of ["children", "linkedStudentIds", "linkedStudentUids", "studentIds"]) {
         const arr = data[field];
         if (!Array.isArray(arr)) continue;
         arr.forEach((item: any) => {
@@ -164,7 +164,7 @@ export const handler: Handler = async (event) => {
         const data = snap.data() || {};
         const patch: Record<string, any> = { updatedAt: nowIso };
         let mutated = false;
-        for (const field of ["children", "linkedStudentIds", "studentIds"]) {
+        for (const field of ["children", "linkedStudentIds", "linkedStudentUids", "studentIds"]) {
           if (!Array.isArray(data[field])) continue;
           const filtered = data[field].filter((item: any) => {
             const val = norm(item && typeof item === "object" ? item.id || item.studentId : item);
@@ -222,10 +222,17 @@ export const handler: Handler = async (event) => {
         parentUserId: FieldValue.delete(),
         parentEmail: FieldValue.delete(),
         parentName: FieldValue.delete(),
+        parentPhone: FieldValue.delete(),
         guardianId: FieldValue.delete(),
         guardianEmail: FieldValue.delete(),
         guardianName: FieldValue.delete(),
         familyLinkedAt: FieldValue.delete(),
+        linkedToParentAt: FieldValue.delete(),
+        managedByParent: false,
+        parentCanMonitor: false,
+        parentCanPayOutsideServices: false,
+        unlinkedFromParent: true,
+        unlinkedAt: nowIso,
         unlinkedFromParentAt: nowIso,
         unlinkedFromParentId: callerUid,
         updatedAt: nowIso,

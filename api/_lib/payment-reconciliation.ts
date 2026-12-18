@@ -1,4 +1,8 @@
 import { adminDb } from "./firebase-admin";
+import {
+  classifyProgrammeBillingSource,
+  doesStudentDocBelongToParentStrict,
+} from "./billing-responsibility";
 import { FieldValue } from "firebase-admin/firestore";
 import {
   calculateCustomerCharge,
@@ -59,21 +63,7 @@ async function verifyAndLoadStudent(studentId: string, ownerId: string, ownerRol
     } else if (ownerRole === "school") {
       owned = asString(data.schoolId) === ownerId;
     } else {
-      const sParentId = asString(data.parentId || data.parentUid || data.parentUserId);
-      const sParentEmail = asString(data.parentEmail || data.guardianEmail).toLowerCase();
-      owned = (Boolean(sParentId) && sParentId === ownerId) || (Boolean(emailNorm) && sParentEmail === emailNorm);
-      if (!owned) {
-        const [uSnap, pSnap] = await Promise.all([
-          adminDb.collection("users").doc(ownerId).get().catch(() => null),
-          adminDb.collection("parents").doc(ownerId).get().catch(() => null)
-        ]);
-        const hasChild = (docData: any) => {
-          if (!docData) return false;
-          const list = [...(Array.isArray(docData.children) ? docData.children : []), ...(Array.isArray(docData.linkedStudentIds) ? docData.linkedStudentIds : [])];
-          return list.some((it: any) => asString(it && typeof it === "object" ? it.id || it.studentId : it) === studentId);
-        };
-        owned = hasChild(uSnap?.exists ? uSnap.data() : null) || hasChild(pSnap?.exists ? pSnap.data() : null);
-      }
+      owned = doesStudentDocBelongToParentStrict(data, ownerId);
     }
     if (!owned) throw new Error("PAYMENT_STUDENT_OWNER_MISMATCH");
     return { id: snap.id, ...data };
@@ -631,13 +621,40 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       if (!cId) throw new Error("PAYMENT_METADATA_INVALID");
       const studentDoc: Record<string, any> | null = await verifyAndLoadStudent(cId, userId, "parent", userRecord.email);
       if (!studentDoc) throw new Error("STUDENT_NOT_FOUND");
-      const resolved = await resolveTrustedStudentFeeAndTutor({
-        student: studentDoc,
-        programId: asString(rawItem?.programId),
-        programName: asString(rawItem?.programName),
-        config,
-        parentBilling: assignedBilling
-      });
+      const requestedEnrId = asString(rawItem?.programmeEnrollmentId);
+      let matchedEnrData: Record<string, any> | null = null;
+      if (requestedEnrId) {
+        const enrSnap = await adminDb.collection("programme_enrollments").doc(requestedEnrId).get().catch(() => null);
+        if (enrSnap?.exists) {
+          matchedEnrData = { id: enrSnap.id, ...(enrSnap.data() || {}) };
+        }
+      }
+      const billingSource = classifyProgrammeBillingSource(matchedEnrData || rawItem || null, studentDoc);
+      if (billingSource === "SCHOOL_FUNDED") {
+        throw new Error("SCHOOL_FUNDED_PROGRAMME_FORBIDDEN");
+      }
+      const resolved = matchedEnrData
+        ? {
+            amount: Number(
+              matchedEnrData.remainingBalance ??
+                matchedEnrData.agreedFee ??
+                matchedEnrData.tuitionFee ??
+                matchedEnrData.fee ??
+                matchedEnrData.amount ??
+                0
+            ),
+            tutorId: asString(matchedEnrData.tutorId || matchedEnrData.assignedTutorId || studentDoc.tutorId || studentDoc.assignedTutorId),
+            tutorName: asString(matchedEnrData.tutorName || matchedEnrData.assignedTutorName || studentDoc.tutorName || studentDoc.assignedTutorName || "Assigned Tutor"),
+            programId: asString(matchedEnrData.programId || rawItem?.programId || matchedEnrData.id),
+            programName: asString(matchedEnrData.programTitle || matchedEnrData.programName || rawItem?.programName || "Enrolled Programme"),
+          }
+        : await resolveTrustedStudentFeeAndTutor({
+            student: studentDoc,
+            programId: asString(rawItem?.programId),
+            programName: asString(rawItem?.programName),
+            config,
+            parentBilling: assignedBilling
+          });
       if (resolved.amount <= 0) throw new Error("PAYMENT_PLAN_INVALID");
       verifiedSelectedItems.push({
         id: asString(rawItem?.id || `${cId}_${resolved.programId}`),
@@ -645,10 +662,11 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         childName: asString(studentDoc.fullName || studentDoc.studentName || studentDoc.name || rawItem?.childName || "Enrolled Child"),
         programId: resolved.programId,
         programName: resolved.programName,
+        ...(matchedEnrData ? { programmeEnrollmentId: matchedEnrData.id } : {}),
         tutorId: resolved.tutorId,
         tutorName: resolved.tutorName || "Assigned Tutor",
         amount: resolved.amount
-      });
+      } as any);
     }
     const totalVerifiedBase = Number(verifiedSelectedItems.reduce((acc, it) => acc + it.amount, 0).toFixed(2));
     verifiedPrimaryTutorId = verifiedSelectedItems[0]?.tutorId || "";

@@ -22,6 +22,7 @@ import {
   normalizeClassName,
   resolvePartnerSchoolName,
 } from '../classes';
+import { doesStudentDocBelongToParent } from '../parentChildHelpers';
 import {
   fetchAcademicSchoolsFallback,
   fetchAcademicStudentsFallback,
@@ -318,21 +319,9 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
   ]);
 
   if (isParent) {
-    const registerLinkedIds = (src: any) => {
-      if (!src || typeof src !== 'object') return;
-      [src.children, src.linkedStudentIds, src.linkedStudentUids].forEach((arr) => {
-        if (Array.isArray(arr)) {
-          arr.forEach((id) => {
-            const cleaned = norm(id);
-            if (cleaned) parentLinkedStudentIds.add(cleaned);
-          });
-        }
-      });
-    };
-    registerLinkedIds(userDocData);
-    if (parentProfileSnap?.exists()) {
-      registerLinkedIds(parentProfileSnap.data());
-    }
+    // Do not pre-seed parentLinkedStudentIds from potentially stale parent arrays;
+    // parent ownership is strictly verified against each student document below.
+    void parentProfileSnap;
   }
 
   const allStudentRows: Array<{ id: string; data: Record<string, any> }> = [
@@ -371,12 +360,17 @@ export async function resolveReportAuthorityContext(overrideRoleHint?: string): 
     }
 
     if (isParent) {
-      const parentMatch =
-        norm(data.parentId || data.parentUid || data.clientId) === uid ||
-        allIds.some((sid) => parentLinkedStudentIds.has(sid)) ||
-        (email && normLower(data.parentEmail || data.guardianEmail) === email);
-      if (parentMatch) {
-        allIds.forEach((sid) => parentLinkedStudentIds.add(sid));
+      if (doesStudentDocBelongToParent(data, uid, email)) {
+        const verifiedChildIds = [
+          id,
+          norm(data.id),
+          norm(data.uid),
+          norm(data.firebaseUid),
+          norm(data.studentUid),
+          norm(data.linkedStudentId),
+          norm(data.studentDocId),
+        ].filter(Boolean);
+        verifiedChildIds.forEach((sid) => parentLinkedStudentIds.add(sid));
       }
     }
 
@@ -617,6 +611,7 @@ export async function fetchReportingLearnersAndSchools(
     const pName = norm(
       data.fullName || data.name || data.parentName || data.guardianName || data.displayName || ''
     );
+    if (data?.isDuplicate === true) return;
     const pEmail = normLower(data.email || data.parentEmail || data.guardianEmail || '');
     if (!pUid && !pEmail && !pName) return;
     const entry = {
@@ -627,19 +622,6 @@ export async function fetchReportingLearnersAndSchools(
     if (docId) parentById.set(docId, entry);
     if (pUid) parentById.set(pUid, entry);
     if (pEmail) parentByEmail.set(pEmail, entry);
-
-    const linkedIds = [
-      ...(Array.isArray(data.studentIds) ? data.studentIds : []),
-      ...(Array.isArray(data.linkedStudentIds) ? data.linkedStudentIds : []),
-      ...(Array.isArray(data.childrenIds) ? data.childrenIds : []),
-      ...(Array.isArray(data.children)
-        ? data.children.map((c: any) => (typeof c === 'object' ? c?.id || c?.studentId : c))
-        : []),
-    ];
-    linkedIds.forEach((sid) => {
-      const cleanSid = norm(sid);
-      if (cleanSid) parentByStudentId.set(cleanSid, entry);
-    });
   };
 
   parentDocs.forEach(({ id, data }) => registerParentRecord(id, data));

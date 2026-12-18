@@ -8,7 +8,7 @@ import {
   MessageSquare, Layers, BookOpen, 
   Briefcase, FolderOpen, Gamepad2, FileText, 
   Bell, Activity, Search, ChevronsUpDown,
-  ExternalLink, CalendarDays, Library, ShieldCheck,
+  ExternalLink, CalendarDays, Library, ShieldCheck, ShieldAlert,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
   HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
   Globe, Compass, Code2
@@ -442,6 +442,7 @@ const AdminLayout: React.FC = () => {
         { name: "Approvals & Requests", href: "/admin/approvals", icon: UserCheck, desc: "Student, tutor & enrollment approvals" },
         { name: "Scholars & Students", href: "/admin/students", icon: GraduationCap, desc: "Student credentials & individual dispatches" },
         { name: "Billings / Fees", href: "/admin/billing", icon: CreditCard, desc: "Tuition transactions, treasury & ledger" },
+        { name: "Restrictions & Guardrails", href: "/admin/billing?view=subscriptions", icon: ShieldAlert, desc: "Portal locks, manual payments & subscriptions" },
         { name: "Agreements Centre", href: "/admin/agreements", icon: FileText, desc: "Proposals, communiqués & institutional contracts" },
         { name: "Faculty & Staff", href: "/admin/staff", icon: Users, desc: "Staff invitations & faculty curriculum" },
         { name: "Tutor Subjects", href: "/admin/tutor-subjects", icon: Award, desc: "Approve subjects & find matching tutors" },
@@ -537,6 +538,7 @@ const AdminLayout: React.FC = () => {
           sectionTitle: "Portals & Academic Hub",
           items: [
             { name: "Billings / Fees", href: "/admin/billing", icon: CreditCard, desc: "Tuition transactions, treasury & ledger" },
+            { name: "Restrictions & Guardrails", href: "/admin/billing?view=subscriptions", icon: ShieldAlert, desc: "Portal locks, manual payments & subscriptions" },
             { name: "Approvals & Requests", href: "/admin/approvals", icon: UserCheck, desc: "Enrollment & fee approvals" },
             { name: "Agreements Centre", href: "/admin/agreements", icon: FileText, desc: "Proposals, communiqués & institutional contracts" },
           ]

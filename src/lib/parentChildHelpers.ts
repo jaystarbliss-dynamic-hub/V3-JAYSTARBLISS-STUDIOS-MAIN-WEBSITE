@@ -146,22 +146,141 @@ export function extractMeetingLinkAndCleanSchedule(
   };
 }
 
+const PLACEHOLDER_IDENTITY_VALUES = new Set([
+  '',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+  'pending',
+  'tbd',
+  'unknown',
+  'student',
+  'scholar',
+  'learner',
+  'child',
+  'admin',
+  'parent',
+  'user',
+  '0',
+  '-',
+  '--',
+  'nil',
+]);
+
+export function isValidIdentityToken(raw: unknown): boolean {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean || clean.length < 3) return false;
+  return !PLACEHOLDER_IDENTITY_VALUES.has(clean);
+}
+
+const IGNORED_NAME_WORDS = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'jr', 'sr', 'the', 'student', 'learner', 'scholar']);
+
+function extractNameWords(data: Record<string, any> | null | undefined): string[] {
+  if (!data || typeof data !== 'object') return [];
+  const rawName = String(data.fullName || data.studentName || data.name || data.childName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ');
+  return rawName
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !IGNORED_NAME_WORDS.has(w));
+}
+
+/**
+ * Returns true when two student records have compatible names (or at least one lacks a name).
+ * Prevents unrelated learners (e.g., "Amanullah Adeniyi" and "Robinson Ogeh") from ever being
+ * merged together due to a polluted/shared legacy ID or placeholder field.
+ */
+export function namesAreCompatible(
+  a: Record<string, any> | null | undefined,
+  b: Record<string, any> | null | undefined
+): boolean {
+  const wordsA = extractNameWords(a);
+  const wordsB = extractNameWords(b);
+  if (wordsA.length === 0 || wordsB.length === 0) return true;
+  const setB = new Set(wordsB);
+  return wordsA.some((w) => setB.has(w));
+}
+
+/**
+ * Strictly verifies whether a student document explicitly belongs to the given parent account.
+ * Never trusts stale IDs sitting inside `parents/{uid}` arrays alone.
+ */
+export function doesStudentDocBelongToParent(
+  data: Record<string, any> | null | undefined,
+  parentUid: string,
+  parentEmail?: string
+): boolean {
+  if (!data || typeof data !== 'object') return false;
+  if (isDeletedOrUnlinkedChildRecord(data)) return false;
+
+  const cleanUid = String(parentUid || '').trim();
+  const cleanEmail = String(parentEmail || '').trim().toLowerCase();
+
+  const docParentIds = [
+    data.parentId,
+    data.parentUid,
+    data.parentUserId,
+    data.guardianId,
+  ]
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+
+  if (cleanUid && docParentIds.includes(cleanUid)) {
+    return true;
+  }
+
+  // Only fall back to email match if the doc is NOT explicitly linked to a different parent UID
+  const hasExplicitDifferentParentUid =
+    Boolean(cleanUid) &&
+    docParentIds.some((id) => !id.includes('@') && id !== cleanUid);
+  if (hasExplicitDifferentParentUid) {
+    return false;
+  }
+
+  if (cleanEmail) {
+    const pEmail = String(data.parentEmail || '').trim().toLowerCase();
+    const gEmail = String(data.guardianEmail || '').trim().toLowerCase();
+    const pIdAsEmail = String(data.parentId || '').trim().toLowerCase();
+    if (pEmail === cleanEmail || gEmail === cleanEmail || pIdAsEmail === cleanEmail) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Extracts all stable, namespaced identity tokens for a child student record so mirrored
- * copies across `students` and `individualStudents` (even when one lacks `linkedStudentId`
- * or `studentDocId`) always collapse into a single child entry.
+ * copies across `students` and `individualStudents` collapse into a single child entry.
  *
- * Intentionally excludes `parentEmail` from student email tokens so siblings sharing a
- * parent's email address are never falsely merged together.
+ * Intentionally excludes:
+ * - `parentEmail` (siblings share a parent's email)
+ * - `accessCode` (legacy/placeholder codes are not guaranteed unique)
+ * - `enrollmentRequestId` (multi-child/retried requests can share an ID)
+ * - `userId` (often holds parent/admin/creator UID on legacy docs)
+ * - Any value equal to the document's own parent/guardian UID
  */
 export function collectChildIdentityTokens(
   docId: string,
   data: Record<string, any> | null | undefined
 ): string[] {
   const tokens = new Set<string>();
+  const parentIds = new Set<string>();
+  if (data && typeof data === 'object') {
+    [data.parentId, data.parentUid, data.parentUserId, data.guardianId].forEach((v) => {
+      const clean = String(v ?? '').trim().toLowerCase();
+      if (clean) parentIds.add(clean);
+    });
+  }
+
   const add = (prefix: string, raw: unknown) => {
     const clean = String(raw ?? '').trim().toLowerCase();
-    if (clean) tokens.add(`${prefix}:${clean}`);
+    if (!isValidIdentityToken(clean)) return;
+    if ((prefix === 'id' || prefix === 'uid') && parentIds.has(clean)) return;
+    tokens.add(`${prefix}:${clean}`);
   };
 
   add('id', docId);
@@ -170,17 +289,13 @@ export function collectChildIdentityTokens(
   add('id', data.id);
   add('id', data.linkedStudentId);
   add('id', data.studentDocId);
-  add('id', data.studentId);
-  add('id', data.parentChildId);
   add('uid', data.firebaseUid);
   add('uid', data.studentUid);
   add('u', data.username);
-  add('code', data.accessCode);
-  add('req', data.enrollmentRequestId);
 
   const studentEmail = String(data.email || '').trim().toLowerCase();
   const parentEmail = String(data.parentEmail || data.guardianEmail || '').trim().toLowerCase();
-  if (studentEmail && studentEmail !== parentEmail) {
+  if (studentEmail && studentEmail.includes('@') && studentEmail !== parentEmail) {
     add('email', studentEmail);
   }
 
@@ -212,6 +327,7 @@ export function createParentChildDeduplicator<
 >(): ParentChildDeduplicator<T> {
   const recordsByKey = new Map<string, T>();
   const tokenToKey = new Map<string, string>();
+  const docIdByKey = new Map<string, Set<string>>();
 
   const bindTokens = (tokens: string[], canonicalKey: string) => {
     for (const token of tokens) {
@@ -222,6 +338,7 @@ export function createParentChildDeduplicator<
   const add = (docId: string, data: Record<string, any>, normalizedPatch?: Partial<T>) => {
     if (isDeletedOrUnlinkedChildRecord(data)) return;
 
+    const cleanDocId = String(docId || '').trim().toLowerCase();
     const targetId = String(
       data.linkedStudentId || data.studentDocId || data.id || docId
     ).trim();
@@ -232,7 +349,19 @@ export function createParentChildDeduplicator<
     for (const token of tokens) {
       const foundKey = tokenToKey.get(token);
       if (foundKey && recordsByKey.has(foundKey)) {
-        matchedKeys.add(foundKey);
+        const existing = recordsByKey.get(foundKey)!;
+        const existingDocIds = docIdByKey.get(foundKey);
+        const sameExactDocId = Boolean(cleanDocId && existingDocIds?.has(cleanDocId));
+        if (sameExactDocId || namesAreCompatible(existing, data)) {
+          matchedKeys.add(foundKey);
+        } else {
+          console.warn(
+            `[ParentChildDeduplicator] Refused to merge unrelated records on token "${token}":`,
+            existing.fullName || existing.name,
+            'vs',
+            data.fullName || data.name
+          );
+        }
       }
     }
 
@@ -244,8 +373,13 @@ export function createParentChildDeduplicator<
     };
 
     if (matchedKeys.size === 0) {
-      const canonicalKey = `id:${targetId.toLowerCase()}`;
+      // Ensure unique canonical key even if a conflicting record already used targetId
+      let canonicalKey = `id:${targetId.toLowerCase()}`;
+      if (recordsByKey.has(canonicalKey)) {
+        canonicalKey = `doc:${cleanDocId || `${targetId.toLowerCase()}_${recordsByKey.size}`}`;
+      }
       recordsByKey.set(canonicalKey, incomingPayload as T);
+      docIdByKey.set(canonicalKey, new Set(cleanDocId ? [cleanDocId] : []));
       bindTokens(tokens, canonicalKey);
       tokenToKey.set(canonicalKey, canonicalKey);
       return;
@@ -254,19 +388,23 @@ export function createParentChildDeduplicator<
     const matchedKeyList = Array.from(matchedKeys);
     const primaryKey = matchedKeyList[0];
     let merged = recordsByKey.get(primaryKey)!;
+    const primaryDocIds = docIdByKey.get(primaryKey) || new Set<string>();
+    if (cleanDocId) primaryDocIds.add(cleanDocId);
 
-    // Transitive merge if this doc bridges two previously separate keys
+    // Transitive merge if this doc bridges two previously separate compatible keys
     for (let i = 1; i < matchedKeyList.length; i += 1) {
       const secondaryKey = matchedKeyList[i];
       const secondary = recordsByKey.get(secondaryKey);
-      if (secondary) {
+      if (secondary && namesAreCompatible(merged, secondary)) {
         const secondaryActive = String(secondary.status || '').trim().toLowerCase() === 'active';
         const mergedActive = String(merged.status || '').trim().toLowerCase() === 'active';
         merged = mergeDefinedRecordFields(merged, secondary, secondaryActive && !mergedActive);
+        docIdByKey.get(secondaryKey)?.forEach((d) => primaryDocIds.add(d));
         recordsByKey.delete(secondaryKey);
-      }
-      for (const [tok, k] of tokenToKey.entries()) {
-        if (k === secondaryKey) tokenToKey.set(tok, primaryKey);
+        docIdByKey.delete(secondaryKey);
+        for (const [tok, k] of tokenToKey.entries()) {
+          if (k === secondaryKey) tokenToKey.set(tok, primaryKey);
+        }
       }
     }
 
@@ -276,6 +414,7 @@ export function createParentChildDeduplicator<
     nextRecord.id = String(merged.id || targetId).trim();
 
     recordsByKey.set(primaryKey, nextRecord);
+    docIdByKey.set(primaryKey, primaryDocIds);
     bindTokens(tokens, primaryKey);
   };
 

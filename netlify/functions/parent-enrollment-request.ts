@@ -2,6 +2,10 @@ import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { sendActionableNotificationEmail } from '../../api/_lib/email';
+import {
+  doesStudentDocBelongToParentStrict,
+  isSchoolStudentRecord,
+} from '../../api/_lib/billing-responsibility';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -128,12 +132,7 @@ export const handler: Handler = async event => {
         const snap = await adminDb.collection(colName).doc(studentId).get().catch(() => null);
         if (!snap?.exists) continue;
         const sData = snap.data() || {};
-        const sParentId = String(sData.parentId || sData.parentUid || sData.parentUserId || sData.guardianId || '').trim();
-        const sParentEmail = String(sData.parentEmail || sData.guardianEmail || '').toLowerCase().trim();
-        const isLinked =
-          (Boolean(sParentId) && sParentId === decoded.uid) ||
-          (Boolean(parentEmailNorm) && Boolean(sParentEmail) && sParentEmail === parentEmailNorm) ||
-          explicitChildIds.has(studentId);
+        const isLinked = doesStudentDocBelongToParentStrict(sData, decoded.uid);
         if (!isLinked) {
           return json(403, {
             code: 'CHILD_NOT_LINKED_TO_PARENT',
@@ -224,7 +223,16 @@ export const handler: Handler = async event => {
       parentId: decoded.uid,
       parentEmail: parentEmailNorm,
       parentName: clean(parent.name || parent.displayName || '', 160),
+      ...(verifiedChild && isSchoolStudentRecord(verifiedChild)
+        ? {
+            affiliatedSchoolId: clean(verifiedChild.schoolId || '', 120) || null,
+            affiliatedSchoolName: clean(verifiedChild.schoolName || '', 160) || null,
+            isLinkedSchoolStudent: true,
+          }
+        : {}),
       billingResponsibility: 'PARENT_FUNDED',
+      parentSelected: true,
+      enrolledByParent: true,
       paymentStatus: 'UNPAID',
       status: 'pending',
       createdAt: now,

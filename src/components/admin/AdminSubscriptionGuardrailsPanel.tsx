@@ -32,6 +32,10 @@ import {
   UnlockRestrictionsModal,
   type RestrictionModalTarget,
 } from './AdminRestrictionModals';
+import {
+  AdminAccountBillingDrawer,
+  type AccountDrawerTarget,
+} from './AdminAccountBillingDrawer';
 
 interface AdminSubscriptionGuardrailsPanelProps {
   onBack: () => void;
@@ -99,6 +103,9 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
     proofUrl: '',
   });
   const [submittingManual, setSubmittingManual] = useState(false);
+
+  // Account Details Inspector Drawer (Parent children, school vs parent, multi-child payment)
+  const [inspectedTarget, setInspectedTarget] = useState<AccountDrawerTarget | null>(null);
 
   // Override / Exemption Modal State
   const [overrideTarget, setOverrideTarget] = useState<any | null>(null);
@@ -806,6 +813,22 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
                           </td>
                           <td className="px-4 py-3.5 text-right">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {sub.accountType !== 'SCHOOL_ADMIN' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setInspectedTarget({
+                                      accountType: sub.accountType,
+                                      accountId: sub.accountId || sub.parentId || sub.studentId || sub.schoolId || sub.id,
+                                      parentId: sub.parentId || (sub.accountType === 'PARENT' ? sub.accountId : null),
+                                      accountName: sub.accountName || sub.studentName || 'Account',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#14284B]/30 dark:border-white/25 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/15 text-[#14284B] dark:text-white text-[11px] font-bold cursor-pointer transition-colors"
+                                >
+                                  Details
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setApplyRestrictionTargets([toRestrictionTarget(sub)])}
@@ -1704,6 +1727,35 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
           void loadData();
           onRefreshParent?.();
         }}
+      />
+
+      {/* DRAWER: ACCOUNT BILLING INSPECTOR (Parent children, school vs parent, multi-child manual payment) */}
+      <AdminAccountBillingDrawer
+        open={Boolean(inspectedTarget)}
+        target={inspectedTarget}
+        onClose={() => setInspectedTarget(null)}
+        onRefreshParent={() => {
+          void loadData();
+          onRefreshParent?.();
+        }}
+        onOpenLock={(t) =>
+          setApplyRestrictionTargets([
+            {
+              accountType: (t.accountType === 'PARENT_CHILD' ? 'PARENT_CHILD' : t.accountType) as any,
+              accountId: t.accountId,
+              accountName: t.accountName,
+              parentId: t.parentId || null,
+            },
+          ])
+        }
+        onOpenManageRestrictions={(t) =>
+          setUnlockRestrictionTarget({
+            accountType: (t.accountType === 'PARENT_CHILD' ? 'PARENT_CHILD' : t.accountType) as any,
+            accountId: t.accountId,
+            accountName: t.accountName,
+            parentId: t.parentId || null,
+          })
+        }
       />
     </div>
   );

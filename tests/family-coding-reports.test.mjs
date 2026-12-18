@@ -17,6 +17,11 @@ import {
   getRecentMonthOptions,
 } from '../src/lib/adminCodingLabAnalytics.ts';
 import { buildStudentCodingLabReport } from '../src/lib/tutorCodingLabAnalytics.ts';
+import {
+  createParentChildDeduplicator,
+  doesStudentDocBelongToParent,
+  namesAreCompatible,
+} from '../src/lib/parentChildHelpers.ts';
 
 test('Family linking transfers Private learner billing to parent while preserving School learner identity', () => {
   const privateLearner = {
@@ -301,3 +306,51 @@ test('UI and routing enforce strict billing transfer, report privacy, Parent Cod
   const studioSrc = fs.readFileSync(path.resolve('src/pages/portal/CodingLabStudioPage.tsx'), 'utf8');
   assert.match(studioSrc, /AdminCodingLabAnalyticsPanel/);
 });
+
+test('Parent child identity matching rejects polluted tokens, incompatible names, and wrong-parent records', () => {
+  const amanullah = {
+    fullName: 'Amanullah Adeniyi',
+    parentId: 'parent-aminat',
+    parentEmail: 'anney4real@yahoo.com',
+    accessCode: 'N/A',
+    userId: 'shared-legacy-uid',
+    studentId: 'STU-001',
+    status: 'active',
+  };
+  const robinson = {
+    fullName: 'Robinson Ogeh',
+    parentId: 'parent-other',
+    parentEmail: 'anney4real@yahoo.com', // stale polluted email
+    accessCode: 'N/A',
+    userId: 'shared-legacy-uid',
+    studentId: 'STU-001',
+    username: 'okemena',
+    status: 'active',
+  };
+
+  assert.equal(namesAreCompatible(amanullah, robinson), false);
+  assert.equal(namesAreCompatible(amanullah, { fullName: 'Amanullah A. Adeniyi' }), true);
+
+  // Strict ownership check rejects Robinson even with matching stale email
+  assert.equal(doesStudentDocBelongToParent(amanullah, 'parent-aminat', 'anney4real@yahoo.com'), true);
+  assert.equal(doesStudentDocBelongToParent(robinson, 'parent-aminat', 'anney4real@yahoo.com'), false);
+  assert.equal(doesStudentDocBelongToParent(robinson, 'parent-other', ''), true);
+
+  // Deduplicator never merges incompatible students sharing placeholder/polluted fields
+  const deduper = createParentChildDeduplicator();
+  deduper.add('doc-amanullah', amanullah);
+  deduper.add('doc-robinson', robinson);
+  const results = deduper.values();
+  assert.equal(results.length, 2);
+  assert.deepEqual(
+    results.map((r) => r.fullName).sort(),
+    ['Amanullah Adeniyi', 'Robinson Ogeh']
+  );
+
+  // Even if two records collide on the same linkedStudentId, incompatible names must NOT merge
+  const collisionDeduper = createParentChildDeduplicator();
+  collisionDeduper.add('doc-a', { ...amanullah, linkedStudentId: 'collided-id' });
+  collisionDeduper.add('doc-b', { ...robinson, linkedStudentId: 'collided-id' });
+  assert.equal(collisionDeduper.values().length, 2);
+});
+

@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { lazyWithRetry as lazy } from "./utils/lazyWithRetry";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "./lib/firebase";
 import {

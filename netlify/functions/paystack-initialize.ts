@@ -30,6 +30,10 @@ import {
   loadSchoolRosterCountAndProgrammeSubs,
   type SchoolProgrammeAllocationItem,
 } from "../../api/_lib/school-programme-entitlement";
+import {
+  classifyProgrammeBillingSource,
+  doesStudentDocBelongToParentStrict,
+} from "../../api/_lib/billing-responsibility";
 
 const tokenFromEvent = (event: any) => {
   const h = event.headers?.authorization || event.headers?.Authorization || "";
@@ -87,38 +91,7 @@ async function verifyParentOwnsStudent(
     const sParentId = String(
       data.parentId || data.parentUid || data.parentUserId || data.guardianId || ""
     ).trim();
-    const sParentEmail = String(data.parentEmail || data.guardianEmail || "")
-      .trim()
-      .toLowerCase();
-
-    let owned =
-      (Boolean(sParentId) && sParentId === parentUid) ||
-      (Boolean(emailNorm) && Boolean(sParentEmail) && sParentEmail === emailNorm);
-
-    if (!owned) {
-      const [uSnap, pSnap] = await Promise.all([
-        adminDb.collection("users").doc(parentUid).get().catch(() => null),
-        adminDb.collection("parents").doc(parentUid).get().catch(() => null),
-      ]);
-      const checkList = (docData: any) => {
-        if (!docData) return false;
-        const arr = [
-          ...(Array.isArray(docData.children) ? docData.children : []),
-          ...(Array.isArray(docData.linkedStudentIds) ? docData.linkedStudentIds : []),
-          ...(Array.isArray(docData.studentIds) ? docData.studentIds : []),
-        ];
-        return arr.some(
-          (item: any) =>
-            String(
-              item && typeof item === "object" ? item.id || item.studentId : item || ""
-            ).trim() === studentId
-        );
-      };
-      owned =
-        checkList(uSnap?.exists ? uSnap.data() : null) ||
-        checkList(pSnap?.exists ? pSnap.data() : null);
-    }
-
+    const owned = doesStudentDocBelongToParentStrict(data, parentUid);
     if (!owned) {
       throw new Error("FORBIDDEN_STUDENT_ACCESS");
     }
@@ -755,13 +728,62 @@ export const handler: Handler = async (event) => {
         if (!studentDoc) {
           return json(404, { error: "Selected student record was not found." });
         }
-        const resolved = await resolveTrustedStudentFeeAndTutor({
-          student: studentDoc,
-          programId: String(rawItem?.programId || ""),
-          programName: String(rawItem?.programName || ""),
-          config,
-          parentBilling: assignedBilling,
+
+        // Check if this item references a specific programme_enrollments record
+        let matchedEnrData: Record<string, any> | null = null;
+        const requestedEnrId = String(rawItem?.programmeEnrollmentId || "").trim();
+        if (requestedEnrId) {
+          const enrSnap = await adminDb.collection("programme_enrollments").doc(requestedEnrId).get().catch(() => null);
+          if (enrSnap?.exists) {
+            matchedEnrData = { id: enrSnap.id, ...(enrSnap.data() || {}) };
+          }
+        }
+        const enrolledList = Array.isArray(studentDoc.enrolledPrograms) ? studentDoc.enrolledPrograms : [];
+        const matchedProgEntry = enrolledList.find((ep: any) => {
+          if (!ep || typeof ep !== "object") return false;
+          const pId = String(ep.id || ep.programId || "").trim();
+          const pName = String(ep.name || ep.programName || ep.title || "").trim().toLowerCase();
+          return (
+            (rawItem?.programId && pId === String(rawItem.programId).trim()) ||
+            (rawItem?.programName && pName === String(rawItem.programName).trim().toLowerCase())
+          );
         });
+        const billingSource = classifyProgrammeBillingSource(matchedEnrData || matchedProgEntry || null, studentDoc);
+        if (billingSource === "SCHOOL_FUNDED") {
+          return json(403, {
+            code: "SCHOOL_FUNDED_PROGRAMME",
+            error: "School-sponsored programmes are billed to the affiliated school and cannot be charged to a parent account.",
+          });
+        }
+        if (billingSource === "COMPLIMENTARY") {
+          return json(400, {
+            code: "COMPLIMENTARY_PROGRAMME",
+            error: "Complimentary programmes do not require payment.",
+          });
+        }
+
+        const resolved = matchedEnrData
+          ? {
+              amount: Number(
+                matchedEnrData.remainingBalance ??
+                  matchedEnrData.agreedFee ??
+                  matchedEnrData.tuitionFee ??
+                  matchedEnrData.fee ??
+                  matchedEnrData.amount ??
+                  0
+              ),
+              tutorId: String(matchedEnrData.tutorId || matchedEnrData.assignedTutorId || studentDoc.tutorId || studentDoc.assignedTutorId || "").trim(),
+              tutorName: String(matchedEnrData.tutorName || matchedEnrData.assignedTutorName || studentDoc.tutorName || studentDoc.assignedTutorName || "Assigned Tutor").trim(),
+              programId: String(matchedEnrData.programId || rawItem?.programId || matchedEnrData.id).trim(),
+              programName: String(matchedEnrData.programTitle || matchedEnrData.programName || rawItem?.programName || "Enrolled Programme").trim(),
+            }
+          : await resolveTrustedStudentFeeAndTutor({
+              student: studentDoc,
+              programId: String(rawItem?.programId || ""),
+              programName: String(rawItem?.programName || ""),
+              config,
+              parentBilling: assignedBilling,
+            });
         if (resolved.amount <= 0) {
           return json(400, {
             error: `No valid tuition fee is configured in the database for ${
@@ -781,10 +803,11 @@ export const handler: Handler = async (event) => {
           ),
           programId: resolved.programId,
           programName: resolved.programName,
+          ...(matchedEnrData ? { programmeEnrollmentId: matchedEnrData.id } : {}),
           tutorId: resolved.tutorId,
           tutorName: resolved.tutorName || "Assigned Tutor",
           amount: resolved.amount,
-        });
+        } as any);
       }
 
       const totalBase = Number(
@@ -843,6 +866,18 @@ export const handler: Handler = async (event) => {
         }
         if (!studentDoc) {
           return json(404, { error: "Selected student record was not found." });
+        }
+        if (actualRole === "parent") {
+          const singleBillingSource = classifyProgrammeBillingSource(
+            planId ? { programId: planId, programName: String(body.planName || "") } : null,
+            studentDoc
+          );
+          if (singleBillingSource === "SCHOOL_FUNDED") {
+            return json(403, {
+              code: "SCHOOL_FUNDED_PROGRAMME",
+              error: "School-sponsored programmes are billed to the affiliated school and cannot be charged to a parent account.",
+            });
+          }
         }
         resolvedStudentName = String(
           studentDoc.fullName || studentDoc.studentName || studentDoc.name || ""

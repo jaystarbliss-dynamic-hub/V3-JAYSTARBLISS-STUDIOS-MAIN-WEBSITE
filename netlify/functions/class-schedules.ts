@@ -393,18 +393,34 @@ const resolveParentChildrenIdentities = async (
   user: any,
   lockedChildSet: Set<string>
 ): Promise<ParentChildIdentity[]> => {
-  const emailValues = [user.email, decoded?.email].filter(Boolean).map((v) => String(v).trim());
+  const emailValues = Array.from(
+    new Set(
+      [user.email, decoded?.email]
+        .filter(Boolean)
+        .flatMap((v) => {
+          const raw = String(v).trim();
+          return [raw, raw.toLowerCase()];
+        })
+        .filter(Boolean)
+    )
+  );
   const childDocs = new Map<string, any>();
 
   const lookups: Promise<any>[] = [
-    adminDb.collection('students').where('parentId', '==', uid).limit(25).get().catch(() => null),
-    adminDb.collection('individualStudents').where('parentId', '==', uid).limit(25).get().catch(() => null),
     adminDb.collection('parents').doc(uid).get().catch(() => null),
   ];
+  for (const field of ['parentId', 'parentUid', 'parentUserId', 'guardianId']) {
+    lookups.push(
+      adminDb.collection('students').where(field, '==', uid).limit(25).get().catch(() => null),
+      adminDb.collection('individualStudents').where(field, '==', uid).limit(25).get().catch(() => null)
+    );
+  }
   for (const email of emailValues) {
     lookups.push(
       adminDb.collection('students').where('parentEmail', '==', email).limit(25).get().catch(() => null),
-      adminDb.collection('individualStudents').where('parentEmail', '==', email).limit(25).get().catch(() => null)
+      adminDb.collection('individualStudents').where('parentEmail', '==', email).limit(25).get().catch(() => null),
+      adminDb.collection('students').where('guardianEmail', '==', email).limit(25).get().catch(() => null),
+      adminDb.collection('individualStudents').where('guardianEmail', '==', email).limit(25).get().catch(() => null)
     );
   }
 
@@ -414,28 +430,58 @@ const resolveParentChildrenIdentities = async (
     const cid = typeof c === 'string' ? c : c?.id || c?.studentId || c?.uid;
     if (cid) explicitChildIds.add(String(cid).trim());
   };
-  if (Array.isArray(user.children)) user.children.forEach(collectChildRef);
-  if (Array.isArray(user.studentIds)) user.studentIds.forEach(collectChildRef);
+  const collectParentArrays = (data: any) => {
+    if (!data) return;
+    for (const key of ['children', 'linkedStudentIds', 'linkedStudentUids', 'studentIds']) {
+      if (Array.isArray(data[key])) data[key].forEach(collectChildRef);
+    }
+  };
+  collectParentArrays(user);
+
+  const mergeChildDoc = (docId: string, data: any) => {
+    const prev = childDocs.get(docId) || {};
+    childDocs.set(docId, { ...prev, ...data });
+  };
 
   results.forEach((res) => {
     if (!res) return;
     if (Array.isArray(res.docs)) {
-      res.docs.forEach((d: any) => childDocs.set(d.id, d.data() || {}));
+      res.docs.forEach((d: any) => mergeChildDoc(d.id, d.data() || {}));
     } else if (res.exists) {
-      const pData = res.data() || {};
-      if (Array.isArray(pData.children)) pData.children.forEach(collectChildRef);
-      if (Array.isArray(pData.studentIds)) pData.studentIds.forEach(collectChildRef);
+      collectParentArrays(res.data() || {});
     }
   });
 
+  const emailLowerSet = new Set(emailValues.map((e) => e.toLowerCase()));
+  const studentBelongsToParent = (data: any): boolean => {
+    if (!data || typeof data !== 'object') return false;
+    const statusNorm = String(data.status || data.accountStatus || '').trim().toLowerCase();
+    if (
+      data.deleted === true ||
+      data.isDeleted === true ||
+      data.archived === true ||
+      data.unlinkedFromParent === true ||
+      Boolean(data.deletedAt) ||
+      ['deleted', 'archived', 'unlinked', 'removed'].includes(statusNorm)
+    ) {
+      return false;
+    }
+    const pIds = [data.parentId, data.parentUid, data.parentUserId, data.guardianId]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean);
+    if (pIds.includes(uid)) return true;
+    if (pIds.some((id) => !id.includes('@') && id !== uid)) return false;
+    const dEmail = String(data.parentEmail || data.guardianEmail || '').trim().toLowerCase();
+    return Boolean(dEmail && emailLowerSet.has(dEmail));
+  };
+
   for (const cid of explicitChildIds) {
-    if (childDocs.has(cid)) continue;
     const [sDoc, iDoc] = await Promise.all([
       adminDb.collection('students').doc(cid).get().catch(() => null),
       adminDb.collection('individualStudents').doc(cid).get().catch(() => null),
     ]);
-    if (sDoc?.exists) childDocs.set(sDoc.id, sDoc.data() || {});
-    else if (iDoc?.exists) childDocs.set(iDoc.id, iDoc.data() || {});
+    if (sDoc?.exists && studentBelongsToParent(sDoc.data())) mergeChildDoc(sDoc.id, sDoc.data() || {});
+    if (iDoc?.exists && studentBelongsToParent(iDoc.data())) mergeChildDoc(iDoc.id, iDoc.data() || {});
   }
 
   const childIdentities: ParentChildIdentity[] = [];

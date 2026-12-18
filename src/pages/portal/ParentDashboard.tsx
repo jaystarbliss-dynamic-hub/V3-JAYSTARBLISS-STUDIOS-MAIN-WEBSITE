@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { db, auth } from '../../lib/firebase';
 import { PORTAL_BILLING_ROUTES } from '../../lib/portalRoutes';
@@ -41,6 +41,7 @@ import {
   X,
   AlertTriangle,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -109,6 +110,7 @@ import { billingPost } from '../../lib/billing';
 import {
   createParentChildDeduplicator,
   dedupeParentChildList,
+  doesStudentDocBelongToParent,
   extractMeetingLinkAndCleanSchedule,
   isDeletedOrUnlinkedChildRecord,
 } from '../../lib/parentChildHelpers';
@@ -136,10 +138,21 @@ interface ChildRecord {
   tutorId?: string;
   mentorName?: string;
   meetingLink?: string;
+  defaultMeetingLink?: string;
   liveClassLink?: string;
   teamsLink?: string;
+  teamsMeetingUrl?: string;
+  teamsUrl?: string;
+  joinUrl?: string;
+  classLink?: string;
   schoolId?: string;
+  linkedStudentId?: string;
+  studentDocId?: string;
+  firebaseUid?: string;
   enrolledPrograms?: any[];
+  enrolledRootProgramIds?: string[];
+  selectedProgramIds?: string[];
+  assignedProgramIds?: string[];
 }
 
 interface ProgressRecord {
@@ -221,6 +234,26 @@ const ParentDashboard: React.FC = () => {
   const [manageActionBusy, setManageActionBusy] = useState(false);
   const [manageActionError, setManageActionError] = useState('');
   const [copiedLinkChildId, setCopiedLinkChildId] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const forceFreshRef = useRef(false);
+
+  useEffect(() => {
+    const onLinksChanged = () => {
+      forceFreshRef.current = true;
+      invalidatePortalCacheByTag('parent');
+      clearAcademicSyncMemoryCache();
+      setRefreshTick((t) => t + 1);
+    };
+    window.addEventListener('jaystar:parent-links-changed', onLinksChanged);
+    return () => window.removeEventListener('jaystar:parent-links-changed', onLinksChanged);
+  }, []);
+
+  const handleManualRefresh = () => {
+    forceFreshRef.current = true;
+    invalidatePortalCacheByTag('parent');
+    clearAcademicSyncMemoryCache();
+    setRefreshTick((t) => t + 1);
+  };
 
   const openManageChildModal = (child: ChildRecord) => {
     setManagingChild(child);
@@ -250,6 +283,7 @@ const ParentDashboard: React.FC = () => {
     try {
       const result = await billingPost('parent-child-management', {
         action,
+        childId: managingChild.id,
         studentId: managingChild.id,
         confirmText: action === 'delete_child' ? 'DELETE' : undefined,
       });
@@ -287,6 +321,8 @@ const ParentDashboard: React.FC = () => {
 
   const lockedChildIdsKey = (entitlement?.lockedChildIds || []).join(',');
   const allChildrenLocked = Boolean(entitlement?.isLocked && entitlement?.allChildrenLocked);
+  const effectiveAuthSnapshot = getEffectiveAuth();
+  const activeParentUid = effectiveAuthSnapshot.effectiveUid || auth.currentUser?.uid || '';
 
   useEffect(() => {
     if (entitlementLoading) return;
@@ -305,12 +341,16 @@ const ParentDashboard: React.FC = () => {
     };
 
     const fetchParentData = async () => {
-      const cached = getPortalCache<ParentDashboardSnapshot>(
-        cacheNamespace,
-        'parent',
-        PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
-        { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
-      );
+      const bypassFresh = forceFreshRef.current;
+      forceFreshRef.current = false;
+      const cached = bypassFresh
+        ? null
+        : getPortalCache<ParentDashboardSnapshot>(
+            cacheNamespace,
+            'parent',
+            PORTAL_CACHE_TTL.DASHBOARD_FRESH_MS,
+            { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
+          );
       if (cached?.data) {
         const dedupedCachedChildren = dedupeParentChildList(cached.data.children || []);
         setChildren(dedupedCachedChildren);
@@ -324,7 +364,8 @@ const ParentDashboard: React.FC = () => {
           setExpandedChildId(dedupedCachedChildren[0].id);
         }
         setLoading(false);
-        if (cached.isFresh) {
+        // Never short-circuit on a fresh empty children cache so newly admin-linked learners appear immediately.
+        if (cached.isFresh && dedupedCachedChildren.length > 0) {
           const cachedProgMap = await fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>());
           if (!cancelled) setProgramsMap(cachedProgMap);
           return;
@@ -338,7 +379,7 @@ const ParentDashboard: React.FC = () => {
         const effective = getEffectiveAuth();
         const user = auth.currentUser;
         if (!user && !effective.isMasquerading) return;
-        const userEmail = (effective.effectiveEmail || user?.email || '').toLowerCase();
+        const userEmail = (effective.effectiveEmail || user?.email || '').toLowerCase().trim();
         const userUid = effective.effectiveUid || user?.uid || '';
         const childDeduper = createParentChildDeduplicator<ChildRecord>();
 
@@ -356,33 +397,43 @@ const ParentDashboard: React.FC = () => {
         };
 
         const collectChildren = (snap: any) => {
+          if (!snap?.forEach) return;
           snap.forEach((studentDoc: any) => {
-            const data = studentDoc.data();
+            const data = studentDoc.data() || {};
+            const pEmailLower = String(data.parentEmail || '').toLowerCase().trim();
+            const gEmailLower = String(data.guardianEmail || '').toLowerCase().trim();
             const matchesParent =
-              data.parentId === userUid ||
-              data.parentUid === userUid ||
-              data.parentId === userEmail ||
-              data.parentEmail?.toLowerCase() === userEmail;
+              (userUid && (
+                data.parentId === userUid ||
+                data.parentUid === userUid ||
+                data.parentUserId === userUid ||
+                data.guardianId === userUid
+              )) ||
+              (userEmail && (
+                data.parentId === userEmail ||
+                pEmailLower === userEmail ||
+                gEmailLower === userEmail
+              ));
             if (!matchesParent) return;
             addStudentRecord(studentDoc.id, data);
           });
         };
 
         if (userUid) {
-          try {
-            collectChildren(
-              await getDocs(query(collection(db, 'individualStudents'), where('parentId', '==', userUid)))
-            );
-          } catch (error) {
-            console.warn('individualStudents parent lookup failed:', error);
-          }
-          try {
-            collectChildren(
-              await getDocs(query(collection(db, 'students'), where('parentId', '==', userUid)))
-            );
-          } catch (error) {
-            console.warn('students parent lookup failed:', error);
-          }
+          const linkFields = ['parentId', 'parentUid', 'parentUserId', 'guardianId'];
+          const querySnaps = await Promise.all(
+            linkFields.flatMap((field) => [
+              getDocs(query(collection(db, 'individualStudents'), where(field, '==', userUid))).catch((error) => {
+                console.warn(`individualStudents ${field} lookup failed:`, error);
+                return null;
+              }),
+              getDocs(query(collection(db, 'students'), where(field, '==', userUid))).catch((error) => {
+                console.warn(`students ${field} lookup failed:`, error);
+                return null;
+              }),
+            ])
+          );
+          querySnaps.forEach((snap) => collectChildren(snap));
 
           try {
             const [pSnap, uSnap] = await Promise.all([
@@ -390,49 +441,100 @@ const ParentDashboard: React.FC = () => {
               getDoc(doc(db, 'users', userUid)).catch(() => null),
             ]);
             const childIdSet = new Set<string>();
-            if (pSnap?.exists() && Array.isArray(pSnap.data()?.children)) {
-              pSnap.data()!.children.forEach((cid: any) => {
-                if (cid) childIdSet.add(String(cid).trim());
-              });
-            }
-            if (uSnap?.exists() && Array.isArray(uSnap.data()?.children)) {
-              uSnap.data()!.children.forEach((cid: any) => {
-                if (cid) childIdSet.add(String(cid).trim());
-              });
-            }
-            for (const cid of Array.from(childIdSet)) {
-              const indivDoc = await getDoc(doc(db, 'individualStudents', cid)).catch(() => null);
-              if (indivDoc?.exists()) {
-                addStudentRecord(indivDoc.id, indivDoc.data());
-              } else {
-                const studDoc = await getDoc(doc(db, 'students', cid)).catch(() => null);
-                if (studDoc?.exists()) {
+            const harvestIds = (source: any) => {
+              if (!source) return;
+              for (const key of ['children', 'linkedStudentIds', 'linkedStudentUids', 'studentIds']) {
+                if (!Array.isArray(source[key])) continue;
+                source[key].forEach((cid: any) => {
+                  const val = typeof cid === 'object' && cid !== null ? cid.id || cid.studentId || cid.uid : cid;
+                  if (val) childIdSet.add(String(val).trim());
+                });
+              }
+            };
+            if (pSnap?.exists()) harvestIds(pSnap.data());
+            if (uSnap?.exists()) harvestIds(uSnap.data());
+            await Promise.all(
+              Array.from(childIdSet).map(async (cid) => {
+                const [indivDoc, studDoc] = await Promise.all([
+                  getDoc(doc(db, 'individualStudents', cid)).catch(() => null),
+                  getDoc(doc(db, 'students', cid)).catch(() => null),
+                ]);
+                if (indivDoc?.exists() && doesStudentDocBelongToParent(indivDoc.data(), userUid, userEmail)) {
+                  addStudentRecord(indivDoc.id, indivDoc.data());
+                }
+                if (studDoc?.exists() && doesStudentDocBelongToParent(studDoc.data(), userUid, userEmail)) {
                   addStudentRecord(studDoc.id, studDoc.data());
                 }
-              }
-            }
+              })
+            );
           } catch (err) {
             console.warn('Parent children array lookup notice:', err);
           }
         }
 
         if (userEmail) {
-          try {
-            collectChildren(
-              await getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', userEmail)))
-            );
-          } catch (error) {
-            console.warn('individualStudents parent email lookup failed:', error);
-          }
-          try {
-            collectChildren(
-              await getDocs(query(collection(db, 'students'), where('parentEmail', '==', userEmail)))
-            );
-          } catch (error) {
-            console.warn('students parent email lookup failed:', error);
-          }
+          const emailSnaps = await Promise.all([
+            getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', userEmail))).catch((error) => {
+              console.warn('individualStudents parentEmail lookup failed:', error);
+              return null;
+            }),
+            getDocs(query(collection(db, 'students'), where('parentEmail', '==', userEmail))).catch((error) => {
+              console.warn('students parentEmail lookup failed:', error);
+              return null;
+            }),
+            getDocs(query(collection(db, 'individualStudents'), where('guardianEmail', '==', userEmail))).catch((error) => {
+              console.warn('individualStudents guardianEmail lookup failed:', error);
+              return null;
+            }),
+            getDocs(query(collection(db, 'students'), where('guardianEmail', '==', userEmail))).catch((error) => {
+              console.warn('students guardianEmail lookup failed:', error);
+              return null;
+            }),
+          ]);
+          emailSnaps.forEach((snap) => collectChildren(snap));
           // Note: enrollment_requests are NOT added directly to linked children so deleted/removed
           // students can never reappear as ghost cards. Pending requests appear in the Enrollment section.
+        }
+
+        // Fallback via academicSyncEngine to discover any linked learner missed by direct queries
+        let preResolvedProfiles: Awaited<ReturnType<typeof resolveParentLinkedChildren>> = [];
+        if (!allChildrenLocked && (userUid || userEmail)) {
+          try {
+            preResolvedProfiles = await resolveParentLinkedChildren(userUid, userEmail);
+            const knownIds = new Set(
+              childDeduper
+                .values()
+                .flatMap((c: any) => [c.id, c.linkedStudentId, c.studentDocId, c.firebaseUid])
+                .filter(Boolean)
+                .map(String)
+            );
+            const missingIds = new Set<string>();
+            preResolvedProfiles.forEach((p: any) => {
+              if (p.raw?.enrollmentRequestId) return;
+              const pKeys = [p.id, p.studentDocId, p.studentUid, ...(p.allIds || [])].filter(Boolean).map(String);
+              if (pKeys.some((k) => knownIds.has(k))) return;
+              const lookupId = String(p.studentDocId || p.id || '').trim();
+              if (lookupId) missingIds.add(lookupId);
+            });
+            if (missingIds.size > 0) {
+              await Promise.all(
+                Array.from(missingIds).map(async (cid) => {
+                  const [indivDoc, studDoc] = await Promise.all([
+                    getDoc(doc(db, 'individualStudents', cid)).catch(() => null),
+                    getDoc(doc(db, 'students', cid)).catch(() => null),
+                  ]);
+                  if (indivDoc?.exists() && doesStudentDocBelongToParent(indivDoc.data(), userUid, userEmail)) {
+                    addStudentRecord(indivDoc.id, indivDoc.data());
+                  }
+                  if (studDoc?.exists() && doesStudentDocBelongToParent(studDoc.data(), userUid, userEmail)) {
+                    addStudentRecord(studDoc.id, studDoc.data());
+                  }
+                })
+              );
+            }
+          } catch (syncErr) {
+            console.warn('Parent linked profile sync notice:', syncErr);
+          }
         }
 
         if (cancelled) return;
@@ -530,9 +632,7 @@ const ParentDashboard: React.FC = () => {
           getDocs(query(collection(db, 'payments'), where('parentId', '==', userUid), limit(50))),
           getDocs(query(collection(db, 'enrollment_requests'), where('parentId', '==', userUid), limit(25))),
           fetchScopedParentSchedules(),
-          allChildrenLocked || unlockedChildList.length === 0
-            ? Promise.resolve([])
-            : resolveParentLinkedChildren(userUid, userEmail),
+          allChildrenLocked ? Promise.resolve([]) : Promise.resolve(preResolvedProfiles),
         ]);
 
         const fullProgMap = await fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>());
@@ -569,15 +669,38 @@ const ParentDashboard: React.FC = () => {
         let resolvedSchedules: any[] = [];
         if (schedResult.status === 'fulfilled' && Array.isArray(schedResult.value) && unlockedChildList.length > 0) {
           const allScheds = schedResult.value;
+          const SENTINEL_SCHOOLS = new Set(['private', 'none', 'individual', 'n/a', 'na', 'null', 'undefined']);
           const childContexts: Array<{ childId: string; childName: string; ctx: StudentEnrollmentContext }> = unlockedChildList.map((c) => {
             const cAny = c as any;
-            const cSchoolId = String(cAny.schoolId || '').trim();
-            const cSchoolName = String(cAny.schoolName || cAny.school || '').trim();
+            const rawSchoolId = String(cAny.schoolId || '').trim();
+            const rawSchoolName = String(cAny.schoolName || cAny.school || '').trim();
+            const cSchoolId = SENTINEL_SCHOOLS.has(rawSchoolId.toLowerCase()) ? '' : rawSchoolId;
+            const cSchoolName = SENTINEL_SCHOOLS.has(rawSchoolName.toLowerCase()) ? '' : rawSchoolName;
+            const cProgIds = new Set<string>(
+              [cAny.programId]
+                .concat(Array.isArray(cAny.enrolledRootProgramIds) ? cAny.enrolledRootProgramIds : [])
+                .concat(Array.isArray(cAny.selectedProgramIds) ? cAny.selectedProgramIds : [])
+                .concat(Array.isArray(cAny.assignedProgramIds) ? cAny.assignedProgramIds : [])
+                .filter(Boolean)
+                .map((v) => String(v).trim().toLowerCase())
+            );
             const cProgNames = new Set<string>(
               [c.programName, c.programTitle, c.plan, c.track]
                 .map((v) => String(v || '').trim().toLowerCase())
                 .filter(Boolean)
             );
+            if (Array.isArray(cAny.enrolledPrograms)) {
+              cAny.enrolledPrograms.forEach((ep: any) => {
+                if (typeof ep === 'string' && ep.trim()) {
+                  cProgNames.add(ep.trim().toLowerCase());
+                } else if (ep && typeof ep === 'object') {
+                  if (ep.id) cProgIds.add(String(ep.id).trim().toLowerCase());
+                  if (ep.programId) cProgIds.add(String(ep.programId).trim().toLowerCase());
+                  if (ep.title) cProgNames.add(String(ep.title).trim().toLowerCase());
+                  if (ep.name) cProgNames.add(String(ep.name).trim().toLowerCase());
+                }
+              });
+            }
             if (Array.isArray(c.subjects)) {
               c.subjects.forEach((s) => {
                 if (s) cProgNames.add(String(s).trim().toLowerCase());
@@ -598,7 +721,7 @@ const ParentDashboard: React.FC = () => {
                 schoolId: cSchoolId,
                 schoolName: cSchoolName,
                 className: String(c.class || c.grade || 'Grade 1'),
-                programIds: new Set([cAny.programId].filter(Boolean).map((v) => String(v).trim().toLowerCase())),
+                programIds: cProgIds,
                 programNames: cProgNames,
                 parentIds: new Set([userUid].filter(Boolean)),
                 parentEmails: new Set([userEmail].filter(Boolean)),
@@ -717,7 +840,7 @@ const ParentDashboard: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [entitlementLoading, lockedChildIdsKey, allChildrenLocked]);
+  }, [entitlementLoading, lockedChildIdsKey, allChildrenLocked, activeParentUid, refreshTick]);
 
   const pendingEnrollmentCount = useMemo(
     () => enrollments.filter((item) => String(item.status || '').toLowerCase() === 'pending').length,
@@ -1085,16 +1208,28 @@ const ParentDashboard: React.FC = () => {
               Select any student row to inspect access credentials, module completion, mentor, and tuition details.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowEnrollModal(true);
-              setEnrollError('');
-            }}
-            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 px-3.5 text-xs font-bold text-white cursor-pointer whitespace-nowrap self-start sm:self-auto"
-          >
-            <PlusCircle size={14} aria-hidden="true" /> Add Student
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={loading}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap disabled:opacity-60"
+              title="Refresh linked students"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowEnrollModal(true);
+                setEnrollError('');
+              }}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 px-3.5 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+            >
+              <PlusCircle size={14} aria-hidden="true" /> Add Student
+            </button>
+          </div>
         </div>
 
         {loading ? (
@@ -1245,9 +1380,41 @@ const ParentDashboard: React.FC = () => {
 
                   {/* Expanded Student Details Panel */}
                   {isExpanded && (() => {
+                    const childAliasSet = new Set(
+                      [child.id, child.linkedStudentId, child.studentDocId, child.firebaseUid]
+                        .filter(Boolean)
+                        .map(String)
+                    );
+                    const matchedScheduleMeetingUrl = (() => {
+                      const matchedSched = schedules.find((s: any) => {
+                        const url = s.meetingLink || s.defaultMeetingLink || s.teamsMeetingUrl || s.teamsUrl || s.joinUrl || s.liveClassLink;
+                        if (!url) return false;
+                        const matchedIds = Array.isArray(s.matchedChildIds) ? s.matchedChildIds.map(String) : [];
+                        const targetId = String(s.studentId || s.childId || '').trim();
+                        return matchedIds.some((id: string) => childAliasSet.has(id)) || (targetId && childAliasSet.has(targetId));
+                      });
+                      if (!matchedSched) return '';
+                      return (
+                        matchedSched.meetingLink ||
+                        matchedSched.defaultMeetingLink ||
+                        matchedSched.teamsMeetingUrl ||
+                        matchedSched.teamsUrl ||
+                        matchedSched.joinUrl ||
+                        matchedSched.liveClassLink ||
+                        ''
+                      );
+                    })();
                     const meetingInfo = extractMeetingLinkAndCleanSchedule(
                       child.schedule,
-                      child.meetingLink || child.liveClassLink || child.teamsLink
+                      child.meetingLink ||
+                        child.defaultMeetingLink ||
+                        child.liveClassLink ||
+                        child.teamsLink ||
+                        child.teamsMeetingUrl ||
+                        child.teamsUrl ||
+                        child.joinUrl ||
+                        child.classLink ||
+                        matchedScheduleMeetingUrl
                     );
                     const isCopiedLink = copiedLinkChildId === child.id;
 

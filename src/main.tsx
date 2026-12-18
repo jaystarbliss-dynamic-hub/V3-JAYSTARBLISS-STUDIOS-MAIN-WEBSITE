@@ -129,6 +129,20 @@ window.addEventListener('unhandledrejection', (event) => {
   console.warn('[Global Unhandled Rejection]', event.reason);
 });
 
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  try {
+    const RELOAD_KEY = 'jbs_chunk_reload_ts';
+    const lastReload = Number(window.sessionStorage.getItem(RELOAD_KEY) || 0);
+    if (Date.now() - lastReload > 15000) {
+      window.sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+      window.location.reload();
+    }
+  } catch {
+    window.location.reload();
+  }
+});
+
 const rootElement = document.getElementById('root');
 if (rootElement) {
   ReactDOM.createRoot(rootElement).render(

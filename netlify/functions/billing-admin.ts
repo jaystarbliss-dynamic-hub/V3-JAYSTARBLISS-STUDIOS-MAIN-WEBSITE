@@ -53,6 +53,15 @@ import {
   programHasConfiguredTutorAssignments,
   reverseProgrammeTutorEarningsForPayment,
 } from "../../api/_lib/programme-tutor-earnings-service";
+import {
+  classifyProgrammeBillingSource,
+  computeParentPayableSummary,
+  doesStudentDocBelongToParentStrict,
+  isPaymentVisibleInParentHistory,
+  isPaymentVisibleInSchoolHistory,
+  isSchoolStudentRecord,
+  isValidHttpUrl,
+} from "../../api/_lib/billing-responsibility";
 import { randomUUID } from "node:crypto";
 
 const tokenFromEvent = (event: any) => {
@@ -1742,6 +1751,25 @@ export const handler: Handler = async event => {
           const parentData = parentSnap.exists ? parentSnap.data() || {} : {};
           const existingSub = subSnap.exists ? subSnap.data() || {} : null;
           const childData = indSnap?.exists ? indSnap.data() || {} : stdSnap?.exists ? stdSnap.data() || {} : null;
+          if (childId && childData) {
+            if (!doesStudentDocBelongToParentStrict(childData, targetId)) {
+              throw new Error("CHILD_NOT_LINKED_TO_PARENT");
+            }
+            const reqProgId = String(body.programId || body.programmeId || "").trim();
+            const reqEnrId = String(body.programmeEnrollmentId || "").trim();
+            let reqEnrData: Record<string, any> | null = null;
+            if (reqEnrId) {
+              const eSnap = await transaction.get(adminDb.collection("programme_enrollments").doc(reqEnrId));
+              if (eSnap.exists) reqEnrData = eSnap.data() || {};
+            }
+            const singleSource = classifyProgrammeBillingSource(
+              reqEnrData || (reqProgId ? { programId: reqProgId, programName: body.planName } : null),
+              childData
+            );
+            if (singleSource === "SCHOOL_FUNDED") {
+              throw new Error("SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING");
+            }
+          }
 
           const childName = String(
             body.childName || childData?.fullName || childData?.name || existingSub?.studentName || ""
@@ -1809,7 +1837,26 @@ export const handler: Handler = async event => {
             verifiedByEmail: email,
           });
 
-          transaction.create(paymentRef, computed.paymentRecord);
+          transaction.create(paymentRef, {
+            ...computed.paymentRecord,
+            schoolId: null,
+            ...(childId
+              ? {
+                  studentIds: [childId],
+                  selectedItems: [
+                    {
+                      childId,
+                      childName: childName || "Student",
+                      programId: String(body.programId || body.programmeId || childData?.programId || "core_program"),
+                      programName: planName,
+                      amount: payAmount,
+                      paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                      nextDueDate: computed.subscriptionPatch.nextDueAt,
+                    },
+                  ],
+                }
+              : {}),
+          });
           transaction.set(
             subRef,
             buildCanonicalSubscriptionWritePayload({
@@ -1842,21 +1889,49 @@ export const handler: Handler = async event => {
           );
 
           if (childId) {
-            const childPatch = {
-              amountPaid: computed.subscriptionPatch.amountPaid,
-              remainingBalance: computed.subscriptionPatch.remainingBalance,
-              paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
-              status: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
-              durationWeeks,
-              lastPaidAt: paymentDateIso,
-              lastPaymentReference: reference,
-              paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
-              nextDueDate: computed.subscriptionPatch.nextDueAt,
-              updatedAt: new Date().toISOString(),
-            };
-            if (childData?.firebaseUid) unlockTargetIds.add(String(childData.firebaseUid));
-            if (indRef && indSnap?.exists) transaction.set(indRef, childPatch, { merge: true });
-            if (stdRef && stdSnap?.exists) transaction.set(stdRef, childPatch, { merge: true });
+            const isSchoolChild = isSchoolStudentRecord(childData);
+            if (!isSchoolChild) {
+              const childPatch = {
+                amountPaid: computed.subscriptionPatch.amountPaid,
+                remainingBalance: computed.subscriptionPatch.remainingBalance,
+                paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+                status: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
+                portalAccessEnabled: computed.accessUnlocked ? true : undefined,
+                portalAccessStatus: computed.accessUnlocked ? "active" : undefined,
+                durationWeeks,
+                lastPaidAt: paymentDateIso,
+                lastPaymentReference: reference,
+                paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                nextDueDate: computed.subscriptionPatch.nextDueAt,
+                updatedAt: new Date().toISOString(),
+              };
+              if (indRef && indSnap?.exists) transaction.set(indRef, childPatch, { merge: true });
+              if (stdRef && stdSnap?.exists) transaction.set(stdRef, childPatch, { merge: true });
+            } else {
+              const safeSchoolChildNote = {
+                lastParentManualPaymentAt: paymentDateIso,
+                lastParentManualPaymentReference: reference,
+                updatedAt: new Date().toISOString(),
+              };
+              if (indRef && indSnap?.exists) transaction.set(indRef, safeSchoolChildNote, { merge: true });
+              if (stdRef && stdSnap?.exists) transaction.set(stdRef, safeSchoolChildNote, { merge: true });
+            }
+            if (childData?.firebaseUid) {
+              unlockTargetIds.add(String(childData.firebaseUid));
+              if (computed.accessUnlocked) {
+                transaction.set(
+                  adminDb.collection("users").doc(String(childData.firebaseUid)),
+                  {
+                    portalAccessEnabled: true,
+                    portalAccessStatus: "active",
+                    status: "ACTIVE",
+                    accountStatus: "ACTIVE",
+                    updatedAt: new Date().toISOString(),
+                  },
+                  { merge: true }
+                );
+              }
+            }
           } else {
             transaction.set(
               parentRef,
@@ -2120,6 +2195,991 @@ export const handler: Handler = async event => {
       }
 
       return response(200, { recorded: true, ...resultSummary });
+    }
+
+    // =========================================================================
+    // PART 6A-EXT: ACCOUNT BILLING INSPECTOR (Parent children, school vs parent)
+    // =========================================================================
+    if (action === "get_account_billing_details") {
+      const accountType = String(body.accountType || "PARENT").trim().toUpperCase();
+      const accountId = String(body.accountId || body.targetId || "").trim();
+      if (!accountId) {
+        return response(400, { error: "Account ID is required." });
+      }
+
+      const plainIso = (v: any): string | null => {
+        if (!v) return null;
+        if (typeof v === "string") return v;
+        if (typeof v?.toDate === "function") return v.toDate().toISOString();
+        if (v instanceof Date) return v.toISOString();
+        return null;
+      };
+
+      const sanitizePayment = (id: string, p: Record<string, any>) => ({
+        id,
+        reference: String(p.reference || id),
+        amount: Number(p.amount ?? p.baseAmount ?? p.totalAmount ?? 0),
+        status: String(p.status || p.paymentStatus || "PAID").toUpperCase(),
+        paymentMethod: String(p.paymentMethod || p.channel || p.provider || "Paystack"),
+        paymentSource: String(p.paymentSource || p.channel || "ONLINE"),
+        billingResponsibility: String(p.billingResponsibility || ""),
+        targetType: String(p.targetType || ""),
+        planName: String(p.planName || p.programmeName || p.description || "Tuition Payment"),
+        studentId: p.studentId ? String(p.studentId) : null,
+        studentName: p.studentName ? String(p.studentName) : null,
+        selectedItems: Array.isArray(p.selectedItems) ? p.selectedItems : [],
+        paidAt: plainIso(p.paidAt || p.paymentDate || p.createdAt),
+        paidThrough: plainIso(p.paidThrough || p.nextDueDate || p.currentPeriodEndAt),
+        reversed: Boolean(p.reversed || String(p.reversalStatus || "").toUpperCase() === "REVERSED"),
+        notes: p.notes ? String(p.notes) : "",
+        proofUrl: p.proofUrl ? String(p.proofUrl) : "",
+      });
+
+      const sanitizeRestriction = (id: string, r: Record<string, any>) => ({
+        id,
+        targetAccountType: String(r.targetAccountType || ""),
+        targetAccountId: String(r.targetAccountId || ""),
+        targetAccountName: String(r.targetAccountName || ""),
+        restrictionType: String(r.restrictionType || "PAYMENT_OVERDUE"),
+        restrictionReason: String(r.restrictionReason || ""),
+        status: String(r.status || "ACTIVE"),
+        severity: String(r.severity || "FULL_LOCK"),
+        effectiveAt: plainIso(r.effectiveAt),
+        expiresAt: plainIso(r.expiresAt),
+        createdAt: plainIso(r.createdAt),
+        resolvedAt: plainIso(r.resolvedAt),
+      });
+
+      const now = new Date();
+
+      if (accountType === "PARENT" || accountType === "PARENT_CHILD") {
+        const parentUid = String(body.parentId || accountId).trim();
+        const [parentSnap, parentDocSnap, subByParentSnap, subDirectSnap] = await Promise.all([
+          adminDb.collection("users").doc(parentUid).get().catch(() => null),
+          adminDb.collection("parents").doc(parentUid).get().catch(() => null),
+          adminDb.collection("billingSubscriptions").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("billingSubscriptions").where("accountId", "==", parentUid).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+        const parentUser = parentSnap?.exists ? parentSnap.data() || {} : {};
+        const parentProfile = parentDocSnap?.exists ? parentDocSnap.data() || {} : {};
+        const parentName = String(
+          parentUser.fullName || parentUser.name || parentProfile.fullName || parentProfile.name || body.accountName || "Parent Account"
+        );
+        const parentEmail = String(parentUser.email || parentProfile.email || "").trim().toLowerCase();
+
+        // Strictly load ONLY students whose student doc points to this parentUid
+        const [indByPId, indByPUid, stdByPId, stdByPUid] = await Promise.all([
+          adminDb.collection("individualStudents").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("individualStudents").where("parentUid", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("students").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("students").where("parentUid", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+
+        const childMap = new Map<string, any>();
+        for (const colSnap of [stdByPId, stdByPUid, indByPId, indByPUid]) {
+          for (const d of colSnap.docs || []) {
+            const raw = d.data() || {};
+            if (!doesStudentDocBelongToParentStrict(raw, parentUid)) continue;
+            const existing = childMap.get(d.id);
+            childMap.set(d.id, {
+              ...(existing || {}),
+              ...raw,
+              id: d.id,
+              schoolId: raw.schoolId || existing?.schoolId || "",
+              schoolName: raw.schoolName || existing?.schoolName || "",
+            });
+          }
+        }
+        const verifiedChildren = Array.from(childMap.values());
+        const verifiedChildIds = verifiedChildren.map((c) => c.id);
+        const verifiedChildIdSet = new Set(verifiedChildIds);
+        const allTargetIds = Array.from(
+          new Set([
+            parentUid,
+            ...verifiedChildIds,
+            ...verifiedChildren.map((c) => String(c.firebaseUid || "").trim()).filter(Boolean),
+          ])
+        );
+
+        // Load programme_enrollments for verified children
+        const enrMap = new Map<string, any>();
+        const enrQueries: Promise<any>[] = [
+          adminDb.collection("programme_enrollments").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        ];
+        for (let i = 0; i < verifiedChildIds.length; i += 10) {
+          const chunk = verifiedChildIds.slice(i, i + 10);
+          enrQueries.push(
+            adminDb.collection("programme_enrollments").where("studentDocId", "in", chunk).limit(100).get().catch(() => ({ docs: [] as any[] })),
+            adminDb.collection("programme_enrollments").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] as any[] }))
+          );
+        }
+        const enrSnaps = await Promise.all(enrQueries);
+        for (const snap of enrSnaps) {
+          for (const d of snap?.docs || []) {
+            if (!enrMap.has(d.id)) enrMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+          }
+        }
+        const allEnrollments = Array.from(enrMap.values());
+
+        // Load subscriptions map
+        const subMap = new Map<string, any>();
+        for (const snap of [subByParentSnap, subDirectSnap]) {
+          for (const d of snap?.docs || []) {
+            if (!subMap.has(d.id)) subMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+          }
+        }
+
+        // Load restrictions for parent and verified children
+        const restrictionMap = new Map<string, any>();
+        for (let i = 0; i < allTargetIds.length; i += 10) {
+          const chunk = allTargetIds.slice(i, i + 10);
+          const rSnap = await adminDb
+            .collection("accountRestrictions")
+            .where("targetAccountId", "in", chunk)
+            .limit(100)
+            .get()
+            .catch(() => ({ docs: [] as any[] }));
+          for (const d of rSnap.docs || []) {
+            if (!restrictionMap.has(d.id)) restrictionMap.set(d.id, sanitizeRestriction(d.id, d.data() || {}));
+          }
+        }
+        const restrictions = Array.from(restrictionMap.values());
+        const activeRestrictions = restrictions.filter((r) => isRestrictionActiveAt(r as any, now));
+
+        // Load payment history (strictly excluding school-billed payments)
+        const payQueries: Promise<any>[] = [
+          adminDb.collection("payments").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("payments").where("userId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        ];
+        for (let i = 0; i < verifiedChildIds.length; i += 10) {
+          const chunk = verifiedChildIds.slice(i, i + 10);
+          payQueries.push(
+            adminDb.collection("payments").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] as any[] }))
+          );
+        }
+        const paySnaps = await Promise.all(payQueries);
+        const payMap = new Map<string, any>();
+        for (const snap of paySnaps) {
+          for (const d of snap?.docs || []) {
+            if (!payMap.has(d.id)) payMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+          }
+        }
+        const paymentHistory = Array.from(payMap.values())
+          .filter((p) => isPaymentVisibleInParentHistory(p, { parentUid, childIds: verifiedChildIdSet }))
+          .map((p) => sanitizePayment(p.id, p))
+          .sort((a, b) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
+
+        const nowMs = Date.now();
+        const childrenDetails = verifiedChildren.map((child) => {
+          const isSchoolChild = isSchoolStudentRecord(child);
+          const childName = String(child.fullName || child.studentName || child.name || "Student");
+          const childSub = subMap.get(`parent_${parentUid}_child_${child.id}`) || null;
+          const childRestrictions = activeRestrictions.filter(
+            (r) => r.targetAccountId === child.id || (child.firebaseUid && r.targetAccountId === String(child.firebaseUid))
+          );
+          const programmes: any[] = [];
+          const seenKeys = new Set<string>();
+
+          // 1. programme_enrollments linked to this child
+          const childEnrollments = allEnrollments.filter((enr) => {
+            const ids = [enr.studentDocId, enr.studentId, enr.childId, enr.studentUid]
+              .map((v) => String(v || "").trim())
+              .filter(Boolean);
+            return ids.includes(child.id) || (child.firebaseUid && ids.includes(String(child.firebaseUid)));
+          });
+
+          for (const enr of childEnrollments) {
+            const enrStatus = String(enr.enrollmentStatus || enr.status || "").toUpperCase();
+            if (enrStatus === "CANCELLED" || enrStatus === "REJECTED") continue;
+            const progId = String(enr.programId || enr.id);
+            const progName = String(enr.programTitle || enr.programName || enr.title || "Enrolled Programme");
+            const key = `${progId}::${progName.toLowerCase()}`;
+            if (seenKeys.has(key)) continue;
+            seenKeys.add(key);
+
+            const billingSource = classifyProgrammeBillingSource(enr, child);
+            const contractFee = Number(enr.agreedFee ?? enr.tuitionFee ?? enr.fee ?? enr.amount ?? enr.price ?? 0);
+            const amountPaid = Number(enr.amountPaid ?? 0);
+            const paySt = String(enr.paymentStatus || "").toUpperCase();
+            const isPaid = paySt === "PAID" || paySt === "COMPLETED";
+            const rem = isPaid ? 0 : Number(enr.remainingBalance ?? Math.max(0, contractFee - amountPaid));
+            const validMs = enr.paidThrough || enr.nextDueDate ? new Date(enr.paidThrough || enr.nextDueDate).getTime() : NaN;
+            const isCurrentlyCovered = isPaid && (!Number.isFinite(validMs) || validMs > nowMs);
+
+            programmes.push({
+              id: `${child.id}::enr_${enr.id}`,
+              programmeEnrollmentId: enr.id,
+              programId: progId,
+              programName: progName,
+              billingSource,
+              billedTo: billingSource === "SCHOOL_FUNDED" ? "SCHOOL" : billingSource === "PARENT_FUNDED" ? "PARENT" : billingSource,
+              feeAmount: Math.max(0, contractFee),
+              amountPaid: Math.max(0, amountPaid),
+              remainingBalance: billingSource === "PARENT_FUNDED" ? Math.max(0, rem) : 0,
+              status: billingSource === "SCHOOL_FUNDED" ? "SCHOOL_BILLED" : isCurrentlyCovered ? "PAID" : isPartiallyPaidStatus(paySt) ? "PARTIALLY_PAID" : "UNPAID",
+              isPaid: billingSource === "PARENT_FUNDED" ? isCurrentlyCovered : false,
+              isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isCurrentlyCovered || rem > 0),
+              paidThrough: plainIso(enr.paidThrough || enr.nextDueDate),
+              nextDueDate: plainIso(enr.nextDueDate || enr.paidThrough),
+              durationWeeks: Number(enr.durationWeeks || 4),
+              cycle: String(enr.cycle || enr.billingCycle || "monthly"),
+              tutorName: String(enr.tutorName || enr.assignedTutorName || child.tutorName || child.assignedTutorName || ""),
+            });
+          }
+
+          // 2. structured enrolledPrograms entries
+          if (Array.isArray(child.enrolledPrograms)) {
+            child.enrolledPrograms.forEach((ep: any, idx: number) => {
+              if (!ep || typeof ep !== "object") return;
+              const progId = String(ep.programId || ep.id || `prog_${idx}`);
+              const progName = String(ep.title || ep.programName || ep.name || "Programme");
+              const key = `${progId}::${progName.toLowerCase()}`;
+              if (seenKeys.has(key)) return;
+              seenKeys.add(key);
+
+              const billingSource = classifyProgrammeBillingSource(ep, child);
+              const contractFee = Number(ep.tuitionFee ?? ep.fee ?? ep.amount ?? ep.price ?? 0);
+              const amountPaid = Number(ep.amountPaid ?? 0);
+              const paySt = String(ep.paymentStatus || ep.status || "").toUpperCase();
+              const isPaid = paySt === "PAID" || paySt === "COMPLETED";
+              const rem = isPaid ? 0 : Number(ep.remainingBalance ?? Math.max(0, contractFee - amountPaid));
+
+              programmes.push({
+                id: `${child.id}::${progId}`,
+                programmeEnrollmentId: null,
+                programId: progId,
+                programName: progName,
+                billingSource,
+                billedTo: billingSource === "SCHOOL_FUNDED" ? "SCHOOL" : billingSource === "PARENT_FUNDED" ? "PARENT" : billingSource,
+                feeAmount: billingSource === "SCHOOL_FUNDED" ? 0 : Math.max(0, contractFee),
+                amountPaid: Math.max(0, amountPaid),
+                remainingBalance: billingSource === "PARENT_FUNDED" ? Math.max(0, rem) : 0,
+                status: billingSource === "SCHOOL_FUNDED" ? "SCHOOL_BILLED" : isPaid ? "PAID" : isPartiallyPaidStatus(paySt) ? "PARTIALLY_PAID" : "UNPAID",
+                isPaid: billingSource === "PARENT_FUNDED" ? isPaid : false,
+                isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isPaid || rem > 0),
+                paidThrough: plainIso(ep.paidThrough || ep.nextDueDate),
+                nextDueDate: plainIso(ep.nextDueDate || ep.paidThrough),
+                durationWeeks: Number(ep.durationWeeks || child.durationWeeks || 4),
+                cycle: String(ep.cycle || child.cycle || "monthly"),
+                tutorName: String(ep.tutorName || ep.assignedTutorName || child.tutorName || ""),
+              });
+            });
+          }
+
+          // 3. Fallback core programme when no structured entries existed
+          if (programmes.length === 0) {
+            const coreName = String(child.programTitle || child.programName || child.plan || child.track || "Academy Track");
+            const billingSource = classifyProgrammeBillingSource(null, child);
+            const contractFee = isSchoolChild
+              ? 0
+              : Number(childSub?.amount ?? child.tuitionFee ?? child.agreedFee ?? child.fee ?? child.amount ?? 0);
+            const amountPaid = isSchoolChild ? 0 : Number(childSub?.amountPaid ?? child.amountPaid ?? 0);
+            const paySt = String(childSub?.status || child.paymentStatus || "").toUpperCase();
+            const isPaid = !isSchoolChild && (paySt === "PAID" || paySt === "ACTIVE");
+            const rem = isSchoolChild
+              ? 0
+              : isPaid
+                ? 0
+                : Number(childSub?.remainingBalance ?? child.remainingBalance ?? Math.max(0, contractFee - amountPaid));
+
+            programmes.push({
+              id: `${child.id}::core_program`,
+              programmeEnrollmentId: null,
+              programId: String(child.programId || "core_program"),
+              programName: coreName,
+              billingSource,
+              billedTo: billingSource === "SCHOOL_FUNDED" ? "SCHOOL" : "PARENT",
+              feeAmount: Math.max(0, contractFee),
+              amountPaid: Math.max(0, amountPaid),
+              remainingBalance: billingSource === "PARENT_FUNDED" ? Math.max(0, rem) : 0,
+              status: billingSource === "SCHOOL_FUNDED" ? "SCHOOL_BILLED" : isPaid ? "PAID" : isPartiallyPaidStatus(paySt) ? "PARTIALLY_PAID" : "UNPAID",
+              isPaid,
+              isEligibleForManualPayment: billingSource === "PARENT_FUNDED",
+              paidThrough: plainIso(childSub?.currentPeriodEndAt || child.paidThrough),
+              nextDueDate: plainIso(childSub?.nextDueAt || child.nextDueDate),
+              durationWeeks: Number(childSub?.durationWeeks || child.durationWeeks || 4),
+              cycle: String(childSub?.billingCycle || child.cycle || "monthly"),
+              tutorName: String(child.tutorName || child.assignedTutorName || ""),
+            });
+          } else if (isSchoolChild && !programmes.some((p) => p.billingSource === "SCHOOL_FUNDED")) {
+            // Always surface school learner's core school-sponsored track clearly as read-only
+            programmes.unshift({
+              id: `${child.id}::school_core`,
+              programmeEnrollmentId: null,
+              programId: String(child.programId || "school_core"),
+              programName: String(child.programTitle || child.programName || child.plan || child.track || "School Programme"),
+              billingSource: "SCHOOL_FUNDED",
+              billedTo: "SCHOOL",
+              feeAmount: 0,
+              amountPaid: 0,
+              remainingBalance: 0,
+              status: "SCHOOL_BILLED",
+              isPaid: false,
+              isEligibleForManualPayment: false,
+              paidThrough: null,
+              nextDueDate: null,
+              durationWeeks: 12,
+              cycle: "termly",
+              tutorName: String(child.tutorName || child.assignedTutorName || ""),
+            });
+          }
+
+          const childParentBalance = programmes
+            .filter((p) => p.billingSource === "PARENT_FUNDED" && !p.isPaid)
+            .reduce((acc, p) => acc + Number(p.remainingBalance || 0), 0);
+
+          return {
+            childId: child.id,
+            firebaseUid: child.firebaseUid ? String(child.firebaseUid) : null,
+            childName,
+            username: String(child.username || ""),
+            className: String(child.class || child.grade || ""),
+            isSchoolStudent: isSchoolChild,
+            schoolId: isSchoolChild ? String(child.schoolId || "") : "",
+            schoolName: isSchoolChild ? String(child.schoolName || "Affiliated School") : "",
+            accessStatus: String(child.portalAccessStatus || child.status || "ACTIVE"),
+            subscriptionStatus: String(childSub?.status || (isSchoolChild ? "SCHOOL_BILLED" : child.paymentStatus || "UNPAID")),
+            activeRestrictionsCount: childRestrictions.length,
+            activeRestrictions: childRestrictions,
+            programmes,
+            parentPayableBalance: Number(childParentBalance.toFixed(2)),
+          };
+        });
+
+        const payableSummary = computeParentPayableSummary(childrenDetails);
+
+        return response(200, {
+          accountType: "PARENT",
+          account: {
+            id: parentUid,
+            name: parentName,
+            email: parentEmail,
+            phone: String(parentUser.phone || parentProfile.phone || ""),
+            status: String(parentUser.accountStatus || parentUser.status || "ACTIVE"),
+            billingStatus: String(parentUser.billing?.status || (payableSummary.totalParentPayable > 0 ? "DUE" : "CLEAR")),
+          },
+          summary: payableSummary,
+          children: childrenDetails,
+          subscriptions: Array.from(subMap.values()).map((s) => ({
+            id: s.id,
+            accountName: s.accountName || "",
+            status: s.status || "ACTIVE",
+            amount: Number(s.amount || 0),
+            amountPaid: Number(s.amountPaid || 0),
+            remainingBalance: Number(s.remainingBalance || 0),
+            nextDueAt: plainIso(s.nextDueAt || s.currentPeriodEndAt),
+          })),
+          activeRestrictions,
+          restrictionsHistory: restrictions,
+          paymentHistory,
+        });
+      }
+
+      if (accountType === "SCHOOL") {
+        const [schoolSnap, subSnap, resSnap, paySnap] = await Promise.all([
+          adminDb.collection("schools").doc(accountId).get().catch(() => null),
+          adminDb.collection("billingSubscriptions").where("schoolId", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("accountRestrictions").where("targetAccountId", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("payments").where("schoolId", "==", accountId).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+        const sData = schoolSnap?.exists ? schoolSnap.data() || {} : {};
+        const restrictions = (resSnap.docs || []).map((d: any) => sanitizeRestriction(d.id, d.data() || {}));
+        const paymentHistory = (paySnap.docs || [])
+          .filter((d: any) => isPaymentVisibleInSchoolHistory(d.data() || {}, accountId))
+          .map((d: any) => sanitizePayment(d.id, d.data() || {}))
+          .sort((a: any, b: any) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
+
+        return response(200, {
+          accountType: "SCHOOL",
+          account: {
+            id: accountId,
+            name: String(sData.name || sData.schoolName || body.accountName || "School Account"),
+            email: String(sData.email || sData.adminEmail || ""),
+            status: String(sData.status || sData.accountStatus || "ACTIVE"),
+          },
+          children: [],
+          subscriptions: (subSnap.docs || []).map((d: any) => {
+            const s = d.data() || {};
+            return {
+              id: d.id,
+              accountName: s.accountName || "",
+              status: s.status || "ACTIVE",
+              amount: Number(s.amount || 0),
+              amountPaid: Number(s.amountPaid || 0),
+              remainingBalance: Number(s.remainingBalance || 0),
+              nextDueAt: plainIso(s.nextDueAt || s.currentPeriodEndAt),
+            };
+          }),
+          activeRestrictions: restrictions.filter((r: any) => isRestrictionActiveAt(r, now)),
+          restrictionsHistory: restrictions,
+          paymentHistory,
+        });
+      }
+
+      // INDIVIDUAL_STUDENT
+      const [uSnap, indSnap, stdSnap, subSnap, enrByUid, resSnap, payByUser, payByStd] = await Promise.all([
+        adminDb.collection("users").doc(accountId).get().catch(() => null),
+        adminDb.collection("individualStudents").doc(accountId).get().catch(() => null),
+        adminDb.collection("students").doc(accountId).get().catch(() => null),
+        adminDb.collection("billingSubscriptions").doc(`student_${accountId}`).get().catch(() => null),
+        adminDb.collection("programme_enrollments").where("studentUid", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("accountRestrictions").where("targetAccountId", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("payments").where("userId", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("payments").where("studentId", "==", accountId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+      ]);
+      const uData = uSnap?.exists ? uSnap.data() || {} : {};
+      const sData = indSnap?.exists ? indSnap.data() || {} : stdSnap?.exists ? stdSnap.data() || {} : {};
+      const subData = subSnap?.exists ? subSnap.data() || {} : null;
+      const restrictions = (resSnap.docs || []).map((d: any) => sanitizeRestriction(d.id, d.data() || {}));
+      const payMap = new Map<string, any>();
+      for (const snap of [payByUser, payByStd]) {
+        for (const d of snap.docs || []) {
+          if (!payMap.has(d.id)) payMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+        }
+      }
+      const paymentHistory = Array.from(payMap.values())
+        .filter((p) => String(p.targetType || "").toUpperCase() !== "SCHOOL")
+        .map((p) => sanitizePayment(p.id, p))
+        .sort((a, b) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
+
+      const programmes = (enrByUid.docs || []).map((d: any) => {
+        const e = d.data() || {};
+        const fee = Number(e.agreedFee ?? e.tuitionFee ?? e.fee ?? 0);
+        const paid = Number(e.amountPaid ?? 0);
+        const paySt = String(e.paymentStatus || "").toUpperCase();
+        return {
+          id: d.id,
+          programmeEnrollmentId: d.id,
+          programId: String(e.programId || d.id),
+          programName: String(e.programTitle || e.programName || "Enrolled Programme"),
+          billingSource: classifyProgrammeBillingSource(e, sData),
+          billedTo: "STUDENT",
+          feeAmount: Math.max(0, fee),
+          amountPaid: Math.max(0, paid),
+          remainingBalance: paySt === "PAID" ? 0 : Math.max(0, Number(e.remainingBalance ?? fee - paid)),
+          status: paySt || "UNPAID",
+          isPaid: paySt === "PAID",
+          paidThrough: plainIso(e.paidThrough || e.nextDueDate),
+          nextDueDate: plainIso(e.nextDueDate || e.paidThrough),
+          durationWeeks: Number(e.durationWeeks || 4),
+          cycle: String(e.cycle || "monthly"),
+        };
+      });
+
+      return response(200, {
+        accountType: "INDIVIDUAL_STUDENT",
+        account: {
+          id: accountId,
+          name: String(uData.fullName || uData.name || sData.fullName || sData.name || body.accountName || "Student Account"),
+          email: String(uData.email || sData.email || ""),
+          status: String(uData.accountStatus || sData.status || "ACTIVE"),
+          billingStatus: String(subData?.status || uData.billing?.status || sData.paymentStatus || "UNPAID"),
+        },
+        children: [],
+        programmes,
+        subscriptions: subData
+          ? [{
+              id: `student_${accountId}`,
+              accountName: subData.accountName || "",
+              status: subData.status || "ACTIVE",
+              amount: Number(subData.amount || 0),
+              amountPaid: Number(subData.amountPaid || 0),
+              remainingBalance: Number(subData.remainingBalance || 0),
+              nextDueAt: plainIso(subData.nextDueAt || subData.currentPeriodEndAt),
+            }]
+          : [],
+        activeRestrictions: restrictions.filter((r: any) => isRestrictionActiveAt(r, now)),
+        restrictionsHistory: restrictions,
+        paymentHistory,
+      });
+    }
+
+    // =========================================================================
+    // PART 6A-BATCH: MULTI-CHILD MANUAL PAYMENT FOR PARENT ACCOUNTS (Atomic)
+    // =========================================================================
+    if (action === "record_manual_payment_batch") {
+      const parentId = String(body.parentId || body.targetId || "").trim();
+      if (!parentId) {
+        return response(400, { error: "Parent account ID is required." });
+      }
+      const rawAllocations = Array.isArray(body.allocations) ? body.allocations : [];
+      if (rawAllocations.length === 0) {
+        return response(400, { error: "Select at least one eligible child or programme to record a payment." });
+      }
+
+      const proofUrl = String(body.proofUrl || "").trim() || null;
+      if (proofUrl && !isValidHttpUrl(proofUrl)) {
+        return response(400, { error: "Proof URL must be a valid http:// or https:// link." });
+      }
+
+      const paymentMethod = String(body.paymentMethod || "BANK_TRANSFER").trim().toUpperCase();
+      const paymentDateIso = parseDateSafe(body.paymentDate)?.toISOString() || new Date().toISOString();
+      const reference = String(body.reference || "").trim() || `MANUAL_FAM_${Date.now()}_${randomUUID().slice(0, 6).toUpperCase()}`;
+      const notes = String(body.notes || "").trim();
+      const overrideEffectiveStartAt = String(body.overrideEffectiveStartAt || "").trim() || null;
+      const defaultDurationWeeks = Number(body.durationWeeks || 0) > 0 ? Number(body.durationWeeks) : 4;
+
+      const parsedAllocations = rawAllocations.map((raw: any) => ({
+        childId: String(raw?.childId || "").trim(),
+        childName: String(raw?.childName || "").trim(),
+        programId: String(raw?.programId || "").trim() || "core_program",
+        programName: String(raw?.programName || "").trim() || "Family Programme Tuition",
+        programmeEnrollmentId: String(raw?.programmeEnrollmentId || "").trim() || null,
+        amount: Number(raw?.amount || 0),
+        contractAmount: Number(raw?.contractAmount || 0),
+        durationWeeks: Number(raw?.durationWeeks || defaultDurationWeeks) || defaultDurationWeeks,
+        cycle: String(raw?.cycle || body.cycle || "").trim() || "monthly",
+      }));
+
+      for (const alloc of parsedAllocations) {
+        if (!alloc.childId) {
+          return response(400, { error: "Every allocation must include a valid child ID." });
+        }
+        if (!Number.isFinite(alloc.amount) || alloc.amount <= 0) {
+          return response(400, { error: `Enter a valid payment amount greater than zero for ${alloc.childName || alloc.childId}.` });
+        }
+      }
+
+      const totalReceived = Number(
+        parsedAllocations.reduce((acc, a) => acc + a.amount, 0).toFixed(2)
+      );
+      const paymentRef = adminDb.collection("payments").doc(reference);
+      const unlockTargetIds = new Set<string>();
+      const unlockedSubscriptionIds: string[] = [];
+      const unlockedEnrollmentIds: string[] = [];
+      const appliedItems: any[] = [];
+      let parentEmail = "";
+      let parentName = "Parent";
+      let anyPartial = false;
+
+      await adminDb.runTransaction(async (transaction) => {
+        const existingPaySnap = await transaction.get(paymentRef);
+        if (existingPaySnap.exists) {
+          throw new Error("DUPLICATE_PAYMENT_REFERENCE");
+        }
+
+        const parentRef = adminDb.collection("users").doc(parentId);
+        const parentSnap = await transaction.get(parentRef);
+        const parentData = parentSnap.exists ? parentSnap.data() || {} : {};
+        parentName = String(parentData.fullName || parentData.name || body.accountName || "Parent");
+        parentEmail = String(parentData.email || body.email || "");
+
+        // Pre-read all referenced child, enrollment, and subscription docs before any writes
+        const readStates = await Promise.all(
+          parsedAllocations.map(async (alloc) => {
+            const indRef = adminDb.collection("individualStudents").doc(alloc.childId);
+            const stdRef = adminDb.collection("students").doc(alloc.childId);
+            const enrRef = alloc.programmeEnrollmentId
+              ? adminDb.collection("programme_enrollments").doc(alloc.programmeEnrollmentId)
+              : null;
+            const subId = alloc.programmeEnrollmentId
+              ? `prog_enr_${alloc.programmeEnrollmentId}`
+              : `parent_${parentId}_child_${alloc.childId}`;
+            const subRef = adminDb.collection("billingSubscriptions").doc(subId);
+
+            const [indSnap, stdSnap, enrSnap, subSnap] = await Promise.all([
+              transaction.get(indRef),
+              transaction.get(stdRef),
+              enrRef ? transaction.get(enrRef) : Promise.resolve(null),
+              transaction.get(subRef),
+            ]);
+            return { alloc, indRef, stdRef, enrRef, subRef, subId, indSnap, stdSnap, enrSnap, subSnap };
+          })
+        );
+
+        // Validate every single allocation strictly before writing
+        for (const state of readStates) {
+          const { alloc, indSnap, stdSnap, enrSnap } = state;
+          const childData = indSnap.exists ? indSnap.data() || {} : stdSnap.exists ? stdSnap.data() || {} : null;
+          if (!childData) {
+            throw new Error("STUDENT_NOT_FOUND");
+          }
+          if (!doesStudentDocBelongToParentStrict(childData, parentId)) {
+            throw new Error("CHILD_NOT_LINKED_TO_PARENT");
+          }
+          const enrData = enrSnap?.exists ? enrSnap.data() || {} : null;
+          const matchedProg = Array.isArray(childData.enrolledPrograms)
+            ? childData.enrolledPrograms.find(
+                (ep: any) =>
+                  ep &&
+                  typeof ep === "object" &&
+                  (String(ep.programId || ep.id || "").trim() === alloc.programId ||
+                    String(ep.title || ep.programName || ep.name || "").trim().toLowerCase() ===
+                      alloc.programName.toLowerCase())
+              )
+            : null;
+          const billingSource = classifyProgrammeBillingSource(
+            enrData || matchedProg || { programId: alloc.programId, programName: alloc.programName },
+            childData
+          );
+          if (billingSource === "SCHOOL_FUNDED") {
+            throw new Error("SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING");
+          }
+          if (billingSource === "COMPLIMENTARY") {
+            throw new Error("COMPLIMENTARY_OR_FREE_PROGRAMME_NO_PAYMENT");
+          }
+        }
+
+        // Apply transitions atomically per selected child/programme ONLY
+        const nowIso = new Date().toISOString();
+        for (const state of readStates) {
+          const { alloc, indRef, stdRef, enrRef, subRef, subId, indSnap, stdSnap, enrSnap, subSnap } = state;
+          const childData = indSnap.exists ? indSnap.data() || {} : stdSnap.data() || {};
+          const enrData = enrSnap?.exists ? enrSnap.data() || {} : null;
+          const existingSub = subSnap.exists ? subSnap.data() || {} : null;
+          const isSchoolChild = isSchoolStudentRecord(childData);
+          const childName = String(alloc.childName || childData.fullName || childData.name || "Student");
+
+          const contractAmount = Number(
+            alloc.contractAmount ||
+              enrData?.agreedFee ||
+              enrData?.tuitionFee ||
+              existingSub?.amount ||
+              (!isSchoolChild ? (childData.tuitionFee || childData.fee) : 0) ||
+              alloc.amount
+          );
+          const wasPartial =
+            isPartiallyPaidStatus(existingSub?.status) ||
+            isPartiallyPaidStatus(enrData?.paymentStatus || (!isSchoolChild ? childData.paymentStatus : ""));
+          const priorPaid = wasPartial
+            ? Number(existingSub?.amountPaid ?? enrData?.amountPaid ?? (!isSchoolChild ? childData.amountPaid : 0) ?? 0)
+            : 0;
+          const durationWeeks = resolvePlanDurationWeeks({
+            durationWeeks: alloc.durationWeeks || enrData?.durationWeeks || existingSub?.durationWeeks,
+            cycle: alloc.cycle || enrData?.cycle || existingSub?.billingCycle || "monthly",
+            fallbackWeeks: 4,
+          });
+
+          const computed = computeManualPaymentRecordAndTransition({
+            targetType: "PARENT",
+            targetId: parentId,
+            accountName: childName,
+            recipientEmail: parentEmail,
+            parentId,
+            studentId: alloc.childId,
+            studentName: childName,
+            programmeEnrollmentId: alloc.programmeEnrollmentId,
+            programmeName: alloc.programName,
+            planName: alloc.programName,
+            subscriptionId: subId,
+            billingResponsibility: "PARENT",
+            accountType: "PARENT_CHILD",
+            amount: alloc.amount,
+            contractAmount,
+            priorAmountPaid: priorPaid,
+            paymentMethod,
+            paymentDate: paymentDateIso,
+            reference,
+            notes,
+            proofUrl,
+            cycle: durationWeeks >= 12 ? "termly" : "monthly",
+            durationWeeks,
+            existingPeriodEndAt:
+              enrData?.paidThrough ||
+              enrData?.nextDueDate ||
+              existingSub?.currentPeriodEndAt ||
+              existingSub?.nextDueAt ||
+              (!isSchoolChild ? childData.paidThrough || childData.nextDueDate : null),
+            existingGraceEndsAt: existingSub?.graceEndsAt || null,
+            overrideEffectiveStartAt,
+            verifiedByUid: decoded.uid,
+            verifiedByName: actorName,
+            verifiedByEmail: email,
+          });
+
+          if (computed.isPartial) anyPartial = true;
+
+          transaction.set(
+            subRef,
+            buildCanonicalSubscriptionWritePayload({
+              id: subId,
+              accountType: "PARENT_CHILD",
+              accountId: alloc.childId,
+              accountName: childName,
+              recipientEmail: parentEmail || null,
+              parentId,
+              studentId: alloc.childId,
+              studentName: childName,
+              programmeEnrollmentId: alloc.programmeEnrollmentId || null,
+              billingResponsibility: "PARENT",
+              status: computed.subscriptionPatch.status,
+              planName: alloc.programName,
+              programmeName: alloc.programName,
+              amount: computed.subscriptionPatch.amount,
+              amountPaid: computed.subscriptionPatch.amountPaid,
+              remainingBalance: computed.subscriptionPatch.remainingBalance,
+              currency: "NGN",
+              billingCycle: durationWeeks >= 12 ? "termly" : "monthly",
+              durationWeeks,
+              currentPeriodStartAt: computed.subscriptionPatch.currentPeriodStartAt,
+              currentPeriodEndAt: computed.subscriptionPatch.currentPeriodEndAt,
+              nextDueAt: computed.subscriptionPatch.nextDueAt,
+              graceEndsAt: computed.subscriptionPatch.graceEndsAt,
+              lastSuccessfulPaymentAt: computed.subscriptionPatch.lastSuccessfulPaymentAt,
+              lastPaymentReference: reference,
+            }),
+            { merge: true }
+          );
+
+          if (enrRef && enrSnap?.exists) {
+            const existingHistory = Array.isArray(enrData?.paymentHistory) ? enrData!.paymentHistory : [];
+            transaction.set(
+              enrRef,
+              {
+                amountPaid: computed.subscriptionPatch.amountPaid,
+                remainingBalance: computed.subscriptionPatch.remainingBalance,
+                paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+                enrollmentStatus: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
+                paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                nextDueDate: computed.subscriptionPatch.nextDueAt,
+                lastPaymentReference: reference,
+                lastPaidAt: paymentDateIso,
+                paymentHistory: [
+                  ...existingHistory,
+                  {
+                    reference,
+                    amount: alloc.amount,
+                    paymentMethod,
+                    paymentSource: "MANUAL_ADMIN",
+                    recordedByUid: decoded.uid,
+                    paidAt: paymentDateIso,
+                  },
+                ],
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+            if (computed.accessUnlocked) unlockedEnrollmentIds.push(alloc.programmeEnrollmentId!);
+          }
+
+          if (!isSchoolChild) {
+            const childPatch: Record<string, any> = {
+              amountPaid: computed.subscriptionPatch.amountPaid,
+              remainingBalance: computed.subscriptionPatch.remainingBalance,
+              paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+              status: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
+              durationWeeks,
+              lastPaidAt: paymentDateIso,
+              lastPaymentReference: reference,
+              paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+              nextDueDate: computed.subscriptionPatch.nextDueAt,
+              updatedAt: nowIso,
+            };
+            if (computed.accessUnlocked) {
+              childPatch.portalAccessEnabled = true;
+              childPatch.portalAccessStatus = "active";
+            }
+            if (indSnap.exists) transaction.set(indRef, childPatch, { merge: true });
+            if (stdSnap.exists) transaction.set(stdRef, childPatch, { merge: true });
+          } else {
+            // Preserve school affiliation & core school programme billing untouched!
+            const safeSchoolChildUpdate: Record<string, any> = {
+              lastParentManualPaymentAt: paymentDateIso,
+              lastParentManualPaymentReference: reference,
+              updatedAt: nowIso,
+            };
+            if (Array.isArray(childData.enrolledPrograms)) {
+              safeSchoolChildUpdate.enrolledPrograms = childData.enrolledPrograms.map((ep: any) => {
+                if (!ep || typeof ep !== "object") return ep;
+                const matchId = String(ep.programId || ep.id || "").trim() === alloc.programId;
+                const matchName =
+                  String(ep.title || ep.programName || ep.name || "").trim().toLowerCase() ===
+                  alloc.programName.toLowerCase();
+                if (!matchId && !matchName) return ep;
+                if (classifyProgrammeBillingSource(ep, childData) !== "PARENT_FUNDED") return ep;
+                return {
+                  ...ep,
+                  amountPaid: computed.subscriptionPatch.amountPaid,
+                  remainingBalance: computed.subscriptionPatch.remainingBalance,
+                  paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+                  paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                  nextDueDate: computed.subscriptionPatch.nextDueAt,
+                };
+              });
+            }
+            if (indSnap.exists) transaction.set(indRef, safeSchoolChildUpdate, { merge: true });
+            if (stdSnap.exists) transaction.set(stdRef, safeSchoolChildUpdate, { merge: true });
+          }
+
+          if (computed.accessUnlocked) {
+            unlockTargetIds.add(alloc.childId);
+            unlockedSubscriptionIds.push(subId);
+            if (childData.firebaseUid) {
+              unlockTargetIds.add(String(childData.firebaseUid));
+              transaction.set(
+                adminDb.collection("users").doc(String(childData.firebaseUid)),
+                {
+                  portalAccessEnabled: true,
+                  portalAccessStatus: "active",
+                  status: "ACTIVE",
+                  accountStatus: "ACTIVE",
+                  updatedAt: nowIso,
+                },
+                { merge: true }
+              );
+            }
+          }
+
+          appliedItems.push({
+            childId: alloc.childId,
+            childName,
+            programId: alloc.programId,
+            programName: alloc.programName,
+            programmeEnrollmentId: alloc.programmeEnrollmentId,
+            subscriptionId: subId,
+            amount: alloc.amount,
+            contractAmount,
+            remainingBalance: computed.remainingBalance,
+            status: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+            accessUnlocked: computed.accessUnlocked,
+            paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+            nextDueDate: computed.subscriptionPatch.nextDueAt,
+          });
+        }
+
+        // Write ONE canonical parent manual payment record covering all selected items
+        const coveredChildIds = Array.from(new Set(appliedItems.map((i) => i.childId)));
+        const coveredChildNames = Array.from(new Set(appliedItems.map((i) => i.childName)));
+        transaction.create(paymentRef, {
+          reference,
+          targetType: "PARENT",
+          targetId: parentId,
+          accountType: appliedItems.length > 1 ? "PARENT_BATCH" : "PARENT_CHILD",
+          parentId,
+          userId: parentId,
+          schoolId: null,
+          billingResponsibility: "PARENT",
+          role: "parent",
+          accountName: parentName,
+          email: parentEmail,
+          payerEmail: parentEmail,
+          studentId: coveredChildIds[0] || null,
+          studentIds: coveredChildIds,
+          studentName: coveredChildNames.join(", "),
+          planName:
+            appliedItems.length === 1
+              ? `${appliedItems[0].childName} — ${appliedItems[0].programName}`
+              : `Family Payment (${coveredChildNames.length} ${coveredChildNames.length === 1 ? "Child" : "Children"} · ${appliedItems.length} Programmes)`,
+          amount: totalReceived,
+          baseAmount: totalReceived,
+          totalAmount: totalReceived,
+          amountPaid: totalReceived,
+          amountInNaira: true,
+          currency: "NGN",
+          status: anyPartial ? "PARTIALLY_PAID" : "PAID",
+          paymentStatus: anyPartial ? "PARTIALLY_PAID" : "PAID",
+          paymentMethod,
+          paymentSource: "MANUAL_ADMIN",
+          verificationStatus: "ADMIN_VERIFIED",
+          verifiedByUid: decoded.uid,
+          verifiedByName: actorName,
+          verifiedByEmail: email,
+          paidAt: paymentDateIso,
+          paymentDate: paymentDateIso,
+          notes,
+          proofUrl,
+          selectedItems: appliedItems,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      });
+
+      // Allocate tutor earnings per covered allocation item
+      let tutorAllocatedTotal = 0;
+      let tutorAllocatedCount = 0;
+      for (let idx = 0; idx < appliedItems.length; idx++) {
+        const item = appliedItems[idx];
+        const earningRef = appliedItems.length > 1 ? `${reference}__${idx + 1}` : reference;
+        const allocRes = await allocateProgrammeTutorEarningsForPayment(adminDb, {
+          paymentReference: earningRef,
+          programmeEnrollmentId: item.programmeEnrollmentId || null,
+          programId: item.programId || null,
+          programTitle: item.programName || null,
+          studentId: item.childId,
+          studentName: item.childName,
+          payerId: parentId,
+          payerRole: "parent",
+          paidAmount: item.amount,
+          currency: "NGN",
+          paymentSource: "ADMIN_MANUAL_PAYMENT",
+          paidAt: paymentDateIso,
+        }).catch(() => null);
+        if (allocRes?.allocated) {
+          tutorAllocatedTotal += Number(allocRes.totalAllocatedAmount || 0);
+          tutorAllocatedCount += Number(allocRes.createdCount || 0);
+        }
+      }
+
+      // Resolve restrictions strictly for paid children/programmes;
+      // lift parent-level payment restriction only if no other parent-funded child remains unpaid
+      if (unlockTargetIds.size > 0) {
+        const [remInd, remStd] = await Promise.all([
+          adminDb.collection("individualStudents").where("parentId", "==", parentId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("students").where("parentId", "==", parentId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+        const coveredSet = new Set(appliedItems.map((i) => i.childId));
+        let otherUnpaidParentChildExists = false;
+        for (const snap of [remInd, remStd]) {
+          for (const d of snap.docs || []) {
+            const c = d.data() || {};
+            if (!doesStudentDocBelongToParentStrict(c, parentId)) continue;
+            if (isSchoolStudentRecord(c)) continue;
+            if (coveredSet.has(d.id)) continue;
+            const st = String(c.paymentStatus || "").toUpperCase();
+            if (st !== "PAID" && st !== "COMPLETED" && Number(c.remainingBalance ?? c.tuitionFee ?? 0) > 0) {
+              otherUnpaidParentChildExists = true;
+            }
+          }
+        }
+        if (!otherUnpaidParentChildExists) {
+          unlockTargetIds.add(parentId);
+        }
+
+        await resolvePaymentRestrictionsOnPaymentSuccess({
+          targetAccountIds: Array.from(unlockTargetIds),
+          subscriptionIds: unlockedSubscriptionIds,
+          programmeEnrollmentId: unlockedEnrollmentIds.length === 1 ? unlockedEnrollmentIds[0] : null,
+          paymentReference: reference,
+          resolvedByUid: decoded.uid,
+        }).catch(() => undefined);
+      }
+
+      await adminDb.collection("adminAuditLogs").add({
+        action: "RECORD_MANUAL_PAYMENT_BATCH",
+        actorUid: decoded.uid,
+        actorEmail: email,
+        actorName,
+        targetType: "PARENT",
+        targetId: parentId,
+        reference,
+        amount: totalReceived,
+        paymentMethod,
+        notes,
+        proofUrl,
+        coveredItems: appliedItems,
+        tutorAllocatedTotal,
+        tutorAllocatedCount,
+        createdAt: new Date().toISOString(),
+      });
+
+      await createPortalNotification({
+        recipientId: parentId,
+        email: parentEmail || undefined,
+        title: "Manual Payment Verified",
+        message: `Your manual payment of ₦${totalReceived.toLocaleString()} covering ${appliedItems.length} programme${appliedItems.length === 1 ? "" : "s"} (ref: ${reference}) has been verified and access has been updated.`,
+        type: "MANUAL_PAYMENT_VERIFIED",
+        data: { reference, totalReceived, coveredItems: appliedItems },
+      }).catch(() => undefined);
+
+      return response(200, {
+        recorded: true,
+        reference,
+        totalAmount: totalReceived,
+        coveredItems: appliedItems,
+        status: anyPartial ? "PARTIALLY_PAID" : "PAID",
+        tutorAllocatedTotal,
+        tutorAllocatedCount,
+      });
     }
 
     // =========================================================================
@@ -2963,7 +4023,10 @@ export const handler: Handler = async event => {
       return response(400, { error: "Payments cannot be recorded against permanently free or actively complimentary programmes." });
     }
     if (code === "SCHOOL_FUNDED_PROGRAMME_USE_SCHOOL_BILLING") {
-      return response(400, { error: "This programme is school-funded. Record payments at the partner school level rather than as a personal student payment." });
+      return response(400, { error: "School-sponsored programmes are billed to the affiliated school and cannot be recorded under a parent or personal student payment." });
+    }
+    if (code === "CHILD_NOT_LINKED_TO_PARENT") {
+      return response(403, { error: "One or more selected children are not verified as linked to this parent account." });
     }
     if (code === "MANUAL_PAYMENT_EXCEEDS_BALANCE") {
       return response(400, { error: "Manual payment amount exceeds the remaining balance due for this programme." });

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { 
   Activity, CheckCircle2, DollarSign, Loader2, Save, 
   TrendingUp, Users, Wallet, School, 
@@ -64,8 +64,14 @@ export interface AdminBillingProps {
   initialView?: ActiveView;
 }
 
+const VALID_VIEWS: ActiveView[] = ['hub', 'reconciliation', 'transactions', 'monthly', 'schools', 'tutors', 'policies', 'parents', 'subscriptions'];
+
 const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlView = searchParams.get('view') as ActiveView | null;
+  const resolvedInitialView: ActiveView =
+    urlView && VALID_VIEWS.includes(urlView) ? urlView : initialView;
   const [data, setData] = useState<any>({
     config: { plans: {}, parentFeePolicy: {}, schoolFeePolicy: {}, withdrawalFeePolicy: {} },
     payments: [],
@@ -80,7 +86,15 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const [tutorEarningsSourceFilter, setTutorEarningsSourceFilter] = useState<'all' | 'programme' | 'school_direct'>('all');
   const [schools, setSchools] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeView, setActiveView] = useState<ActiveView>(initialView);
+  const [activeView, setActiveView] = useState<ActiveView>(resolvedInitialView);
+  useEffect(() => {
+    const requested = searchParams.get('view') as ActiveView | null;
+    if (requested && VALID_VIEWS.includes(requested)) {
+      setActiveView(requested);
+    } else if (!requested && initialView === 'hub') {
+      setActiveView('hub');
+    }
+  }, [searchParams, initialView]);
   const [saving, setSaving] = useState('');
   const [role, setRole] = useState('admin');
   const [showBalance, setShowBalance] = useState(true);
@@ -224,74 +238,146 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         };
       };
 
-      // Build Unified Parents & Students List from individualStudents, students, and enrollment_requests
-      // Strictly ignore school-registered students (students with schoolId or studentType === 'school')
+      const schoolNameById = new Map<string, string>();
+      loadedSchools.forEach((sch: any) => {
+        if (sch.id) schoolNameById.set(String(sch.id), String(sch.name || 'Partner Institution'));
+      });
+
+      const normalizePlanText = (raw: unknown): string => {
+        if (!raw) return '';
+        if (Array.isArray(raw)) {
+          return raw
+            .map((entry) => (typeof entry === 'object' && entry !== null ? String((entry as any).title || (entry as any).name || (entry as any).programName || '') : String(entry ?? '')))
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(', ');
+        }
+        if (typeof raw === 'object') {
+          const obj = raw as Record<string, any>;
+          return String(obj.title || obj.name || obj.programName || obj.track || obj.plan || '').trim();
+        }
+        return String(raw).trim();
+      };
+
+      const hasExplicitParentUid = (item: any): boolean =>
+        Boolean(String(item.parentId || item.parentUid || item.parent_id || '').trim());
+
+      const isSchoolStudentDoc = (item: any): boolean =>
+        Boolean(
+          (item.schoolId && String(item.schoolId).trim()) ||
+          String(item.studentType || '').trim().toLowerCase() === 'school'
+        );
+
+      // Build Unified Parents & Students List from individualStudents, students, and enrollment_requests.
+      // For school students, include ONLY those explicitly linked to a parent via parentId/parentUid
+      // and tag them as school-sponsored so their school tuition never transfers to the parent total.
       const parentStudentsMap = new Map<string, UnifiedParentStudent>();
 
       // 1. From individualStudents
       indivSnap.docs.forEach((d: any) => {
         const item = d.data();
-        if (item.schoolId || item.studentType === 'school') return;
+        const isSchoolChild = isSchoolStudentDoc(item);
+        if (isSchoolChild && !hasExplicitParentUid(item)) return;
         const resolvedParent = resolveParentForStudent(d.id, item);
+        const sId = isSchoolChild ? String(item.schoolId || '').trim() : '';
+        const sName = isSchoolChild
+          ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
+          : '';
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'individualStudents',
-          studentName: item.fullName || item.studentName || item.username || 'Scholar',
+          studentName: String(item.fullName || item.studentName || item.username || 'Scholar'),
+          parentId: resolvedParent.parentId || undefined,
+          parentUid: String(item.parentUid || resolvedParent.parentId || '').trim() || undefined,
           parentName: resolvedParent.parentName,
           parentEmail: resolvedParent.parentEmail,
           parentPhone: resolvedParent.parentPhone,
-          plan: item.track || item.plan || item.subjects || '',
-          amount: Number(item.amount || item.tuitionFee || 0),
-          cycle: item.cycle || 'monthly',
-          teachingMode: item.teachingMode || item.mode || 'Online 1-on-1',
+          plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
+          amount: isSchoolChild ? 0 : Number(item.amount || item.tuitionFee || 0),
+          cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
+          teachingMode: item.teachingMode || item.mode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
           tutorId: item.tutorId || item.assignedTutorId,
           tutorName: item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
           status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
+          isSchoolStudent: isSchoolChild,
+          schoolId: sId || undefined,
+          schoolName: sName || undefined,
           age: item.age,
           grade: item.grade || item.class,
           createdAt: item.createdAt?.toDate ? item.createdAt.toDate().toISOString() : (item.createdAt || new Date().toISOString())
         });
       });
 
-      // 2. From students collection (personal/parent)
+      // 2. From students collection (private learners + explicitly parent-linked school learners)
       studSnap.docs.forEach((d: any) => {
         const item = d.data();
-        if (!parentStudentsMap.has(d.id) && item.studentType !== 'school' && !item.schoolId) {
-          const resolvedParent = resolveParentForStudent(d.id, item);
-          parentStudentsMap.set(d.id, {
-            id: d.id,
-            source: 'students',
-            studentName: item.fullName || item.name || 'Scholar',
-            parentName: resolvedParent.parentName,
-            parentEmail: resolvedParent.parentEmail,
-            parentPhone: resolvedParent.parentPhone,
-            plan: item.track || item.plan || '',
-            amount: Number(item.amount || item.tuitionFee || 0),
-            cycle: item.cycle || 'monthly',
-            teachingMode: item.teachingMode || 'Online 1-on-1',
-            tutorId: item.tutorId || item.assignedTutorId,
-            tutorName: item.tutorName || item.assignedTutorName,
-            tutorPayoutRate: Number(item.tutorPayoutRate || 0),
-            status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
-            grade: item.grade || item.class,
-            createdAt: item.createdAt?.toDate ? item.createdAt.toDate().toISOString() : (item.createdAt || new Date().toISOString())
-          });
+        const isSchoolChild = isSchoolStudentDoc(item);
+        if (parentStudentsMap.has(d.id)) {
+          if (isSchoolChild) {
+            const existing = parentStudentsMap.get(d.id)!;
+            const sId = String(item.schoolId || existing.schoolId || '').trim();
+            existing.isSchoolStudent = true;
+            existing.schoolId = sId || undefined;
+            existing.schoolName = String(
+              item.schoolName || existing.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School'
+            );
+            existing.amount = 0;
+            if (!existing.parentId && hasExplicitParentUid(item)) {
+              const resolvedParent = resolveParentForStudent(d.id, item);
+              existing.parentId = resolvedParent.parentId || undefined;
+              existing.parentUid = String(item.parentUid || resolvedParent.parentId || '').trim() || undefined;
+              if (!existing.parentName) existing.parentName = resolvedParent.parentName;
+              if (!existing.parentEmail) existing.parentEmail = resolvedParent.parentEmail;
+              if (!existing.parentPhone) existing.parentPhone = resolvedParent.parentPhone;
+            }
+          }
+          return;
         }
+        if (isSchoolChild && !hasExplicitParentUid(item)) return;
+        const resolvedParent = resolveParentForStudent(d.id, item);
+        const sId = isSchoolChild ? String(item.schoolId || '').trim() : '';
+        const sName = isSchoolChild
+          ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
+          : '';
+        parentStudentsMap.set(d.id, {
+          id: d.id,
+          source: 'students',
+          studentName: String(item.fullName || item.name || 'Scholar'),
+          parentId: resolvedParent.parentId || undefined,
+          parentUid: String(item.parentUid || resolvedParent.parentId || '').trim() || undefined,
+          parentName: resolvedParent.parentName,
+          parentEmail: resolvedParent.parentEmail,
+          parentPhone: resolvedParent.parentPhone,
+          plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
+          amount: isSchoolChild ? 0 : Number(item.amount || item.tuitionFee || 0),
+          cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
+          teachingMode: item.teachingMode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
+          tutorId: item.tutorId || item.assignedTutorId,
+          tutorName: item.tutorName || item.assignedTutorName,
+          tutorPayoutRate: Number(item.tutorPayoutRate || 0),
+          status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
+          isSchoolStudent: isSchoolChild,
+          schoolId: sId || undefined,
+          schoolName: sName || undefined,
+          age: item.age,
+          grade: item.grade || item.class,
+          createdAt: item.createdAt?.toDate ? item.createdAt.toDate().toISOString() : (item.createdAt || new Date().toISOString())
+        });
       });
 
       // 3. From enrollment_requests (skip if linkedStudentId / studentDocId is already in parentStudentsMap)
       enrollSnap.docs.forEach((d: any) => {
         const item = d.data();
-        if (item.schoolId || item.studentType === 'school') return;
+        if (isSchoolStudentDoc(item)) return;
         const linkedId = String(item.linkedStudentId || item.studentDocId || '').trim();
         if (linkedId && parentStudentsMap.has(linkedId)) {
           const existing = parentStudentsMap.get(linkedId)!;
-          if (!existing.amount && (item.amount || item.tuitionFee)) {
+          if (!existing.isSchoolStudent && !existing.amount && (item.amount || item.tuitionFee)) {
             existing.amount = Number(item.amount || item.tuitionFee || 0);
           }
           if (!existing.plan && (item.plan || item.courseName || item.program)) {
-            existing.plan = item.plan || item.courseName || item.program || '';
+            existing.plan = normalizePlanText(item.plan || item.courseName || item.program);
           }
           if (!existing.tutorId && item.tutorId) {
             existing.tutorId = item.tutorId;
@@ -303,11 +389,13 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'enrollment_requests',
-          studentName: item.studentName || item.childName || 'Scholar',
+          studentName: String(item.studentName || item.childName || 'Scholar'),
+          parentId: resolvedParent.parentId || undefined,
+          parentUid: String(item.parentUid || resolvedParent.parentId || '').trim() || undefined,
           parentName: resolvedParent.parentName,
           parentEmail: resolvedParent.parentEmail,
           parentPhone: resolvedParent.parentPhone,
-          plan: item.plan || item.courseName || item.program || '',
+          plan: normalizePlanText(item.plan || item.courseName || item.program || item.subjects),
           amount: Number(item.amount || item.tuitionFee || 0),
           cycle: item.cycle || 'monthly',
           teachingMode: item.teachingMode || item.mode || 'Online 1-on-1',
@@ -1241,7 +1329,10 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     if (activeView === 'subscriptions') {
       return (
         <AdminSubscriptionGuardrailsPanel
-          onBack={() => setActiveView('hub')}
+          onBack={() => {
+            setSearchParams({});
+            setActiveView('hub');
+          }}
           onRefreshParent={() => void load()}
         />
       );
@@ -2022,13 +2113,13 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
 
     // MAIN PARTNER SCHOOLS LIST (When no school is selected for deep workspace)
     const filteredSchools = schools.filter((sch: any) => {
-      const q = schoolSearchQuery.toLowerCase().trim();
+      const q = String(schoolSearchQuery ?? '').toLowerCase().trim();
       if (!q) return true;
       return (
-        (sch.name && sch.name.toLowerCase().includes(q)) ||
-        (sch.code && sch.code.toLowerCase().includes(q)) ||
-        (sch.contactEmail && sch.contactEmail.toLowerCase().includes(q)) ||
-        (sch.email && sch.email.toLowerCase().includes(q))
+        String(sch.name ?? '').toLowerCase().includes(q) ||
+        String(sch.code ?? '').toLowerCase().includes(q) ||
+        String(sch.contactEmail ?? '').toLowerCase().includes(q) ||
+        String(sch.email ?? '').toLowerCase().includes(q)
       );
     });
 
@@ -2586,57 +2677,79 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
 
     // Group enrollments strictly by parent family account and independent self-registered scholars
     const parentGroups: ParentFamilyGroup[] = [];
-    const groupsMap = new Map<string, ParentFamilyGroup>();
+    const groupsByEmail = new Map<string, ParentFamilyGroup>();
+    const groupsById = new Map<string, ParentFamilyGroup>();
+    const groupsByName = new Map<string, ParentFamilyGroup>();
 
     parentEnrollments.forEach((student: UnifiedParentStudent) => {
-      const pEmail = (student.parentEmail || '').trim().toLowerCase();
-      const pName = (student.parentName || '').trim();
-      const parentKey = pEmail || pName.toLowerCase();
-      const isParentAccount = Boolean(pEmail || (pName && pName.toLowerCase() !== 'scholar' && pName.toLowerCase() !== 'student'));
+      const pEmail = String(student.parentEmail ?? '').trim().toLowerCase();
+      const pId = String(student.parentId || student.parentUid || '').trim();
+      const pName = String(student.parentName ?? '').trim();
+      const pNameKey = pName.toLowerCase();
+      const isParentAccount = Boolean(pEmail || pId || (pNameKey && pNameKey !== 'scholar' && pNameKey !== 'student'));
 
-      if (isParentAccount && parentKey) {
-        if (!groupsMap.has(parentKey)) {
-          const group: ParentFamilyGroup = {
-            id: `parent-${parentKey}`,
+      if (isParentAccount) {
+        let grp =
+          (pId && groupsById.get(pId)) ||
+          (pEmail && groupsByEmail.get(pEmail)) ||
+          (!pId && !pEmail && pNameKey ? groupsByName.get(pNameKey) : undefined);
+
+        if (!grp) {
+          const canonicalKey = pId || pEmail || pNameKey;
+          grp = {
+            id: `parent-${canonicalKey}`,
             type: 'parent',
             parentName: pName || (pEmail ? pEmail.split('@')[0] : 'Parent Family Account'),
-            parentEmail: student.parentEmail || '',
-            parentPhone: student.parentPhone || '',
+            parentEmail: String(student.parentEmail ?? ''),
+            parentPhone: String(student.parentPhone ?? ''),
             children: [],
             totalBilled: 0
           };
-          groupsMap.set(parentKey, group);
-          parentGroups.push(group);
+          parentGroups.push(grp);
         }
-        const grp = groupsMap.get(parentKey)!;
+
+        if (pId) groupsById.set(pId, grp);
+        if (pEmail) groupsByEmail.set(pEmail, grp);
+        if (!pId && !pEmail && pNameKey) groupsByName.set(pNameKey, grp);
+
         grp.children.push(student);
-        grp.totalBilled += Number(student.amount || 0);
-        if (!grp.parentPhone && student.parentPhone) grp.parentPhone = student.parentPhone;
-        if ((!grp.parentName || grp.parentName === 'Parent') && pName) grp.parentName = pName;
+        // Never include school-sponsored tuition inside the parent's payable total
+        if (!student.isSchoolStudent) {
+          grp.totalBilled += Number(student.amount || 0);
+        }
+        if (!grp.parentPhone && student.parentPhone) grp.parentPhone = String(student.parentPhone);
+        if (!grp.parentEmail && student.parentEmail) grp.parentEmail = String(student.parentEmail);
+        if ((!grp.parentName || grp.parentName === 'Parent' || grp.parentName === 'Parent Family Account') && pName) grp.parentName = pName;
       } else {
         // Self-registered individual scholar
         parentGroups.push({
           id: `indiv-${student.id}`,
           type: 'independent_student',
-          parentName: student.studentName || 'Self-Registered Scholar',
-          parentEmail: student.parentEmail || '',
-          parentPhone: student.parentPhone || '',
+          parentName: String(student.studentName ?? 'Self-Registered Scholar'),
+          parentEmail: String(student.parentEmail ?? ''),
+          parentPhone: String(student.parentPhone ?? ''),
           children: [student],
-          totalBilled: Number(student.amount || 0)
+          totalBilled: student.isSchoolStudent ? 0 : Number(student.amount || 0)
         });
       }
     });
 
     const filteredParentGroups = parentGroups.filter(g => {
-      const q = parentSearch.toLowerCase().trim();
+      const q = String(parentSearch ?? '').toLowerCase().trim();
       const matchesQuery = !q ||
-        g.parentName.toLowerCase().includes(q) ||
-        g.parentEmail.toLowerCase().includes(q) ||
-        (g.parentPhone && g.parentPhone.includes(q)) ||
-        g.children.some(c => 
-          (c.studentName && c.studentName.toLowerCase().includes(q)) ||
-          (c.plan && c.plan.toLowerCase().includes(q))
-        );
+        String(g.parentName ?? '').toLowerCase().includes(q) ||
+        String(g.parentEmail ?? '').toLowerCase().includes(q) ||
+        String(g.parentPhone ?? '').toLowerCase().includes(q) ||
+        g.children.some(c => {
+          const planStr = Array.isArray(c.plan)
+            ? c.plan.map((item: any) => String(item ?? '')).join(', ')
+            : String(c.plan ?? '');
+          return (
+            String(c.studentName ?? '').toLowerCase().includes(q) ||
+            planStr.toLowerCase().includes(q) ||
+            String(c.schoolName ?? '').toLowerCase().includes(q)
+          );
+        });
       if (!matchesQuery) return false;
       if (parentStatusFilter === 'ALL') return true;
       return g.children.some(c => String(c.status || '').toUpperCase() === parentStatusFilter);
@@ -2871,7 +2984,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                         className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
                                       >
                                         <div className="space-y-1 min-w-[200px]">
-                                          <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                                          <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center flex-wrap gap-2">
                                             <span>{child.studentName}</span>
                                             <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase inline-flex items-center gap-1 ${
                                               isApproved 
@@ -2881,9 +2994,18 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                               {isApproved ? <CheckCircle2 size={10} /> : <AlertCircle size={10} />}
                                               {st}
                                             </span>
+                                            {child.isSchoolStudent && (
+                                              <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60">
+                                                School-Sponsored
+                                              </span>
+                                            )}
                                           </div>
                                           <div className="text-[11px] text-slate-500">
-                                            {child.age ? `Age: ${child.age}` : 'Age not provided'} {child.grade ? `• Grade/Class: ${child.grade}` : ''}
+                                            {child.isSchoolStudent && child.schoolName ? (
+                                              <span>{child.schoolName}{child.grade ? ` • Grade/Class: ${child.grade}` : ''}</span>
+                                            ) : (
+                                              <span>{child.age ? `Age: ${child.age}` : 'Age not provided'} {child.grade ? `• Grade/Class: ${child.grade}` : ''}</span>
+                                            )}
                                           </div>
                                         </div>
 
@@ -2892,23 +3014,29 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                           <div>
                                             {child.plan ? (
                                               <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300 inline-block">
-                                                {child.plan}
+                                                {String(child.plan)}
                                               </span>
                                             ) : (
                                               <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 inline-block">
-                                                No Current Plan
+                                                {child.isSchoolStudent ? 'School Programme' : 'No Current Plan'}
                                               </span>
                                             )}
                                           </div>
                                           <div className="text-[10px] text-slate-400 capitalize">
-                                            {child.teachingMode || 'Online 1-on-1'} • {child.cycle || 'Monthly'}
+                                            {child.teachingMode || (child.isSchoolStudent ? 'School Programme' : 'Online 1-on-1')} • {child.cycle || (child.isSchoolStudent ? 'Termly' : 'Monthly')}
                                           </div>
                                         </div>
 
                                         <div className="space-y-0.5 min-w-[140px]">
-                                          <span className="text-[10px] font-bold text-slate-400 uppercase">Configured Fee</span>
+                                          <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                            {child.isSchoolStudent ? 'Billing Responsibility' : 'Configured Fee'}
+                                          </span>
                                           <div className="font-mono font-black text-sm text-slate-900 dark:text-white">
-                                            {childFee > 0 ? (
+                                            {child.isSchoolStudent ? (
+                                              <span className="text-indigo-600 dark:text-indigo-300 font-sans font-bold text-xs">
+                                                Billed to School (₦0 Parent Due)
+                                              </span>
+                                            ) : childFee > 0 ? (
                                               formatNaira(childFee)
                                             ) : (
                                               <span className="text-slate-400 font-normal italic text-xs">Fee Not Set (₦0)</span>
@@ -2920,28 +3048,40 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                         </div>
 
                                         <div className="flex items-center gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200 dark:border-slate-800">
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setSelectedParentStudent(child);
-                                              setIsParentModalOpen(true);
-                                            }}
-                                            className="min-h-8 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors"
-                                          >
-                                            <Sliders size={12} />
-                                            <span>Set Plan &amp; Billing</span>
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setSelectedParentStudent(child);
-                                              setIsParentModalOpen(true);
-                                            }}
-                                            className="min-h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
-                                          >
-                                            <UserCheck size={12} />
-                                            <span>Allocate Tutor</span>
-                                          </button>
+                                          {child.isSchoolStudent ? (
+                                            <span
+                                              className="min-h-8 px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1.5"
+                                              title="Core tuition is managed under School Billing so it does not transfer to the parent."
+                                            >
+                                              <Building2 size={12} />
+                                              <span>Managed by School</span>
+                                            </span>
+                                          ) : (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSelectedParentStudent(child);
+                                                  setIsParentModalOpen(true);
+                                                }}
+                                                className="min-h-8 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors"
+                                              >
+                                                <Sliders size={12} />
+                                                <span>Set Plan &amp; Billing</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSelectedParentStudent(child);
+                                                  setIsParentModalOpen(true);
+                                                }}
+                                                className="min-h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                                              >
+                                                <UserCheck size={12} />
+                                                <span>Allocate Tutor</span>
+                                              </button>
+                                            </>
+                                          )}
                                         </div>
                                       </div>
                                     );

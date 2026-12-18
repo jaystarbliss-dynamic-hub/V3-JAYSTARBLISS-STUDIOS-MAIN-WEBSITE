@@ -53,6 +53,11 @@ import {
 } from '../../lib/schoolProgrammeEntitlement';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import {
+  classifyProgrammeBillingSource,
+  isPaymentVisibleInParentHistory,
+  isSchoolStudentRecord,
+} from '../../../api/_lib/billing-responsibility';
+import {
   getAgreementStatusLabel,
   getApplicationStatusLabel,
   getPaymentStatusLabel,
@@ -373,17 +378,20 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           result.students = dedupedStudents;
           const allowedStudentIds = new Set(dedupedStudents.map((s: any) => s.id));
 
-          // Strictly filter payments to only this parent and their linked children
-          mergedPayments = mergedPayments.filter((p: any) => {
-            const isUser = p.userId === pUid || p.parentId === pUid;
-            const isEmail = pEmail && (String(p.email || '').toLowerCase() === pEmail || String(p.payerEmail || '').toLowerCase() === pEmail);
-            const isChild = p.studentId && allowedStudentIds.has(p.studentId);
-            return isUser || isEmail || isChild;
-          });
+          // Strictly filter payments to only this parent and their linked children,
+          // and NEVER display school-billed payments in the parent's receipts/history!
+          mergedPayments = mergedPayments.filter((p: any) =>
+            isPaymentVisibleInParentHistory(p, { parentUid: pUid, childIds: allowedStudentIds })
+          );
 
-          // Filter fee items if returned from backend
+          // Filter fee items if returned from backend (never show SCHOOL_FUNDED items as payable)
           if (Array.isArray(result.feeItems)) {
-            result.feeItems = result.feeItems.filter((fi: any) => allowedStudentIds.has(fi.childId));
+            result.feeItems = result.feeItems.filter(
+              (fi: any) =>
+                allowedStudentIds.has(fi.childId) &&
+                fi.billingSource !== 'SCHOOL_FUNDED' &&
+                fi.billedTo !== 'SCHOOL'
+            );
           }
 
           // Expand all children cards by default
@@ -934,7 +942,12 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     if (role !== 'parent') return [];
     if (Array.isArray(data.feeItems) && data.feeItems.length > 0) {
       const validStudentIds = new Set((data.students || []).map((s: any) => s.id));
-      return data.feeItems.filter((fi: any) => validStudentIds.has(fi.childId));
+      return data.feeItems.filter(
+        (fi: any) =>
+          validStudentIds.has(fi.childId) &&
+          fi.billingSource !== 'SCHOOL_FUNDED' &&
+          fi.billedTo !== 'SCHOOL'
+      );
     }
     const items: any[] = [];
     const nowMs = Date.now();
@@ -993,9 +1006,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     };
 
     (data.students || []).forEach((child: any) => {
+      const isSchoolChild = isSchoolStudentRecord(child);
       const childName = child.fullName || child.studentName || child.name || 'Student';
       const childPlan = child.programTitle || child.programName || child.plan || child.track || 'Academy Track';
-      const childFee = Number(child.tuitionFee ?? child.fee ?? child.amount ?? 0);
+      const childFee = isSchoolChild ? 0 : Number(child.tuitionFee ?? child.fee ?? child.amount ?? 0);
       const childBillingStatus = String(child.paymentStatus || child.billingStatus || '').toUpperCase();
       const childRemainingBalance = Number(child.remainingBalance || 0);
       const childValidThrough = isRecordValidThrough(child);
@@ -1058,6 +1072,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
       if (activeEnrolledPrograms.length > 0) {
         activeEnrolledPrograms.forEach((ep: any, idx: number) => {
+          const billingSource = classifyProgrammeBillingSource(ep, child);
+          // Strictly exclude school-sponsored programmes from parent payable items
+          if (billingSource !== 'PARENT_FUNDED') return;
           const progId = String(ep.id || ep.programId || `prog_${idx}`);
           const progName = String(ep.name || ep.programName || ep.title || childPlan);
           const progAmt = Number(
@@ -1076,6 +1093,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             tutorName: progTutorName,
             programId: progId,
             programName: progName,
+            billingSource: 'PARENT_FUNDED',
+            billedTo: 'PARENT',
             amount: itemStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0 ? childRemainingBalance : Math.max(0, progAmt),
             contractAmount: Math.max(0, progAmt),
             status: itemStatus,
@@ -1084,6 +1103,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             nextDueDate: ep.nextDueDate || ep.paidThrough || childValidUntil,
           });
         });
+      } else if (isSchoolChild) {
+        // School learner's core programme is strictly billed to their school, never to the parent
+        return;
       } else if (Array.isArray(child.subjects) && child.subjects.length > 1) {
         const perSubj = childFee > 0 ? Math.round(childFee / child.subjects.length) : 0;
         child.subjects.forEach((subj: string, idx: number) => {
@@ -1099,6 +1121,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             tutorName,
             programId: progId,
             programName: subj,
+            billingSource: 'PARENT_FUNDED',
+            billedTo: 'PARENT',
             amount: Math.max(0, perSubj),
             contractAmount: Math.max(0, perSubj),
             status: itemStatus,
@@ -1108,6 +1132,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           });
         });
       } else {
+        if (classifyProgrammeBillingSource(null, child) !== 'PARENT_FUNDED') return;
         const itemStatus = resolveItemStatus('core_program', childPlan);
         const effectiveAmt =
           itemStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0 ? childRemainingBalance : Math.max(0, childFee);
@@ -1121,6 +1146,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           tutorName,
           programId: String(child.currentProgramId || child.programId || 'core_program'),
           programName: childPlan,
+          billingSource: 'PARENT_FUNDED',
+          billedTo: 'PARENT',
           amount: effectiveAmt,
           contractAmount: Math.max(0, childFee),
           status: itemStatus,
@@ -1132,6 +1159,28 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     });
     return items;
   }, [role, data.feeItems, data.students, payments]);
+
+  const schoolSponsoredItems = useMemo<any[]>(() => {
+    if (role !== 'parent') return [];
+    const validStudentIds = new Set((data.students || []).map((s: any) => s.id));
+    if (Array.isArray((data as any).schoolSponsoredItems) && (data as any).schoolSponsoredItems.length > 0) {
+      return (data as any).schoolSponsoredItems.filter((item: any) => validStudentIds.has(item.childId));
+    }
+    const derived: any[] = [];
+    (data.students || []).forEach((child: any) => {
+      if (!isSchoolStudentRecord(child)) return;
+      derived.push({
+        id: `${child.id}::school_core`,
+        childId: child.id,
+        childName: child.fullName || child.studentName || child.name || 'Student',
+        childClass: child.class || child.grade || 'School Track',
+        schoolName: child.schoolName || 'Affiliated School',
+        programName: child.programTitle || child.programName || child.plan || child.track || 'School Programme',
+        billingSource: 'SCHOOL_FUNDED',
+      });
+    });
+    return derived;
+  }, [role, data]);
 
   // Hierarchical grouping: Child -> Tutor -> Programs
   const childGroups = useMemo(() => {
@@ -3015,6 +3064,51 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
               <p className="text-xs text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
                 Once your child's enrollment is registered and approved by the academy admissions desk, customized tuition and learning schedules will appear here.
               </p>
+            </div>
+          )}
+
+          {/* Read-only notice for linked school-sponsored programmes (billed strictly to the school) */}
+          {schoolSponsoredItems.length > 0 && (
+            <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 flex items-center justify-center text-blue-700 dark:text-blue-300 shrink-0">
+                    <School size={16} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-[#14284B] dark:text-white">
+                      School-Sponsored Programmes ({schoolSponsoredItems.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                      These programmes are billed directly to the affiliated school. No parent payment is due for them.
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 self-start sm:self-center">
+                  Billed to School · ₦0 Due from Parent
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {schoolSponsoredItems.map((item: any) => (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-xl border border-blue-100 dark:border-blue-900/40 bg-blue-50/40 dark:bg-blue-950/20 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#14284B] dark:text-white truncate">
+                        {item.childName}
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-zinc-400 truncate">
+                        {item.programName}
+                        {item.schoolName ? ` · ${item.schoolName}` : ''}
+                      </p>
+                    </div>
+                    <span className="text-[10px] font-black uppercase tracking-wide text-blue-700 dark:text-blue-300 shrink-0">
+                      School-Billed
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

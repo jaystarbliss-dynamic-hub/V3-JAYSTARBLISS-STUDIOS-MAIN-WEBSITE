@@ -11,16 +11,23 @@ import {
   Unlink,
   User,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import {
+  auditAndRepairFamilyLinks,
+  cleanupStaleParentArrayRefs,
   fetchLinkableLearnersForAdmin,
   fetchParentsDirectoryForAdmin,
   isLearnerLinkedToParent,
   linkLearnerToParentAccount,
+  mergeDuplicateParentDocs,
   resolveFamilyLearnerScope,
   unlinkLearnerFromParentAccount,
+  type FamilyLinkRepairReport,
+  type FamilyLinkableLearnerWithMeta,
+  type FamilyParentOptionWithMeta,
   type FamilyLinkableLearner,
   type FamilyParentOption,
 } from '../../lib/familyLinkingService';
@@ -41,13 +48,14 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
 }) => {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
-  const [parents, setParents] = useState<FamilyParentOption[]>([]);
-  const [learners, setLearners] = useState<FamilyLinkableLearner[]>([]);
+  const [parents, setParents] = useState<FamilyParentOptionWithMeta[]>([]);
+  const [learners, setLearners] = useState<FamilyLinkableLearnerWithMeta[]>([]);
   const [selectedParentUid, setSelectedParentUid] = useState<string>('');
   const [parentSearch, setParentSearch] = useState('');
   const [learnerSearch, setLearnerSearch] = useState('');
   const [learnerFilter, setLearnerFilter] = useState<LearnerFilterMode>('unlinked_private');
   const [busyKey, setBusyKey] = useState<string>('');
+  const [repairReport, setRepairReport] = useState<FamilyLinkRepairReport | null>(null);
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
@@ -83,9 +91,9 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
     if (!q) return parents;
     return parents.filter(
       (p) =>
-        p.fullName.toLowerCase().includes(q) ||
-        p.email.toLowerCase().includes(q) ||
-        String(p.phone || '').toLowerCase().includes(q)
+        String(p.fullName ?? '').toLowerCase().includes(q) ||
+        String(p.email ?? '').toLowerCase().includes(q) ||
+        String(p.phone ?? '').toLowerCase().includes(q)
     );
   }, [parents, parentSearch]);
 
@@ -121,11 +129,11 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
 
       if (!q) return true;
       return (
-        l.fullName.toLowerCase().includes(q) ||
-        String(l.email || '').toLowerCase().includes(q) ||
-        String(l.username || '').toLowerCase().includes(q) ||
-        String(l.schoolName || '').toLowerCase().includes(q) ||
-        String(l.parentName || '').toLowerCase().includes(q)
+        String(l.fullName ?? '').toLowerCase().includes(q) ||
+        String(l.email ?? '').toLowerCase().includes(q) ||
+        String(l.username ?? '').toLowerCase().includes(q) ||
+        String(l.schoolName ?? '').toLowerCase().includes(q) ||
+        String(l.parentName ?? '').toLowerCase().includes(q)
       );
     });
   }, [learners, learnerFilter, learnerSearch]);
@@ -194,6 +202,93 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
     }
   };
 
+  const handleScanRepair = async (dryRun: boolean) => {
+    setBusyKey(dryRun ? 'scan_repair' : 'apply_repair');
+    try {
+      const report = await auditAndRepairFamilyLinks({
+        dryRun,
+        actorUid: auth.currentUser?.uid,
+        actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'Administrator',
+      });
+      setRepairReport(report);
+      if (dryRun) {
+        const totalFindings =
+          report.issuesFound +
+          report.staleArrayRefs.length +
+          report.autoRepairedLinks.length +
+          report.duplicateParents.length;
+        if (totalFindings === 0) {
+          toast.success('All parent-student relationships are clean and verified.');
+        } else {
+          toast.info(`Audit complete: ${report.staleArrayRefs.length} stale array ref(s), ${report.autoRepairedLinks.length} previously auto-repaired link(s), ${report.duplicateParents.length} duplicate parent group(s), ${report.issuesFound} incomplete direct link(s).`);
+        }
+      } else {
+        toast.success(`Safely synced ${report.repairedCount} incomplete direct link(s). No unlinked students were added.`);
+        await loadDirectory();
+        onLinkedChanged?.();
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Unable to scan or repair family links.');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleCleanupStaleRefs = async () => {
+    if (!repairReport || repairReport.staleArrayRefs.length === 0) return;
+    setBusyKey('clean_stale');
+    try {
+      const removed = await cleanupStaleParentArrayRefs(repairReport.staleArrayRefs);
+      toast.success(`Removed ${removed} stale/wrong student reference(s) from parent arrays without modifying any student records.`);
+      await loadDirectory();
+      const fresh = await auditAndRepairFamilyLinks({ dryRun: true });
+      setRepairReport(fresh);
+      onLinkedChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to clean stale parent array references.');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleMergeDuplicates = async () => {
+    if (!repairReport || repairReport.duplicateParents.length === 0) return;
+    setBusyKey('merge_dups');
+    try {
+      const count = await mergeDuplicateParentDocs(repairReport.duplicateParents);
+      toast.success(`Consolidated ${count} duplicate parent document(s) under their canonical Auth UID.`);
+      await loadDirectory();
+      const fresh = await auditAndRepairFamilyLinks({ dryRun: true });
+      setRepairReport(fresh);
+      onLinkedChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to merge duplicate parent documents.');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleRestoreChildLink = async (child: FamilyLinkableLearnerWithMeta) => {
+    if (!selectedParent) return;
+    const key = `restore:${child.id}`;
+    setBusyKey(key);
+    try {
+      await linkLearnerToParentAccount({
+        learner: child,
+        parent: selectedParent,
+        actorUid: auth.currentUser?.uid,
+        actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'Administrator',
+      });
+      toast.success(`Restored active link for ${child.fullName} under ${selectedParent.fullName}.`);
+      await loadDirectory();
+      onLinkedChanged?.();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to restore student link.');
+    } finally {
+      setBusyKey('');
+    }
+  };
+
   return (
     <section className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900 space-y-5">
       {/* Header */}
@@ -210,16 +305,187 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void loadDirectory()}
-          className="inline-flex items-center gap-1.5 self-start md:self-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh Directory</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            disabled={loading || Boolean(busyKey)}
+            onClick={() => void handleScanRepair(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {busyKey === 'scan_repair' ? (
+              <Loader2 size={13} className="animate-spin text-[#B91C1C]" />
+            ) : (
+              <Wrench size={13} className="text-[#B91C1C]" />
+            )}
+            <span>Scan Links</span>
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadDirectory()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            <span>Refresh Directory</span>
+          </button>
+        </div>
       </div>
+
+      {repairReport && (
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-4 space-y-3 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="font-bold text-slate-900 dark:text-white">
+                Link Integrity Audit ({repairReport.scannedParents} parents · {repairReport.scannedLearners} learners scanned)
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Read-only safe scan: never auto-links unlinked students or trusts parent arrays alone.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRepairReport(null)}
+              className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer self-start sm:self-auto"
+            >
+              Dismiss
+            </button>
+          </div>
+
+          {/* 1. Stale/Wrong IDs in Parent Arrays */}
+          {repairReport.staleArrayRefs.length > 0 && (
+            <div className="rounded-xl border border-red-200/80 dark:border-red-900/50 bg-red-50/60 dark:bg-red-950/20 p-3 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="font-bold text-red-800 dark:text-red-300">
+                  {repairReport.staleArrayRefs.length} wrong/stale student ID(s) inside parent account arrays
+                </p>
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handleCleanupStaleRefs()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {busyKey === 'clean_stale' ? <Loader2 size={12} className="animate-spin" /> : <Wrench size={12} />}
+                  <span>Clean Stale IDs ({repairReport.staleArrayRefs.length})</span>
+                </button>
+              </div>
+              <div className="max-h-40 overflow-y-auto space-y-1 text-[11px]">
+                {repairReport.staleArrayRefs.map((ref, idx) => (
+                  <div key={`${ref.parentUid}-${ref.studentId}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 bg-white/80 dark:bg-slate-900/60 rounded-lg px-2.5 py-1.5">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      {ref.parentName} <span className="text-slate-400">→</span> {ref.studentName}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">{ref.reason}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 2. Previously Auto-Repaired Links for Manual Review */}
+          {repairReport.autoRepairedLinks.length > 0 && (
+            <div className="rounded-xl border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/60 dark:bg-amber-950/20 p-3 space-y-2">
+              <p className="font-bold text-amber-900 dark:text-amber-300">
+                {repairReport.autoRepairedLinks.length} link(s) touched by the previous &quot;Family Link Repair&quot; run — review &amp; unlink any wrong child:
+              </p>
+              <div className="max-h-52 overflow-y-auto space-y-1.5 text-[11px]">
+                {repairReport.autoRepairedLinks.map((entry) => {
+                  const key = `unlink:${entry.learner.id}`;
+                  return (
+                    <div key={`${entry.parentUid}-${entry.learner.id}`} className="flex items-center justify-between gap-3 bg-white/90 dark:bg-slate-900/70 rounded-lg px-2.5 py-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-white truncate">
+                          {entry.learner.fullName} <span className="font-normal text-slate-400">linked to</span> {entry.parentName}
+                        </p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {[entry.learner.className, entry.learner.schoolName || 'Private Learner', entry.parentEmail].filter(Boolean).join(' · ')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyKey)}
+                        onClick={async () => {
+                          await handleUnlink(entry.learner);
+                          const fresh = await auditAndRepairFamilyLinks({ dryRun: true });
+                          setRepairReport(fresh);
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-950 px-2.5 py-1 text-[10px] font-bold text-[#B91C1C] hover:bg-red-50 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyKey === key ? <Loader2 size={11} className="animate-spin" /> : <Unlink size={11} />}
+                        <span>Unlink</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 3. Duplicate Parent Docs */}
+          {repairReport.duplicateParents.length > 0 && (
+            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/20 p-3 space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="font-bold text-indigo-900 dark:text-indigo-200">
+                  {repairReport.duplicateParents.length} parent email(s) have duplicate Firestore documents
+                </p>
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={() => void handleMergeDuplicates()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {busyKey === 'merge_dups' ? <Loader2 size={12} className="animate-spin" /> : <Users size={12} />}
+                  <span>Hide &amp; Clean Duplicates</span>
+                </button>
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1 text-[11px]">
+                {repairReport.duplicateParents.map((g) => (
+                  <div key={g.canonicalUid} className="bg-white/80 dark:bg-slate-900/60 rounded-lg px-2.5 py-1.5 flex flex-wrap justify-between gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      {g.canonicalName} ({g.email || g.canonicalUid})
+                    </span>
+                    <span className="text-slate-500">
+                      {g.duplicateParentDocIds.length} dup parent doc(s), {g.duplicateUserDocIds.length} dup user doc(s)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 4. Incomplete Direct Links (ONLY explicit parentId/parentUid on student doc) */}
+          {repairReport.issuesFound > 0 && repairReport.dryRun && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-bold text-slate-900 dark:text-white">
+                  {repairReport.issuesFound} incomplete direct link(s) (explicit parent UID already set on student record)
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {repairReport.issues.slice(0, 4).map((i) => i.learnerName).join(', ')}
+                  {repairReport.issues.length > 4 ? ` +${repairReport.issues.length - 4} more` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => void handleScanRepair(false)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {busyKey === 'apply_repair' ? <Loader2 size={12} className="animate-spin" /> : <Wrench size={12} />}
+                <span>Sync Direct Links ({repairReport.issuesFound})</span>
+              </button>
+            </div>
+          )}
+
+          {repairReport.staleArrayRefs.length === 0 &&
+            repairReport.autoRepairedLinks.length === 0 &&
+            repairReport.duplicateParents.length === 0 &&
+            repairReport.issuesFound === 0 && (
+              <p className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                No stale array references, duplicate parent documents, or broken direct links detected.
+              </p>
+            )}
+        </div>
+      )}
 
       {loading ? (
         <div className="flex items-center justify-center py-12 text-slate-500 gap-2 text-xs font-semibold">
@@ -259,7 +525,8 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
                 ) : (
                   filteredParents.map((p) => {
                     const isSelected = p.uid === selectedParentUid;
-                    const linkedCount = linkedCountByParentUid.get(p.uid) || p.linkedStudentIds.length;
+                    const linkedCount = linkedCountByParentUid.get(p.uid) || 0;
+                    const dupCount = (p.duplicateParentDocIds?.length || 0) + (p.duplicateUserDocIds?.length || 0);
                     return (
                       <button
                         key={p.uid}
@@ -275,6 +542,11 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
                           <p className="text-xs font-bold truncate flex items-center gap-1.5">
                             {isSelected && <CheckCircle2 size={13} className="text-[#B91C1C] shrink-0" />}
                             <span className="truncate">{p.fullName}</span>
+                            {dupCount > 0 && (
+                              <span className="text-[9px] font-bold uppercase text-indigo-600 dark:text-indigo-300 shrink-0">
+                                {dupCount} dup
+                              </span>
+                            )}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {p.email || p.phone || p.uid}
@@ -315,14 +587,23 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
                   {selectedParentChildren.map((child) => {
                     const scope = resolveFamilyLearnerScope(child);
                     const isUnlinking = busyKey === `unlink:${child.id}`;
+                    const isRestoring = busyKey === `restore:${child.id}`;
+                    const hasStaleUnlink =
+                      child.unlinkedFromParent === true ||
+                      String(child.rawStatus || '').trim().toLowerCase() === 'unlinked';
                     return (
                       <div
                         key={child.id}
                         className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/70 px-3 py-2.5"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {child.fullName}
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                            <span className="truncate">{child.fullName}</span>
+                            {hasStaleUnlink && (
+                              <span className="text-[9px] font-bold uppercase text-amber-600 dark:text-amber-400 shrink-0">
+                                Hidden (stale unlink)
+                              </span>
+                            )}
                           </p>
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {scope === 'SCHOOL'
@@ -330,15 +611,28 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
                               : 'Private Learner · Parent-Funded'}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          disabled={Boolean(busyKey)}
-                          onClick={() => void handleUnlink(child)}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-red-300 hover:text-[#B91C1C] transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          {isUnlinking ? <Loader2 size={11} className="animate-spin" /> : <Unlink size={11} />}
-                          <span>Unlink</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasStaleUnlink && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => void handleRestoreChildLink(child)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {isRestoring ? <Loader2 size={11} className="animate-spin" /> : <CheckCircle2 size={11} />}
+                              <span>Restore</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyKey)}
+                            onClick={() => void handleUnlink(child)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:border-red-300 hover:text-[#B91C1C] transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {isUnlinking ? <Loader2 size={11} className="animate-spin" /> : <Unlink size={11} />}
+                            <span>Unlink</span>
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -524,9 +818,9 @@ export const AdminStudentFamilyLinkCard: React.FC<AdminStudentFamilyLinkCardProp
     if (!q) return parents;
     return parents.filter(
       (p) =>
-        p.fullName.toLowerCase().includes(q) ||
-        p.email.toLowerCase().includes(q) ||
-        String(p.phone || '').toLowerCase().includes(q)
+        String(p.fullName ?? '').toLowerCase().includes(q) ||
+        String(p.email ?? '').toLowerCase().includes(q) ||
+        String(p.phone ?? '').toLowerCase().includes(q)
     );
   }, [parents, search]);
 

@@ -107,6 +107,8 @@ export function buildFamilyLinkUpdatePlan(params: {
   const sharedParentFields: Record<string, any> = {
     parentId: cleanParentUid,
     parentUid: cleanParentUid,
+    parentUserId: cleanParentUid,
+    guardianId: cleanParentUid,
     parentName: cleanParentName,
     parentEmail: cleanParentEmail,
     parentPhone: cleanParentPhone,
@@ -115,6 +117,11 @@ export function buildFamilyLinkUpdatePlan(params: {
     linkedToParentByName: String(params.actorName || 'Administrator').trim(),
     parentCanMonitor: true,
     parentCanPayOutsideServices: true,
+    unlinkedFromParent: false,
+    unlinkedAt: null,
+    unlinkedFromParentAt: null,
+    unlinkedFromParentByUid: null,
+    unlinkedFromParentId: null,
     updatedAtIso: nowIso,
   };
 
@@ -137,6 +144,7 @@ export function buildFamilyLinkUpdatePlan(params: {
           studentType: 'school',
           registrationType: 'school',
           studentRegistrationType: 'school',
+          billingResponsibility: 'SCHOOL_FUNDED',
           managedByParent: true,
           schoolId: learner.schoolId || '',
           schoolName: learner.schoolName || '',
@@ -157,6 +165,7 @@ export function buildFamilyLinkUpdatePlan(params: {
         }
       : {
           ...sharedParentFields,
+          billingResponsibility: 'SCHOOL_FUNDED',
           managedByParent: true,
           ...(learner.schoolId ? { schoolId: learner.schoolId } : {}),
           ...(learner.schoolName ? { schoolName: learner.schoolName } : {}),
@@ -199,12 +208,16 @@ export function buildFamilyUnlinkUpdatePlan(params: {
   const clearedParentFields: Record<string, any> = {
     parentId: null,
     parentUid: null,
+    parentUserId: null,
+    guardianId: null,
     parentName: null,
     parentEmail: null,
     parentPhone: null,
     managedByParent: false,
     parentCanMonitor: false,
     parentCanPayOutsideServices: false,
+    unlinkedFromParent: true,
+    unlinkedAt: nowIso,
     unlinkedFromParentAt: nowIso,
     unlinkedFromParentByUid: String(params.actorUid || '').trim(),
     updatedAtIso: nowIso,

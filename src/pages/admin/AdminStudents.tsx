@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { 
   collection, deleteDoc, doc, getDocs, setDoc, addDoc, updateDoc, 
-  serverTimestamp, query, limit 
+  serverTimestamp, query, limit, arrayUnion 
 } from 'firebase/firestore';
 import { db, auth, getStandbyFirestore } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -432,11 +432,19 @@ const AdminStudents: React.FC = () => {
       parentsSnap.docs.forEach((d: any) => {
         const p = d.data();
         const email = (p.email || '').toLowerCase().trim();
-        const resolvedName = resolveRealName(p, email, 'Parent');
-        const pObj = { id: d.id, name: resolvedName, email: p.email || '', phone: p.phone || p.phoneNumber };
-        if (!parentMap.has(d.id)) {
+        const canonicalParentId = String(p.uid || p.userId || d.id).trim();
+        const existing = parentMap.get(canonicalParentId) || (email ? parentMap.get(email) : undefined);
+        const resolvedName = resolveRealName(p, email, existing?.name || 'Parent');
+        const resolvedEmail = p.email || existing?.email || '';
+        const resolvedPhone = p.phone || p.phoneNumber || existing?.phone;
+        if (!existing) {
+          const pObj = { id: canonicalParentId, name: resolvedName, email: resolvedEmail, phone: resolvedPhone };
           loadedParents.push(pObj);
-          parentMap.set(d.id, pObj);
+          parentMap.set(canonicalParentId, pObj);
+          if (email) parentMap.set(email, pObj);
+        } else {
+          parentMap.set(d.id, existing);
+          if (email) parentMap.set(email, existing);
         }
       });
 
@@ -953,8 +961,17 @@ const AdminStudents: React.FC = () => {
         schoolId: form.studentType === 'school' ? form.schoolId : null,
         schoolName: form.studentType === 'school' ? (schoolObj?.name || form.schoolId) : null,
         parentId: form.studentType === 'parent' ? form.parentId : null,
+        parentUid: form.studentType === 'parent' ? form.parentId : null,
+        parentUserId: form.studentType === 'parent' ? form.parentId : null,
+        guardianId: form.studentType === 'parent' ? form.parentId : null,
         parentName: form.studentType === 'parent' ? (parentObj?.name || null) : null,
-        parentEmail: form.studentType === 'parent' ? (parentObj?.email || null) : null,
+        guardianName: form.studentType === 'parent' ? (parentObj?.name || null) : null,
+        parentEmail: form.studentType === 'parent' ? (parentObj?.email ? parentObj.email.toLowerCase().trim() : null) : null,
+        guardianEmail: form.studentType === 'parent' ? (parentObj?.email ? parentObj.email.toLowerCase().trim() : null) : null,
+        managedByParent: form.studentType === 'parent',
+        parentCanMonitor: form.studentType === 'parent',
+        parentCanPayOutsideServices: form.studentType === 'parent',
+        unlinkedFromParent: false,
         isIndependent: form.studentType === 'personal',
         registrationType: form.studentType === 'parent' ? 'parent' : form.studentType === 'school' ? 'school' : 'individual',
         tutorId: form.tutorId || null,
@@ -1009,7 +1026,12 @@ const AdminStudents: React.FC = () => {
         schoolId: form.studentType === 'school' ? form.schoolId : null,
         schoolName: form.studentType === 'school' ? (schoolObj?.name || form.schoolId) : null,
         parentId: form.studentType === 'parent' ? form.parentId : null,
-        parentEmail: form.studentType === 'parent' ? (parentObj?.email || null) : null,
+        parentUid: form.studentType === 'parent' ? form.parentId : null,
+        parentUserId: form.studentType === 'parent' ? form.parentId : null,
+        guardianId: form.studentType === 'parent' ? form.parentId : null,
+        parentEmail: form.studentType === 'parent' ? (parentObj?.email ? parentObj.email.toLowerCase().trim() : null) : null,
+        guardianEmail: form.studentType === 'parent' ? (parentObj?.email ? parentObj.email.toLowerCase().trim() : null) : null,
+        unlinkedFromParent: false,
         isIndependent: form.studentType === 'personal',
         registrationType: form.studentType === 'parent' ? 'parent' : form.studentType === 'school' ? 'school' : 'individual',
         class: canonicalStudentClass,
@@ -1022,7 +1044,7 @@ const AdminStudents: React.FC = () => {
         createdAt: now,
         updatedAt: now
       };
-      await Promise.all([
+      const writes: Promise<any>[] = [
         setDoc(studentDocRef, payload, { merge: true }),
         setDoc(doc(db, 'students', studentDocRef.id), payload, { merge: true }),
         setDoc(doc(db, 'users', studentDocRef.id), userDocPayload, { merge: true }),
@@ -1037,7 +1059,23 @@ const AdminStudents: React.FC = () => {
           name: form.fullName.trim(),
         }),
         syncStudentAccessIndexEntry(db, studentDocRef.id, payload),
-      ]);
+      ];
+      if (form.studentType === 'parent' && form.parentId) {
+        const parentArrayPatch = {
+          children: arrayUnion(studentDocRef.id),
+          linkedStudentIds: arrayUnion(studentDocRef.id),
+          linkedStudentUids: arrayUnion(studentDocRef.id),
+          studentIds: arrayUnion(studentDocRef.id),
+          updatedAt: now,
+        };
+        writes.push(
+          setDoc(doc(db, 'parents', form.parentId), parentArrayPatch, { merge: true }),
+          setDoc(doc(db, 'users', form.parentId), parentArrayPatch, { merge: true }),
+          setDoc(doc(standbyDb, 'parents', form.parentId), parentArrayPatch, { merge: true }).catch(() => null),
+          setDoc(doc(standbyDb, 'users', form.parentId), parentArrayPatch, { merge: true }).catch(() => null)
+        );
+      }
+      await Promise.all(writes);
 
       // Record any Prior-Learning Recognitions verified during onboarding
       if (form.priorRecognisedProgramIds.length > 0) {

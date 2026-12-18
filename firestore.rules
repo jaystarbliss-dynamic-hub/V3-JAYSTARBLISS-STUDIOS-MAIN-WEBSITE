@@ -255,8 +255,20 @@ service cloud.firestore {
         hasStaffSchoolAccess(schoolId)
       );
     }
+    function safeLowerEquals(value, expected) {
+      return value is string && expected is string && value != '' && expected != '' && value.lower() == expected.lower();
+    }
     function isOwnStudent(data) { return isAuth() && (data.get('firebaseUid', '') == request.auth.uid || data.get('userId', '') == request.auth.uid); }
-    function isOwnParent(data) { return isAuth() && (data.get('parentId', '') == request.auth.uid || data.get('userId', '') == request.auth.uid || data.get('firebaseUid', '') == request.auth.uid); }
+    function isOwnParent(data) {
+      return isAuth() && (
+        data.get('parentId', '') == request.auth.uid ||
+        data.get('parentUid', '') == request.auth.uid ||
+        data.get('parentUserId', '') == request.auth.uid ||
+        data.get('guardianId', '') == request.auth.uid ||
+        data.get('userId', '') == request.auth.uid ||
+        data.get('firebaseUid', '') == request.auth.uid
+      );
+    }
     function isParentOfStudent(studentId) {
       let indPath = /databases/$(database)/documents/individualStudents/$(studentId);
       let stdPath = /databases/$(database)/documents/students/$(studentId);
@@ -265,21 +277,27 @@ service cloud.firestore {
       return isAuth() && studentId != null && studentId != '' && (
         (exists(indPath) && (
           get(indPath).data.get('parentId', '') == request.auth.uid ||
-          get(indPath).data.get('parentUid', '') == request.auth.uid
+          get(indPath).data.get('parentUid', '') == request.auth.uid ||
+          get(indPath).data.get('parentUserId', '') == request.auth.uid ||
+          get(indPath).data.get('guardianId', '') == request.auth.uid
         )) ||
         (exists(stdPath) && (
           get(stdPath).data.get('parentId', '') == request.auth.uid ||
-          get(stdPath).data.get('parentUid', '') == request.auth.uid
+          get(stdPath).data.get('parentUid', '') == request.auth.uid ||
+          get(stdPath).data.get('parentUserId', '') == request.auth.uid ||
+          get(stdPath).data.get('guardianId', '') == request.auth.uid
         )) ||
         (exists(parentPath) && (
           studentId in get(parentPath).data.get('children', []) ||
           studentId in get(parentPath).data.get('linkedStudentIds', []) ||
-          studentId in get(parentPath).data.get('linkedStudentUids', [])
+          studentId in get(parentPath).data.get('linkedStudentUids', []) ||
+          studentId in get(parentPath).data.get('studentIds', [])
         )) ||
         (exists(userPath) && (
           studentId in get(userPath).data.get('children', []) ||
           studentId in get(userPath).data.get('linkedStudentIds', []) ||
-          studentId in get(userPath).data.get('linkedStudentUids', [])
+          studentId in get(userPath).data.get('linkedStudentUids', []) ||
+          studentId in get(userPath).data.get('studentIds', [])
         ))
       );
     }
@@ -354,7 +372,11 @@ service cloud.firestore {
     function canParentReadSchedule(data) {
       return isAuth() && (
         data.get('parentId', '') == request.auth.uid ||
-        (request.auth.token.email != null && data.get('parentEmail', '').lower() == request.auth.token.email.lower()) ||
+        data.get('parentUid', '') == request.auth.uid ||
+        (request.auth.token.email != null && (
+          data.get('parentEmail', '') == request.auth.token.email.lower() ||
+          safeLowerEquals(data.get('parentEmail', ''), request.auth.token.email)
+        )) ||
         (data.get('studentId', '') != '' && isParentOfStudent(data.get('studentId', '')))
       );
     }
@@ -377,8 +399,14 @@ service cloud.firestore {
         isAuth() && (
           request.auth.uid == userId ||
           resource.data.get('parentId', '') == request.auth.uid ||
+          resource.data.get('parentUid', '') == request.auth.uid ||
+          resource.data.get('parentUserId', '') == request.auth.uid ||
+          resource.data.get('guardianId', '') == request.auth.uid ||
           (resource.data.get('schoolId', '') != '' && isSameSchool(resource.data.get('schoolId', ''))) ||
-          (request.auth.token.email != null && resource.data.get('email', '').lower() == request.auth.token.email.lower())
+          (request.auth.token.email != null && (
+            resource.data.get('email', '') == request.auth.token.email.lower() ||
+            safeLowerEquals(resource.data.get('email', ''), request.auth.token.email)
+          ))
         )
       );
       allow create: if isSuperAdmin() ||
@@ -451,16 +479,37 @@ service cloud.firestore {
     match /invites/{email} { allow read: if isAnyAdmin() || (isAuth() && request.auth.token.email != null && request.auth.token.email.lower() == email.lower()); allow write: if isAnyAdmin(); allow delete: if isAnyAdmin() || (isAuth() && request.auth.token.email != null && request.auth.token.email.lower() == email.lower()); }
 
     match /individualStudents/{studentId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || (
+      allow get: if isAnyAdmin() || isStaffOrTutor() || (
+        isAuth() && (
+          studentId == request.auth.uid ||
+          isOwnStudent(resource.data) ||
+          isOwnParent(resource.data) ||
+          isParentOfStudent(studentId) ||
+          userStudentDocId() == studentId ||
+          (request.auth.token.email != null && (
+            resource.data.get('email', '') == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '') == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '') == request.auth.token.email.lower() ||
+            safeLowerEquals(resource.data.get('email', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('parentEmail', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('guardianEmail', ''), request.auth.token.email)
+          )) ||
+          (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
+        )
+      );
+      allow list: if isAnyAdmin() || isStaffOrTutor() || (
         isAuth() && (
           studentId == request.auth.uid ||
           isOwnStudent(resource.data) ||
           isOwnParent(resource.data) ||
           userStudentDocId() == studentId ||
           (request.auth.token.email != null && (
-            resource.data.get('email', '').lower() == request.auth.token.email.lower() ||
-            resource.data.get('parentEmail', '').lower() == request.auth.token.email.lower() ||
-            resource.data.get('guardianEmail', '').lower() == request.auth.token.email.lower()
+            resource.data.get('email', '') == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '') == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '') == request.auth.token.email.lower() ||
+            safeLowerEquals(resource.data.get('email', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('parentEmail', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('guardianEmail', ''), request.auth.token.email)
           )) ||
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
@@ -571,16 +620,37 @@ service cloud.firestore {
         (isAuth() && studentId == request.auth.uid && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
     match /students/{studentId} {
-      allow read: if isAnyAdmin() || isStaffOrTutor() || (
+      allow get: if isAnyAdmin() || isStaffOrTutor() || (
+        isAuth() && (
+          studentId == request.auth.uid ||
+          isOwnStudent(resource.data) ||
+          isOwnParent(resource.data) ||
+          isParentOfStudent(studentId) ||
+          userStudentDocId() == studentId ||
+          (request.auth.token.email != null && (
+            resource.data.get('email', '') == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '') == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '') == request.auth.token.email.lower() ||
+            safeLowerEquals(resource.data.get('email', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('parentEmail', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('guardianEmail', ''), request.auth.token.email)
+          )) ||
+          (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
+        )
+      );
+      allow list: if isAnyAdmin() || isStaffOrTutor() || (
         isAuth() && (
           studentId == request.auth.uid ||
           isOwnStudent(resource.data) ||
           isOwnParent(resource.data) ||
           userStudentDocId() == studentId ||
           (request.auth.token.email != null && (
-            resource.data.get('email', '').lower() == request.auth.token.email.lower() ||
-            resource.data.get('parentEmail', '').lower() == request.auth.token.email.lower() ||
-            resource.data.get('guardianEmail', '').lower() == request.auth.token.email.lower()
+            resource.data.get('email', '') == request.auth.token.email.lower() ||
+            resource.data.get('parentEmail', '') == request.auth.token.email.lower() ||
+            resource.data.get('guardianEmail', '') == request.auth.token.email.lower() ||
+            safeLowerEquals(resource.data.get('email', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('parentEmail', ''), request.auth.token.email) ||
+            safeLowerEquals(resource.data.get('guardianEmail', ''), request.auth.token.email)
           )) ||
           (isSchoolUser() && isSameSchool(resource.data.get('schoolId', null)))
         )
@@ -1341,7 +1411,13 @@ service cloud.firestore {
       allow update, delete: if isAnyAdmin();
     }
     match /programme_enrollments/{enrollmentId} {
-      allow read: if isAnyAdmin() || (isAuth() && resource.data.get('studentUid', '') == request.auth.uid);
+      allow read: if isAnyAdmin() || (
+        isAuth() && (
+          resource.data.get('studentUid', '') == request.auth.uid ||
+          resource.data.get('parentId', '') == request.auth.uid ||
+          resource.data.get('parentUid', '') == request.auth.uid
+        )
+      );
       allow create: if isAuth() &&
         request.resource.data.get('studentUid', '') == request.auth.uid &&
         request.resource.data.get('enrollmentStatus', '') == 'PENDING_ADMIN_REVIEW' &&

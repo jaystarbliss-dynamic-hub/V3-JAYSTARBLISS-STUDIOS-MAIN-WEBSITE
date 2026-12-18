@@ -38,6 +38,7 @@ import {
   sanitizeRestrictionForUser,
   type AccountRestrictionRecord,
 } from '../../api/_lib/restriction-core';
+import { doesStudentDocBelongToParent } from './parentChildHelpers';
 
 const asString = (v: unknown) => String(v ?? '').trim();
 const asLower = (v: unknown) => asString(v).toLowerCase();
@@ -769,6 +770,7 @@ async function resolveLinkedChildrenForParentClient(
   const absorb = (docSnap: any) => {
     if (!docSnap?.exists?.() && !docSnap?.data) return;
     const data = docSnap.data() || {};
+    if (!doesStudentDocBelongToParent(data, parentUid, emailLower)) return;
     const existing = childrenMap.get(docSnap.id) || {};
     const mergedOverride = pickLatestStudentCodingLabOverride(
       existing.codingLabAccessOverride,

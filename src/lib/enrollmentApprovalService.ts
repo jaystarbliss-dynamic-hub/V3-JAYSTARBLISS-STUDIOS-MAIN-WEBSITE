@@ -23,6 +23,10 @@ import { resolveEnrolmentScope } from './learningPathwayEngine';
 import { normalizeClassName, resolveStudentEducationStage } from './classes';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from './usernameRegistry';
 import { invalidatePortalCacheByTag } from './portalDataCache';
+import {
+  classifyProgrammeBillingSource,
+  isSchoolStudentRecord,
+} from '../../api/_lib/billing-responsibility';
 
 export interface ApproveEnrollmentRequestInput {
   request: any;
@@ -288,6 +292,13 @@ export async function approveStudentEnrollmentRequest(
   const assignedUnitIds = scope.assignedLearningUnits.map((u) => u.id);
   const assignedUnitTitles = scope.assignedLearningUnits.map((u) => u.title);
 
+  const existingIsSchoolStudent = Boolean(
+    existingStudentData && Object.keys(existingStudentData).length > 0 && isSchoolStudentRecord(existingStudentData)
+  );
+  const approvedProgrammeBillingSource = isParentEnrollment
+    ? 'PARENT_FUNDED'
+    : 'STUDENT_SELF_FUNDED';
+
   const enrolledProgramsMetadata = scope.selectedNodes.map((node) => {
     const breadcrumbs = getProgramBreadcrumbs(node.id, input.programsMap);
     return {
@@ -297,6 +308,11 @@ export async function approveStudentEnrollmentRequest(
       nodeType: node.nodeType,
       rootProgramId: node.rootProgramId || node.id,
       deliveryType: input.deliveryType,
+      billingResponsibility: approvedProgrammeBillingSource,
+      parentSelected: isParentEnrollment,
+      enrolledByParent: isParentEnrollment,
+      source: sourceCollection === 'enrollment_requests' ? 'parent_enrollment' : 'student_request',
+      ...(isParentEnrollment ? { parentId: parentId || null } : {}),
     };
   });
 
@@ -352,26 +368,116 @@ export async function approveStudentEnrollmentRequest(
     existingStudentData.firebaseUid || req.firebaseUid || req.studentUid || ''
   ).trim();
 
+  // If this is an existing SCHOOL student receiving an additional PARENT_FUNDED programme,
+  // strictly preserve school affiliation, school-sponsored core programme fields, and billing responsibility!
+  const preservedExistingMeta: any[] = Array.isArray(existingStudentData.enrolledProgramsMetadata)
+    ? existingStudentData.enrolledProgramsMetadata.map((item: any) =>
+        item && typeof item === 'object'
+          ? {
+              ...item,
+              billingResponsibility: classifyProgrammeBillingSource(item, existingStudentData),
+            }
+          : item
+      )
+    : [];
+  const existingMetaIds = new Set(
+    preservedExistingMeta.map((m: any) => String(m?.programId || m?.id || '').trim()).filter(Boolean)
+  );
+  const mergedProgramsMetadata = existingIsSchoolStudent
+    ? [
+        ...preservedExistingMeta,
+        ...enrolledProgramsMetadata.filter((m) => !existingMetaIds.has(String(m.programId || '').trim())),
+      ]
+    : enrolledProgramsMetadata;
+
+  const existingRootIds: string[] = Array.isArray(existingStudentData.enrolledRootProgramIds)
+    ? existingStudentData.enrolledRootProgramIds
+    : [];
+  const existingRootTitles: string[] = Array.isArray(existingStudentData.enrolledRootProgramTitles)
+    ? existingStudentData.enrolledRootProgramTitles
+    : [];
+  const existingSelectedIds: string[] = Array.isArray(existingStudentData.selectedProgramIds)
+    ? existingStudentData.selectedProgramIds
+    : [];
+  const existingAssignedIds: string[] = Array.isArray(existingStudentData.assignedProgramIds)
+    ? existingStudentData.assignedProgramIds
+    : [];
+  const existingEnrolledTitles: string[] = Array.isArray(existingStudentData.enrolledPrograms)
+    ? existingStudentData.enrolledPrograms
+        .map((p: any) => (typeof p === 'string' ? p : String(p?.title || p?.name || p?.programName || '').trim()))
+        .filter(Boolean)
+    : [];
+  const existingStructuredPrograms: any[] = Array.isArray(existingStudentData.enrolledPrograms)
+    ? existingStudentData.enrolledPrograms
+        .filter((p: any) => p && typeof p === 'object')
+        .map((p: any) => ({
+          ...p,
+          billingResponsibility: classifyProgrammeBillingSource(p, existingStudentData),
+        }))
+    : [];
+
+  const mergedEnrolledPrograms = existingIsSchoolStudent
+    ? existingStructuredPrograms.length > 0
+      ? [
+          ...existingStructuredPrograms,
+          ...enrolledProgramsMetadata
+            .filter(
+              (m) =>
+                !existingStructuredPrograms.some(
+                  (ep: any) => String(ep.programId || ep.id || '').trim() === String(m.programId || '').trim()
+                )
+            )
+            .map((m) => ({
+              ...m,
+              fee: agreedFee,
+              tuitionFee: agreedFee,
+              paymentStatus: 'UNPAID',
+            })),
+        ]
+      : Array.from(new Set([...existingEnrolledTitles, ...selectedTitles]))
+    : selectedTitles;
+
   const sharedStudentPayload: Record<string, any> = {
     fullName: studentName,
     name: studentName,
     username,
     email: studentEmail,
-    phone: String(req.phone || '').trim(),
-    parentPhone: String(req.parentPhone || '').trim(),
-    parentId: parentId || null,
-    parentUid: parentId || null,
-    parentEmail,
-    parentName,
+    phone: String(req.phone || existingStudentData.phone || '').trim(),
+    parentPhone: String(req.parentPhone || existingStudentData.parentPhone || '').trim(),
+    parentId: parentId || existingStudentData.parentId || null,
+    parentUid: parentId || existingStudentData.parentUid || null,
+    parentEmail: parentEmail || existingStudentData.parentEmail || '',
+    parentName: parentName || existingStudentData.parentName || '',
     studentDocId: studentRecordId,
     linkedStudentId: studentRecordId,
-    isIndependent: isIndependentStudent,
-    registrationType: isParentEnrollment ? 'parent' : 'individual',
-    registrationSource:
-      sourceCollection === 'enrollment_requests' ? 'parent-enrollment' : 'student-request',
+    isIndependent: existingIsSchoolStudent ? false : isIndependentStudent,
+    ...(existingIsSchoolStudent
+      ? {
+          studentType: 'school',
+          registrationType: 'school',
+          billingResponsibility: 'SCHOOL_FUNDED',
+          schoolId: existingStudentData.schoolId || '',
+          schoolName: existingStudentData.schoolName || '',
+          managedByParent: true,
+          parentCanMonitor: true,
+          parentCanPayOutsideServices: true,
+        }
+      : {
+          registrationType: isParentEnrollment ? 'parent' : 'individual',
+          billingResponsibility: approvedProgrammeBillingSource,
+        }),
+    registrationSource: existingIsSchoolStudent
+      ? existingStudentData.registrationSource || 'school'
+      : sourceCollection === 'enrollment_requests'
+        ? 'parent-enrollment'
+        : 'student-request',
     enrollmentRequestId: requestId,
-    class: canonicalClass,
-    grade: canonicalClass,
+    class: existingIsSchoolStudent
+      ? existingStudentData.class || canonicalClass
+      : canonicalClass,
+    grade: existingIsSchoolStudent
+      ? existingStudentData.grade || canonicalClass
+      : canonicalClass,
     ...(req.educationLevel ? { educationLevel: canonicalClass } : {}),
     accessCode,
     status: 'ACTIVE',
@@ -379,34 +485,60 @@ export async function approveStudentEnrollmentRequest(
     portalAccessEnabled: true,
     portalAccessStatus: 'active',
     approvalStatus: 'approved',
-    // Programme pathway & scope
+    // Programme pathway & scope (never wipe school core programmes!)
     pathwayStatus,
-    enrolledRootProgramIds: rootIds,
-    enrolledRootProgramTitles: rootTitles,
+    enrolledRootProgramIds: existingIsSchoolStudent
+      ? Array.from(new Set([...existingRootIds, ...rootIds]))
+      : rootIds,
+    enrolledRootProgramTitles: existingIsSchoolStudent
+      ? Array.from(new Set([...existingRootTitles, ...rootTitles]))
+      : rootTitles,
     enrolledSeriesIds: scope.enrolledSeriesIds,
-    selectedProgramIds: selectedNodeIds,
-    assignedProgramIds: assignedUnitIds,
-    assignedTrackIds: selectedNodeIds,
+    selectedProgramIds: existingIsSchoolStudent
+      ? Array.from(new Set([...existingSelectedIds, ...selectedNodeIds]))
+      : selectedNodeIds,
+    assignedProgramIds: existingIsSchoolStudent
+      ? Array.from(new Set([...existingAssignedIds, ...assignedUnitIds]))
+      : assignedUnitIds,
+    assignedTrackIds: existingIsSchoolStudent
+      ? Array.from(new Set([...existingSelectedIds, ...selectedNodeIds]))
+      : selectedNodeIds,
     optionalProgramIds,
     priorRecognisedProgramIds,
-    enrolledPrograms: selectedTitles,
-    enrolledProgramsMetadata,
-    programId: selectedNodeIds[0] || null,
-    programName: selectedTitles[0] || fallbackPlan || null,
-    plan: displayProgramName,
-    track: displayProgramName,
-    subjects: combinedSubjects,
-    deliveryType: input.deliveryType,
-    // Pricing / billing
-    pricingArrangement,
-    agreedFee,
-    approvedFee: agreedFee,
-    tuitionFee: agreedFee,
-    amount: agreedFee,
-    billingModel: pricingArrangement.mode,
-    paymentStatus: String(existingStudentData.paymentStatus || req.paymentStatus || 'UNPAID'),
+    enrolledPrograms: mergedEnrolledPrograms,
+    enrolledProgramsMetadata: mergedProgramsMetadata,
+    ...(existingIsSchoolStudent
+      ? {
+          // Keep core school-sponsored programme identity & billing intact
+          programId: existingStudentData.programId || selectedNodeIds[0] || null,
+          programName: existingStudentData.programName || selectedTitles[0] || fallbackPlan || null,
+          plan: existingStudentData.plan || displayProgramName,
+          track: existingStudentData.track || displayProgramName,
+          subjects: Array.from(
+            new Set([
+              ...(Array.isArray(existingStudentData.subjects) ? existingStudentData.subjects : []),
+              ...combinedSubjects,
+            ])
+          ),
+        }
+      : {
+          programId: selectedNodeIds[0] || null,
+          programName: selectedTitles[0] || fallbackPlan || null,
+          plan: displayProgramName,
+          track: displayProgramName,
+          subjects: combinedSubjects,
+          deliveryType: input.deliveryType,
+          // Pricing / billing
+          pricingArrangement,
+          agreedFee,
+          approvedFee: agreedFee,
+          tuitionFee: agreedFee,
+          amount: agreedFee,
+          billingModel: pricingArrangement.mode,
+          paymentStatus: String(existingStudentData.paymentStatus || req.paymentStatus || 'UNPAID'),
+        }),
     // Tutor assignment
-    ...tutorFields,
+    ...(existingIsSchoolStudent ? {} : tutorFields),
     approvedByUid: input.actorUid || 'admin',
     approvedByName: input.actorName || 'Administrator',
     approvedAt: serverTimestamp(),
