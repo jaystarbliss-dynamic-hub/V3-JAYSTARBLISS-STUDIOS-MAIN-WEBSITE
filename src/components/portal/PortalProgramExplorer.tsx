@@ -844,13 +844,13 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
       {/* Application / Enrolment Request Modal */}
       {selectedProgram && (
         <div
-          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="portal-enrol-modal-title"
         >
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-6">
-            <div className="relative h-32 bg-slate-950 overflow-hidden">
+          <div className="w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-t-2xl sm:rounded-2xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+            <div className="relative h-28 sm:h-32 shrink-0 bg-slate-950 overflow-hidden">
               <img
                 src={resolveProgramBackgroundImage(selectedProgram, programsMap)}
                 alt={selectedProgram.title}
@@ -861,24 +861,25 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                 type="button"
                 onClick={() => setSelectedProgram(null)}
                 aria-label="Close enrolment dialog"
-                className="absolute top-3 right-3 p-1.5 rounded-lg bg-slate-950/70 text-white hover:bg-slate-900 cursor-pointer"
+                className="absolute top-3 right-3 min-w-10 min-h-10 sm:min-w-8 sm:min-h-8 flex items-center justify-center rounded-lg bg-slate-950/75 text-white hover:bg-slate-900 cursor-pointer"
               >
-                <X size={16} />
+                <X size={17} />
               </button>
-              <div className="absolute bottom-3 left-5 right-5">
+              <div className="absolute bottom-3 left-4 right-14 sm:left-5 sm:right-14">
                 <p className="text-[10px] font-black uppercase tracking-[0.16em] text-red-400">
                   {mode === 'parent' ? 'Parent Enrolment Request' : 'Student Self-Funded Application'}
                 </p>
                 <h3
                   id="portal-enrol-modal-title"
-                  className="text-lg font-extrabold text-white leading-snug"
+                  className="text-base sm:text-lg font-extrabold text-white leading-snug line-clamp-2"
                 >
                   {selectedProgram.title}
                 </h3>
               </div>
             </div>
 
-            <form onSubmit={handleSubmitApplication} className="p-5 space-y-4">
+            <form onSubmit={handleSubmitApplication} className="flex flex-col flex-1 min-h-0">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
               {selectedProgram.shortDescription && (
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {selectedProgram.shortDescription}
@@ -1035,11 +1036,13 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              </div>
+
+              <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 px-4 py-3 sm:px-5 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#0f172a] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                 <button
                   type="button"
                   onClick={() => setSelectedProgram(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="min-h-11 sm:min-h-9 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1051,7 +1054,7 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                     (mode === 'student' && !applicantTermsAccepted) ||
                     (mode === 'parent' && !parentContext?.linkedChildren?.length)
                   }
-                  className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
+                  className="min-h-11 sm:min-h-9 inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-50 cursor-pointer"
                 >
                   {submitting ? (
                     <Loader2 size={14} className="animate-spin" />

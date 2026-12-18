@@ -187,17 +187,27 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
         ? p.privateMentorshipPricing?.amount ?? Math.round((p.price || 35000) * 1.6)
         : p.publicGroupPricing?.amount ?? (p.price || 35000);
 
+    const depthIndentClass =
+      node.depth <= 0
+        ? ''
+        : node.depth === 1
+        ? 'ml-2 sm:ml-4'
+        : node.depth === 2
+        ? 'ml-4 sm:ml-8'
+        : node.depth === 3
+        ? 'ml-6 sm:ml-12'
+        : 'ml-7 sm:ml-14';
+
     return (
       <div key={p.id} className="select-none">
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg transition-colors ${
+          className={`flex flex-wrap items-center justify-between gap-2 py-2 px-2.5 sm:px-3 rounded-lg transition-colors ${depthIndentClass} ${
             isDirectlySelected
               ? 'bg-red-50/70 dark:bg-red-950/25 border border-red-200/80 dark:border-red-900/50'
               : isInheritedInScope
               ? 'bg-slate-50 dark:bg-[#18181B]'
               : 'hover:bg-slate-50 dark:hover:bg-[#18181B]'
           }`}
-          style={{ marginLeft: `${Math.min(node.depth, 10) * 18}px` }}
         >
           <div className="flex items-center gap-2 min-w-0 flex-1">
             {hasChildren ? (
@@ -233,9 +243,9 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
                 <BookOpen size={14} className="text-slate-500 dark:text-zinc-400 shrink-0" />
               )}
 
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  <span className="text-xs font-bold text-slate-900 dark:text-white break-words leading-snug">
                     {p.title}
                   </span>
                   {p.nodeType === 'CONTAINER' ? (
@@ -337,11 +347,11 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
         </label>
 
         {onChangeDeliveryType && (
-          <div className="inline-flex rounded-xl p-0.5 bg-slate-100 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800">
+          <div className="inline-flex w-full sm:w-auto flex-wrap rounded-xl p-0.5 bg-slate-100 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800">
             <button
               type="button"
               onClick={() => onChangeDeliveryType('PUBLIC_GROUP', suggestedTotalAmount)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+              className={`flex-1 sm:flex-initial justify-center min-h-9 sm:min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
                 deliveryType === 'PUBLIC_GROUP'
                   ? 'bg-white dark:bg-[#09090B] text-slate-900 dark:text-white shadow-2xs'
                   : 'text-slate-500 dark:text-zinc-400'
@@ -352,7 +362,7 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
             <button
               type="button"
               onClick={() => onChangeDeliveryType('PRIVATE_MENTORSHIP', suggestedTotalAmount)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+              className={`flex-1 sm:flex-initial justify-center min-h-9 sm:min-h-7 px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
                 deliveryType === 'PRIVATE_MENTORSHIP'
                   ? 'bg-white dark:bg-[#09090B] text-[#B91C1C] dark:text-red-400 shadow-2xs'
                   : 'text-slate-500 dark:text-zinc-400'
@@ -451,8 +461,8 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
       {/* Tree container */}
       <div
         className={`${
-          compact ? 'max-h-60' : 'max-h-80'
-        } overflow-y-auto p-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] space-y-0.5`}
+          compact ? 'max-h-44 sm:max-h-56' : 'max-h-72 sm:max-h-80'
+        } overflow-y-auto p-1.5 sm:p-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#09090B] space-y-0.5`}
       >
         {visibleRoots.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-400">

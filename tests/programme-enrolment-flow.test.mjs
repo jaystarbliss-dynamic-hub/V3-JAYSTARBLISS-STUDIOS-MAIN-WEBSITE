@@ -26,3 +26,29 @@ test('Pending programme selection persists only safe identifiers with 24h TTL an
   const detailsSrc = fs.readFileSync(path.resolve('src/pages/ProgramDetails.tsx'), 'utf8');
   assert.match(detailsSrc, /ProgrammeAccountSelectionModal/);
 });
+
+test('ParentDashboard enrollment falls back to Firestore for normal parents and uses bounded mobile-responsive modals', () => {
+  const parentSrc = fs.readFileSync(path.resolve('src/pages/portal/ParentDashboard.tsx'), 'utf8');
+  const explorerSrc = fs.readFileSync(path.resolve('src/components/portal/PortalProgramExplorer.tsx'), 'utf8');
+  const selectorSrc = fs.readFileSync(path.resolve('src/components/admin/ProgramHierarchySelector.tsx'), 'utf8');
+
+  // Ensure Firestore fallback is NOT gated behind effective.isMasquerading only
+  assert.doesNotMatch(parentSrc, /if\s*\(\s*!requestCreated\s*&&\s*effective\.isMasquerading\s*\)/);
+  assert.match(parentSrc, /if\s*\(\s*!requestCreated\s*\)/);
+  assert.match(parentSrc, /!result\.fallback\s*&&\s*result\.request/);
+  assert.match(parentSrc, /paymentStatus:\s*'UNPAID'/);
+  assert.match(parentSrc, /billingResponsibility:\s*'PARENT_FUNDED'/);
+
+  // Ensure mobile-responsive dialog constraints & visible inline error alert inside modal
+  assert.match(parentSrc, /max-h-\[92dvh\]/);
+  assert.match(parentSrc, /flex-1 min-h-0 overflow-y-auto overscroll-contain/);
+  assert.match(parentSrc, /\{enrollError && \([\s\S]*?role="alert"[\s\S]*?id="parent-student-name"/);
+
+  assert.match(explorerSrc, /max-h-\[92dvh\]/);
+  assert.match(explorerSrc, /flex-1 min-h-0 overflow-y-auto overscroll-contain/);
+
+  // Ensure tree selector avoids aggressive inline marginLeft clipping on narrow mobile screens
+  assert.doesNotMatch(selectorSrc, /style=\{\{\s*marginLeft:/);
+  assert.match(selectorSrc, /max-h-44 sm:max-h-56/);
+});
+

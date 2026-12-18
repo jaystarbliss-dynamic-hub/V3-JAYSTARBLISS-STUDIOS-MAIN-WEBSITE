@@ -111,6 +111,7 @@ import {
   usePortalScrollRestoration,
 } from '../../hooks/usePortalPageState';
 import { billingPost } from '../../lib/billing';
+import { dispatchActionableAlert } from '../../lib/adminAlertDispatcher';
 import {
   createParentChildDeduplicator,
   dedupeParentChildList,
@@ -1005,32 +1006,58 @@ const ParentDashboard: React.FC = () => {
         'Parent';
 
       let requestCreated: any = null;
+      let requestAlreadyExists = false;
 
       if (user && !effective.isMasquerading) {
-        const token = await user.getIdToken();
-        const response = await fetch('/api/parent-enrollment-request', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            studentName: trimmedName,
-            studentAge: trimmedAge,
-            plan: effectivePlan,
-            selectedProgramIds,
-            programPaths,
-            deliveryType,
-            subjects: effectiveSubjects,
-          }),
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.request) {
-          throw new Error(
-            result.error || 'The enrollment service could not submit your request. Please try again.'
-          );
+        try {
+          const token = await user.getIdToken();
+          const response = await fetch('/api/parent-enrollment-request', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              studentName: trimmedName,
+              studentAge: trimmedAge,
+              plan: effectivePlan,
+              selectedProgramIds,
+              programPaths,
+              deliveryType,
+              subjects: effectiveSubjects,
+            }),
+          });
+          const contentType = response.headers.get('content-type') || '';
+          const result = contentType.includes('application/json')
+            ? await response.json().catch(() => null)
+            : null;
+
+          if (response.ok && result && !result.fallback && result.request) {
+            requestCreated = result.request;
+            requestAlreadyExists = Boolean(result.alreadyExists);
+          } else if (
+            !response.ok &&
+            response.status >= 400 &&
+            response.status < 500 &&
+            response.status !== 404 &&
+            typeof result?.error === 'string' &&
+            result.error.trim()
+          ) {
+            throw new Error(result.error.trim());
+          }
+        } catch (apiErr: any) {
+          // Propagate explicit client validation/authorization errors (4xx), otherwise fall back to Firestore below
+          if (
+            apiErr instanceof Error &&
+            apiErr.message &&
+            !apiErr.message.includes('Failed to fetch') &&
+            !apiErr.message.includes('NetworkError') &&
+            !apiErr.message.includes('Load failed') &&
+            !apiErr.message.includes('AbortError')
+          ) {
+            throw apiErr;
+          }
         }
-        requestCreated = result.request;
       }
 
-      if (!requestCreated && effective.isMasquerading) {
+      if (!requestCreated) {
         const reqRef = doc(collection(db, 'enrollment_requests'));
         const now = new Date();
         const docPayload = {
@@ -1048,6 +1075,10 @@ const ParentDashboard: React.FC = () => {
           parentId: userUid,
           parentEmail: userEmail,
           parentName,
+          billingResponsibility: 'PARENT_FUNDED',
+          parentSelected: true,
+          enrolledByParent: true,
+          paymentStatus: 'UNPAID',
           status: 'pending',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1063,7 +1094,35 @@ const ParentDashboard: React.FC = () => {
           targetId: reqRef.id,
           targetType: 'enrollment_request',
           timestamp: serverTimestamp(),
-          metadata: { studentName: trimmedName, plan: selectedPlan, subjects, parentEmail: userEmail },
+          metadata: {
+            studentName: trimmedName,
+            plan: effectivePlan,
+            selectedProgramIds,
+            subjects: effectiveSubjects,
+            parentEmail: userEmail,
+          },
+        }).catch(() => undefined);
+
+        void dispatchActionableAlert({
+          category: 'enrollment_request',
+          categoryLabel: 'Parent Child Enrollment Request',
+          notificationType: 'registration',
+          priority: 'high',
+          title: `New Parent Enrollment Request: ${trimmedName}`,
+          message: `${parentName} submitted a child enrollment request for ${trimmedName} (${effectivePlan}).`,
+          actionPath: '/admin/approvals?tab=enrollments',
+          actionText: 'Review Enrollment',
+          notifyPlatformAdmins: true,
+          details: [
+            { label: 'Parent', value: parentName },
+            { label: 'Student', value: trimmedName },
+            { label: 'Class / Grade', value: trimmedAge },
+            { label: 'Programme / Plan', value: effectivePlan || 'Pending confirmation' },
+          ],
+          senderName: parentName,
+          senderRole: 'Parent Portal',
+          replyTo: userEmail || undefined,
+          dedupeKey: `enr_req_${reqRef.id}`,
         }).catch(() => undefined);
       }
 
@@ -1072,11 +1131,15 @@ const ParentDashboard: React.FC = () => {
         ...current.filter((e) => e.id !== requestCreated.id),
       ]);
       invalidatePortalCacheByTag('parent_dashboard');
-      setEnrollSuccess(
-        `Enrollment request submitted for ${trimmedName}. Admissions will review it, configure billing, assign a mentor, and schedule sessions.`
-      );
+      const successMsg = requestAlreadyExists
+        ? `An enrollment request for ${trimmedName} is already pending review.`
+        : `Enrollment request submitted for ${trimmedName}. Admissions will review it, configure billing, assign a mentor, and schedule sessions.`;
+      setEnrollSuccess(successMsg);
+      toast.success(successMsg);
       setStudentName('');
       setStudentAge('Grade 1');
+      setSelectedProgramIds([]);
+      setDeliveryType('PUBLIC_GROUP');
       setPreferredSubjects('');
       setShowEnrollModal(false);
     } catch (error: any) {
@@ -2019,80 +2082,93 @@ const ParentDashboard: React.FC = () => {
       {/* Enroll Modal */}
       {showEnrollModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 p-0 sm:p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="parent-enroll-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 shadow-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 id="parent-enroll-title" className="text-sm font-bold text-slate-900 dark:text-white">
+          <div className="w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] shadow-2xl overflow-hidden">
+            <div className="shrink-0 flex items-start justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <h2 id="parent-enroll-title" className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
                   Enroll New Child
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                   Submit student details for administrative review, mentor assignment, and billing setup.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowEnrollModal(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+                className="shrink-0 -mr-1.5 -mt-1 min-w-10 min-h-10 sm:min-w-9 sm:min-h-9 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Close enrollment dialog"
               >
-                ×
+                <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleEnrollSubmit} className="space-y-3">
-              <Field label="Student Full Name" htmlFor="parent-student-name">
-                <input
-                  id="parent-student-name"
-                  type="text"
-                  required
-                  value={studentName}
-                  onChange={(event) => setStudentName(event.target.value)}
-                  placeholder="e.g. David Johnson"
-                  className="w-full min-h-9 rounded-lg border border-slate-200 dark:border-slate-800 px-3 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                  autoComplete="name"
+            <form onSubmit={handleEnrollSubmit} className="flex flex-col flex-1 min-h-0">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5 sm:px-5 sm:py-4 space-y-3.5">
+                {enrollError && (
+                  <div
+                    className="flex items-start gap-2.5 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/80 dark:bg-red-950/40 p-3 text-xs font-semibold text-brand-red dark:text-red-300"
+                    role="alert"
+                  >
+                    <AlertCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                    <span>{enrollError}</span>
+                  </div>
+                )}
+
+                <Field label="Student Full Name" htmlFor="parent-student-name">
+                  <input
+                    id="parent-student-name"
+                    type="text"
+                    required
+                    value={studentName}
+                    onChange={(event) => setStudentName(event.target.value)}
+                    placeholder="e.g. David Johnson"
+                    className="w-full min-h-11 sm:min-h-9 rounded-lg border border-slate-200 dark:border-slate-800 px-3 text-sm sm:text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    autoComplete="name"
+                  />
+                </Field>
+                <Field label="Class / Grade Level" htmlFor="parent-student-age">
+                  <select
+                    id="parent-student-age"
+                    required
+                    value={normalizeClassName(studentAge, 'Grade 1')}
+                    onChange={(event) => setStudentAge(event.target.value)}
+                    className="w-full min-h-11 sm:min-h-9 rounded-lg border border-slate-200 dark:border-slate-800 px-3 text-sm sm:text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    {CANONICAL_CLASSES.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {cls}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <ProgramHierarchySelector
+                  programsMap={programsMap}
+                  selectedProgramIds={selectedProgramIds}
+                  onChangeSelectedProgramIds={setSelectedProgramIds}
+                  deliveryType={deliveryType}
+                  onChangeDeliveryType={(deliv) => setDeliveryType(deliv)}
+                  compact={true}
+                  label="Select Programme or Nested Sub-Programmes"
                 />
-              </Field>
-              <Field label="Class / Grade Level" htmlFor="parent-student-age">
-                <select
-                  id="parent-student-age"
-                  required
-                  value={normalizeClassName(studentAge, 'Grade 1')}
-                  onChange={(event) => setStudentAge(event.target.value)}
-                  className="w-full min-h-9 rounded-lg border border-slate-200 dark:border-slate-800 px-3 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                >
-                  {CANONICAL_CLASSES.map((cls) => (
-                    <option key={cls} value={cls}>
-                      {cls}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <ProgramHierarchySelector
-                programsMap={programsMap}
-                selectedProgramIds={selectedProgramIds}
-                onChangeSelectedProgramIds={setSelectedProgramIds}
-                deliveryType={deliveryType}
-                onChangeDeliveryType={(deliv) => setDeliveryType(deliv)}
-                compact={true}
-                label="Select Programme or Nested Sub-Programmes"
-              />
-              <div className="flex gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              </div>
+
+              <div className="shrink-0 flex flex-col-reverse sm:flex-row gap-2 px-4 py-3 sm:px-5 sm:py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#111827] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                 <button
                   type="button"
                   onClick={() => setShowEnrollModal(false)}
-                  className="min-h-9 flex-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="min-h-11 sm:min-h-9 flex-1 rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="min-h-9 flex-1 rounded-lg bg-brand-red px-3 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                  className="min-h-11 sm:min-h-9 flex-1 rounded-lg bg-brand-red px-3 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
                 >
                   {submitting ? 'Submitting…' : 'Submit Enrollment'}
                 </button>
@@ -2112,13 +2188,13 @@ const ParentDashboard: React.FC = () => {
       {/* Manage Child Account Modal (Unlink vs. Delete) */}
       {managingChild && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="manage-child-title"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111520] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="w-full sm:max-w-md max-h-[92dvh] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111520] shadow-2xl overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between px-4 py-3.5 sm:px-5 sm:py-4 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h2 id="manage-child-title" className="text-sm font-bold text-slate-900 dark:text-white">
                   Manage Child Account
@@ -2132,14 +2208,14 @@ const ParentDashboard: React.FC = () => {
                 type="button"
                 onClick={closeManageChildModal}
                 disabled={manageActionBusy}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-w-10 min-h-10 sm:min-w-8 sm:min-h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Close manage child dialog"
               >
                 <X size={16} />
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
               {manageActionError && (
                 <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300 flex items-start gap-2">
                   <AlertCircle size={14} className="shrink-0 mt-0.5" />
