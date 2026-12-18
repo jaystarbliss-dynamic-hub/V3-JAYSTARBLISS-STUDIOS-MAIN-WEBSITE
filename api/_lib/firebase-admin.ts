@@ -181,6 +181,10 @@ export function getAdminDatabases(): Firestore[] {
   return primary ? [primary] : [];
 }
 
+export function getAllAdminDbs(): Firestore[] {
+  return getAdminDatabases();
+}
+
 // Proxied exports preserve compatibility with existing API and Netlify function imports.
 export const adminAuth = new Proxy({} as Auth, {
   get(_, prop) {
