@@ -2,35 +2,40 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ChevronRight,
   ChevronLeft,
-  CheckCircle2,
   AlertTriangle,
+  CheckCircle2,
   Trash2,
   ArrowUp,
   ArrowDown,
-  Layers,
-  BookOpen,
-  GitBranch,
   UploadCloud,
-  Search,
   Plus,
   X,
 } from 'lucide-react';
 import {
-  getAllDescendants,
+  buildCanonicalStructureValues,
+  deriveProgrammeBehaviourFromRecord,
   getDirectChildren,
-  getProgramBreadcrumbs,
   resolveProgramCanonicalRoot,
+  resolveProgramContainerRole,
   slugifyTitle,
+  wouldCreateHierarchyCycle,
+  normalizeProgrammeTutorAssignmentsClient,
+  validateProgrammeTutorAssignmentsClient,
+  type ProgramContainerRole,
   type ProgramNodeType,
   type ProgramDeliveryOption,
+  type ProgrammeTutorAssignment,
 } from '../../../lib/programHierarchy';
+import ProgrammeStructureSection, {
+  type ProgrammeStructureState,
+} from '../ProgrammeStructureSection';
+import ProgrammeTutorEarningsEditor from '../ProgrammeTutorEarningsEditor';
 import { uploadImageToCloudinary } from '../../../lib/cloudinary';
 import {
   CATEGORY_OPTIONS,
   DELIVERY_FORMAT_OPTIONS,
   TARGET_AUDIENCE_OPTIONS,
   DELIVERY_OPTION_LABELS,
-  NODE_TYPE_META,
   getDeliveryFormatLabel,
   formatNaira,
   getProgramCoverImage,
@@ -83,12 +88,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
   const [parentProgramId, setParentProgramId] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<number>(1);
   const [nodeType, setNodeType] = useState<ProgramNodeType>('ENROLLABLE');
-  const [canContainChildren, setCanContainChildren] = useState<boolean>(true);
+  const [containerRole, setContainerRole] = useState<ProgramContainerRole>(null);
+  const [canContainChildren, setCanContainChildren] = useState<boolean>(false);
   const [isEnrollable, setIsEnrollable] = useState<boolean>(true);
   const [isRequired, setIsRequired] = useState<boolean>(true);
+  const [showAsStandalone, setShowAsStandalone] = useState<boolean>(false);
   const [progressionRule, setProgressionRule] = useState<'sequential' | 'flexible'>('sequential');
   const [prerequisiteProgramIds, setPrerequisiteProgramIds] = useState<string[]>([]);
-  const [prereqSearch, setPrereqSearch] = useState('');
 
   // Step 3: Curriculum
   const [curriculumTitle, setCurriculumTitle] = useState('');
@@ -116,6 +122,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
     'Per Month / 1-on-1'
   );
   const [displayPricingText, setDisplayPricingText] = useState('');
+  const [tutorAssignments, setTutorAssignments] = useState<ProgrammeTutorAssignment[]>([]);
 
   // Step 5: Features, Access & Managed Catalogue Indicators
   const [hasCodingLab, setHasCodingLab] = useState<boolean>(false);
@@ -128,6 +135,9 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
   const [sessionStartAt, setSessionStartAt] = useState<string>('');
   const [sessionEndAt, setSessionEndAt] = useState<string>('');
   const [enrolmentDeadline, setEnrolmentDeadline] = useState<string>('');
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pausedReason, setPausedReason] = useState<string>('');
+  const [manuallyCompleted, setManuallyCompleted] = useState<boolean>(false);
   const [uploadingCover, setUploadingCover] = useState<boolean>(false);
 
   const [validationAttempted, setValidationAttempted] = useState(false);
@@ -144,11 +154,17 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setParentProgramId(editingProgram.parentProgramId || '');
       setSortOrder(editingProgram.sortOrder || 1);
       setNodeType(editingProgram.nodeType || 'ENROLLABLE');
+      setContainerRole(
+        editingProgram.containerRole !== undefined
+          ? editingProgram.containerRole
+          : resolveProgramContainerRole(editingProgram, programsMap)
+      );
       setCanContainChildren(editingProgram.canContainChildren);
       setIsEnrollable(
         editingProgram.nodeType === 'CONTAINER' ? false : editingProgram.isEnrollable
       );
       setIsRequired(editingProgram.isRequired);
+      setShowAsStandalone(Boolean(editingProgram.showAsStandalone));
       setProgressionRule(editingProgram.progressionRule || 'sequential');
       setPrerequisiteProgramIds(editingProgram.prerequisiteProgramIds || []);
       setDeliveryFormat(editingProgram.deliveryFormat || 'ONLINE');
@@ -172,6 +188,9 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         editingProgram.privateMentorshipPricing?.billingCycle || 'Per Month / 1-on-1'
       );
       setDisplayPricingText(editingProgram.pricing || '');
+      setTutorAssignments(
+        normalizeProgrammeTutorAssignmentsClient(editingProgram.tutorAssignments)
+      );
       setCurriculumTitle(editingProgram.curriculumTitle || '');
       setCurriculumPdfUrl(editingProgram.curriculumPdfUrl || '');
       setCurriculumSummary(editingProgram.curriculumSummary || '');
@@ -199,10 +218,17 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
           ? editingProgram.enrolmentDeadline.slice(0, 10)
           : ''
       );
+      setIsPaused(Boolean(editingProgram.isPaused));
+      setPausedReason(String(editingProgram.pausedReason || ''));
+      setManuallyCompleted(Boolean(editingProgram.manuallyCompleted));
     } else {
-      const parent = initialParentId ? programsMap.get(initialParentId) : null;
+      const validInitialParent =
+        initialParentId && programsMap.has(initialParentId) ? initialParentId : '';
+      const parent = validInitialParent ? programsMap.get(validInitialParent) : null;
       const parentRoot = parent ? resolveProgramCanonicalRoot(parent, programsMap) : null;
-      const siblings = getDirectChildren(initialParentId || null, programsMap.values());
+      const siblings = validInitialParent
+        ? getDirectChildren(validInitialParent, programsMap.values())
+        : [];
       setTitle('');
       setSlug('');
       setCategoryId(
@@ -212,12 +238,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setFullDescription('');
       setFeaturedImage('');
       setTargetAudience(parent?.targetAudience || 'B2C');
-      setParentProgramId(initialParentId || 'root-technology-programme');
+      setParentProgramId(validInitialParent);
       setSortOrder(siblings.length + 1);
       setNodeType('ENROLLABLE');
-      setCanContainChildren(true);
+      setContainerRole(null);
+      setCanContainChildren(false);
       setIsEnrollable(true);
       setIsRequired(true);
+      setShowAsStandalone(false);
       setProgressionRule('sequential');
       setPrerequisiteProgramIds([]);
       setDeliveryFormat(parent?.deliveryFormat || 'ONLINE');
@@ -231,6 +259,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setPrivateMentorshipAmount(60000);
       setPrivateMentorshipBillingCycle('Per Month / 1-on-1');
       setDisplayPricingText('');
+      setTutorAssignments([]);
       setCurriculumTitle('');
       setCurriculumPdfUrl('');
       setCurriculumSummary('');
@@ -251,27 +280,9 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
     setValidationAttempted(false);
   }, [editingProgram, initialParentId, programsMap]);
 
-  const eligibleParents = useMemo(() => {
-    const excluded = new Set<string>();
-    if (editingProgram) {
-      excluded.add(editingProgram.id);
-      const descendants = getAllDescendants(editingProgram.id, programsMap.values());
-      descendants.forEach((d) => excluded.add(d.id));
-    }
-
-    const list: Array<{ program: PreviewProgramRecord; path: string }> = [];
-    for (const prog of programsMap.values()) {
-      if (excluded.has(prog.id)) continue;
-      if (prog.isArchived) continue;
-      if (!prog.canContainChildren) continue;
-      const crumbs = getProgramBreadcrumbs(prog.id, programsMap);
-      list.push({
-        program: prog,
-        path: crumbs.titles.join(' › '),
-      });
-    }
-    return list.sort((a, b) => a.path.localeCompare(b.path));
-  }, [editingProgram, programsMap]);
+  const isEditingPrimaryRoot = Boolean(
+    editingProgram && editingProgram.isPrimaryRoot && !editingProgram.parentProgramId
+  );
 
   const validationErrors = useMemo(() => {
     const errors: Array<{ step: EditorStepId; message: string }> = [];
@@ -284,8 +295,41 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
     if (!shortDescription.trim()) {
       errors.push({ step: 1, message: 'Short description is required.' });
     }
+    if (!isEditingPrimaryRoot && !parentProgramId) {
+      errors.push({
+        step: 2,
+        message: 'Select a primary parent programme (or nested folder) before saving.',
+      });
+    }
+    if (
+      editingProgram &&
+      parentProgramId &&
+      wouldCreateHierarchyCycle(editingProgram.id, parentProgramId, programsMap).invalid
+    ) {
+      errors.push({
+        step: 2,
+        message:
+          'Invalid parent selection: a programme cannot be placed under itself or one of its own descendants.',
+      });
+    }
+    const tutorValidation = validateProgrammeTutorAssignmentsClient(tutorAssignments);
+    if (!tutorValidation.valid) {
+      errors.push({
+        step: 4,
+        message: tutorValidation.errors.join(' '),
+      });
+    }
     return errors;
-  }, [title, slug, shortDescription]);
+  }, [
+    title,
+    slug,
+    shortDescription,
+    isEditingPrimaryRoot,
+    editingProgram,
+    parentProgramId,
+    programsMap,
+    tutorAssignments,
+  ]);
 
   const handleImageFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -320,20 +364,28 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         } else if (parent.categoryId) {
           setCategoryId(parent.categoryId);
         }
+        if (!isEditing) {
+          const nextSiblings = getDirectChildren(nextParentId, programsMap.values());
+          setSortOrder(nextSiblings.length + 1);
+        }
       }
     }
   };
 
-  const handleNodeTypeSelect = (nextType: ProgramNodeType) => {
-    setNodeType(nextType);
-    if (nextType === 'CONTAINER') {
-      setIsEnrollable(false);
-      setCanContainChildren(true);
-    } else if (nextType === 'HYBRID') {
-      setIsEnrollable(true);
-      setCanContainChildren(true);
-    } else {
-      setIsEnrollable(true);
+  const handleStructureChange = (patch: Partial<ProgrammeStructureState>) => {
+    if (patch.parentProgramId !== undefined) {
+      handleParentChange(patch.parentProgramId);
+    }
+    if (patch.sortOrder !== undefined) setSortOrder(patch.sortOrder);
+    if (patch.nodeType !== undefined) setNodeType(patch.nodeType);
+    if (patch.containerRole !== undefined) setContainerRole(patch.containerRole);
+    if (patch.canContainChildren !== undefined) setCanContainChildren(patch.canContainChildren);
+    if (patch.isEnrollable !== undefined) setIsEnrollable(patch.isEnrollable);
+    if (patch.isRequired !== undefined) setIsRequired(patch.isRequired);
+    if (patch.showAsStandalone !== undefined) setShowAsStandalone(patch.showAsStandalone);
+    if (patch.progressionRule !== undefined) setProgressionRule(patch.progressionRule);
+    if (patch.prerequisiteProgramIds !== undefined) {
+      setPrerequisiteProgramIds(patch.prerequisiteProgramIds);
     }
   };
 
@@ -350,13 +402,38 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       return;
     }
 
-    const effectiveEnrollable = nodeType === 'CONTAINER' ? false : isEnrollable;
+    const canonicalStructure = buildCanonicalStructureValues({
+      behaviour: deriveProgrammeBehaviourFromRecord(nodeType),
+      isLearningSeriesContainer: containerRole === 'series',
+      progressionRule,
+    });
+    const effectiveEnrollable =
+      canonicalStructure.nodeType === 'CONTAINER' ? false : Boolean(isEnrollable);
+    const effectiveContainerRole: ProgramContainerRole = canonicalStructure.containerRole;
+    const numericOrder = Math.max(1, Number(sortOrder) || 1);
 
     const effectiveCategoryId =
       inheritedRootResolution?.rootDefinition?.categoryId || categoryId;
 
     onSaveProgramme(
       {
+        // Preserve AdminProgramForm-specific billing/enrolment/lifecycle configs when editing from Preview Editor
+        ...(editingProgram?.pricingConfig ? { pricingConfig: editingProgram.pricingConfig } : {}),
+        ...(editingProgram?.enrollmentControls
+          ? { enrollmentControls: editingProgram.enrollmentControls }
+          : {}),
+        ...(editingProgram?.lifecyclePolicy
+          ? { lifecyclePolicy: editingProgram.lifecyclePolicy }
+          : {}),
+        ...(editingProgram?.renewalMethod ? { renewalMethod: editingProgram.renewalMethod } : {}),
+        ...(editingProgram?.complimentaryOffer
+          ? { complimentaryOffer: editingProgram.complimentaryOffer }
+          : {}),
+        // Preserve legacy display fields unless explicitly overridden
+        ...(editingProgram?.seriesName !== undefined ? { seriesName: editingProgram.seriesName } : {}),
+        ...(editingProgram?.nextProgramTitle !== undefined
+          ? { nextProgramTitle: editingProgram.nextProgramTitle }
+          : {}),
         title: title.trim(),
         slug: slug.trim() || slugifyTitle(title.trim()),
         categoryId: effectiveCategoryId,
@@ -367,12 +444,16 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         featuredImage: featuredImage.trim(),
         targetAudience,
         parentProgramId: parentProgramId || null,
-        sortOrder: Number(sortOrder) || 1,
-        nodeType,
-        canContainChildren,
+        sortOrder: numericOrder,
+        order: numericOrder,
+        stageNumber: numericOrder,
+        nodeType: canonicalStructure.nodeType,
+        containerRole: effectiveContainerRole,
+        canContainChildren: canonicalStructure.canContainChildren,
         isEnrollable: effectiveEnrollable,
         isRequired,
-        progressionRule,
+        showAsStandalone: Boolean(parentProgramId && showAsStandalone),
+        progressionRule: canonicalStructure.progressionRule,
         prerequisiteProgramIds,
         deliveryFormat,
         deliveryMode: getDeliveryFormatLabel(deliveryFormat),
@@ -401,7 +482,9 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         price: effectiveEnrollable ? Number(publicGroupAmount) || 35000 : undefined,
         pricing:
           nodeType === 'CONTAINER'
-            ? 'Branch Container'
+            ? effectiveContainerRole === 'series'
+              ? 'Learning Series'
+              : 'Branch Container'
             : displayPricingText.trim() ||
               formatNaira(Number(publicGroupAmount) || 35000),
         curriculumTitle: curriculumTitle.trim(),
@@ -420,6 +503,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         sessionStartAt: sessionStartAt || null,
         sessionEndAt: sessionEndAt || null,
         enrolmentDeadline: enrolmentDeadline || null,
+        isPaused,
+        pausedAt: isPaused ? editingProgram?.pausedAt || new Date().toISOString() : null,
+        pausedReason: isPaused ? pausedReason.trim() || null : null,
+        manuallyCompleted,
+        tutorAssignments: validateProgrammeTutorAssignmentsClient(tutorAssignments).normalized,
+        assignedTutorIds: validateProgrammeTutorAssignmentsClient(tutorAssignments).normalized.map(
+          (a) => a.tutorId
+        ),
       },
       targetStatus,
       editingProgram?.id
@@ -766,126 +857,25 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
 
           {/* STEP 2: STRUCTURE & HIERARCHY */}
           {activeStep === 2 && (
-            <div className="space-y-6 max-w-4xl">
-              <h3 className="text-base font-extrabold text-slate-900">
-                Structure &amp; Hierarchy Placement
-              </h3>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Parent Programme
-                  </label>
-                  <select
-                    value={parentProgramId}
-                    onChange={(e) => handleParentChange(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900"
-                  >
-                    <option value="">Top-Level Root Programme (No Parent)</option>
-                    {eligibleParents.map((opt) => (
-                      <option key={opt.program.id} value={opt.program.id}>
-                        {opt.path} ({opt.program.nodeType})
-                      </option>
-                    ))}
-                  </select>
-                  {inheritedRootResolution?.rootDefinition && (
-                    <p className="text-[11px] text-emerald-700 font-semibold mt-1">
-                      Inherits canonical root: {inheritedRootResolution.rootDefinition.title}
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Sort Order
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={sortOrder}
-                    onChange={(e) => setSortOrder(Number(e.target.value) || 1)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {(['CONTAINER', 'ENROLLABLE', 'HYBRID'] as ProgramNodeType[]).map((t) => {
-                  const meta = NODE_TYPE_META[t];
-                  const selected = nodeType === t;
-                  return (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => handleNodeTypeSelect(t)}
-                      className={`p-4 rounded-xl border text-left transition-all cursor-pointer ${
-                        selected
-                          ? 'border-slate-900 bg-slate-900 text-white'
-                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-800'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs font-bold flex items-center gap-1.5">
-                          {t === 'CONTAINER' ? (
-                            <Layers size={14} />
-                          ) : t === 'HYBRID' ? (
-                            <GitBranch size={14} />
-                          ) : (
-                            <BookOpen size={14} />
-                          )}
-                          <span>{meta.label}</span>
-                        </span>
-                        {selected && <CheckCircle2 size={14} />}
-                      </div>
-                      <p
-                        className={`text-[11px] leading-relaxed ${
-                          selected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {meta.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Progression Mode
-                  </label>
-                  <select
-                    value={progressionRule}
-                    onChange={(e) =>
-                      setProgressionRule(e.target.value as 'sequential' | 'flexible')
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900"
-                  >
-                    <option value="sequential">Sequential Progression</option>
-                    <option value="flexible">Flexible Progression</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Filter Prerequisites ({prerequisiteProgramIds.length} selected)
-                  </label>
-                  <div className="relative">
-                    <Search
-                      size={13}
-                      className="text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
-                    />
-                    <input
-                      type="text"
-                      value={prereqSearch}
-                      onChange={(e) => setPrereqSearch(e.target.value)}
-                      placeholder="Search prerequisites..."
-                      className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
+            <ProgrammeStructureSection
+              value={{
+                parentProgramId,
+                sortOrder,
+                nodeType,
+                containerRole,
+                canContainChildren,
+                isEnrollable,
+                isRequired,
+                showAsStandalone,
+                progressionRule,
+                prerequisiteProgramIds,
+              }}
+              onChange={handleStructureChange}
+              programsMap={programsMap}
+              editingProgram={editingProgram}
+              programmeTitlePreview={title}
+              initialEditingParentId={editingProgram?.parentProgramId || null}
+            />
           )}
 
           {/* STEP 3: CURRICULUM */}
@@ -1157,6 +1147,19 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                   }
                 )}
               </div>
+
+              {nodeType !== 'CONTAINER' && (
+                <div className="pt-4 border-t border-slate-100">
+                  <ProgrammeTutorEarningsEditor
+                    assignments={tutorAssignments}
+                    onChange={setTutorAssignments}
+                    programmeFee={Number(publicGroupAmount) || 0}
+                    programmeTitle={title}
+                    compact={true}
+                    darkSurface={false}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1309,6 +1312,59 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     />
                   </div>
                 </div>
+
+                <p className="text-[11px] text-slate-500">
+                  When a Session End Date is set, the programme automatically becomes{' '}
+                  <strong>Completed / Concluded</strong> after that date and disables new enrolments.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-white border border-amber-200 cursor-pointer">
+                    <div>
+                      <span className="font-bold text-slate-800 block">Pause Programme</span>
+                      <span className="text-[10px] text-slate-500">
+                        Temporarily pauses enrolments &amp; labels card Paused
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={isPaused}
+                      onChange={(e) => setIsPaused(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-amber-600"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200 cursor-pointer">
+                    <div>
+                      <span className="font-bold text-slate-800 block">
+                        Mark Completed / Concluded
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Ends active enrolment &amp; shows card greyed out
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={manuallyCompleted}
+                      onChange={(e) => setManuallyCompleted(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-slate-700"
+                    />
+                  </label>
+                </div>
+
+                {isPaused && (
+                  <div className="text-xs">
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Pause Notice (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={pausedReason}
+                      onChange={(e) => setPausedReason(e.target.value)}
+                      placeholder="e.g. Admissions paused until next cohort"
+                      className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-slate-900"
+                    />
+                  </div>
+                )}
               </div>
               {uploadingCover && (
                 <p className="text-xs font-semibold text-slate-600">

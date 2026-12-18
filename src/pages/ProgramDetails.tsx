@@ -33,6 +33,7 @@ import {
   isProgramPublished,
   isProgramPubliclyEnrollable,
   computeProgramIndicators,
+  resolveProgramAvailabilityStatus,
   formatProgramBillingSummary,
 } from '../lib/programHierarchy';
 import { resolveProgramBackgroundImage } from '../lib/programMedia';
@@ -164,10 +165,16 @@ const ProgramDetails: React.FC = () => {
     return isProgramPubliclyEnrollable(program);
   }, [program]);
 
+  const availabilityStatus = useMemo(() => {
+    if (!program) return 'ACTIVE' as const;
+    return resolveProgramAvailabilityStatus(program);
+  }, [program]);
+
   const applicationsOpen = useMemo(() => {
     if (!program || !isEnrollable) return false;
+    if (availabilityStatus === 'COMPLETED' || availabilityStatus === 'PAUSED') return false;
     return program.enrollmentControls?.allowApplications !== false;
-  }, [program, isEnrollable]);
+  }, [program, isEnrollable, availabilityStatus]);
 
   const billingSummary = useMemo(() => {
     if (!program) return null;
@@ -487,7 +494,14 @@ const ProgramDetails: React.FC = () => {
               !applicationsOpen ? (
                 <div className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-slate-200">
                   <ShieldCheck size={16} className="text-amber-300 shrink-0" />
-                  <span>Applications for this programme are currently closed.</span>
+                  <span>
+                    {availabilityStatus === 'COMPLETED'
+                      ? 'This programme is Completed / Concluded and is no longer accepting enrolments.'
+                      : availabilityStatus === 'PAUSED'
+                      ? program.pausedReason ||
+                        'This programme is currently Paused and not accepting new enrolments.'
+                      : 'Applications for this programme are currently closed.'}
+                  </span>
                 </div>
               ) : isParentManagedStudent ? (
                 <div className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-xs font-semibold text-slate-100">

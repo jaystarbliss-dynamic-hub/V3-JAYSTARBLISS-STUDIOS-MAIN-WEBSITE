@@ -134,6 +134,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
   const [recordingRow, setRecordingRow] = useState<StudentProgrammeEnrollmentRow | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payDurationWeeks, setPayDurationWeeks] = useState('8');
   const [payMethod, setPayMethod] = useState<'bank_transfer' | 'cash' | 'pos' | 'cheque' | 'other'>(
     'bank_transfer'
   );
@@ -260,6 +261,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
     setRecordingRow(row);
     setPayAmount(row.remainingBalance > 0 ? String(row.remainingBalance) : '');
     setPayDate(new Date().toISOString().slice(0, 10));
+    setPayDurationWeeks('8');
     setPayMethod('bank_transfer');
     setPayRef(`MAN-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`);
     setPayProofUrl('');
@@ -292,12 +294,15 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
 
     setSubmittingPayment(true);
     try {
+      const durationWeeksNum = Math.max(1, Math.round(Number(payDurationWeeks || 8)));
       const resp = await billingPost<Record<string, any>>('billing-admin', {
         action: 'record_manual_payment',
         targetType: 'PROGRAMME_ENROLLMENT',
         targetId: recordingRow.id,
         amount: numericAmount,
         paymentDate: payDate,
+        overrideEffectiveStartAt: payDate,
+        durationWeeks: durationWeeksNum,
         paymentMethod: payMethod,
         reference: payRef.trim(),
         proofUrl: payProofUrl.trim() || null,
@@ -567,7 +572,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
             </div>
 
             <form onSubmit={handleRecordPayment} className="space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
                     Amount Paid (NGN) *
@@ -585,7 +590,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
                 </div>
                 <div>
                   <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
-                    Payment Date *
+                    Effective Start / Date *
                   </label>
                   <input
                     type="date"
@@ -595,7 +600,57 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
                     className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3"
                   />
                 </div>
+                <div>
+                  <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Duration (Weeks) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="104"
+                    required
+                    value={payDurationWeeks}
+                    onChange={(e) => setPayDurationWeeks(e.target.value)}
+                    className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3"
+                  />
+                </div>
               </div>
+
+              {(() => {
+                const startDateObj = payDate ? new Date(`${payDate}T00:00:00`) : null;
+                const weeksNum = Math.max(1, Math.round(Number(payDurationWeeks || 8)));
+                if (!startDateObj || Number.isNaN(startDateObj.getTime())) return null;
+                const endDateObj = new Date(startDateObj.getTime() + weeksNum * 7 * 24 * 60 * 60 * 1000);
+                const fmt = (d: Date) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+                return (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div>
+                      <div className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                        Calculated Payment Validity Period
+                      </div>
+                      <div className="font-bold text-slate-800 dark:text-slate-100 mt-0.5">
+                        {fmt(startDateObj)} → {fmt(endDateObj)} ({weeksNum} week{weeksNum === 1 ? '' : 's'})
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[4, 8, 12].map((wk) => (
+                        <button
+                          key={wk}
+                          type="button"
+                          onClick={() => setPayDurationWeeks(String(wk))}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            weeksNum === wk
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          {wk}w
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>

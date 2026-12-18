@@ -408,6 +408,7 @@ export function evaluateComplimentaryOfferStatus(
 }
 
 export type ProgramProgressionRule = 'sequential' | 'flexible';
+export type ProgramContainerRole = 'branch' | 'series' | null;
 
 export interface ProgramRecord {
   id: string;
@@ -452,7 +453,16 @@ export interface ProgramRecord {
   rootProgramId: string | null;
   ancestorIds: string[];
   sortOrder: number;
+  /** True when sortOrder/order was explicitly stored (not solely inferred from legacy stageNumber). */
+  hasExplicitSortOrder?: boolean;
   nodeType: ProgramNodeType;
+  /**
+   * Explicit hierarchy grouping classification for containers/hybrids:
+   * - 'branch': organisational grouping (e.g. Technology Programme, Smart Techies); does NOT impose one shared sequence on descendants.
+   * - 'series': learning sequence (e.g. Web Development Series, Python Programming Series); owns its own progressionRule & ordered stages.
+   * - null: leaf enrollable programme or unset legacy record (safely inferred via resolveProgramContainerRole).
+   */
+  containerRole?: ProgramContainerRole;
   canContainChildren: boolean;
   isEnrollable: boolean;
   showAsStandalone?: boolean;
@@ -487,13 +497,136 @@ export interface ProgramRecord {
   sessionEndAt?: any;
   enrolmentDeadline?: any;
   isLimitedTime?: boolean;
+  isPaused?: boolean;
+  pausedAt?: string | null;
+  pausedReason?: string | null;
+  manuallyCompleted?: boolean;
+  tutorAssignments?: ProgrammeTutorAssignment[];
+  assignedTutorIds?: string[];
   createdAt?: any;
   updatedAt?: any;
+}
+
+export interface ProgrammeTutorAssignment {
+  tutorId: string;
+  tutorName: string;
+  tutorEmail?: string;
+  percentage: number;
+  assignedAt?: string;
+  assignedBy?: string;
+}
+
+export function normalizeProgrammeTutorAssignmentsClient(
+  raw: unknown
+): ProgrammeTutorAssignment[] {
+  if (!Array.isArray(raw)) return [];
+  const results: ProgrammeTutorAssignment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const tutorId = String(obj.tutorId ?? obj.staffId ?? obj.uid ?? '').trim();
+    if (!tutorId) continue;
+    const tutorName = String(obj.tutorName ?? obj.staffName ?? obj.name ?? '').trim();
+    const tutorEmail = String(obj.tutorEmail ?? obj.email ?? '').trim();
+    const pct = Number(obj.percentage ?? obj.sharePercentage ?? obj.earningPercentage ?? 0);
+    results.push({
+      tutorId,
+      tutorName: tutorName || 'Assigned Tutor',
+      ...(tutorEmail ? { tutorEmail } : {}),
+      percentage: Number.isFinite(pct) ? Math.round(pct * 100) / 100 : 0,
+      ...(obj.assignedAt ? { assignedAt: String(obj.assignedAt) } : {}),
+      ...(obj.assignedBy ? { assignedBy: String(obj.assignedBy) } : {}),
+    });
+  }
+  return results;
+}
+
+export function validateProgrammeTutorAssignmentsClient(
+  assignments: ProgrammeTutorAssignment[]
+): {
+  valid: boolean;
+  errors: string[];
+  totalPercentage: number;
+  remainingPlatformPercentage: number;
+  normalized: ProgrammeTutorAssignment[];
+} {
+  const errors: string[] = [];
+  if (!Array.isArray(assignments) || assignments.length === 0) {
+    return {
+      valid: true,
+      errors: [],
+      totalPercentage: 0,
+      remainingPlatformPercentage: 100,
+      normalized: [],
+    };
+  }
+
+  const seen = new Set<string>();
+  const normalized: ProgrammeTutorAssignment[] = [];
+  let totalBps = 0;
+
+  assignments.forEach((item, index) => {
+    const tutorId = String(item?.tutorId || '').trim();
+    const tutorName = String(item?.tutorName || '').trim();
+    const pct = Number(item?.percentage);
+
+    if (!tutorId) {
+      errors.push(`Tutor row ${index + 1} must select a tutor.`);
+      return;
+    }
+    if (seen.has(tutorId)) {
+      errors.push(
+        `${tutorName || tutorId} is assigned more than once on this programme.`
+      );
+      return;
+    }
+    seen.add(tutorId);
+
+    if (!Number.isFinite(pct) || pct <= 0) {
+      errors.push(`Earning share for ${tutorName || tutorId} must be greater than 0%.`);
+      return;
+    }
+    if (pct > 100) {
+      errors.push(`Earning share for ${tutorName || tutorId} cannot exceed 100%.`);
+      return;
+    }
+
+    const cleanPct = Math.round(pct * 100) / 100;
+    totalBps += Math.round(cleanPct * 100);
+    normalized.push({
+      tutorId,
+      tutorName: tutorName || 'Assigned Tutor',
+      ...(item.tutorEmail ? { tutorEmail: String(item.tutorEmail).trim() } : {}),
+      percentage: cleanPct,
+      ...(item.assignedAt ? { assignedAt: String(item.assignedAt) } : {}),
+      ...(item.assignedBy ? { assignedBy: String(item.assignedBy) } : {}),
+    });
+  });
+
+  const totalPercentage = Math.round(totalBps) / 100;
+  if (totalBps > 10_000) {
+    errors.push(
+      `Combined tutor earning shares (${totalPercentage}%) cannot exceed 100% of the programme fee.`
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    totalPercentage,
+    remainingPlatformPercentage: Math.max(
+      0,
+      Math.round((10_000 - totalBps)) / 100
+    ),
+    normalized,
+  };
 }
 
 export type CanonicalRootKey = 'technology' | 'design-graphics' | 'music' | 'academics';
 
 export type ProgramIndicatorLabel = 'HOT' | 'IN SESSION' | 'LIMITED TIME';
+
+export type ProgramAvailabilityStatus = 'ACTIVE' | 'PAUSED' | 'UPCOMING' | 'COMPLETED';
 
 export interface CanonicalRootResolution {
   rootKey: CanonicalRootKey | null;
@@ -1110,6 +1243,106 @@ export function computeProgramIndicators(
   return labels;
 }
 
+function parseProgramDateEndOfDayMs(raw: any): number | null {
+  if (!raw) return null;
+  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+    const d = new Date(`${raw.trim()}T23:59:59.999Z`);
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  }
+  return parseProgramTimestampMs(raw);
+}
+
+/**
+ * Resolves the authoritative real-time lifecycle availability status of a programme:
+ * - COMPLETED: End date has passed (automatic) or admin marked manuallyCompleted.
+ * - PAUSED: Admin manually paused the programme.
+ * - UPCOMING: Start date is in the future.
+ * - ACTIVE: Open and running normally.
+ */
+export function resolveProgramAvailabilityStatus(
+  program: Pick<
+    ProgramRecord,
+    'sessionStartAt' | 'sessionEndAt' | 'isPaused' | 'manuallyCompleted'
+  >,
+  nowMs: number = Date.now()
+): ProgramAvailabilityStatus {
+  const endMs = parseProgramDateEndOfDayMs(program.sessionEndAt);
+  if (program.manuallyCompleted === true || (endMs !== null && nowMs > endMs)) {
+    return 'COMPLETED';
+  }
+  if (program.isPaused === true) {
+    return 'PAUSED';
+  }
+  const startMs = parseProgramTimestampMs(program.sessionStartAt);
+  if (startMs !== null && nowMs < startMs) {
+    return 'UPCOMING';
+  }
+  return 'ACTIVE';
+}
+
+export function getProgramAvailabilityBadgeMeta(status: ProgramAvailabilityStatus): {
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+} {
+  switch (status) {
+    case 'COMPLETED':
+      return {
+        label: 'Completed / Concluded',
+        shortLabel: 'Completed',
+        badgeClass:
+          'bg-slate-200/90 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+      };
+    case 'PAUSED':
+      return {
+        label: 'Paused',
+        shortLabel: 'Paused',
+        badgeClass:
+          'bg-amber-100/95 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800',
+      };
+    case 'UPCOMING':
+      return {
+        label: 'Upcoming',
+        shortLabel: 'Upcoming',
+        badgeClass:
+          'bg-sky-100/95 text-sky-800 border-sky-300 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800',
+      };
+    case 'ACTIVE':
+    default:
+      return {
+        label: 'Active',
+        shortLabel: 'Active',
+        badgeClass:
+          'bg-emerald-100/95 text-emerald-800 border-emerald-300 dark:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800',
+      };
+  }
+}
+
+/**
+ * Returns true only when a programme is publicly enrollable, allows applications,
+ * and is neither PAUSED nor COMPLETED.
+ */
+export function isProgramOpenForEnrollment(
+  program: Pick<
+    ProgramRecord,
+    | 'status'
+    | 'isArchived'
+    | 'nodeType'
+    | 'isEnrollable'
+    | 'enrollmentControls'
+    | 'sessionStartAt'
+    | 'sessionEndAt'
+    | 'isPaused'
+    | 'manuallyCompleted'
+  >,
+  nowMs: number = Date.now()
+): boolean {
+  if (!isProgramPubliclyEnrollable(program)) return false;
+  if (program.enrollmentControls?.allowApplications === false) return false;
+  const availability = resolveProgramAvailabilityStatus(program, nowMs);
+  return availability !== 'PAUSED' && availability !== 'COMPLETED';
+}
+
 /**
  * Builds the canonical public catalogue URL for any of the four primary roots.
  */
@@ -1152,7 +1385,7 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
   const canContainChildren =
     typeof raw.canContainChildren === 'boolean'
       ? raw.canContainChildren
-      : nodeType === 'CONTAINER' || nodeType === 'HYBRID' || true;
+      : nodeType === 'CONTAINER' || nodeType === 'HYBRID';
 
   const isEnrollable =
     nodeType === 'CONTAINER'
@@ -1184,14 +1417,29 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
       ? raw.isUnassigned && !parentProgramId && !isPrimaryRoot
       : !parentProgramId && !isPrimaryRoot;
 
-  const stageNumber = Number(raw.stageNumber ?? raw.stage ?? 1) || 1;
-  const order = Number(raw.order ?? raw.sortOrder ?? stageNumber ?? 0) || 0;
-  const sortOrder =
-    typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder)
-      ? raw.sortOrder
-      : matchedRoot
-      ? matchedRoot.sortOrder
-      : order;
+  const rawStageNum = Number(raw.stageNumber ?? raw.stage);
+  const stageNumber = Number.isFinite(rawStageNum) && rawStageNum > 0 ? rawStageNum : 1;
+  const hasRawSortOrder = typeof raw.sortOrder === 'number' && Number.isFinite(raw.sortOrder);
+  const hasRawOrder = typeof raw.order === 'number' && Number.isFinite(raw.order);
+  const hasExplicitSortOrder = hasRawSortOrder || hasRawOrder;
+  const sortOrder = hasRawSortOrder
+    ? raw.sortOrder
+    : hasRawOrder
+    ? raw.order
+    : matchedRoot
+    ? matchedRoot.sortOrder
+    : Number.isFinite(rawStageNum) && rawStageNum > 0
+    ? rawStageNum
+    : 0;
+  const order = sortOrder;
+
+  const containerRoleRaw = String(raw.containerRole || '').trim().toLowerCase();
+  const containerRole: ProgramContainerRole =
+    containerRoleRaw === 'branch'
+      ? 'branch'
+      : containerRoleRaw === 'series'
+      ? 'series'
+      : null;
 
   const curriculum = Array.isArray(raw.curriculum)
     ? raw.curriculum.map((c: unknown) => String(c).trim()).filter(Boolean)
@@ -1529,7 +1777,9 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
     rootProgramId,
     ancestorIds,
     sortOrder,
+    hasExplicitSortOrder,
     nodeType,
+    containerRole,
     canContainChildren,
     isEnrollable,
     showAsStandalone: Boolean(raw.showAsStandalone === true),
@@ -1559,6 +1809,16 @@ export function normalizeProgramRecord(id: string, raw: Record<string, any> = {}
     sessionEndAt: raw.sessionEndAt || null,
     enrolmentDeadline: raw.enrolmentDeadline || null,
     isLimitedTime: Boolean(raw.isLimitedTime),
+    isPaused: Boolean(raw.isPaused),
+    pausedAt: raw.pausedAt ? String(raw.pausedAt) : null,
+    pausedReason: raw.pausedReason ? String(raw.pausedReason) : null,
+    manuallyCompleted: Boolean(raw.manuallyCompleted),
+    tutorAssignments: normalizeProgrammeTutorAssignmentsClient(raw.tutorAssignments),
+    assignedTutorIds: Array.isArray(raw.assignedTutorIds)
+      ? raw.assignedTutorIds.map((tid: unknown) => String(tid).trim()).filter(Boolean)
+      : normalizeProgrammeTutorAssignmentsClient(raw.tutorAssignments).map(
+          (a) => a.tutorId
+        ),
     createdAt: raw.createdAt || null,
     updatedAt: raw.updatedAt || null,
   };
@@ -1716,6 +1976,34 @@ export function getRootProgram(
   return programsMap.get(programId) || null;
 }
 
+/**
+ * Single authoritative comparator for ordering sibling programmes or stages within a series.
+ * Primary key: canonical `sortOrder` (which falls back to legacy `stageNumber` only when `sortOrder` was absent).
+ * Deterministic tie-breakers: `title` (case-insensitive / locale), then `id`.
+ * Never lets a stale legacy `stageNumber` silently override an explicitly configured `sortOrder`.
+ */
+export function compareProgramsByCanonicalOrder(
+  a: Pick<ProgramRecord, 'id' | 'title' | 'sortOrder' | 'stageNumber'>,
+  b: Pick<ProgramRecord, 'id' | 'title' | 'sortOrder' | 'stageNumber'>
+): number {
+  const aOrder =
+    typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder)
+      ? a.sortOrder
+      : typeof a.stageNumber === 'number' && Number.isFinite(a.stageNumber)
+      ? a.stageNumber
+      : Number.MAX_SAFE_INTEGER;
+  const bOrder =
+    typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder)
+      ? b.sortOrder
+      : typeof b.stageNumber === 'number' && Number.isFinite(b.stageNumber)
+      ? b.stageNumber
+      : Number.MAX_SAFE_INTEGER;
+  if (aOrder !== bOrder) return aOrder - bOrder;
+  const titleCmp = String(a.title || '').localeCompare(String(b.title || ''));
+  if (titleCmp !== 0) return titleCmp;
+  return String(a.id || '').localeCompare(String(b.id || ''));
+}
+
 export function getDirectChildren(
   parentProgramId: string | null,
   programs: Iterable<ProgramRecord>
@@ -1726,12 +2014,7 @@ export function getDirectChildren(
       list.push(p);
     }
   }
-  return list.sort(
-    (a, b) =>
-      a.sortOrder - b.sortOrder ||
-      a.stageNumber - b.stageNumber ||
-      a.title.localeCompare(b.title)
-  );
+  return list.sort(compareProgramsByCanonicalOrder);
 }
 
 export function getAllDescendants(
@@ -1755,10 +2038,7 @@ export function getAllDescendants(
   while (queue.length > 0) {
     const currentId = queue.shift()!;
     const children = (childrenByParent.get(currentId) || []).sort(
-      (a, b) =>
-        a.sortOrder - b.sortOrder ||
-        a.stageNumber - b.stageNumber ||
-        a.title.localeCompare(b.title)
+      compareProgramsByCanonicalOrder
     );
     for (const child of children) {
       if (visited.has(child.id)) continue;
@@ -1807,21 +2087,707 @@ export function getRootCategoryId(
   return prog.rootProgramId || cleanId;
 }
 
+/**
+ * Resolves the effective structural role of a programme node:
+ * - 'branch': Organisational grouping (e.g. Technology Programme, Smart Techies). Organises child branches, series, and standalone programmes without imposing one shared sequence.
+ * - 'series': Learning sequence (e.g. Web Development Series, Python Series). Owns its own progressionRule and ordered stages.
+ * - null: Concrete leaf enrollable programme (either a stage inside a series, or a standalone programme under a branch).
+ *
+ * Backward-compatible inference for legacy records where `containerRole` was not explicitly saved:
+ * - Containers/Hybrids that hold sub-containers (or nested parent nodes) are treated as 'branch'.
+ * - Containers/Hybrids that directly hold only enrollable leaf stages (no child containers) are treated as 'series'.
+ * - Empty containers default to 'branch'.
+ */
+export function resolveProgramContainerRole(
+  program: ProgramRecord | null | undefined,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): ProgramContainerRole {
+  if (!program) return null;
+  if (program.containerRole === 'branch' || program.containerRole === 'series') {
+    return program.containerRole;
+  }
+
+  const allPrograms: Iterable<ProgramRecord> =
+    programsInput instanceof Map ? programsInput.values() : programsInput.all;
+  const directChildren = getDirectChildren(program.id, allPrograms).filter((c) => !c.isArchived);
+
+  // Primary root programmes (Technology, Design & Graphics, Music, Academics) are ALWAYS
+  // organisational branches unless explicitly classified as 'series' — placing ordinary programmes
+  // directly beneath a primary root must never turn that primary root into a sequential series.
+  // Backward-compatible exception: legacy flat roots whose direct leaf children explicitly chain
+  // to each other via sibling `prerequisiteProgramIds` (and have no sub-containers) remain readable as a series.
+  if (
+    program.isPrimaryRoot ||
+    (!program.parentProgramId && matchPrimaryRootDefinition(program, program.id) !== null)
+  ) {
+    const hasSubContainer = directChildren.some(
+      (child) =>
+        child.nodeType === 'CONTAINER' ||
+        child.containerRole === 'branch' ||
+        child.containerRole === 'series' ||
+        getDirectChildren(child.id, allPrograms).some((gc) => !gc.isArchived)
+    );
+    if (!hasSubContainer && directChildren.length >= 2) {
+      const siblingIds = new Set(directChildren.map((c) => c.id));
+      const hasSiblingPrerequisiteChain = directChildren.some((c) =>
+        (c.prerequisiteProgramIds || []).some((pid) => siblingIds.has(pid))
+      );
+      if (hasSiblingPrerequisiteChain) {
+        return 'series';
+      }
+    }
+    return 'branch';
+  }
+
+  if (program.nodeType === 'ENROLLABLE' && directChildren.length === 0) {
+    return null;
+  }
+
+  if (directChildren.length === 0) {
+    return program.nodeType === 'CONTAINER' ? 'branch' : null;
+  }
+
+  // Check if any direct child is itself a container, an explicit series/branch, or has children of its own
+  const hasSubGroupChild = directChildren.some((child) => {
+    if (child.nodeType === 'CONTAINER') return true;
+    if (child.containerRole === 'branch' || child.containerRole === 'series') return true;
+    const grandChildren = getDirectChildren(child.id, allPrograms).filter((gc) => !gc.isArchived);
+    return grandChildren.length > 0;
+  });
+
+  if (hasSubGroupChild) {
+    return 'branch';
+  }
+
+  // Legacy container/hybrid holding direct enrollable leaf stages -> acts as a learning series
+  return 'series';
+}
+
+export function isSeriesContainer(
+  program: ProgramRecord | null | undefined,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): boolean {
+  return resolveProgramContainerRole(program, programsInput) === 'series';
+}
+
+export function isBranchContainer(
+  program: ProgramRecord | null | undefined,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): boolean {
+  return resolveProgramContainerRole(program, programsInput) === 'branch';
+}
+
+/**
+ * Returns ONLY the existing, non-archived Primary Parent Programme records actually present
+ * in the Firestore-loaded catalogue (ordered canonically: Technology, Design & Graphics,
+ * Music, Academics). Never fabricates synthetic records when missing from Firestore.
+ */
+export function getExistingPrimaryParentPrograms<T extends ProgramRecord>(
+  programsInput: Map<string, T> | Iterable<T>
+): T[] {
+  const all = programsInput instanceof Map ? Array.from(programsInput.values()) : Array.from(programsInput);
+  const byRootKey = new Map<CanonicalRootKey, T>();
+
+  for (const prog of all) {
+    if (!prog || prog.isArchived) continue;
+    // Only top-level records without a parent can be primary parent roots
+    if (prog.parentProgramId) continue;
+    const matchedDef = matchPrimaryRootDefinition(prog, prog.id);
+    if (!matchedDef && !prog.isPrimaryRoot) continue;
+    const key = matchedDef?.key || normalizeCanonicalRootKey(prog.primaryRootKey);
+    if (!key) continue;
+
+    const existing = byRootKey.get(key);
+    if (!existing) {
+      byRootKey.set(key, prog);
+    } else if (
+      matchedDef &&
+      prog.id === matchedDef.canonicalId &&
+      existing.id !== matchedDef.canonicalId
+    ) {
+      byRootKey.set(key, prog);
+    }
+  }
+
+  const ordered: T[] = [];
+  for (const rootDef of PRIMARY_PROGRAM_ROOTS) {
+    const found = byRootKey.get(rootDef.key);
+    if (found) {
+      ordered.push(found);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Returns valid direct child programmes under `parentId` that can themselves act as a parent
+ * location (non-archived, able to contain children, and not in `excludedIds` such as self/descendants).
+ */
+export function getSelectableChildParents<T extends ProgramRecord>(
+  parentId: string,
+  programsInput: Map<string, T> | Iterable<T>,
+  excludedIds?: Set<string>
+): T[] {
+  const cleanParentId = String(parentId || '').trim();
+  if (!cleanParentId) return [];
+  const all = programsInput instanceof Map ? Array.from(programsInput.values()) : Array.from(programsInput);
+  return all
+    .filter((p) => {
+      if (!p || p.isArchived) return false;
+      if (p.parentProgramId !== cleanParentId) return false;
+      if (excludedIds?.has(p.id)) return false;
+      return Boolean(p.canContainChildren || p.nodeType === 'CONTAINER' || p.nodeType === 'HYBRID');
+    })
+    .sort(compareProgramsByCanonicalOrder);
+}
+
+/**
+ * Returns actual non-archived Learning Series containers present in Firestore,
+ * optionally excluding self/descendants when editing an existing programme.
+ */
+export function getAvailableSeriesContainers<T extends ProgramRecord>(
+  programsInput: Map<string, T>,
+  options?: {
+    excludedIds?: Set<string>;
+  }
+): Array<{
+  program: T;
+  primaryParentId: string | null;
+  breadcrumbPath: string;
+}> {
+  const results: Array<{
+    program: T;
+    primaryParentId: string | null;
+    breadcrumbPath: string;
+  }> = [];
+
+  for (const prog of programsInput.values()) {
+    if (!prog || prog.isArchived) continue;
+    if (options?.excludedIds?.has(prog.id)) continue;
+    if (resolveProgramContainerRole(prog, programsInput) !== 'series') continue;
+
+    const crumbs = getProgramBreadcrumbs(prog.id, programsInput);
+    const rootRes = resolveProgramCanonicalRoot(prog, programsInput);
+    results.push({
+      program: prog,
+      primaryParentId: rootRes.rootProgram?.id || crumbs[0]?.id || null,
+      breadcrumbPath: crumbs.map((c) => c.title).join(' → '),
+    });
+  }
+
+  return results.sort((a, b) => a.breadcrumbPath.localeCompare(b.breadcrumbPath));
+}
+
+export interface ParentPlacementContext<T extends ProgramRecord = ProgramRecord> {
+  primaryParent: T | null;
+  selectedParent: T | null;
+  isDirectPrimaryChild: boolean;
+  expandedAncestorIds: string[];
+  breadcrumbTitles: string[];
+  governingSeries: T | null;
+  nearestNonSeriesParent: T | null;
+}
+
+/**
+ * Resolves the exact primary parent, nested parent, expanded ancestor chain, breadcrumb path,
+ * governing Learning Series (if any), and nearest ordinary branch/primary parent for a `parentProgramId`.
+ */
+export function resolveParentPlacementContext<T extends ProgramRecord>(
+  parentProgramId: string | null | undefined,
+  programsMap: Map<string, T>
+): ParentPlacementContext<T> {
+  const cleanParentId = String(parentProgramId || '').trim();
+  if (!cleanParentId || !programsMap.has(cleanParentId)) {
+    return {
+      primaryParent: null,
+      selectedParent: null,
+      isDirectPrimaryChild: false,
+      expandedAncestorIds: [],
+      breadcrumbTitles: [],
+      governingSeries: null,
+      nearestNonSeriesParent: null,
+    };
+  }
+
+  const selectedParent = programsMap.get(cleanParentId)!;
+  const ancestors = getAncestors(cleanParentId, programsMap) as T[];
+  const chain: T[] = [...ancestors, selectedParent];
+  const topNode = chain[0] || selectedParent;
+  const primaryRoots = getExistingPrimaryParentPrograms(programsMap);
+  const primaryParent =
+    primaryRoots.find((r) => r.id === topNode.id) ||
+    (matchPrimaryRootDefinition(topNode, topNode.id) ? topNode : null);
+
+  const isDirectPrimaryChild = Boolean(primaryParent && selectedParent.id === primaryParent.id);
+
+  // Ancestors that need to be expanded in the hierarchy picker to reveal `selectedParent`
+  const expandedAncestorIds = isDirectPrimaryChild
+    ? []
+    : chain.slice(0, chain.length - 1).map((n) => n.id);
+
+  // Walk from selectedParent upward to detect whether placement sits inside a Learning Series
+  // and find the nearest ordinary non-series ancestor (used when removing from a series).
+  let governingSeries: T | null = null;
+  let hitBranchBeforeSeries = false;
+  let nearestNonSeriesParent: T | null = null;
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    const node = chain[i];
+    const role = resolveProgramContainerRole(node, programsMap);
+    if (!governingSeries && !hitBranchBeforeSeries) {
+      if (role === 'series') {
+        governingSeries = node;
+      } else if (role === 'branch') {
+        hitBranchBeforeSeries = true;
+      }
+    }
+    if (!nearestNonSeriesParent && role !== 'series') {
+      nearestNonSeriesParent = node;
+    }
+  }
+
+  return {
+    primaryParent,
+    selectedParent,
+    isDirectPrimaryChild,
+    expandedAncestorIds,
+    breadcrumbTitles: chain.map((n) => n.title),
+    governingSeries,
+    nearestNonSeriesParent: nearestNonSeriesParent || primaryParent,
+  };
+}
+
+export type ProgrammeBehaviourOption =
+  | 'STANDARD_ENROLLABLE'
+  | 'ORGANISATIONAL_GROUP'
+  | 'HYBRID';
+
+export interface CanonicalProgrammeStructureValues {
+  nodeType: ProgramNodeType;
+  containerRole: ProgramContainerRole;
+  isEnrollable: boolean;
+  canContainChildren: boolean;
+  progressionRule: ProgramProgressionRule;
+}
+
+/**
+ * Single authoritative mapper ensuring both programme editors produce consistent,
+ * non-contradictory nodeType / containerRole / isEnrollable / canContainChildren values.
+ *
+ * Truth table:
+ * - Standard Enrollable Programme: ENROLLABLE, isEnrollable=true,  canContainChildren=false, containerRole=null
+ * - Ordinary Programme Group:      CONTAINER,  isEnrollable=false, canContainChildren=true,  containerRole='branch'
+ * - Learning Series Container:     CONTAINER,  isEnrollable=false, canContainChildren=true,  containerRole='series'
+ * - Hybrid Programme (default):    HYBRID,     isEnrollable=true,  canContainChildren=true,  containerRole='branch' (or 'series' if explicitly marked as a Learning Series)
+ */
+export function buildCanonicalStructureValues(input: {
+  behaviour: ProgrammeBehaviourOption;
+  isLearningSeriesContainer?: boolean;
+  progressionRule?: ProgramProgressionRule;
+}): CanonicalProgrammeStructureValues {
+  const rule: ProgramProgressionRule =
+    input.progressionRule === 'flexible' ? 'flexible' : 'sequential';
+
+  if (input.behaviour === 'ORGANISATIONAL_GROUP') {
+    return {
+      nodeType: 'CONTAINER',
+      containerRole: input.isLearningSeriesContainer ? 'series' : 'branch',
+      isEnrollable: false,
+      canContainChildren: true,
+      progressionRule: rule,
+    };
+  }
+
+  if (input.behaviour === 'HYBRID') {
+    return {
+      nodeType: 'HYBRID',
+      containerRole: input.isLearningSeriesContainer ? 'series' : 'branch',
+      isEnrollable: true,
+      canContainChildren: true,
+      progressionRule: rule,
+    };
+  }
+
+  return {
+    nodeType: 'ENROLLABLE',
+    containerRole: null,
+    isEnrollable: true,
+    canContainChildren: false,
+    progressionRule: rule,
+  };
+}
+
+export function deriveProgrammeBehaviourFromRecord(
+  nodeType: ProgramNodeType
+): ProgrammeBehaviourOption {
+  if (nodeType === 'CONTAINER') return 'ORGANISATIONAL_GROUP';
+  if (nodeType === 'HYBRID') return 'HYBRID';
+  return 'STANDARD_ENROLLABLE';
+}
+
+/**
+ * Resolves the nearest applicable Series container governing a given programme/stage.
+ * Walks upward from the programme's parent:
+ * - If the programme is directly inside a 'series' container, returns that series.
+ * - If the walk hits a 'branch' container BEFORE finding any 'series' container, stops and returns `null`
+ *   (so standalone programmes directly under a branch are NEVER absorbed into sibling series or branch roots).
+ */
+export function resolveNearestSeriesContainer(
+  programId: string,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): ProgramRecord | null {
+  const byId = programsInput instanceof Map ? programsInput : programsInput.byId;
+  const prog = byId.get(String(programId || '').trim());
+  if (!prog) return null;
+
+  const visited = new Set<string>([prog.id]);
+  let parentId = prog.parentProgramId;
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    const role = resolveProgramContainerRole(parent, programsInput);
+    if (role === 'series') {
+      return parent;
+    }
+    if (role === 'branch') {
+      return null;
+    }
+    parentId = parent.parentProgramId;
+  }
+  return null;
+}
+
+/**
+ * Returns ONLY the ordered learning stages belonging to a specific Series container.
+ * Uses canonical `sortOrder` ordering and NEVER crosses into sibling series, nested branches,
+ * or standalone programmes outside this series.
+ */
+export function getSeriesStagePrograms(
+  seriesId: string,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): ProgramRecord[] {
+  const byId = programsInput instanceof Map ? programsInput : programsInput.byId;
+  const all = programsInput instanceof Map ? Array.from(programsInput.values()) : programsInput.all;
+  const cleanId = String(seriesId || '').trim();
+  const seriesProg = byId.get(cleanId);
+  if (!seriesProg) return [];
+
+  const stages: ProgramRecord[] = [];
+  const visited = new Set<string>([cleanId]);
+
+  const collect = (parentId: string) => {
+    const children = getDirectChildren(parentId, all).filter((c) => !c.isArchived);
+    for (const child of children) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      const childRole = resolveProgramContainerRole(child, programsInput);
+      // Do not cross into a nested branch or nested independent series
+      if (childRole === 'branch' || childRole === 'series') {
+        continue;
+      }
+      if (child.nodeType !== 'CONTAINER') {
+        stages.push(child);
+      }
+      // If an enrollable/hybrid stage has sub-stages that aren't separate series/branches, collect them in order
+      if (child.canContainChildren && child.nodeType !== 'CONTAINER') {
+        const subChildren = getDirectChildren(child.id, all).filter((c) => !c.isArchived);
+        if (subChildren.length > 0) {
+          collect(child.id);
+        }
+      }
+    }
+  };
+
+  collect(cleanId);
+
+  // If a Hybrid series has no enrollable child stages, it functions as a single stage itself
+  if (stages.length === 0 && seriesProg.nodeType === 'HYBRID' && !seriesProg.isArchived) {
+    return [seriesProg];
+  }
+
+  return stages;
+}
+
+export type ResolvedProgramPathwayScope =
+  | {
+      kind: 'series';
+      scopeId: string;
+      seriesProgram: ProgramRecord;
+      parentBranch: ProgramRecord | null;
+      progressionRule: ProgramProgressionRule;
+      stages: ProgramRecord[];
+    }
+  | {
+      kind: 'standalone';
+      scopeId: string;
+      program: ProgramRecord;
+      parentBranch: ProgramRecord | null;
+      progressionRule: ProgramProgressionRule;
+      stages: ProgramRecord[];
+    }
+  | {
+      kind: 'branch';
+      scopeId: string;
+      branchProgram: ProgramRecord;
+      seriesScopes: Array<{
+        seriesProgram: ProgramRecord;
+        progressionRule: ProgramProgressionRule;
+        stages: ProgramRecord[];
+      }>;
+      standalonePrograms: ProgramRecord[];
+    };
+
+/**
+ * Authoritatively resolves the progression scope for any programme node (Branch, Series, Series Stage, or Standalone Programme).
+ */
+export function resolveProgramPathwayScope(
+  programId: string,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): ResolvedProgramPathwayScope | null {
+  const byId = programsInput instanceof Map ? programsInput : programsInput.byId;
+  const all = programsInput instanceof Map ? Array.from(programsInput.values()) : programsInput.all;
+  const cleanId = String(programId || '').trim();
+  const prog = byId.get(cleanId);
+  if (!prog) return null;
+
+  const ownRole = resolveProgramContainerRole(prog, programsInput);
+
+  if (ownRole === 'series') {
+    const parentBranch = prog.parentProgramId ? byId.get(prog.parentProgramId) || null : null;
+    return {
+      kind: 'series',
+      scopeId: prog.id,
+      seriesProgram: prog,
+      parentBranch,
+      progressionRule: prog.progressionRule === 'flexible' ? 'flexible' : 'sequential',
+      stages: getSeriesStagePrograms(prog.id, programsInput),
+    };
+  }
+
+  if (ownRole === 'branch') {
+    const descendants = getAllDescendants(prog.id, all).filter((d) => !d.isArchived);
+    const seriesScopes: Array<{
+      seriesProgram: ProgramRecord;
+      progressionRule: ProgramProgressionRule;
+      stages: ProgramRecord[];
+    }> = [];
+    const seriesMemberIds = new Set<string>();
+
+    for (const d of descendants) {
+      if (resolveProgramContainerRole(d, programsInput) === 'series') {
+        const stages = getSeriesStagePrograms(d.id, programsInput);
+        stages.forEach((s) => seriesMemberIds.add(s.id));
+        seriesScopes.push({
+          seriesProgram: d,
+          progressionRule: d.progressionRule === 'flexible' ? 'flexible' : 'sequential',
+          stages,
+        });
+      }
+    }
+
+    const standalonePrograms = descendants
+      .filter((d) => {
+        if (d.nodeType === 'CONTAINER') return false;
+        if (seriesMemberIds.has(d.id)) return false;
+        const role = resolveProgramContainerRole(d, programsInput);
+        if (role === 'branch' || role === 'series') return false;
+        return resolveNearestSeriesContainer(d.id, programsInput) === null;
+      })
+      .sort(compareProgramsByCanonicalOrder);
+
+    return {
+      kind: 'branch',
+      scopeId: prog.id,
+      branchProgram: prog,
+      seriesScopes,
+      standalonePrograms,
+    };
+  }
+
+  // Concrete enrollable (or non-container hybrid) learning unit: check if governed by a nearest series
+  const nearestSeries = resolveNearestSeriesContainer(prog.id, programsInput);
+  if (nearestSeries) {
+    const parentBranch = nearestSeries.parentProgramId
+      ? byId.get(nearestSeries.parentProgramId) || null
+      : null;
+    return {
+      kind: 'series',
+      scopeId: nearestSeries.id,
+      seriesProgram: nearestSeries,
+      parentBranch,
+      progressionRule: nearestSeries.progressionRule === 'flexible' ? 'flexible' : 'sequential',
+      stages: getSeriesStagePrograms(nearestSeries.id, programsInput),
+    };
+  }
+
+  const parentBranch = prog.parentProgramId ? byId.get(prog.parentProgramId) || null : null;
+  return {
+    kind: 'standalone',
+    scopeId: prog.id,
+    program: prog,
+    parentBranch,
+    progressionRule: prog.progressionRule === 'flexible' ? 'flexible' : 'sequential',
+    stages: [prog],
+  };
+}
+
+export interface PartitionedSeriesPathway {
+  seriesId: string;
+  seriesProgram: ProgramRecord;
+  parentBranch: ProgramRecord | null;
+  progressionRule: ProgramProgressionRule;
+  /** Full canonical ordered stages in this series (only those within the student's enrolled scope when filtered). */
+  stages: ProgramRecord[];
+  /** All stages belonging to the series definition in canonical order. */
+  allSeriesStages: ProgramRecord[];
+}
+
+export interface PartitionedProgramPathways {
+  seriesPathways: PartitionedSeriesPathway[];
+  standalonePrograms: ProgramRecord[];
+  enrolledSeriesIds: string[];
+}
+
+/**
+ * Partitions any collection of assigned/selected programme IDs into strictly independent
+ * Series pathways and Standalone programmes. Never flattens separate series together and never
+ * attaches standalone programmes to a sibling series.
+ */
+export function partitionProgramsIntoPathways(
+  assignedProgramIds: Iterable<string>,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): PartitionedProgramPathways {
+  const byId = programsInput instanceof Map ? programsInput : programsInput.byId;
+  const assignedSet = new Set<string>();
+  for (const rawId of assignedProgramIds) {
+    const clean = String(rawId || '').trim();
+    if (clean && byId.has(clean)) assignedSet.add(clean);
+  }
+
+  // Expand any selected branch or series containers into their constituent series/stages
+  const seriesStageIdsMap = new Map<string, Set<string>>();
+  const standaloneMap = new Map<string, ProgramRecord>();
+
+  for (const id of assignedSet) {
+    const prog = byId.get(id);
+    if (!prog || prog.isArchived) continue;
+    const scope = resolveProgramPathwayScope(id, programsInput);
+    if (!scope) continue;
+
+    if (scope.kind === 'branch') {
+      for (const sScope of scope.seriesScopes) {
+        const set = seriesStageIdsMap.get(sScope.seriesProgram.id) || new Set<string>();
+        sScope.stages.forEach((st) => set.add(st.id));
+        seriesStageIdsMap.set(sScope.seriesProgram.id, set);
+      }
+      for (const sp of scope.standalonePrograms) {
+        standaloneMap.set(sp.id, sp);
+      }
+    } else if (scope.kind === 'series') {
+      const set = seriesStageIdsMap.get(scope.seriesProgram.id) || new Set<string>();
+      if (id === scope.seriesProgram.id) {
+        scope.stages.forEach((st) => set.add(st.id));
+      } else {
+        set.add(id);
+      }
+      seriesStageIdsMap.set(scope.seriesProgram.id, set);
+    } else if (scope.kind === 'standalone') {
+      standaloneMap.set(scope.program.id, scope.program);
+    }
+  }
+
+  const seriesPathways: PartitionedSeriesPathway[] = [];
+  for (const [seriesId, includedStageIds] of seriesStageIdsMap.entries()) {
+    const seriesProgram = byId.get(seriesId);
+    if (!seriesProgram || seriesProgram.isArchived) continue;
+    const allSeriesStages = getSeriesStagePrograms(seriesId, programsInput);
+    const stages = allSeriesStages.filter((st) => includedStageIds.has(st.id));
+    if (stages.length === 0) continue;
+    const parentBranch = seriesProgram.parentProgramId
+      ? byId.get(seriesProgram.parentProgramId) || null
+      : null;
+    seriesPathways.push({
+      seriesId,
+      seriesProgram,
+      parentBranch,
+      progressionRule: seriesProgram.progressionRule === 'flexible' ? 'flexible' : 'sequential',
+      stages,
+      allSeriesStages,
+    });
+  }
+
+  seriesPathways.sort((a, b) =>
+    compareProgramsByCanonicalOrder(a.seriesProgram, b.seriesProgram)
+  );
+
+  // Remove any programme that is already a stage of an included series
+  const allSeriesStageIds = new Set<string>();
+  seriesPathways.forEach((sp) => sp.stages.forEach((st) => allSeriesStageIds.add(st.id)));
+  const standalonePrograms = Array.from(standaloneMap.values())
+    .filter((p) => !allSeriesStageIds.has(p.id))
+    .sort(compareProgramsByCanonicalOrder);
+
+  return {
+    seriesPathways,
+    standalonePrograms,
+    enrolledSeriesIds: seriesPathways.map((sp) => sp.seriesId),
+  };
+}
+
+/**
+ * Pure validator that checks whether setting `targetParentId` as the parent of `programId`
+ * would create a self-parent reference or circular parent chain.
+ */
+export function wouldCreateHierarchyCycle(
+  programId: string,
+  targetParentId: string | null | undefined,
+  programsInput: Map<string, ProgramRecord> | ProgramHierarchyIndex
+): { invalid: boolean; reason?: string } {
+  const cleanId = String(programId || '').trim();
+  const cleanParent = targetParentId ? String(targetParentId).trim() : '';
+  if (!cleanParent) return { invalid: false };
+  if (cleanId && cleanId === cleanParent) {
+    return {
+      invalid: true,
+      reason: 'A programme cannot be assigned as its own parent.',
+    };
+  }
+  const byId = programsInput instanceof Map ? programsInput : programsInput.byId;
+  const visited = new Set<string>([cleanId]);
+  let cursor = byId.get(cleanParent);
+  while (cursor) {
+    if (visited.has(cursor.id)) {
+      return {
+        invalid: true,
+        reason: `Circular parent relationship detected involving "${cursor.title || cursor.id}".`,
+      };
+    }
+    visited.add(cursor.id);
+    if (!cursor.parentProgramId) break;
+    cursor = byId.get(cursor.parentProgramId);
+  }
+  return { invalid: false };
+}
+
+/**
+ * Returns ordered stage programmes beneath a given container/root.
+ * - When `rootProgramId` is a Series container, returns ONLY that series' stages in canonical `sortOrder`.
+ * - Otherwise returns non-archived enrollable descendants in canonical `sortOrder` (preserving legacy callers while fixing `sortOrder` priority over stale `stageNumber`).
+ */
 export function getDescendantStagePrograms(
   rootProgramId: string,
   index: ProgramHierarchyIndex
 ): ProgramRecord[] {
   const cleanRoot = String(rootProgramId || '').trim();
   if (!cleanRoot) return [];
+  const rootProg = index.byId.get(cleanRoot);
+  if (rootProg && resolveProgramContainerRole(rootProg, index) === 'series') {
+    return getSeriesStagePrograms(cleanRoot, index);
+  }
   const descendants = getAllDescendants(cleanRoot, index.all);
   const stages = descendants.filter((p) => !p.isArchived && p.nodeType !== 'CONTAINER');
   const list = stages.length > 0 ? stages : descendants.filter((p) => !p.isArchived);
-  return list.sort(
-    (a, b) =>
-      (a.stageNumber || 0) - (b.stageNumber || 0) ||
-      (a.sortOrder || 0) - (b.sortOrder || 0) ||
-      a.title.localeCompare(b.title)
-  );
+  return list.sort(compareProgramsByCanonicalOrder);
 }
 
 export type ProgramBreadcrumbsResult = ProgramRecord[] & {
@@ -1935,10 +2901,7 @@ export function buildProgramTree(programsInput: Iterable<ProgramRecord>): Progra
     const breadcrumbIds = [...ancestorIds, prog.id];
     const breadcrumbTitles = [...ancestorTitles, prog.title];
     const rawChildren = (childrenMap.get(prog.id) || []).sort(
-      (a, b) =>
-        a.sortOrder - b.sortOrder ||
-        a.stageNumber - b.stageNumber ||
-        a.title.localeCompare(b.title)
+      compareProgramsByCanonicalOrder
     );
 
     const childNodes: ProgramTreeNode[] = [];
@@ -1981,11 +2944,7 @@ export function buildProgramTree(programsInput: Iterable<ProgramRecord>): Progra
     if (aRootIdx !== -1 && bRootIdx !== -1) return aRootIdx - bRootIdx;
     if (aRootIdx !== -1) return -1;
     if (bRootIdx !== -1) return 1;
-    return (
-      a.sortOrder - b.sortOrder ||
-      a.stageNumber - b.stageNumber ||
-      a.title.localeCompare(b.title)
-    );
+    return compareProgramsByCanonicalOrder(a, b);
   });
 
   for (const top of sortedTopLevel) {
@@ -3339,13 +4298,7 @@ export function getPublishedDirectChildren(
     if (!isProgramPublished(candidate)) continue;
     children.push(candidate);
   }
-  return children.sort((a, b) => {
-    const orderDiff = (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
-    if (orderDiff !== 0) return orderDiff;
-    const stageDiff = (a.stageNumber ?? 999) - (b.stageNumber ?? 999);
-    if (stageDiff !== 0) return stageDiff;
-    return (parseProgramTimestampMs(b.createdAt) ?? 0) - (parseProgramTimestampMs(a.createdAt) ?? 0);
-  });
+  return children.sort(compareProgramsByCanonicalOrder);
 }
 
 /**

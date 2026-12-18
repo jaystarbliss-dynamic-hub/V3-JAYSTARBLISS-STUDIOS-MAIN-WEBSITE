@@ -36,6 +36,8 @@ import {
   normalizeProgramRecord,
   normalizeCanonicalRootKey,
   getTopLevelCatalogEntries,
+  resolveProgramAvailabilityStatus,
+  getProgramAvailabilityBadgeMeta,
 } from '../lib/programHierarchy';
 
 function resolveProgramRouteSlug(program: ProgramRecord): string {
@@ -642,6 +644,10 @@ const Programs: React.FC = () => {
                     }) => {
                       const bgImage = resolveProgramBackgroundImage(program, programsMap, rootKey);
                       const routeHref = `/programs/${resolveProgramRouteSlug(program)}`;
+                      const availability = resolveProgramAvailabilityStatus(program);
+                      const availabilityMeta = getProgramAvailabilityBadgeMeta(availability);
+                      const isCompleted = availability === 'COMPLETED';
+                      const isPaused = availability === 'PAUSED';
 
                       if (isContainer) {
                         const trackCount =
@@ -652,7 +658,9 @@ const Programs: React.FC = () => {
                           <Link
                             key={program.id}
                             to={routeHref}
-                            className="group relative flex flex-col justify-between min-h-[268px] sm:min-h-[288px] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/15 bg-slate-950 shadow-sm hover:shadow-xl transition-all duration-300"
+                            className={`group relative flex flex-col justify-between min-h-[268px] sm:min-h-[288px] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/15 bg-slate-950 shadow-sm hover:shadow-xl transition-all duration-300 ${
+                              isCompleted ? 'opacity-65 grayscale-[65%]' : ''
+                            }`}
                           >
                             <img
                               src={bgImage}
@@ -670,18 +678,23 @@ const Programs: React.FC = () => {
                               <span className="text-[10px] font-black uppercase tracking-[0.16em] text-red-400">
                                 {rootTitle}
                               </span>
-                              {indicators.length > 0 && (
-                                <div className="flex flex-wrap justify-end gap-1">
-                                  {indicators.map((label) => (
-                                    <span
-                                      key={label}
-                                      className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.12em] border rounded-sm bg-slate-950/80 text-white border-white/20`}
-                                    >
-                                      {label}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
+                              <div className="flex flex-wrap justify-end gap-1">
+                                {availability !== 'ACTIVE' && (
+                                  <span
+                                    className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.12em] border rounded-sm ${availabilityMeta.badgeClass}`}
+                                  >
+                                    {availabilityMeta.label}
+                                  </span>
+                                )}
+                                {indicators.map((label) => (
+                                  <span
+                                    key={label}
+                                    className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.12em] border rounded-sm bg-slate-950/80 text-white border-white/20`}
+                                  >
+                                    {label}
+                                  </span>
+                                ))}
+                              </div>
                             </div>
 
                             {/* Bottom Editorial Copy */}
@@ -707,7 +720,11 @@ const Programs: React.FC = () => {
                                 </span>
                                 <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-white group-hover:text-red-300 transition-colors shrink-0">
                                   <span>
-                                    {program.nodeType === 'CONTAINER' ? 'Explore' : 'View'}
+                                    {isCompleted
+                                      ? 'Concluded'
+                                      : program.nodeType === 'CONTAINER'
+                                      ? 'Explore'
+                                      : 'View'}
                                   </span>
                                   <ArrowRight
                                     size={12}
@@ -723,8 +740,10 @@ const Programs: React.FC = () => {
                       return (
                         <Card
                           key={program.id}
-                          hoverEffect
-                          className="pro-surface pro-interactive flex flex-col justify-between overflow-hidden !rounded-2xl"
+                          hoverEffect={!isCompleted}
+                          className={`pro-surface pro-interactive flex flex-col justify-between overflow-hidden !rounded-2xl ${
+                            isCompleted ? 'opacity-65 grayscale-[70%]' : ''
+                          }`}
                         >
                           <div>
                             <div className="relative h-28 sm:h-32 overflow-hidden bg-slate-900">
@@ -735,18 +754,25 @@ const Programs: React.FC = () => {
                                 className="absolute inset-0 w-full h-full object-cover"
                               />
                               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-slate-950/15 to-transparent" />
-                              {indicators.length > 0 && (
-                                <div className="absolute top-2 left-2 right-2 flex flex-wrap gap-1">
+                              <div className="absolute top-2 left-2 right-2 flex flex-wrap gap-1 justify-between">
+                                <div className="flex flex-wrap gap-1">
                                   {indicators.map((label) => (
                                     <span
                                       key={label}
-                                      className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.12em] border rounded-sm backdrop-blur-xs bg-white/90 dark:bg-slate-950/90 ${INDICATOR_STYLE_MAP[label]}`}
+                                      className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.12em] border rounded-sm backdrop-blur-sm bg-white/90 dark:bg-slate-950/90 ${INDICATOR_STYLE_MAP[label]}`}
                                     >
                                       {label}
                                     </span>
                                   ))}
                                 </div>
-                              )}
+                                {availability !== 'ACTIVE' && (
+                                  <span
+                                    className={`px-1.5 py-0.5 text-[9px] font-black uppercase tracking-[0.1em] border rounded-sm ${availabilityMeta.badgeClass}`}
+                                  >
+                                    {availabilityMeta.label}
+                                  </span>
+                                )}
+                              </div>
                             </div>
 
                             <CardContent className="!p-3 sm:!p-3.5 space-y-1.5">
@@ -773,15 +799,23 @@ const Programs: React.FC = () => {
 
                           <CardFooter className="!px-3 sm:!px-3.5 !py-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                              {program.duration || 'Flexible Schedule'}
+                              {isCompleted
+                                ? 'Completed / Concluded'
+                                : isPaused
+                                ? 'Paused'
+                                : program.duration || 'Flexible Schedule'}
                             </span>
                             <Button
                               to={routeHref}
                               size="sm"
-                              className="!px-2.5 !py-1.5 font-bold text-[11px] bg-[#B91C1C] hover:bg-red-700 text-white shrink-0"
+                              className={`!px-2.5 !py-1.5 font-bold text-[11px] shrink-0 ${
+                                isCompleted
+                                  ? 'bg-slate-500 hover:bg-slate-600 text-white'
+                                  : 'bg-[#B91C1C] hover:bg-red-700 text-white'
+                              }`}
                               rightIcon={<ArrowRight size={12} />}
                             >
-                              View
+                              {isCompleted ? 'Details' : 'View'}
                             </Button>
                           </CardFooter>
                         </Card>

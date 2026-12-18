@@ -35,6 +35,8 @@ import {
   isProgramCatalogDiscoverable,
   isProgramPubliclyEnrollable,
   resolveProgramCanonicalRoot,
+  resolveProgramAvailabilityStatus,
+  getProgramAvailabilityBadgeMeta,
 } from '../../lib/programHierarchy';
 import { resolveProgramBackgroundImage } from '../../lib/programMedia';
 import { resolveProgramSlug } from '../../lib/sharing';
@@ -273,6 +275,17 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
       setSelectedProgram(null);
       return;
     }
+    const availability = resolveProgramAvailabilityStatus(program);
+    if (availability === 'COMPLETED') {
+      toast.info('This programme has concluded and is no longer accepting enrolments.');
+      return;
+    }
+    if (availability === 'PAUSED') {
+      toast.info(
+        program.pausedReason || 'This programme is currently paused and not accepting new enrolments.'
+      );
+      return;
+    }
     setSelectedProgram(program);
     const availableOpts = (program.deliveryOptions || []).filter(
       (o) => o === 'PUBLIC_GROUP' || o === 'PRIVATE_MENTORSHIP'
@@ -287,6 +300,17 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
     if (!selectedProgram) return;
     if (!isProgramPubliclyEnrollable(selectedProgram)) {
       toast.error('Please choose a specific enrollable track inside this container.');
+      return;
+    }
+    const availability = resolveProgramAvailabilityStatus(selectedProgram);
+    if (availability === 'COMPLETED') {
+      toast.error('This programme has concluded and is no longer open for enrolment.');
+      return;
+    }
+    if (availability === 'PAUSED') {
+      toast.error(
+        selectedProgram.pausedReason || 'This programme is currently paused for new enrolments.'
+      );
       return;
     }
     if (selectedProgram.enrollmentControls?.allowApplications === false) {
@@ -604,6 +628,12 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
               const canPayNow =
                 existingEnr && PAYABLE_ENROLLMENT_STATUSES.has(existingEnr.enrollmentStatus);
 
+              const availability = resolveProgramAvailabilityStatus(program);
+              const availabilityMeta = getProgramAvailabilityBadgeMeta(availability);
+              const isCompletedProgram = availability === 'COMPLETED';
+              const isPausedProgram = availability === 'PAUSED';
+              const isUpcomingProgram = availability === 'UPCOMING';
+
               if (isContainer) {
                 const count =
                   totalDescendantsCount > directChildrenCount
@@ -612,7 +642,9 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                 return (
                   <div
                     key={program.id}
-                    className="group relative flex flex-col justify-between min-h-[250px] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/15 bg-slate-950 shadow-xs hover:shadow-lg transition-all"
+                    className={`group relative flex flex-col justify-between min-h-[250px] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-white/15 bg-slate-950 shadow-sm hover:shadow-lg transition-all ${
+                      isCompletedProgram ? 'opacity-65 grayscale-[65%]' : ''
+                    }`}
                   >
                     <img
                       src={bgImage}
@@ -626,9 +658,18 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                       <span className="text-[10px] font-black uppercase tracking-[0.16em] text-red-400">
                         {rootTitle}
                       </span>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-200 tabular-nums">
-                        {count} {count === 1 ? 'track' : 'tracks'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {availability !== 'ACTIVE' && (
+                          <span
+                            className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${availabilityMeta.badgeClass}`}
+                          >
+                            {availabilityMeta.label}
+                          </span>
+                        )}
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-200 tabular-nums">
+                          {count} {count === 1 ? 'track' : 'tracks'}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="relative z-10 p-4 pt-6 space-y-2">
@@ -650,18 +691,21 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                           <span>Explore Tracks</span>
                           <ArrowRight size={13} />
                         </button>
-                        {isProgramPubliclyEnrollable(program) && !program.isPrimaryRoot && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedProgram(program);
-                              setDeliveryOption('PUBLIC_GROUP');
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-[#B91C1C] hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
-                          >
-                            Apply
-                          </button>
-                        )}
+                        {isProgramPubliclyEnrollable(program) &&
+                          !program.isPrimaryRoot &&
+                          !isCompletedProgram &&
+                          !isPausedProgram && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedProgram(program);
+                                setDeliveryOption('PUBLIC_GROUP');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[#B91C1C] hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Apply
+                            </button>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -671,7 +715,9 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
               return (
                 <div
                   key={program.id}
-                  className="flex flex-col justify-between rounded-2xl overflow-hidden bg-white dark:bg-[#0c1220] border border-slate-200/80 dark:border-slate-800 shadow-xs hover:border-slate-300 dark:hover:border-slate-700 transition-all"
+                  className={`flex flex-col justify-between rounded-2xl overflow-hidden bg-white dark:bg-[#0c1220] border border-slate-200/80 dark:border-slate-800 shadow-sm hover:border-slate-300 dark:hover:border-slate-700 transition-all ${
+                    isCompletedProgram ? 'opacity-65 grayscale-[70%]' : ''
+                  }`}
                 >
                   <div>
                     <div className="relative h-32 bg-slate-900 overflow-hidden">
@@ -682,6 +728,13 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                         className="w-full h-full object-cover"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent" />
+                      <div className="absolute top-2.5 right-2.5">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold shadow-sm ${availabilityMeta.badgeClass}`}
+                        >
+                          {availabilityMeta.label}
+                        </span>
+                      </div>
                       <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-white">
                         <span>{rootTitle}</span>
                         <span className="inline-flex items-center gap-1 text-slate-200">
@@ -697,6 +750,16 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                       {program.shortDescription && (
                         <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
                           {program.shortDescription}
+                        </p>
+                      )}
+                      {isUpcomingProgram && program.sessionStartAt && (
+                        <p className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                          Starts {String(program.sessionStartAt).slice(0, 10)}
+                        </p>
+                      )}
+                      {isPausedProgram && program.pausedReason && (
+                        <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          {program.pausedReason}
                         </p>
                       )}
                       {statusMeta && (
@@ -715,7 +778,15 @@ export const PortalProgramExplorer: React.FC<PortalProgramExplorerProps> = ({
                       {formatProgramBillingSummary(program).feeLabel}
                     </span>
 
-                    {mode === 'student' &&
+                    {isCompletedProgram ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-bold">
+                        Completed / Concluded
+                      </span>
+                    ) : isPausedProgram ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                        Paused
+                      </span>
+                    ) : mode === 'student' &&
                     existingEnr &&
                     isEnrollmentAgreementBlockingPayment(existingEnr) &&
                     (existingEnr.agreementStatus === 'sent' ||

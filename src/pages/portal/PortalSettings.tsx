@@ -28,10 +28,12 @@ import {
   Mail,
   Phone,
   ArrowRight,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { auth, db } from '../../lib/firebase';
-import { sendEmailVerification, updateProfile, updateEmail } from 'firebase/auth';
+import { sendEmailVerification, signOut, updateProfile, updateEmail } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -63,6 +65,9 @@ import {
   submitTutorProgramProposal,
   fetchTutorProgramProposals,
 } from '../../lib/programHierarchy';
+import { billingPost } from '../../lib/billing';
+import { clearAllPortalCaches } from '../../lib/portalDataCache';
+import { clearAcademicSyncMemoryCache } from '../../lib/academicSyncEngine';
 
 type SettingsTab = 'profile' | 'appearance' | 'security' | 'notifications';
 
@@ -75,6 +80,7 @@ interface TeachingProgrammeOption {
 
 export const PortalSettings: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { theme, toggleTheme, isHighContrast, toggleHighContrast } = useTheme();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
@@ -86,6 +92,11 @@ export const PortalSettings: React.FC = () => {
   const [whatsapp, setWhatsapp] = useState('');
   const [photoURL, setPhotoURL] = useState('');
   const [isSchoolOnboardedStudent, setIsSchoolOnboardedStudent] = useState(false);
+  const [isParentManagedStudent, setIsParentManagedStudent] = useState(false);
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
+  const [deleteAccountConfirm, setDeleteAccountConfirm] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [emailVerified, setEmailVerified] = useState(false);
   const [sendingVerification, setSendingVerification] = useState(false);
@@ -167,7 +178,9 @@ export const PortalSettings: React.FC = () => {
       try {
         // Reset role-specific profile state before hydrating target identity
         setIsSchoolOnboardedStudent(false);
+        setIsParentManagedStudent(false);
         let detectedStudentSchoolId = '';
+        let detectedStudentParentLink = false;
         let detectedPersonalPhoto = '';
 
         // 1. Load from users/{targetUid} ONLY if not masquerading as Super Admin's own UID
@@ -186,6 +199,9 @@ export const PortalSettings: React.FC = () => {
             }
             if (data.schoolId) {
               detectedStudentSchoolId = String(data.schoolId).trim();
+            }
+            if (data.parentId || data.parentUid || data.guardianId || data.parentEmail) {
+              detectedStudentParentLink = true;
             }
             if (data.photoURL || data.photoUrl) {
               detectedPersonalPhoto = String(data.photoURL || data.photoUrl);
@@ -273,6 +289,9 @@ export const PortalSettings: React.FC = () => {
                 if (sData.schoolId) {
                   detectedStudentSchoolId = String(sData.schoolId).trim();
                 }
+                if (sData.parentId || sData.parentUid || sData.guardianId || sData.parentEmail) {
+                  detectedStudentParentLink = true;
+                }
                 if (sData.photoURL || sData.avatarUrl) {
                   detectedPersonalPhoto = String(sData.photoURL || sData.avatarUrl);
                 }
@@ -293,6 +312,7 @@ export const PortalSettings: React.FC = () => {
               resolvedStudentSchoolId.toLowerCase() !== 'private');
 
           setIsSchoolOnboardedStudent(schoolOnboarded);
+          setIsParentManagedStudent(detectedStudentParentLink);
 
           if (schoolOnboarded) {
             if (resolvedStudentSchoolId && resolvedStudentSchoolId.toLowerCase() !== 'private') {
@@ -892,6 +912,39 @@ export const PortalSettings: React.FC = () => {
     setter(value);
     const uid = effectiveAuth.effectiveUid || auth.currentUser?.uid;
     if (uid) localStorage.setItem(`jbs_${key}_${uid}`, String(value));
+  };
+
+  const canSelfDeleteAccount =
+    !effectiveAuth.isMasquerading &&
+    (role === 'staff' ||
+      role === 'parent' ||
+      (role === 'student' && !isSchoolOnboardedStudent && !isParentManagedStudent));
+
+  const handleSelfDeleteAccount = async () => {
+    if (deleteAccountConfirm.trim().toUpperCase() !== 'DELETE') {
+      setDeleteAccountError('Please type DELETE in capital letters to confirm.');
+      return;
+    }
+
+    setDeletingAccount(true);
+    setDeleteAccountError('');
+    try {
+      await billingPost('account-self-delete', { confirmText: 'DELETE' });
+      clearAllPortalCaches();
+      clearAcademicSyncMemoryCache();
+      try {
+        sessionStorage.clear();
+      } catch {}
+      await signOut(auth).catch(() => undefined);
+      toast.success('Your account and personal data have been permanently deleted.');
+      navigate('/login', { replace: true });
+    } catch (err: any) {
+      setDeleteAccountError(
+        err?.message || 'Unable to complete account deletion right now. Please try again.'
+      );
+    } finally {
+      setDeletingAccount(false);
+    }
   };
 
   return (
@@ -1785,6 +1838,59 @@ export const PortalSettings: React.FC = () => {
               </div>
             </div>
           </section>
+
+          {/* Self-Service Account & Data Deletion */}
+          {canSelfDeleteAccount ? (
+            <section className="bg-white dark:bg-[#111114] rounded-2xl border border-red-200/80 dark:border-red-900/40 p-6 sm:p-8 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200/70 dark:border-red-900/50 flex items-center justify-center shrink-0">
+                    <Trash2 size={18} className="text-red-600 dark:text-red-400" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-zinc-100">
+                      Delete Account &amp; Personal Data
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed max-w-2xl">
+                      Permanently delete your Jaystarbliss Studios portal account, login credentials, and personal profile data.
+                      {role === 'parent'
+                        ? ' Any linked children will be safely unlinked without deleting their academic records.'
+                        : role === 'staff'
+                        ? ' Your tutor directory listing and access will be removed while preserving student academic records.'
+                        : ' Your active self-funded enrolments will be cancelled immediately.'}{' '}
+                      Historical payment receipts and required compliance audit records are retained as required by law.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDeleteAccountModal(true);
+                    setDeleteAccountConfirm('');
+                    setDeleteAccountError('');
+                  }}
+                  className="px-4 py-2.5 rounded-full border border-red-300 dark:border-red-800/80 bg-red-50 dark:bg-red-950/40 hover:bg-red-600 hover:text-white dark:hover:bg-red-600 text-red-700 dark:text-red-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                >
+                  <Trash2 size={14} />
+                  <span>Delete My Account</span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            role === 'student' &&
+            !effectiveAuth.isMasquerading && (
+              <section className="bg-slate-50/80 dark:bg-[#111114] rounded-2xl border border-slate-200/80 dark:border-zinc-800 p-5 text-xs text-slate-600 dark:text-zinc-400">
+                <p className="font-semibold text-slate-800 dark:text-zinc-200 mb-1">
+                  Managed Student Account
+                </p>
+                <p>
+                  {isSchoolOnboardedStudent
+                    ? 'This student account is managed by your partner school. Please contact your school administrator for account removal or data requests.'
+                    : 'This student account is managed under a parent or guardian account. Please ask your parent or guardian to manage or remove this profile from the Parent Portal.'}
+                </p>
+              </section>
+            )
+          )}
         </div>
       )}
 
@@ -1997,6 +2103,96 @@ export const PortalSettings: React.FC = () => {
       )}
 
       <ChangePasswordModal isOpen={showPasswordModal} onClose={() => setShowPasswordModal(false)} />
+
+      {/* Permanent Account Deletion Confirmation Modal */}
+      {showDeleteAccountModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="self-delete-account-title"
+        >
+          <div className="bg-white dark:bg-[#111114] rounded-2xl border border-slate-200 dark:border-zinc-800 max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle size={18} />
+                </div>
+                <div>
+                  <h3 id="self-delete-account-title" className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                    Confirm Permanent Deletion
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    This action cannot be undone.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setShowDeleteAccountModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                aria-label="Close account deletion modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/30 p-3.5 text-xs text-red-900 dark:text-red-200 space-y-1.5 leading-relaxed">
+              <p className="font-semibold">What happens when you delete your account:</p>
+              <ul className="list-disc pl-4 space-y-1 text-[11px]">
+                <li>Your portal login and active sessions are immediately revoked and removed.</li>
+                <li>Your personal profile details and portal notifications are permanently deleted.</li>
+                <li>Required financial payment records and compliance audit logs are retained securely.</li>
+              </ul>
+            </div>
+
+            {deleteAccountError && (
+              <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{deleteAccountError}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="confirm-self-delete-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-zinc-300"
+              >
+                Type <span className="font-mono font-bold text-red-600 dark:text-red-400">DELETE</span> to confirm
+              </label>
+              <input
+                id="confirm-self-delete-input"
+                type="text"
+                value={deleteAccountConfirm}
+                onChange={(e) => setDeleteAccountConfirm(e.target.value)}
+                disabled={deletingAccount}
+                placeholder="DELETE"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-xs font-mono text-slate-900 dark:text-zinc-100"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setShowDeleteAccountModal(false)}
+                className="px-4 py-2 rounded-full border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccount || deleteAccountConfirm.trim().toUpperCase() !== 'DELETE'}
+                onClick={() => void handleSelfDeleteAccount()}
+                className="px-5 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer transition-colors"
+              >
+                {deletingAccount ? 'Deleting Account…' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

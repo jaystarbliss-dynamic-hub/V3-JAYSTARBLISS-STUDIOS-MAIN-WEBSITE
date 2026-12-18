@@ -122,7 +122,11 @@ export const TutorProposalsView: React.FC<TutorProposalsViewProps> = ({
     setSelectedProposal(prop);
     setEditTitle(prop.title);
     setEditDescription(prop.description);
-    setEditParentId(prop.parentProgramId || 'root-technology-programme');
+    setEditParentId(
+      prop.parentProgramId && programsMap.has(prop.parentProgramId)
+        ? prop.parentProgramId
+        : ''
+    );
     setEditNodeType(prop.proposedNodeType || 'ENROLLABLE');
     setEditGroupPrice(prop.submittedPublicGroupPrice || 35000);
     setEditPrivatePrice(prop.submittedPrivateMentorshipPrice || 60000);
@@ -145,10 +149,14 @@ export const TutorProposalsView: React.FC<TutorProposalsViewProps> = ({
 
   const handleApprove = (publishImmediately: boolean) => {
     if (!selectedProposal) return;
+    if (!editParentId || !programsMap.has(editParentId)) {
+      setFeedbackError('Please select a target parent programme before approving this proposal.');
+      return;
+    }
     onApproveProposal(selectedProposal.id, publishImmediately, {
       title: editTitle.trim() || selectedProposal.title,
       description: editDescription.trim() || selectedProposal.description,
-      parentProgramId: editParentId || 'root-technology-programme',
+      parentProgramId: editParentId,
       nodeType: editNodeType,
       publicGroupPrice: Number(editGroupPrice) || 35000,
       privateMentorshipPrice: Number(editPrivatePrice) || 60000,
@@ -463,9 +471,13 @@ export const TutorProposalsView: React.FC<TutorProposalsViewProps> = ({
                   </label>
                   <select
                     value={editParentId}
-                    onChange={(e) => setEditParentId(e.target.value)}
+                    onChange={(e) => {
+                      setEditParentId(e.target.value);
+                      if (feedbackError) setFeedbackError('');
+                    }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 font-semibold"
                   >
+                    <option value="">Select target parent programme...</option>
                     {eligibleParents.map(({ prog, path }) => (
                       <option key={prog.id} value={prog.id}>
                         {path}

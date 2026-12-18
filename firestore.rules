@@ -879,6 +879,11 @@ service cloud.firestore {
       allow read: if isAnyAdmin() || (isAuth() && resource.data.tutorId == request.auth.uid);
       allow write: if isAnyAdmin();
     }
+
+    match /programmeTutorEarnings/{earningId} {
+      allow read: if isAnyAdmin() || (isAuth() && resource.data.tutorId == request.auth.uid);
+      allow write: if isAnyAdmin();
+    }
     
     match /courseProgress/{docId} {
       allow read, write: if true;

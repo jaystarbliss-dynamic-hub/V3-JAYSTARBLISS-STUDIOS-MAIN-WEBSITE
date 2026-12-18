@@ -638,13 +638,13 @@ const PortalSupport: React.FC = () => {
                       key={label}
                       type="button"
                       onClick={() => setSelectedTopic(label)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 cursor-pointer ${
                         active
-                          ? 'bg-[#14284B] text-white border-[#14284B] dark:bg-[#B91C1C] dark:border-[#B91C1C]'
-                          : 'bg-white dark:bg-[#18181B] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-800 hover:border-[#14284B]/50 dark:hover:border-zinc-600'
+                          ? 'bg-[#14284B] text-white border-[#14284B] dark:bg-[#B91C1C] dark:border-[#B91C1C] shadow-sm'
+                          : 'bg-slate-50/80 dark:bg-[#1C1D22] text-slate-700 dark:text-zinc-200 border-slate-200/90 dark:border-zinc-700/80 hover:border-[#14284B]/40 dark:hover:border-zinc-500 hover:bg-white dark:hover:bg-[#23252C]'
                       }`}
                     >
-                      <Icon size={13} className={active ? 'text-white' : 'text-slate-400'} />
+                      <Icon size={13} className={active ? 'text-white' : 'text-slate-400 dark:text-zinc-400'} />
                       <span>{label}</span>
                     </button>
                   );
@@ -652,7 +652,7 @@ const PortalSupport: React.FC = () => {
               </div>
             </div>
 
-            {/* Message box */}
+            {/* Smooth Gemini-inspired Composer Container */}
             <div className="space-y-2">
               <label
                 htmlFor="support-desk-whatsapp-msg"
@@ -660,31 +660,31 @@ const PortalSupport: React.FC = () => {
               >
                 Your Message
               </label>
-              <textarea
-                id="support-desk-whatsapp-msg"
-                rows={5}
-                value={whatsappMessage}
-                onChange={(e) => setWhatsappMessage(e.target.value)}
-                placeholder="Describe your question or issue here. Your name, portal role, and selected topic will be included automatically when WhatsApp opens."
-                className="w-full rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-[#18181B] px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#14284B]/20 dark:focus:ring-[#B91C1C]/30 focus:border-[#14284B] dark:focus:border-[#B91C1C] resize-none"
-              />
-            </div>
-
-            {/* Action bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-              <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Opens WhatsApp directly with your message pre-filled.
-              </p>
-              <a
-                href={composedWhatsappHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2.5 px-5 py-3 rounded-xl bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] text-white text-sm font-semibold transition-colors shadow-xs shrink-0"
-              >
-                <WhatsAppGlyph className="w-4 h-4 shrink-0 text-[#25D366] dark:text-white" />
-                <span>Send Message on WhatsApp</span>
-                <ArrowUpRight size={14} />
-              </a>
+              <div className="rounded-[26px] border border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/75 dark:bg-[#1A1B1F] p-3.5 shadow-[0_6px_24px_rgba(15,23,42,0.04)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.38)] transition-all duration-200 focus-within:border-[#14284B]/50 dark:focus-within:border-zinc-500 focus-within:bg-white dark:focus-within:bg-[#1E1F24] focus-within:ring-2 focus-within:ring-[#14284B]/10 dark:focus-within:ring-white/10">
+                <textarea
+                  id="support-desk-whatsapp-msg"
+                  rows={4}
+                  value={whatsappMessage}
+                  onChange={(e) => setWhatsappMessage(e.target.value)}
+                  placeholder="Describe your question or issue here. Your name, portal role, and selected topic will be included automatically when WhatsApp opens."
+                  className="w-full bg-transparent px-1.5 py-1 text-sm text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none resize-none leading-relaxed"
+                />
+                <div className="mt-2 pt-2.5 border-t border-slate-200/70 dark:border-zinc-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 px-1">
+                    Opens WhatsApp directly with your message pre-filled.
+                  </p>
+                  <a
+                    href={composedWhatsappHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] text-white text-xs sm:text-sm font-semibold transition-all duration-200 shadow-sm shrink-0"
+                  >
+                    <WhatsAppGlyph className="w-4 h-4 shrink-0 text-[#25D366] dark:text-white" />
+                    <span>Send Message on WhatsApp</span>
+                    <ArrowUpRight size={14} />
+                  </a>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -868,35 +868,37 @@ const PortalSupport: React.FC = () => {
                       </div>
 
                       {ticket.status !== 'CLOSED' && (
-                        <div className="flex items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-zinc-800">
-                          <input
-                            type="text"
-                            value={followUpText[ticket.id] || ''}
-                            onChange={(e) =>
-                              setFollowUpText((prev) => ({ ...prev, [ticket.id]: e.target.value }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault();
-                                void handleSendFollowUp(ticket);
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-800">
+                          <div className="flex items-center gap-2 rounded-full border border-slate-200/90 dark:border-zinc-700/80 bg-white dark:bg-[#1A1B1F] pl-4 pr-1.5 py-1.5 shadow-sm focus-within:border-[#B91C1C]/60 dark:focus-within:border-zinc-500 transition-all">
+                            <input
+                              type="text"
+                              value={followUpText[ticket.id] || ''}
+                              onChange={(e) =>
+                                setFollowUpText((prev) => ({ ...prev, [ticket.id]: e.target.value }))
                               }
-                            }}
-                            placeholder="Write a follow-up message..."
-                            className="flex-1 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#18181B] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#B91C1C]"
-                          />
-                          <button
-                            type="button"
-                            disabled={sendingFollowUpId === ticket.id || !(followUpText[ticket.id] || '').trim()}
-                            onClick={() => void handleSendFollowUp(ticket)}
-                            className="h-10 px-4 rounded-xl bg-[#14284B] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
-                          >
-                            {sendingFollowUpId === ticket.id ? (
-                              <Loader2 size={13} className="animate-spin" />
-                            ) : (
-                              <Send size={13} />
-                            )}
-                            <span>Send</span>
-                          </button>
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                  e.preventDefault();
+                                  void handleSendFollowUp(ticket);
+                                }
+                              }}
+                              placeholder="Write a follow-up message..."
+                              className="flex-1 bg-transparent text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={sendingFollowUpId === ticket.id || !(followUpText[ticket.id] || '').trim()}
+                              onClick={() => void handleSendFollowUp(ticket)}
+                              className="h-9 px-4 rounded-full bg-[#14284B] hover:bg-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-45 cursor-pointer shrink-0"
+                            >
+                              {sendingFollowUpId === ticket.id ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : (
+                                <Send size={13} />
+                              )}
+                              <span>Send</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>

@@ -220,20 +220,20 @@ const CookieConsentManager: React.FC = () => {
             animate={{ y: 0, opacity: isPopping && !reducedMotion ? 0.92 : 1 }}
             exit={reducedMotion ? { opacity: 0 } : { y: 24, opacity: 0 }}
             transition={{ duration: reducedMotion ? 0.01 : 0.24, ease: 'easeOut' }}
-            className="fixed inset-x-0 bottom-0 z-[75] border-t border-slate-200 dark:border-zinc-800 bg-white/97 dark:bg-[#111114]/97 backdrop-blur-md shadow-[0_-8px_32px_rgba(15,23,42,0.1)] dark:shadow-[0_-8px_32px_rgba(0,0,0,0.55)] print:hidden"
+            className="fixed inset-x-0 bottom-0 z-[75] border-t border-white/15 bg-slate-950/80 dark:bg-[#0B0D14]/85 backdrop-blur-xl shadow-[0_-12px_40px_rgba(0,0,0,0.45)] print:hidden"
           >
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5 min-w-0 max-w-3xl">
                 <CookieIllustration popping={isPopping} reducedMotion={reducedMotion} />
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#0C2340] dark:text-white leading-snug">
+                  <p className="text-sm font-bold text-white leading-snug [text-shadow:0_1px_3px_rgba(0,0,0,0.65)]">
                     We respect your privacy on Jaystarbliss Studios
                   </p>
-                  <p className="mt-1 text-xs sm:text-[13px] text-slate-600 dark:text-zinc-300 leading-relaxed">
+                  <p className="mt-1 text-xs sm:text-[13px] text-white/95 leading-relaxed [text-shadow:0_1px_2px_rgba(0,0,0,0.55)]">
                     We use strictly necessary browser storage to keep portal sign-ins and security reliable. Optional preference, analytics, and marketing storage remain off unless you choose to enable them.{' '}
                     <Link
                       to="/cookie-policy"
-                      className="text-[#B91C1C] dark:text-red-400 font-semibold hover:underline"
+                      className="text-red-300 hover:text-red-200 font-semibold underline underline-offset-2 transition-colors"
                     >
                       Learn More
                     </Link>
@@ -246,7 +246,7 @@ const CookieConsentManager: React.FC = () => {
                   type="button"
                   disabled={isPopping}
                   onClick={openPreferences}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-zinc-300 hover:text-[#0C2340] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-semibold text-white/95 hover:text-white hover:bg-white/10 transition-colors cursor-pointer [text-shadow:0_1px_2px_rgba(0,0,0,0.45)]"
                 >
                   <SlidersHorizontal size={14} />
                   <span>Manage Preferences</span>
@@ -255,7 +255,7 @@ const CookieConsentManager: React.FC = () => {
                   type="button"
                   disabled={isPopping}
                   onClick={rejectOptional}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-[#0C2340] dark:text-zinc-100 text-xs font-bold hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="px-4 py-2.5 rounded-2xl border border-white/25 bg-white text-[#0C2340] text-xs font-bold hover:bg-slate-100 transition-colors cursor-pointer shadow-sm"
                 >
                   Reject Optional
                 </button>
@@ -263,7 +263,7 @@ const CookieConsentManager: React.FC = () => {
                   type="button"
                   disabled={isPopping}
                   onClick={handleBannerAcceptAll}
-                  className="px-5 py-2.5 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  className="px-5 py-2.5 rounded-2xl bg-[#B91C1C] hover:bg-red-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
                 >
                   {isPopping ? 'Preferences Saved' : 'Accept All'}
                 </button>
@@ -279,7 +279,7 @@ const CookieConsentManager: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-labelledby="cookie-prefs-title"
-          className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs print:hidden"
+          className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-sm print:hidden"
         >
           <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] shadow-2xl overflow-hidden">
             {/* Header */}

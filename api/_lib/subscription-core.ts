@@ -730,7 +730,7 @@ export function evaluateSubscriptionState(input: {
           graceEndsAtIso: graceEndsAt ? graceEndsAt.toISOString() : null,
           graceEndsAtFormatted: formatLagosDate(graceEndsAt),
           daysUntilDue,
-          graceDaysRemaining: graceDays,
+          graceDaysRemaining: 0,
         };
       } else {
         paymentResult = {
@@ -746,7 +746,7 @@ export function evaluateSubscriptionState(input: {
           graceEndsAtIso: graceEndsAt ? graceEndsAt.toISOString() : null,
           graceEndsAtFormatted: formatLagosDate(graceEndsAt),
           daysUntilDue,
-          graceDaysRemaining: graceDays,
+          graceDaysRemaining: 0,
         };
       }
     }
@@ -887,6 +887,152 @@ export function calculateRenewedPeriod(input: {
     durationWeeks,
     renewalMode: "POST_GRACE_FRESH",
   };
+}
+
+const NON_BILLABLE_PROGRAMME_STATUSES = new Set([
+  "COMPLETED",
+  "CONCLUDED",
+  "HISTORICAL",
+  "EXPIRED",
+  "CANCELLED",
+  "CANCELED",
+  "REJECTED",
+  "REASSIGNED",
+  "INACTIVE",
+  "ARCHIVED",
+  "DELETED",
+  "UNLINKED",
+  "WITHDRAWN",
+  "SUPERSEDED",
+]);
+
+/**
+ * Determines whether an enrolled programme entry is historical/completed/reassigned
+ * and MUST NOT be billed as an active due fee item.
+ * Historical payment receipts remain intact in the `payments` ledger.
+ */
+export function isHistoricalOrNonBillableProgrammeEntry(
+  entry: Record<string, any> | null | undefined,
+  activeProgramIds?: Set<string> | string[] | null,
+  activeProgramNames?: Set<string> | string[] | null,
+  now: Date = new Date()
+): boolean {
+  if (!entry || typeof entry !== "object") return true;
+
+  if (
+    entry.completed === true ||
+    entry.isCompleted === true ||
+    entry.manuallyCompleted === true ||
+    entry.archived === true ||
+    entry.isArchived === true ||
+    entry.isHistorical === true ||
+    entry.historical === true ||
+    entry.reassigned === true ||
+    entry.superseded === true ||
+    entry.isCurrent === false ||
+    entry.isActive === false ||
+    entry.deleted === true ||
+    entry.isDeleted === true ||
+    Boolean(entry.completedAt) ||
+    Boolean(entry.concludedAt) ||
+    Boolean(entry.reassignedAt) ||
+    Boolean(entry.archivedAt)
+  ) {
+    return true;
+  }
+
+  const statuses = [
+    entry.status,
+    entry.enrollmentStatus,
+    entry.programmeStatus,
+    entry.programStatus,
+    entry.lifecycleStatus,
+    entry.availabilityStatus,
+  ]
+    .map((v) => String(v || "").trim().toUpperCase())
+    .filter(Boolean);
+
+  if (statuses.some((st) => NON_BILLABLE_PROGRAMME_STATUSES.has(st))) {
+    return true;
+  }
+
+  const activeIdSet =
+    activeProgramIds instanceof Set
+      ? activeProgramIds
+      : new Set((activeProgramIds || []).map((v) => String(v || "").trim()).filter(Boolean));
+  const activeNameSet =
+    activeProgramNames instanceof Set
+      ? activeProgramNames
+      : new Set((activeProgramNames || []).map((v) => String(v || "").trim().toLowerCase()).filter(Boolean));
+
+  const entryId = String(entry.id || entry.programId || entry.programmeId || "").trim();
+  const entryName = String(entry.name || entry.programName || entry.programTitle || entry.title || "")
+    .trim()
+    .toLowerCase();
+
+  const matchesCurrentProgramme =
+    (Boolean(entryId) && activeIdSet.has(entryId)) ||
+    (Boolean(entryName) && activeNameSet.has(entryName));
+
+  // If the learner has an explicit current programme assigned and this entry does NOT match it
+  // and has an old session end date in the past, treat it as historical.
+  const endDate = parseDateSafe(entry.sessionEndAt || entry.endDate);
+  if (endDate && endDate.getTime() < now.getTime() && !matchesCurrentProgramme) {
+    return true;
+  }
+
+  // If the student's current programme is explicitly known and this entry has a different ID/name
+  // AND is marked non-primary / legacy / prior, exclude it.
+  if (
+    (activeIdSet.size > 0 || activeNameSet.size > 0) &&
+    !matchesCurrentProgramme &&
+    (entry.isLegacy === true || entry.isPrevious === true || entry.previousProgramme === true)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a student, programme enrollment, subscription, or payment record
+ * has a confirmed validity period strictly covering `now` (e.g., paidThrough / currentPeriodEndAt > now).
+ */
+export function isRecordCurrentlyPaidThrough(
+  record: Record<string, any> | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!record || typeof record !== "object") return false;
+  const statusUpper = String(
+    record.paymentStatus || record.billingStatus || record.status || ""
+  )
+    .trim()
+    .toUpperCase();
+  if (
+    record.reversed === true ||
+    statusUpper === "REVERSED" ||
+    statusUpper === "PARTIALLY_PAID" ||
+    statusUpper === "UNPAID" ||
+    statusUpper === "OVERDUE" ||
+    statusUpper === "LOCKED"
+  ) {
+    return false;
+  }
+  const remaining = Number(record.remainingBalance ?? 0);
+  if (Number.isFinite(remaining) && remaining > 0.001) {
+    return false;
+  }
+
+  const validUntil = parseDateSafe(
+    record.currentPeriodEndAt ||
+      record.paidThrough ||
+      record.nextDueAt ||
+      record.nextDueDate ||
+      record.billing?.paidThrough ||
+      record.billing?.nextDueDate
+  );
+  if (!validUntil) return false;
+  return validUntil.getTime() > now.getTime();
 }
 
 /**
@@ -1224,11 +1370,12 @@ export function resolveLearnerProgrammeCapabilityEntry(input: {
     Boolean(ev.isExempt);
 
   const periodEndDate = parseDateSafe(
-    enr.currentPeriodEndAt ||
+    sub.currentPeriodEndAt ||
+      enr.currentPeriodEndAt ||
       enr.paidThrough ||
-      enr.endDate ||
-      sub.currentPeriodEndAt ||
-      sub.nextDueAt
+      sub.nextDueAt ||
+      enr.nextDueDate ||
+      enr.endDate
   );
   const periodEndKey = periodEndDate ? getLagosDateKey(periodEndDate) : "";
   const isPeriodEnded = Boolean(periodEndKey && nowKey > periodEndKey);

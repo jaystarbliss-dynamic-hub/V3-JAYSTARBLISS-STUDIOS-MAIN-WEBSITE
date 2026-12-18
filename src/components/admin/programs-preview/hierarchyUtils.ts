@@ -5,6 +5,7 @@ import {
   getAncestors,
   getProgramBreadcrumbs,
   resolveProgramCanonicalRoot,
+  resolveProgramContainerRole,
   type ProgramRecord,
 } from '../../../lib/programHierarchy';
 import type {
@@ -260,6 +261,10 @@ export function recalculateHierarchyMetadata(
     const rootProgramId = ancestorIds[0] || prog.parentProgramId;
     const crumbs = getProgramBreadcrumbs(prog.id, map);
 
+    const immediateParent = ancestors[ancestors.length - 1];
+    const parentIsSeries =
+      immediateParent && resolveProgramContainerRole(immediateParent, map) === 'series';
+
     return {
       ...prog,
       ancestorIds,
@@ -267,7 +272,7 @@ export function recalculateHierarchyMetadata(
       primaryRootKey: canonical.rootKey ?? prog.primaryRootKey ?? null,
       categoryId: canonical.rootDefinition?.categoryId || prog.categoryId,
       isUnassigned: false,
-      seriesName: ancestors[ancestors.length - 1]?.title || prog.seriesName,
+      seriesName: parentIsSeries ? immediateParent.title : prog.seriesName || '',
       stageName: crumbs.map((c) => c.title).join(' › '),
     };
   });

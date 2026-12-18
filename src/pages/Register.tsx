@@ -119,10 +119,6 @@ const Register: React.FC = () => {
   const [studentMediaOptIn, setStudentMediaOptIn] = useState(false);
   const [showTermsModal, setShowTermsModal] = useState(false);
   
-  // Parent Fields
-  const [childrenCount, setChildrenCount] = useState('1 Child');
-  const [parentNotes, setParentNotes] = useState('');
-  
   // Student & Programme Fields
   const [studentClass, setStudentClass] = useState<string>(INDEPENDENT_STUDENT_EDUCATION_LEVELS[0]);
   const [parentPhone, setParentPhone] = useState('');
@@ -222,13 +218,24 @@ const Register: React.FC = () => {
     };
   }, [searchParams]);
 
-  // Steps definition
-  const steps: { key: StepKey; title: string; subtitle: string }[] = [
-    { key: 'role', title: 'Account Type', subtitle: 'Choose profile' },
-    { key: 'basic', title: 'Basic Info', subtitle: 'Contact details' },
-    { key: 'details', title: mode === 'parent' ? 'Learner Scope' : mode === 'student' ? 'Programmes & Goals' : 'Specialization', subtitle: 'Preferences' },
-    { key: 'security', title: 'Password & Finish', subtitle: 'Final setup' },
-  ];
+  // Steps definition (Parents go straight from Basic Info -> Password & Finish)
+  const steps: { key: StepKey; title: string; subtitle: string }[] =
+    mode === 'parent'
+      ? [
+          { key: 'role', title: 'Account Type', subtitle: 'Choose profile' },
+          { key: 'basic', title: 'Basic Info', subtitle: 'Contact details' },
+          { key: 'security', title: 'Password & Finish', subtitle: 'Final setup' },
+        ]
+      : [
+          { key: 'role', title: 'Account Type', subtitle: 'Choose profile' },
+          { key: 'basic', title: 'Basic Info', subtitle: 'Contact details' },
+          {
+            key: 'details',
+            title: mode === 'student' ? 'Programmes & Goals' : 'Specialization',
+            subtitle: 'Preferences',
+          },
+          { key: 'security', title: 'Password & Finish', subtitle: 'Final setup' },
+        ];
 
   // Programme category & track toggling
   const handleCategoryToggle = (catId: RegistrationProgramCategoryId) => {
@@ -459,10 +466,8 @@ const Register: React.FC = () => {
           isParent: true,
           accountStatus: 'ACTIVE',
           status: 'ACTIVE',
-          childrenCount,
           programCategories: selectedCategories,
           preferredTracks: resolvedSelectedProgramSubjects,
-          notes: parentNotes.trim(),
           children: [],
           emailVerified: false,
           onboardingTourEligible: true,
@@ -839,7 +844,7 @@ const Register: React.FC = () => {
     }
   };
 
-  const currentStep = steps[currentStepIndex];
+  const currentStep = steps[Math.min(currentStepIndex, steps.length - 1)];
 
   return (
     <div className={`jdh-portal ${theme === 'dark' ? 'dark' : 'light'}`}>
@@ -1198,111 +1203,9 @@ const Register: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 3: DETAILS (ROLE-SPECIFIC CUSTOMIZATION) */}
+          {/* STEP 3: DETAILS (STUDENT & TUTOR CUSTOMIZATION) */}
           {currentStep.key === 'details' && (
             <div className={`space-y-4 animate-in fade-in ${slideDirection === 'forward' ? 'slide-in-from-right' : 'slide-in-from-left'} duration-300`}>
-              {/* PARENT DETAILS */}
-              {mode === 'parent' && (
-                <>
-                  <div className="mb-2">
-                    <h2 className="text-base font-bold text-white">Cadet &amp; Curriculum Scope</h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Tell us about the learners you are enrolling and preferred subjects.
-                    </p>
-                  </div>
-
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">Number of Cadets to Enroll</label>
-                    <div className="grid grid-cols-4 gap-2">
-                      {['1 Child', '2 Children', '3 Children', '4+ Children'].map(c => (
-                        <button
-                          key={c}
-                          type="button"
-                          onClick={() => setChildrenCount(c)}
-                          className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all ${
-                            childrenCount === c 
-                              ? 'bg-brand-red text-white border-brand-red' 
-                              : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
-                          }`}
-                        >
-                          {c}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Programmes of Interest
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
-                        const isCatSelected = selectedCategories.includes(cat.id);
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => handleCategoryToggle(cat.id)}
-                            className={`text-left p-2.5 rounded-xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
-                              isCatSelected
-                                ? 'bg-brand-red/20 border-brand-red text-white'
-                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <span className="block text-xs font-bold">{cat.label}</span>
-                              <span className="block text-[10px] text-slate-300/80 leading-snug mt-0.5">
-                                {cat.tagline}
-                              </span>
-                            </div>
-                            {isCatSelected && <CheckCircle2 size={14} className="shrink-0 text-emerald-400 mt-0.5" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {selectedCategories.length > 0 && (
-                      <div className="mt-3 space-y-2 max-h-40 overflow-y-auto pr-1">
-                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id)).map((cat) => (
-                          <div key={cat.id} className="space-y-1.5">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                              {cat.label} Tracks (Optional Focus)
-                            </span>
-                            <div className="subject-grid">
-                              {cat.tracks.map((subj) => {
-                                const selected = selectedSubjects.includes(subj);
-                                return (
-                                  <button
-                                    key={subj}
-                                    type="button"
-                                    onClick={() => handleSubjectToggle(subj)}
-                                    className={`subject-chip ${selected ? 'selected' : ''}`}
-                                  >
-                                    <span>{subj}</span>
-                                    {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">Special Goals or Schedule Notes (Optional)</label>
-                    <textarea 
-                      rows={2} 
-                      value={parentNotes} 
-                      onChange={e => setParentNotes(e.target.value)} 
-                      placeholder="e.g. Weekend piano or coding lessons, exam preparation, or specific schedule preferences..." 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl p-3 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                    />
-                  </div>
-                </>
-              )}
-
               {/* STUDENT DETAILS */}
               {mode === 'student' && (
                 <>

@@ -892,7 +892,7 @@ const AdminApprovals: React.FC = () => {
                         <>
                           <button 
                             type="button" 
-                            onClick={() => setSelectedRequestForModal(req)} 
+                            onClick={() => setSelectedRequestForModal({ ...req, reqType: 'student_request' })} 
                             disabled={loadingId === req.id} 
                             className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold disabled:opacity-50 inline-flex items-center gap-1 shadow-sm cursor-pointer"
                           >
@@ -933,7 +933,7 @@ const AdminApprovals: React.FC = () => {
                     <div className="flex items-center justify-end gap-1.5">
                       <button 
                         type="button" 
-                        onClick={() => setSelectedRequestForModal(req)} 
+                        onClick={() => setSelectedRequestForModal({ ...req, reqType: 'enrollment' })} 
                         disabled={loadingId === req.id} 
                         className="min-h-7 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold shadow-sm transition-all disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
                       >
@@ -1286,13 +1286,18 @@ const AdminApprovals: React.FC = () => {
         </div>
       )}
 
-      {/* Student Enrollment & Access Approval Modal (Legacy Requests) */}
+      {/* Student Enrollment & Access Approval Modal */}
       {selectedRequestForModal && (
         <StudentEnrollmentApprovalModal
           request={selectedRequestForModal}
           isOpen={Boolean(selectedRequestForModal)}
           onClose={() => setSelectedRequestForModal(null)}
-          onSuccess={() => {
+          onSuccess={(result) => {
+            const approvedReqId = result?.requestId || selectedRequestForModal?.id;
+            if (approvedReqId) {
+              setEnrollmentReqs((prev) => prev.filter((item) => item.id !== approvedReqId));
+              setStudentReqs((prev) => prev.filter((item) => item.id !== approvedReqId));
+            }
             setSelectedRequestForModal(null);
           }}
         />

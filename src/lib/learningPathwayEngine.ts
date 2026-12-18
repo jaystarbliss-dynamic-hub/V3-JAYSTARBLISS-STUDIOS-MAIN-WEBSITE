@@ -13,11 +13,16 @@ import { db, getAllClientDatabases } from './firebase';
 import {
   type ProgramRecord,
   type ProgramDeliveryOption,
+  type ProgramProgressionRule,
+  type PartitionedSeriesPathway,
+  compareProgramsByCanonicalOrder,
   getAncestors,
   getAllDescendants,
   getDirectChildren,
   getProgramBreadcrumbs,
   getRootProgram,
+  partitionProgramsIntoPathways,
+  resolveProgramPathwayScope,
 } from './programHierarchy';
 
 export type LearningUnitStatus =
@@ -105,6 +110,9 @@ export interface StudentPathwayConfig {
 
 export interface ResolvedEnrolmentScope {
   enrolledRootPrograms: ProgramRecord[];
+  enrolledSeriesIds: string[];
+  seriesPathways: PartitionedSeriesPathway[];
+  standalonePrograms: ProgramRecord[];
   selectedNodes: ProgramRecord[];
   visibleTreeProgramIds: Set<string>; // Includes ancestors for context + selected nodes + in-scope descendants
   assignedLearningUnits: ProgramRecord[]; // Only ENROLLABLE or HYBRID nodes in scope (excludes CONTAINER)
@@ -152,6 +160,20 @@ export interface ComputedProgramNodeProgress {
   children: ComputedProgramNodeProgress[];
 }
 
+export interface ComputedSeriesPathwaySummary {
+  seriesId: string;
+  seriesProgram: ProgramRecord;
+  parentBranch: ProgramRecord | null;
+  progressionRule: ProgramProgressionRule;
+  stages: ComputedProgramNodeProgress[];
+  currentStage: ComputedProgramNodeProgress | null;
+  nextEligibleStage: ComputedProgramNodeProgress | null;
+  completedRequiredCount: number;
+  totalRequiredCount: number;
+  progressPercent: number;
+  isCompleted: boolean;
+}
+
 export interface StudentPathwayProgressSummary {
   pathwayStatus: 'CONFIGURED' | 'PENDING_PROGRAMME_CONFIRMATION';
   overallProgress: number; // 0 - 100 across all required learning units in student's pathway
@@ -163,6 +185,8 @@ export interface StudentPathwayProgressSummary {
   lockedUnits: number;
   optionalUnits: number;
   rootBranches: ComputedProgramNodeProgress[];
+  seriesPathways: ComputedSeriesPathwaySummary[];
+  standaloneUnits: ComputedProgramNodeProgress[];
   flatUnitsMap: Map<string, ComputedProgramNodeProgress>;
   currentUnits: ComputedProgramNodeProgress[];
   nextRecommendedUnits: ComputedProgramNodeProgress[];
@@ -390,14 +414,23 @@ export function resolveEnrolmentScope(
     }
   }
 
+  const assignedSorted = assignedLearningUnits.sort(compareProgramsByCanonicalOrder);
+  const partitioned = partitionProgramsIntoPathways(
+    assignedSorted.map((u) => u.id),
+    programsMap
+  );
+
   return {
-    enrolledRootPrograms: Array.from(rootMap.values()).sort((a, b) => a.sortOrder - b.sortOrder),
+    enrolledRootPrograms: Array.from(rootMap.values()).sort(compareProgramsByCanonicalOrder),
+    enrolledSeriesIds: partitioned.enrolledSeriesIds,
+    seriesPathways: partitioned.seriesPathways,
+    standalonePrograms: partitioned.standalonePrograms,
     selectedNodes,
     visibleTreeProgramIds,
-    assignedLearningUnits,
-    requiredLearningUnits,
-    optionalLearningUnits,
-    structuralContainersInScope,
+    assignedLearningUnits: assignedSorted,
+    requiredLearningUnits: requiredLearningUnits.sort(compareProgramsByCanonicalOrder),
+    optionalLearningUnits: optionalLearningUnits.sort(compareProgramsByCanonicalOrder),
+    structuralContainersInScope: structuralContainersInScope.sort(compareProgramsByCanonicalOrder),
   };
 }
 
@@ -761,14 +794,37 @@ export function calculateStudentPathwayProgress(input: {
     const priorRec = priorLearningByProgramId.get(prog.id) || null;
     const isPriorApproved = priorRec?.status === 'APPROVED';
 
-    // Check prerequisites
+    // Check explicit prerequisites AND series-scoped sequential ordering
     const missingPrerequisites: ProgramRecord[] = [];
+    const missingPrereqIds = new Set<string>();
     for (const prereqId of prog.prerequisiteProgramIds || []) {
       const prereqProg = programsMap.get(prereqId);
       if (prereqProg && !isProgramRequirementSatisfied(prereqId)) {
         missingPrerequisites.push(prereqProg);
+        missingPrereqIds.add(prereqProg.id);
       }
     }
+
+    // Enforce sequential ordering strictly within this stage's nearest governing series.
+    // Flexible series and standalone programmes under an organisational branch do NOT inherit sequential locking.
+    if (!isContainer && !isPriorApproved) {
+      const pathwayScope = resolveProgramPathwayScope(prog.id, programsMap);
+      if (pathwayScope?.kind === 'series' && pathwayScope.progressionRule === 'sequential') {
+        const stageIdx = pathwayScope.stages.findIndex((s) => s.id === prog.id);
+        if (stageIdx > 0) {
+          const earlierStages = pathwayScope.stages.slice(0, stageIdx);
+          for (const earlier of earlierStages) {
+            const earlierIsOptional = earlier.isRequired === false || optionalSet.has(earlier.id);
+            if (earlierIsOptional) continue;
+            if (!isProgramRequirementSatisfied(earlier.id) && !missingPrereqIds.has(earlier.id)) {
+              missingPrerequisites.push(earlier);
+              missingPrereqIds.add(earlier.id);
+            }
+          }
+        }
+      }
+    }
+
     const isLockedByPrerequisite = !isPriorApproved && missingPrerequisites.length > 0;
 
     // Direct unit progress (for ENROLLABLE or HYBRID)
@@ -963,7 +1019,7 @@ export function calculateStudentPathwayProgress(input: {
       rootNodes.push(p);
     }
   }
-  rootNodes.sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title));
+  rootNodes.sort(compareProgramsByCanonicalOrder);
 
   const rootBranches = rootNodes.map((r) => buildComputedNode(r, 0, new Set()));
 
@@ -1019,6 +1075,99 @@ export function calculateStudentPathwayProgress(input: {
     }
   }
 
+  // Build structured independent Series Pathways & Standalone Programmes summaries
+  const savedSeriesProgressionMap: Record<string, any> =
+    studentRecord?.seriesProgression && typeof studentRecord.seriesProgression === 'object'
+      ? studentRecord.seriesProgression
+      : {};
+
+  const seriesPathways: ComputedSeriesPathwaySummary[] = scope.seriesPathways.map((sp) => {
+    const stageNodes = sp.stages
+      .map((s) => flatUnitsMap.get(s.id))
+      .filter((n): n is ComputedProgramNodeProgress => Boolean(n));
+
+    const requiredStages = stageNodes.filter((n) => n.isRequiredForStudent);
+    const completedRequiredCount = requiredStages.filter(
+      (n) => n.selfStatus === 'COMPLETED' || n.selfStatus === 'PRIOR_LEARNING_APPROVED'
+    ).length;
+    const totalRequiredCount = requiredStages.length;
+    const progressPercent =
+      totalRequiredCount > 0
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                requiredStages.reduce((sum, n) => sum + n.selfProgress, 0) / totalRequiredCount
+              )
+            )
+          )
+        : stageNodes.length > 0
+        ? Math.round(stageNodes.reduce((sum, n) => sum + n.selfProgress, 0) / stageNodes.length)
+        : 0;
+
+    const savedCurrentId = savedSeriesProgressionMap[sp.seriesId]?.currentStageProgramId;
+    const savedCurrentNode = savedCurrentId
+      ? stageNodes.find(
+          (n) =>
+            n.program.id === savedCurrentId &&
+            n.selfStatus !== 'COMPLETED' &&
+            n.selfStatus !== 'PRIOR_LEARNING_APPROVED' &&
+            !n.isLockedByPrerequisite
+        ) || null
+      : null;
+
+    const currentStage =
+      savedCurrentNode ||
+      stageNodes.find((n) => n.selfStatus === 'CURRENT') ||
+      stageNodes.find(
+        (n) =>
+          n.isRequiredForStudent &&
+          n.selfStatus !== 'COMPLETED' &&
+          n.selfStatus !== 'PRIOR_LEARNING_APPROVED' &&
+          !n.isLockedByPrerequisite
+      ) ||
+      stageNodes.find(
+        (n) =>
+          n.selfStatus !== 'COMPLETED' &&
+          n.selfStatus !== 'PRIOR_LEARNING_APPROVED' &&
+          !n.isLockedByPrerequisite
+      ) ||
+      null;
+
+    const nextEligibleStage =
+      stageNodes.find(
+        (n) =>
+          n.program.id !== currentStage?.program.id &&
+          n.selfStatus !== 'COMPLETED' &&
+          n.selfStatus !== 'PRIOR_LEARNING_APPROVED' &&
+          !n.isLockedByPrerequisite
+      ) ||
+      (currentStage &&
+      currentStage.selfStatus !== 'COMPLETED' &&
+      currentStage.selfStatus !== 'PRIOR_LEARNING_APPROVED'
+        ? currentStage
+        : null);
+
+    return {
+      seriesId: sp.seriesId,
+      seriesProgram: sp.seriesProgram,
+      parentBranch: sp.parentBranch,
+      progressionRule: sp.progressionRule,
+      stages: stageNodes,
+      currentStage,
+      nextEligibleStage,
+      completedRequiredCount,
+      totalRequiredCount,
+      progressPercent,
+      isCompleted: totalRequiredCount > 0 && completedRequiredCount === totalRequiredCount,
+    };
+  });
+
+  const standaloneUnits: ComputedProgramNodeProgress[] = scope.standalonePrograms
+    .map((p) => flatUnitsMap.get(p.id))
+    .filter((n): n is ComputedProgramNodeProgress => Boolean(n));
+
   // If no unit is explicitly CURRENT yet, promote the first unlocked UPCOMING required unit as recommended/active
   if (currentUnits.length === 0 && nextRecommendedUnits.length > 0) {
     const firstUnlocked = nextRecommendedUnits.find((u) => !u.isLockedByPrerequisite);
@@ -1042,6 +1191,8 @@ export function calculateStudentPathwayProgress(input: {
     lockedUnits,
     optionalUnits,
     rootBranches,
+    seriesPathways,
+    standaloneUnits,
     flatUnitsMap,
     currentUnits,
     nextRecommendedUnits,
@@ -1460,6 +1611,7 @@ export async function saveStudentPathwayConfiguration(input: {
     pathwayStatus,
     enrolledRootProgramIds: rootIds,
     enrolledRootProgramTitles: rootTitles,
+    enrolledSeriesIds: scope.enrolledSeriesIds,
     selectedProgramIds: scope.selectedNodes.map((n) => n.id),
     assignedProgramIds: assignedUnitIds,
     assignedTrackIds: scope.selectedNodes.map((n) => n.id),
@@ -1530,6 +1682,8 @@ export interface StudentProgressionHistoryEntry {
   parentId?: string | null;
   rootProgramId: string;
   rootProgramName: string;
+  seriesId?: string | null;
+  seriesTitle?: string | null;
   previousStageId: string | null;
   previousStageName: string | null;
   newStageId: string;
@@ -1636,6 +1790,7 @@ export async function recordTutorStageProgression(input: {
   sourceCollection?: 'students' | 'individualStudents';
   schoolId?: string | null;
   parentId?: string | null;
+  seriesId?: string | null;
   stageProgramId: string;
   nextStageProgramId?: string | null;
   previousStageId?: string | null;
@@ -1651,8 +1806,11 @@ export async function recordTutorStageProgression(input: {
   programsMap: Map<string, ProgramRecord>;
 }): Promise<{
   ok: boolean;
+  alreadyCompleted?: boolean;
   code?: string;
   error?: string;
+  seriesId?: string;
+  seriesTitle?: string;
   currentStageProgramId?: string;
   currentStageTitle?: string;
   historyRecord?: StudentProgressionHistoryEntry;
@@ -1672,7 +1830,29 @@ export async function recordTutorStageProgression(input: {
   const effectiveTargetForScopeCheck =
     input.action === 'advance_to_next_stage' && nextStage ? nextStage : targetStage;
   const targetRoot = getRootProgram(effectiveTargetForScopeCheck.id, input.programsMap);
-  const targetRootId = targetRoot?.id || effectiveTargetForScopeCheck.rootProgramId || effectiveTargetForScopeCheck.id;
+  const targetRootId =
+    targetRoot?.id || effectiveTargetForScopeCheck.rootProgramId || effectiveTargetForScopeCheck.id;
+
+  const targetPathwayScope = resolveProgramPathwayScope(
+    effectiveTargetForScopeCheck.id,
+    input.programsMap
+  );
+  const resolvedSeriesId =
+    targetPathwayScope?.kind === 'series'
+      ? targetPathwayScope.seriesProgram.id
+      : effectiveTargetForScopeCheck.id;
+  const resolvedSeriesTitle =
+    targetPathwayScope?.kind === 'series'
+      ? targetPathwayScope.seriesProgram.title
+      : effectiveTargetForScopeCheck.title;
+
+  if (input.seriesId && input.seriesId !== resolvedSeriesId) {
+    return {
+      ok: false,
+      code: 'SERIES_MISMATCH',
+      error: `"${effectiveTargetForScopeCheck.title}" does not belong to the selected series.`,
+    };
+  }
 
   // Enforce commercial enrolment boundary for tutors
   if (
@@ -1709,6 +1889,7 @@ export async function recordTutorStageProgression(input: {
           action: input.action,
           studentId: input.studentId,
           sourceCollection: input.sourceCollection || 'students',
+          seriesId: input.seriesId || (targetPathwayScope?.kind === 'series' ? resolvedSeriesId : undefined),
           stageProgramId: input.stageProgramId,
           nextStageProgramId: input.nextStageProgramId || undefined,
           notes: input.notes || '',
@@ -1721,12 +1902,21 @@ export async function recordTutorStageProgression(input: {
       if (res.ok && data?.ok) {
         return {
           ok: true,
+          alreadyCompleted: Boolean(data.alreadyCompleted),
+          seriesId: data.seriesId || resolvedSeriesId,
+          seriesTitle: data.seriesTitle || resolvedSeriesTitle,
           currentStageProgramId: data.currentStageProgramId,
           currentStageTitle: data.currentStageTitle,
           historyRecord: data.historyRecord,
         };
       }
-      if (data?.code === 'REQUIRES_ADMIN_ENROLLMENT' || data?.code === 'PREREQUISITE_NOT_MET' || data?.code === 'SEQUENTIAL_ORDER_VIOLATION') {
+      if (
+        data?.code === 'REQUIRES_ADMIN_ENROLLMENT' ||
+        data?.code === 'PREREQUISITE_NOT_MET' ||
+        data?.code === 'SEQUENTIAL_ORDER_VIOLATION' ||
+        data?.code === 'SERIES_MISMATCH' ||
+        data?.code === 'INVALID_STAGE_CONTAINER'
+      ) {
         return {
           ok: false,
           code: data.code,
@@ -1778,10 +1968,24 @@ export async function recordTutorStageProgression(input: {
     ? input.programsMap.get(input.previousStageId) || null
     : targetStage;
 
-  // Update ONLY academic stage pointers on student doc (NEVER financial fields)
+  // Update ONLY academic stage pointers & THIS series's entry on student doc (NEVER financial fields)
   const academicStudentPatch: Record<string, any> = {
     currentStageProgramId: resolvedNewStage.id,
     currentStageTitle: resolvedNewStage.title,
+    seriesProgression: {
+      [resolvedSeriesId]: {
+        seriesId: resolvedSeriesId,
+        seriesTitle: resolvedSeriesTitle,
+        scopeKind: targetPathwayScope?.kind === 'series' ? 'series' : 'standalone',
+        progressionRule:
+          targetPathwayScope?.kind === 'series'
+            ? targetPathwayScope.progressionRule
+            : 'flexible',
+        currentStageProgramId: resolvedNewStage.id,
+        currentStageTitle: resolvedNewStage.title,
+        updatedAt: nowIso,
+      },
+    },
     lastProgressionUpdatedAt: nowIso,
     lastProgressionUpdatedByUid: input.actorUid,
     lastProgressionUpdatedByName: input.actorName,
@@ -1806,6 +2010,8 @@ export async function recordTutorStageProgression(input: {
     parentId: input.parentId || null,
     rootProgramId: targetRootId,
     rootProgramName: targetRoot?.title || targetStage.title,
+    seriesId: targetPathwayScope?.kind === 'series' ? resolvedSeriesId : null,
+    seriesTitle: resolvedSeriesTitle,
     previousStageId: previousStageProg?.id || null,
     previousStageName: previousStageProg?.title || null,
     newStageId: resolvedNewStage.id,
@@ -1818,8 +2024,8 @@ export async function recordTutorStageProgression(input: {
     notes:
       input.notes ||
       (actionType === 'MARK_STAGE_COMPLETED'
-        ? `Marked "${targetStage.title}" as completed.`
-        : `Advanced learner to "${resolvedNewStage.title}".`),
+        ? `Marked "${targetStage.title}" as completed in "${resolvedSeriesTitle}".`
+        : `Advanced learner to "${resolvedNewStage.title}" in "${resolvedSeriesTitle}".`),
     evidenceReference: input.evidenceReference || null,
     createdAt: nowIso,
   };
@@ -1837,6 +2043,9 @@ export async function recordTutorStageProgression(input: {
 
   return {
     ok: true,
+    alreadyCompleted: false,
+    seriesId: resolvedSeriesId,
+    seriesTitle: resolvedSeriesTitle,
     currentStageProgramId: resolvedNewStage.id,
     currentStageTitle: resolvedNewStage.title,
     historyRecord,

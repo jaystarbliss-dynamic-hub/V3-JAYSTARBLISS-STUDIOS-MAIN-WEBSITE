@@ -1182,8 +1182,8 @@ const CodingLabPlaygroundPage: React.FC = () => {
     return (
       <>
         <SEO
-          title={`${activeLevel.title} | Jaystarbliss Coding Lab`}
-          description="Play, think, build, and code in Jaystarbliss Studios 3D Coding Lab."
+          title={`${activeLevel.title} | Coding Lab`}
+          description="Play, think, build, and code in the 3D Coding Lab."
         />
         <CodingLabGamePlayer
           level={activeLevel}
@@ -1637,9 +1637,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
           {/* Greeting Row + Aligned Tutor Controls */}
           <section className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="space-y-1">
-              <div className={`text-xs font-bold uppercase tracking-wider ${accentText}`}>
-                Jaystarbliss Coding Lab
-              </div>
               <h1 className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${headingText}`}>
                 {isGuestTrial
                   ? 'Interactive 3D Coding Game'
@@ -2219,7 +2216,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>
-                Jaystarbliss Coding Lab · Powered by Google Blockly (Apache-2.0) &amp; Three.js (MIT)
+                Coding Lab · Powered by Google Blockly (Apache-2.0) &amp; Three.js (MIT)
               </span>
             </div>
             <button

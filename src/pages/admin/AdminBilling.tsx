@@ -34,6 +34,7 @@ import { TutorAllocationModal } from '../../components/portal/TutorAllocationMod
 import { AdminSubscriptionGuardrailsPanel } from '../../components/admin/AdminSubscriptionGuardrailsPanel';
 import { FinancialReconciliationCenter } from '../../components/admin/FinancialReconciliationCenter';
 import { AdminFamilyLinkingPanel } from '../../components/admin/AdminFamilyLinkingPanel';
+import { AdminProgrammeTutorEarningsPanel } from '../../components/admin/AdminProgrammeTutorEarningsPanel';
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 
@@ -70,8 +71,13 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     payments: [],
     enrollments: [],
     withdrawals: [],
-    staff: []
+    staff: [],
+    programmeTutorEarnings: [],
+    programs: [],
+    staffWallets: [],
+    programmeEarningsSummary: null,
   });
+  const [tutorEarningsSourceFilter, setTutorEarningsSourceFilter] = useState<'all' | 'programme' | 'school_direct'>('all');
   const [schools, setSchools] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<ActiveView>(initialView);
@@ -140,7 +146,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       const billingResult = await billingGet<any>('billing-data').catch(() => null);
 
       // 2. Fetch directly from Firestore collections to ensure 100% test transfers and direct payments appear
-      const [schoolSnap, paymentsSnap, withdrawalsSnap, usersSnap, parentsSnap, enrollSnap, indivSnap, studSnap] = await Promise.all([
+      const [schoolSnap, paymentsSnap, withdrawalsSnap, usersSnap, parentsSnap, enrollSnap, indivSnap, studSnap, progEarningsSnap, programsSnap, staffWalletsSnap] = await Promise.all([
         getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'payments')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'walletWithdrawals')).catch(() => ({ docs: [] } as any)),
@@ -148,7 +154,10 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         getDocs(collection(db, 'parents')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'enrollment_requests')).catch(() => ({ docs: [] } as any)),
         getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any))
+        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
+        getDocs(collection(db, 'programmeTutorEarnings')).catch(() => ({ docs: [] } as any)),
+        getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any)),
+        getDocs(collection(db, 'staffWallets')).catch(() => ({ docs: [] } as any)),
       ]);
 
       const loadedSchools = schoolSnap.docs.map((d: any) => {
@@ -389,6 +398,30 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       (billingResult?.withdrawals || []).forEach((w: any) => withdrawalMap.set(w.id, w));
       directWithdrawals.forEach((w: any) => withdrawalMap.set(w.id, { ...(withdrawalMap.get(w.id) || {}), ...w }));
 
+      const progEarningMap = new Map<string, any>();
+      (billingResult?.programmeTutorEarnings || []).forEach((e: any) => {
+        if (e?.id) progEarningMap.set(e.id, e);
+      });
+      (progEarningsSnap?.docs || []).forEach((d: any) => {
+        const raw = d.data();
+        progEarningMap.set(d.id, {
+          ...(progEarningMap.get(d.id) || {}),
+          id: d.id,
+          ...raw,
+          paidAt: raw.paidAt?.toDate ? raw.paidAt.toDate().toISOString() : raw.paidAt || raw.createdAt,
+        });
+      });
+      const mergedProgrammeEarnings = Array.from(progEarningMap.values()).sort((a: any, b: any) =>
+        String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || ''))
+      );
+      const mergedPrograms = (programsSnap?.docs || []).map((d: any) => ({
+        id: d.id,
+        ...d.data(),
+      }));
+      const mergedStaffWallets = (staffWalletsSnap?.docs || []).length > 0
+        ? (staffWalletsSnap.docs || []).map((d: any) => ({ id: d.id, staffId: d.id, ...d.data() }))
+        : (billingResult?.staffWallets || []);
+
       const mergedData = {
         config: billingResult?.config || {
           plans: {},
@@ -400,7 +433,11 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         payments: allMergedPayments,
         enrollments: unifiedParentsList,
         withdrawals: Array.from(withdrawalMap.values()),
-        staff: staffList.length > 0 ? staffList : (billingResult?.staff || [])
+        staff: staffList.length > 0 ? staffList : (billingResult?.staff || []),
+        programmeTutorEarnings: mergedProgrammeEarnings,
+        programs: mergedPrograms.length > 0 ? mergedPrograms : (billingResult?.programmeAssignments || []),
+        staffWallets: mergedStaffWallets,
+        programmeEarningsSummary: billingResult?.programmeEarningsSummary || null,
       };
 
       setData(mergedData);
@@ -2213,7 +2250,21 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           </div>
         </div>
 
-        {/* Faculty Tutors & School Allocation Matrix */}
+        {/* Programme-Based Tutor Assignments, Earnings Summary & Commission Ledger */}
+        <AdminProgrammeTutorEarningsPanel
+          programmeTutorEarnings={data.programmeTutorEarnings || []}
+          programs={data.programs || []}
+          staff={tutorsList}
+          payments={data.payments || []}
+          staffWallets={data.staffWallets || []}
+          serverSummary={data.programmeEarningsSummary || null}
+          sourceFilter={tutorEarningsSourceFilter}
+          onSelectSourceFilter={setTutorEarningsSourceFilter}
+        />
+
+        {/* Faculty Tutors & School Allocation Matrix (School-Based & Direct Compensation) */}
+        {tutorEarningsSourceFilter !== 'programme' && (
+        <>
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
@@ -2376,10 +2427,16 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                         {formatCurrency(p.customerTotal || p.amount || 0)}
                       </td>
                       <td className="p-3.5 font-semibold">
-                        {p.tutorName || (p.tutorId ? 'Assigned' : 'Unassigned')}
+                        {p.programmeTutorEarningsAllocated
+                          ? `Programme Split (${Array.isArray(p.programmeTutorEarningIds) ? p.programmeTutorEarningIds.length : 'Auto'})`
+                          : p.tutorName || (p.tutorId ? 'Assigned' : 'Unassigned')}
                       </td>
                       <td className="p-3.5 text-right">
-                        {p.tutorId ? (
+                        {p.programmeTutorEarningsAllocated ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs">
+                            <CheckCircle2 size={14} /> Programme Split Credited
+                          </span>
+                        ) : p.tutorId ? (
                           <span className="inline-flex items-center gap-1 text-emerald-600 font-bold text-xs">
                             <CheckCircle2 size={14} /> Credited
                           </span>
@@ -2408,6 +2465,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
             </table>
           </div>
         </div>
+        </>
+        )}
       </div>
     );
   }

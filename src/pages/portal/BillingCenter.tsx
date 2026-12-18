@@ -27,6 +27,7 @@ import { FintechTransactionHistory } from '../../components/portal/FintechTransa
 import { FintechWalletCard } from '../../components/portal/FintechWalletCard';
 import { FintechWithdrawalModal } from '../../components/portal/FintechWithdrawalModal';
 import { PaystackPaymentReviewModal } from '../../components/portal/PaystackPaymentReviewModal';
+import { TutorProgrammeEarningsPanel } from '../../components/portal/TutorProgrammeEarningsPanel';
 import {
   BillingEditorialShell,
   type BillingSubTab,
@@ -42,7 +43,10 @@ import {
   isEnrollmentAgreementBlockingPayment,
   type ProgrammeEnrollmentRecord,
 } from '../../lib/programmeEnrollments';
-import { formatPaystackIntervalLabel } from '../../lib/programHierarchy';
+import {
+  formatPaystackIntervalLabel,
+  normalizeProgrammeTutorAssignmentsClient,
+} from '../../lib/programHierarchy';
 import {
   computeSchoolProgrammeCheckoutSelection,
   type NormalizedSchoolProgramme,
@@ -53,6 +57,7 @@ import {
   getApplicationStatusLabel,
   getPaymentStatusLabel,
 } from '../../lib/individualOnboarding';
+import { dedupeParentChildList } from '../../lib/parentChildHelpers';
 
 export type BillingCenterRole = 'student' | 'parent' | 'staff' | 'school';
 type PaymentRecord = Record<string, any> & { id: string };
@@ -275,21 +280,28 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         }
       }
       
-      // Fallback query if payments is empty
+      // Fallback query if payments is empty (strictly uses security-rule-permitted owner filters)
       let mergedPayments = Array.isArray(result.payments) ? [...result.payments] : [];
       if (currentUser && mergedPayments.length === 0) {
         try {
           const paymentQueries: Promise<any>[] = [
-            getDocs(query(collection(db, 'payments'), where('userId', '==', currentUser.uid)))
+            getDocs(query(collection(db, 'payments'), where('userId', '==', currentUser.uid))).catch(() => null)
           ];
           if (role === 'school' && (schoolParam || result.schoolInfo?.id)) {
-            paymentQueries.push(getDocs(query(collection(db, 'payments'), where('schoolId', '==', schoolParam || result.schoolInfo?.id))));
+            paymentQueries.push(
+              getDocs(query(collection(db, 'payments'), where('schoolId', '==', schoolParam || result.schoolInfo?.id))).catch(() => null)
+            );
           }
           if (role === 'parent') {
-            paymentQueries.push(getDocs(query(collection(db, 'payments'), where('parentId', '==', currentUser.uid))));
+            paymentQueries.push(
+              getDocs(query(collection(db, 'payments'), where('parentId', '==', currentUser.uid))).catch(() => null)
+            );
           }
-          if (currentUser.email) {
-            paymentQueries.push(getDocs(query(collection(db, 'payments'), where('email', '==', currentUser.email))));
+          if (role === 'staff') {
+            paymentQueries.push(
+              getDocs(query(collection(db, 'payments'), where('tutorId', '==', currentUser.uid))).catch(() => null),
+              getDocs(query(collection(db, 'payments'), where('staffId', '==', currentUser.uid))).catch(() => null)
+            );
           }
           const snaps = await Promise.all(paymentQueries);
           const map = new Map<string, any>();
@@ -357,8 +369,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             }
           });
 
-          result.students = sanitizedStudents;
-          const allowedStudentIds = new Set(sanitizedStudents.map((s: any) => s.id));
+          const dedupedStudents = dedupeParentChildList(sanitizedStudents);
+          result.students = dedupedStudents;
+          const allowedStudentIds = new Set(dedupedStudents.map((s: any) => s.id));
 
           // Strictly filter payments to only this parent and their linked children
           mergedPayments = mergedPayments.filter((p: any) => {
@@ -377,6 +390,72 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           setExpandedChildIds(sanitizedStudents.map((s: any) => s.id));
         } catch (cErr) {
           console.warn('Parent verified children sync notice:', cErr);
+        }
+      }
+
+      if (role === 'staff' && currentUser) {
+        try {
+          const needsProgEarnings = !Array.isArray(result.programmeTutorEarnings);
+          const needsAssignedSplits = !Array.isArray(result.assignedProgrammeSplits);
+          if (needsProgEarnings || needsAssignedSplits) {
+            const [progEarningsSnap, progsSnap] = await Promise.all([
+              getDocs(
+                query(
+                  collection(db, 'programmeTutorEarnings'),
+                  where('tutorId', '==', currentUser.uid),
+                  limit(200)
+                )
+              ).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(db, 'programs'), limit(300))).catch(() => ({ docs: [] } as any)),
+            ]);
+            const fallbackEarnings = (progEarningsSnap.docs || [])
+              .map((d: any) => {
+                const raw = d.data();
+                return {
+                  id: d.id,
+                  ...raw,
+                  paidAt: raw.paidAt?.toDate ? raw.paidAt.toDate().toISOString() : raw.paidAt || raw.createdAt,
+                };
+              })
+              .sort((a: any, b: any) =>
+                String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || ''))
+              );
+            if (needsProgEarnings) {
+              result.programmeTutorEarnings = fallbackEarnings;
+            }
+            if (needsAssignedSplits) {
+              const splits: any[] = [];
+              (progsSnap.docs || []).forEach((d: any) => {
+                const raw = d.data();
+                const assigned = normalizeProgrammeTutorAssignmentsClient(raw.tutorAssignments).find(
+                  (a) => a.tutorId === currentUser.uid
+                );
+                if (!assigned) return;
+                const fee =
+                  Number(raw.publicGroupPricing?.amount ?? raw.pricingConfig?.amount ?? raw.price ?? 0) || 0;
+                const matchingEarnings = fallbackEarnings.filter(
+                  (e: any) =>
+                    String(e.programId || '') === d.id &&
+                    String(e.status || 'APPROVED').toUpperCase() !== 'REVERSED'
+                );
+                splits.push({
+                  programId: d.id,
+                  programTitle: raw.title || raw.name || 'Programme',
+                  programmeFee: fee,
+                  percentage: assigned.percentage,
+                  estimatedPerEnrolment: Math.round(((fee * assigned.percentage) / 100) * 100) / 100,
+                  enrolmentCount: matchingEarnings.length,
+                  totalGenerated: matchingEarnings.reduce(
+                    (sum: number, e: any) => sum + Number(e.earningAmount || 0),
+                    0
+                  ),
+                });
+              });
+              result.assignedProgrammeSplits = splits;
+            }
+          }
+        } catch (staffProgErr) {
+          console.warn('Tutor programme earnings fallback lookup notice:', staffProgErr);
         }
       }
 
@@ -860,21 +939,100 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     const items: any[] = [];
     const nowMs = Date.now();
     const fourWeeksMs = 28 * 24 * 60 * 60 * 1000;
+    const NON_BILLABLE_STATUSES = new Set([
+      'COMPLETED',
+      'CONCLUDED',
+      'HISTORICAL',
+      'EXPIRED',
+      'CANCELLED',
+      'CANCELED',
+      'REJECTED',
+      'REASSIGNED',
+      'INACTIVE',
+      'ARCHIVED',
+      'DELETED',
+      'SUPERSEDED',
+    ]);
+    const isRecordValidThrough = (rec: any): boolean => {
+      if (!rec || typeof rec !== 'object') return false;
+      const st = String(rec.paymentStatus || rec.billingStatus || rec.status || '').toUpperCase();
+      if (rec.reversed === true || st === 'REVERSED' || st === 'PARTIALLY_PAID' || st === 'UNPAID' || st === 'OVERDUE') return false;
+      if (Number(rec.remainingBalance || 0) > 0.001) return false;
+      const until = rec.currentPeriodEndAt || rec.paidThrough || rec.nextDueAt || rec.nextDueDate;
+      if (!until) return false;
+      const ms = new Date(until).getTime();
+      return Number.isFinite(ms) && ms > nowMs;
+    };
+    const isHistoricalEntry = (ep: any, activeIds: Set<string>, activeNames: Set<string>): boolean => {
+      if (!ep || typeof ep !== 'object') return true;
+      if (
+        ep.completed === true ||
+        ep.isCompleted === true ||
+        ep.manuallyCompleted === true ||
+        ep.archived === true ||
+        ep.isHistorical === true ||
+        ep.reassigned === true ||
+        ep.superseded === true ||
+        ep.isCurrent === false ||
+        ep.isActive === false ||
+        Boolean(ep.completedAt) ||
+        Boolean(ep.concludedAt)
+      ) {
+        return true;
+      }
+      const stList = [ep.status, ep.enrollmentStatus, ep.programmeStatus, ep.lifecycleStatus]
+        .map((s) => String(s || '').trim().toUpperCase())
+        .filter(Boolean);
+      if (stList.some((s) => NON_BILLABLE_STATUSES.has(s))) return true;
+      const id = String(ep.id || ep.programId || '').trim();
+      const name = String(ep.name || ep.programName || ep.title || '').trim().toLowerCase();
+      const matchesActive = (Boolean(id) && activeIds.has(id)) || (Boolean(name) && activeNames.has(name));
+      const endMs = ep.sessionEndAt || ep.endDate ? new Date(ep.sessionEndAt || ep.endDate).getTime() : NaN;
+      if (Number.isFinite(endMs) && endMs < nowMs && !matchesActive) return true;
+      return false;
+    };
+
     (data.students || []).forEach((child: any) => {
       const childName = child.fullName || child.studentName || child.name || 'Student';
-      const childPlan = child.plan || child.track || child.programName || 'Academy Track';
+      const childPlan = child.programTitle || child.programName || child.plan || child.track || 'Academy Track';
       const childFee = Number(child.tuitionFee ?? child.fee ?? child.amount ?? 0);
-      const childBillingStatus = String(child.billingStatus || '').toUpperCase();
+      const childBillingStatus = String(child.paymentStatus || child.billingStatus || '').toUpperCase();
       const childRemainingBalance = Number(child.remainingBalance || 0);
+      const childValidThrough = isRecordValidThrough(child);
+      const childValidUntil = child.paidThrough || child.nextDueDate || null;
       const tutorId = String(child.tutorId || child.staffId || child.assignedTutorId || child.assignedStaffId || 'unassigned');
       const tutorName = String(child.tutorName || child.assignedTutorName || child.mentorName || 'Unassigned Tutor');
+
+      const activeIds = new Set<string>(
+        [
+          child.currentProgramId,
+          child.programId,
+          child.approvedProgramId,
+          ...(Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : []),
+        ]
+          .map((v: any) => String(v || '').trim())
+          .filter(Boolean)
+      );
+      const activeNames = new Set<string>(
+        [child.programTitle, child.programName, child.plan, child.track]
+          .map((v: any) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
 
       const hasRecentPaid = (progId?: string, progName?: string) =>
         (payments || []).some((p: any) => {
           if (!isSuccessfulPaymentRecord(p) || isPartiallyPaidStatus(p.status ?? p.paymentStatus)) return false;
+          if (p.reversed === true || String(p.reversalStatus || '').toUpperCase() === 'REVERSED') return false;
           const matchChild = p.studentId === child.id;
-          const isRecent = nowMs - new Date(p.paidAt || p.createdAt || 0).getTime() < fourWeeksMs;
-          if (!matchChild || !isRecent) return false;
+          if (!matchChild) return false;
+          const validUntil = p.paidThrough || p.nextDueDate || p.currentPeriodEndAt;
+          if (validUntil) {
+            const ms = new Date(validUntil).getTime();
+            if (!Number.isFinite(ms) || ms <= nowMs) return false;
+          } else {
+            const isRecent = nowMs - new Date(p.paidAt || p.createdAt || 0).getTime() < fourWeeksMs;
+            if (!isRecent) return false;
+          }
           if (Array.isArray(p.selectedItems) && p.selectedItems.length > 0 && (progId || progName)) {
             return p.selectedItems.some(
               (si: any) =>
@@ -886,22 +1044,28 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           return true;
         });
 
-      const resolveItemStatus = (progId?: string, progName?: string): 'PAID' | 'PARTIALLY_PAID' | 'DUE' => {
-        if (childBillingStatus === 'PAID' || hasRecentPaid(progId, progName)) return 'PAID';
+      const resolveItemStatus = (progId?: string, progName?: string, ep?: any): 'PAID' | 'PARTIALLY_PAID' | 'DUE' => {
+        if (isRecordValidThrough(ep) || childValidThrough || childBillingStatus === 'PAID' || hasRecentPaid(progId, progName)) {
+          return 'PAID';
+        }
         if (childBillingStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0) return 'PARTIALLY_PAID';
         return 'DUE';
       };
 
-      if (Array.isArray(child.enrolledPrograms) && child.enrolledPrograms.length > 0) {
-        child.enrolledPrograms.forEach((ep: any, idx: number) => {
+      const activeEnrolledPrograms = Array.isArray(child.enrolledPrograms)
+        ? child.enrolledPrograms.filter((ep: any) => ep && typeof ep === 'object' && !isHistoricalEntry(ep, activeIds, activeNames))
+        : [];
+
+      if (activeEnrolledPrograms.length > 0) {
+        activeEnrolledPrograms.forEach((ep: any, idx: number) => {
           const progId = String(ep.id || ep.programId || `prog_${idx}`);
           const progName = String(ep.name || ep.programName || ep.title || childPlan);
           const progAmt = Number(
-            ep.fee ?? ep.amount ?? ep.tuitionFee ?? (childFee > 0 ? Math.round(childFee / child.enrolledPrograms.length) : 0)
+            ep.fee ?? ep.amount ?? ep.tuitionFee ?? (childFee > 0 ? Math.round(childFee / activeEnrolledPrograms.length) : 0)
           );
           const progTutorId = String(ep.tutorId || tutorId);
           const progTutorName = String(ep.tutorName || tutorName);
-          const itemStatus = resolveItemStatus(progId, progName);
+          const itemStatus = resolveItemStatus(progId, progName, ep);
           items.push({
             id: `${child.id}::${progTutorId}::${progId}`,
             childId: child.id,
@@ -915,7 +1079,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             amount: itemStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0 ? childRemainingBalance : Math.max(0, progAmt),
             contractAmount: Math.max(0, progAmt),
             status: itemStatus,
-            cycle: 'monthly'
+            cycle: ep.cycle || child.cycle || 'monthly',
+            paidThrough: ep.paidThrough || ep.nextDueDate || childValidUntil,
+            nextDueDate: ep.nextDueDate || ep.paidThrough || childValidUntil,
           });
         });
       } else if (Array.isArray(child.subjects) && child.subjects.length > 1) {
@@ -936,7 +1102,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             amount: Math.max(0, perSubj),
             contractAmount: Math.max(0, perSubj),
             status: itemStatus,
-            cycle: 'monthly'
+            cycle: child.cycle || 'monthly',
+            paidThrough: childValidUntil,
+            nextDueDate: childValidUntil,
           });
         });
       } else {
@@ -951,12 +1119,14 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           childClass: child.class || child.grade || 'Standard Track',
           tutorId,
           tutorName,
-          programId: 'core_program',
+          programId: String(child.currentProgramId || child.programId || 'core_program'),
           programName: childPlan,
           amount: effectiveAmt,
           contractAmount: Math.max(0, childFee),
           status: itemStatus,
-          cycle: 'monthly'
+          cycle: child.cycle || 'monthly',
+          paidThrough: childValidUntil,
+          nextDueDate: childValidUntil,
         });
       }
     });
@@ -2413,6 +2583,13 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
               </span>
             </div>
           )}
+
+          <TutorProgrammeEarningsPanel
+            programmeTutorEarnings={Array.isArray(data.programmeTutorEarnings) ? data.programmeTutorEarnings : []}
+            assignedProgrammeSplits={Array.isArray(data.assignedProgrammeSplits) ? data.assignedProgrammeSplits : []}
+            programmeEarningsSummary={data.programmeEarningsSummary || null}
+            legacyPayments={payments}
+          />
 
           {Array.isArray(data.withdrawals) && data.withdrawals.length > 0 && (
             <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-5 space-y-3">

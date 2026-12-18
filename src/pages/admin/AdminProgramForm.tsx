@@ -8,33 +8,41 @@ import {
   Loader2,
   FolderTree,
   ChevronRight,
-  Layers,
-  BookOpen,
-  GitBranch,
-  CheckCircle2,
   AlertTriangle,
   Users,
   UserCheck,
+  CheckCircle2,
   Lock,
 } from 'lucide-react';
 import PhotoUpload from '../../components/admin/PhotoUpload';
 import RichTextEditor from '../../components/admin/RichTextEditor';
+import ProgrammeTutorEarningsEditor from '../../components/admin/ProgrammeTutorEarningsEditor';
+import ProgrammeStructureSection, {
+  type ProgrammeStructureState,
+} from '../../components/admin/ProgrammeStructureSection';
 import {
   type ProgramRecord,
+  type ProgramContainerRole,
   type ProgramNodeType,
   type ProgramDeliveryOption,
   type ProgramBillingType,
   type PaystackBillingInterval,
   type ProgramLifecyclePolicy,
   type ProgramRenewalMethod,
+  type ProgrammeTutorAssignment,
   PAYSTACK_BILLING_INTERVALS,
+  buildCanonicalStructureValues,
+  deriveProgrammeBehaviourFromRecord,
   normalizePaystackBillingInterval,
+  normalizeProgrammeTutorAssignmentsClient,
+  validateProgrammeTutorAssignmentsClient,
   fetchAllProgramsMap,
   getAncestors,
-  getAllDescendants,
   getDirectChildren,
   getProgramBreadcrumbs,
   resolveProgramCanonicalRoot,
+  resolveProgramContainerRole,
+  wouldCreateHierarchyCycle,
   executeBranchMove,
   slugifyTitle,
   computeComplimentaryOfferEndDate,
@@ -52,7 +60,7 @@ const AdminProgramForm: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [programsMap, setProgramsMap] = useState<Map<string, ProgramRecord>>(new Map());
-  const [prereqSearch, setPrereqSearch] = useState('');
+  const [initialLoadedParentId, setInitialLoadedParentId] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     title: '',
@@ -86,7 +94,10 @@ const AdminProgramForm: React.FC = () => {
     // Phase 2 & 3 Recursive Hierarchy Fields
     parentProgramId: initialParentId || '',
     nodeType: initialNodeType as ProgramNodeType,
-    canContainChildren: true,
+    containerRole: (
+      initialNodeType === 'CONTAINER' || initialNodeType === 'HYBRID' ? 'branch' : null
+    ) as ProgramContainerRole,
+    canContainChildren: initialNodeType === 'CONTAINER' || initialNodeType === 'HYBRID',
     isEnrollable: initialNodeType !== 'CONTAINER',
     showAsStandalone: false,
     isRequired: true,
@@ -125,6 +136,10 @@ const AdminProgramForm: React.FC = () => {
     sessionStartAt: '',
     sessionEndAt: '',
     enrolmentDeadline: '',
+    isPaused: false,
+    pausedReason: '',
+    manuallyCompleted: false,
+    tutorAssignments: [] as ProgrammeTutorAssignment[],
   });
 
   useEffect(() => {
@@ -154,6 +169,12 @@ const AdminProgramForm: React.FC = () => {
               norm?.privateMentorshipPricing?.amount ??
               Math.round(pubPrice * 1.6);
 
+            const loadedParentId =
+              rawData.parentProgramId !== undefined
+                ? rawData.parentProgramId || ''
+                : norm?.parentProgramId || '';
+            setInitialLoadedParentId(loadedParentId || null);
+
             setFormData((prev) => ({
               ...prev,
               ...rawData,
@@ -174,15 +195,12 @@ const AdminProgramForm: React.FC = () => {
                 : Array.isArray(rawData.outcomes)
                 ? rawData.outcomes
                 : [],
-              parentProgramId:
-                rawData.parentProgramId !== undefined
-                  ? rawData.parentProgramId || ''
-                  : norm?.parentProgramId || '',
+              parentProgramId: loadedParentId,
               nodeType,
               canContainChildren:
                 typeof rawData.canContainChildren === 'boolean'
                   ? rawData.canContainChildren
-                  : true,
+                  : nodeType === 'CONTAINER' || nodeType === 'HYBRID',
               isEnrollable:
                 typeof rawData.isEnrollable === 'boolean'
                   ? rawData.isEnrollable
@@ -194,6 +212,14 @@ const AdminProgramForm: React.FC = () => {
                 typeof rawData.sortOrder === 'number'
                   ? rawData.sortOrder
                   : rawData.order || rawData.stageNumber || 1,
+              containerRole:
+                rawData.containerRole === 'branch' ||
+                rawData.containerRole === 'series' ||
+                rawData.containerRole === null
+                  ? (rawData.containerRole as ProgramContainerRole)
+                  : norm
+                  ? resolveProgramContainerRole(norm, allMap)
+                  : null,
               prerequisiteProgramIds: Array.isArray(rawData.prerequisiteProgramIds)
                 ? rawData.prerequisiteProgramIds
                 : [],
@@ -247,6 +273,9 @@ const AdminProgramForm: React.FC = () => {
                 typeof rawData.hasLiveClasses === 'boolean'
                   ? rawData.hasLiveClasses
                   : true,
+              tutorAssignments: normalizeProgrammeTutorAssignmentsClient(
+                rawData.tutorAssignments ?? norm?.tutorAssignments
+              ),
               complimentaryOfferEnabled: Boolean(
                 rawData.complimentaryOffer?.enabled ?? norm?.complimentaryOffer?.enabled ?? false
               ),
@@ -325,6 +354,9 @@ const AdminProgramForm: React.FC = () => {
                 typeof rawData.enrolmentDeadline === 'string'
                   ? rawData.enrolmentDeadline.slice(0, 10)
                   : '',
+              isPaused: Boolean(rawData.isPaused),
+              pausedReason: String(rawData.pausedReason || ''),
+              manuallyCompleted: Boolean(rawData.manuallyCompleted),
             }));
           } else {
             setError('Programme not found');
@@ -332,11 +364,14 @@ const AdminProgramForm: React.FC = () => {
         } else if (initialParentId && allMap.has(initialParentId)) {
           const parentProg = allMap.get(initialParentId)!;
           const siblings = getDirectChildren(parentProg.id, allMap.values());
+          const parentIsSeries = resolveProgramContainerRole(parentProg, allMap) === 'series';
+          const resolvedRoot = resolveProgramCanonicalRoot(parentProg, allMap);
           setFormData((prev) => ({
             ...prev,
             parentProgramId: parentProg.id,
-            categoryId: parentProg.categoryId || prev.categoryId,
-            seriesName: parentProg.title,
+            categoryId:
+              resolvedRoot.rootDefinition?.categoryId || parentProg.categoryId || prev.categoryId,
+            seriesName: parentIsSeries ? parentProg.title : '',
             sortOrder: siblings.length + 1,
             stageNumber: siblings.length + 1,
           }));
@@ -354,32 +389,10 @@ const AdminProgramForm: React.FC = () => {
     };
   }, [id, isEditing, initialParentId]);
 
-  // Eligible parents: exclude self and all descendants of self to prevent circular loops
-  const eligibleParentOptions = useMemo(() => {
-    const excludedIds = new Set<string>();
-    if (isEditing && id) {
-      excludedIds.add(id);
-      const descendants = getAllDescendants(id, programsMap.values());
-      for (const d of descendants) {
-        excludedIds.add(d.id);
-      }
-    }
-
-    const list: Array<{ program: ProgramRecord; breadcrumbPath: string; depth: number }> = [];
-    for (const prog of programsMap.values()) {
-      if (excludedIds.has(prog.id)) continue;
-      if (prog.isArchived) continue;
-      if (!prog.canContainChildren) continue;
-      const crumbs = getProgramBreadcrumbs(prog.id, programsMap);
-      list.push({
-        program: prog,
-        breadcrumbPath: crumbs.map((c) => c.title).join(' › '),
-        depth: Math.max(0, crumbs.length - 1),
-      });
-    }
-
-    return list.sort((a, b) => a.breadcrumbPath.localeCompare(b.breadcrumbPath));
-  }, [programsMap, isEditing, id]);
+  const editingProgramRecord = useMemo(
+    () => (isEditing && id ? programsMap.get(id) || null : null),
+    [isEditing, id, programsMap]
+  );
 
   // Live Breadcrumb Preview for current form state
   const liveBreadcrumbPreview = useMemo(() => {
@@ -390,6 +403,29 @@ const AdminProgramForm: React.FC = () => {
     const parentCrumbs = getProgramBreadcrumbs(formData.parentProgramId, programsMap);
     return [...parentCrumbs.map((c) => c.title), titleLabel];
   }, [formData.parentProgramId, formData.title, programsMap]);
+
+  const handleStructureChange = (patch: Partial<ProgrammeStructureState>) => {
+    setFormData((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.parentProgramId !== undefined && patch.parentProgramId) {
+        const parentNode = programsMap.get(patch.parentProgramId);
+        if (parentNode) {
+          const resolved = resolveProgramCanonicalRoot(parentNode, programsMap);
+          if (resolved.rootDefinition?.categoryId) {
+            next.categoryId = resolved.rootDefinition.categoryId;
+          } else if (parentNode.categoryId) {
+            next.categoryId = parentNode.categoryId;
+          }
+          if (!isEditing) {
+            const siblings = getDirectChildren(patch.parentProgramId, programsMap.values());
+            next.sortOrder = siblings.length + 1;
+            next.stageNumber = siblings.length + 1;
+          }
+        }
+      }
+      return next;
+    });
+  };
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
@@ -440,18 +476,6 @@ const AdminProgramForm: React.FC = () => {
     });
   };
 
-  const togglePrerequisite = (prereqId: string) => {
-    setFormData((prev) => {
-      const exists = prev.prerequisiteProgramIds.includes(prereqId);
-      return {
-        ...prev,
-        prerequisiteProgramIds: exists
-          ? prev.prerequisiteProgramIds.filter((x) => x !== prereqId)
-          : [...prev.prerequisiteProgramIds, prereqId],
-      };
-    });
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -459,6 +483,17 @@ const AdminProgramForm: React.FC = () => {
 
     try {
       const parentId = formData.parentProgramId ? formData.parentProgramId : null;
+      const existingRecord = isEditing && id ? programsMap.get(id) : null;
+      const isEditingPrimaryRoot = Boolean(
+        existingRecord && existingRecord.isPrimaryRoot && !existingRecord.parentProgramId
+      );
+
+      if (!isEditingPrimaryRoot && !parentId) {
+        setError('Please select a primary parent programme (or nested folder) before saving.');
+        setSaving(false);
+        return;
+      }
+
       let ancestorIds: string[] = [];
       let rootProgramId: string | null = null;
 
@@ -469,6 +504,18 @@ const AdminProgramForm: React.FC = () => {
       }
 
       const targetId = isEditing && id ? id : doc(collection(db, 'programs')).id;
+      if (isEditing && id && parentId) {
+        const cycleCheck = wouldCreateHierarchyCycle(id, parentId, programsMap);
+        if (cycleCheck.invalid) {
+          setError(
+            cycleCheck.reason ||
+              'Invalid parent selection: a programme cannot be moved under itself or one of its own descendants.'
+          );
+          setSaving(false);
+          return;
+        }
+      }
+
       if (!parentId) {
         rootProgramId = targetId;
       }
@@ -476,6 +523,15 @@ const AdminProgramForm: React.FC = () => {
       const isPublished = formData.status === 'PUBLISHED';
       const isArchived = formData.status === 'ARCHIVED';
       const parentProg = parentId ? programsMap.get(parentId) : null;
+      const parentIsSeries =
+        parentProg && resolveProgramContainerRole(parentProg, programsMap) === 'series';
+
+      const canonicalStructure = buildCanonicalStructureValues({
+        behaviour: deriveProgrammeBehaviourFromRecord(formData.nodeType),
+        isLearningSeriesContainer: formData.containerRole === 'series',
+        progressionRule: formData.progressionRule,
+      });
+      const effectiveContainerRole: ProgramContainerRole = canonicalStructure.containerRole;
 
       const pubAmount = Number(formData.publicGroupAmount) || 0;
       const privAmount = Number(formData.privateMentorshipAmount) || 0;
@@ -483,17 +539,27 @@ const AdminProgramForm: React.FC = () => {
         formData.pricing?.trim() ||
         (pubAmount > 0 ? `₦${pubAmount.toLocaleString()}` : 'Contact Us');
 
-      const existingRecord = isEditing && id ? programsMap.get(id) : null;
       const parentRootRes =
         parentId && programsMap.has(parentId)
           ? resolveProgramCanonicalRoot(programsMap.get(parentId)!, programsMap)
           : null;
       const resolvedCategoryId =
         parentRootRes?.rootDefinition?.categoryId || formData.categoryId;
+      const tutorValidation = validateProgrammeTutorAssignmentsClient(
+        formData.tutorAssignments
+      );
+      if (!tutorValidation.valid) {
+        setError(tutorValidation.errors.join(' '));
+        setSaving(false);
+        return;
+      }
+
       const nowIso = new Date().toISOString();
 
       const payload: any = {
         ...formData,
+        tutorAssignments: tutorValidation.normalized,
+        assignedTutorIds: tutorValidation.normalized.map((a) => a.tutorId),
         categoryId: resolvedCategoryId,
         primaryRootKey: parentRootRes?.rootKey ?? existingRecord?.primaryRootKey ?? null,
         slug: formData.slug.trim() || slugifyTitle(formData.title),
@@ -509,18 +575,20 @@ const AdminProgramForm: React.FC = () => {
         sortOrder: Number(formData.sortOrder) || 1,
         order: Number(formData.sortOrder) || 1,
         stageNumber: Number(formData.sortOrder) || Number(formData.stageNumber) || 1,
-        seriesName: parentProg ? parentProg.title : formData.seriesName || formData.title,
+        seriesName: parentIsSeries ? parentProg.title : formData.seriesName || '',
         programPack: parentProg ? parentProg.title : formData.seriesName || formData.title,
-        nodeType: formData.nodeType,
-        canContainChildren: Boolean(formData.canContainChildren),
-        isEnrollable: formData.nodeType === 'CONTAINER' ? false : Boolean(formData.isEnrollable),
-        showAsStandalone: Boolean(formData.showAsStandalone),
+        nodeType: canonicalStructure.nodeType,
+        containerRole: effectiveContainerRole,
+        canContainChildren: canonicalStructure.canContainChildren,
+        isEnrollable:
+          canonicalStructure.nodeType === 'CONTAINER' ? false : Boolean(formData.isEnrollable),
+        showAsStandalone: Boolean(parentId && formData.showAsStandalone),
         isRequired: Boolean(formData.isRequired),
         isPublished,
         isArchived,
         isUnassigned: false,
         prerequisiteProgramIds: formData.prerequisiteProgramIds,
-        progressionRule: formData.progressionRule,
+        progressionRule: canonicalStructure.progressionRule,
         deliveryOptions: formData.deliveryOptions,
         pricing: formData.paymentRequired ? formattedPrice : 'Free',
         price: formData.paymentRequired ? pubAmount : 0,
@@ -607,6 +675,10 @@ const AdminProgramForm: React.FC = () => {
         sessionStartAt: formData.sessionStartAt || null,
         sessionEndAt: formData.sessionEndAt || null,
         enrolmentDeadline: formData.enrolmentDeadline || null,
+        isPaused: Boolean(formData.isPaused),
+        pausedAt: formData.isPaused ? existingRecord?.pausedAt || nowIso : null,
+        pausedReason: formData.isPaused ? String(formData.pausedReason || '').trim() || null : null,
+        manuallyCompleted: Boolean(formData.manuallyCompleted),
         publishedAt: isPublished ? existingRecord?.publishedAt || nowIso : existingRecord?.publishedAt || null,
         updatedAt: nowIso,
       };
@@ -697,10 +769,14 @@ const AdminProgramForm: React.FC = () => {
         <div className="flex items-center gap-2">
           <span className="px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold text-slate-200">
             {formData.nodeType === 'CONTAINER'
-              ? 'Structural Container (Folder)'
+              ? formData.containerRole === 'series'
+                ? 'Learning Series Container'
+                : 'Ordinary Programme Group'
               : formData.nodeType === 'HYBRID'
-              ? 'Hybrid (Enrollable + Has Sub-Programmes)'
-              : 'Enrollable Programme'}
+              ? formData.containerRole === 'series'
+                ? 'Hybrid Learning Series'
+                : 'Hybrid Programme'
+              : 'Standard Enrollable Programme'}
           </span>
         </div>
       </div>
@@ -717,284 +793,27 @@ const AdminProgramForm: React.FC = () => {
         className="bg-white dark:bg-slate-900 dark:border-slate-800 rounded-2xl shadow-sm border border-gray-200 overflow-hidden"
       >
         <div className="p-6 md:p-8 space-y-8">
-          {/* SECTION 1: HIERARCHY PLACEMENT & STRUCTURAL BEHAVIOUR */}
-          <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 space-y-5">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
-                  <GitBranch size={16} className="text-brand-red" />
-                  <span>1. Recursive Hierarchy Placement &amp; Node Behaviour</span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Place this programme at the root level or nested beneath any existing programme or sub-programme at any depth.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="md:col-span-2 space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Parent Programme (Folder / Branch Location)
-                </label>
-                <select
-                  name="parentProgramId"
-                  value={formData.parentProgramId}
-                  onChange={handleChange}
-                  className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-brand-red bg-white dark:bg-slate-900 dark:border-slate-700 dark:text-white text-sm font-medium"
-                >
-                  <option value="">— Top-Level Root Programme (No Parent) —</option>
-                  {eligibleParentOptions.map((opt) => (
-                    <option key={opt.program.id} value={opt.program.id}>
-                      {'\u00A0\u00A0'.repeat(Math.min(opt.depth, 6))}
-                      {opt.depth > 0 ? '↳ ' : '📁 '}
-                      {opt.breadcrumbPath} ({opt.program.nodeType})
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-slate-500">
-                  Self and descendant programmes are automatically excluded to prevent circular hierarchy loops.
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Sibling Sort Order
-                </label>
-                <input
-                  type="number"
-                  name="sortOrder"
-                  min={1}
-                  value={formData.sortOrder}
-                  onChange={handleChange}
-                  className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl focus:ring-2 focus:ring-brand-red dark:bg-slate-900 dark:border-slate-700 dark:text-white text-sm"
-                />
-                <p className="text-[11px] text-slate-500">
-                  Controls sequence order among sibling programmes under the same parent.
-                </p>
-              </div>
-            </div>
-
-            {/* 3 Node Types */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    nodeType: 'CONTAINER',
-                    isEnrollable: false,
-                    canContainChildren: true,
-                  }))
-                }
-                className={`p-4 rounded-xl border text-left transition-all ${
-                  formData.nodeType === 'CONTAINER'
-                    ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30 ring-2 ring-amber-500/20'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 flex items-center gap-1.5">
-                    <Layers size={15} /> Structural Container
-                  </span>
-                  {formData.nodeType === 'CONTAINER' && (
-                    <CheckCircle2 size={16} className="text-amber-600" />
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Acts purely as a category/folder (e.g. Coding, Design). Organises child programmes; never counted as a standalone learning unit in progress denominators.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    nodeType: 'ENROLLABLE',
-                    isEnrollable: true,
-                  }))
-                }
-                className={`p-4 rounded-xl border text-left transition-all ${
-                  formData.nodeType === 'ENROLLABLE'
-                    ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/30 ring-2 ring-emerald-500/20'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
-                    <BookOpen size={15} /> Enrollable Programme
-                  </span>
-                  {formData.nodeType === 'ENROLLABLE' && (
-                    <CheckCircle2 size={16} className="text-emerald-600" />
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  A concrete learning unit (e.g. HTML, CSS, JavaScript, CorelDraw) with curriculum, assessments, and direct progress tracking.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    nodeType: 'HYBRID',
-                    isEnrollable: true,
-                    canContainChildren: true,
-                  }))
-                }
-                className={`p-4 rounded-xl border text-left transition-all ${
-                  formData.nodeType === 'HYBRID'
-                    ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/30 ring-2 ring-indigo-500/20'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-black uppercase tracking-wider text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
-                    <FolderTree size={15} /> Hybrid Programme
-                  </span>
-                  {formData.nodeType === 'HYBRID' && (
-                    <CheckCircle2 size={16} className="text-indigo-600" />
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Both enrollable as a full package (e.g. Web Development) AND contains nested sub-programmes (HTML, CSS, JS) without double-counting progress.
-                </p>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                <div>
-                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                    Can Contain Sub-Programmes
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Allow deeper child levels under this node
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  name="canContainChildren"
-                  checked={formData.canContainChildren}
-                  onChange={handleChange}
-                  className="h-4 w-4 text-brand-red rounded border-gray-300"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                <div>
-                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                    Directly Enrollable
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Students can be enrolled in this node
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  name="isEnrollable"
-                  disabled={formData.nodeType === 'CONTAINER'}
-                  checked={formData.nodeType === 'CONTAINER' ? false : formData.isEnrollable}
-                  onChange={handleChange}
-                  className="h-4 w-4 text-brand-red rounded border-gray-300 disabled:opacity-40"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                <div>
-                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                    Required in Parent Branch
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Uncheck if this is an optional elective unit
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  name="isRequired"
-                  checked={formData.isRequired}
-                  onChange={handleChange}
-                  className="h-4 w-4 text-brand-red rounded border-gray-300"
-                />
-              </label>
-            </div>
-
-            {formData.parentProgramId && (
-              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
-                <div>
-                  <span className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                    Also Show Independently in Top-Level Catalogue
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Off by default — nested programmes stay organized inside their parent container unless explicitly promoted here.
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  name="showAsStandalone"
-                  checked={formData.showAsStandalone}
-                  onChange={handleChange}
-                  className="h-4 w-4 text-brand-red rounded border-gray-300"
-                />
-              </label>
-            )}
-
-            {/* Progression Rule Configuration */}
-            <div className="pt-2">
-              <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-2">
-                Progression Rule for Sub-Programmes &amp; Learning Units
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormData((prev) => ({ ...prev, progressionRule: 'sequential' }))
-                  }
-                  className={`p-3.5 rounded-xl border text-left transition-all ${
-                    formData.progressionRule === 'sequential'
-                      ? 'border-blue-600 bg-blue-50/60 dark:bg-blue-950/30 ring-2 ring-blue-500/20'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Lock size={13} className="text-blue-600" /> Sequential Progression
-                    </span>
-                    {formData.progressionRule === 'sequential' && (
-                      <CheckCircle2 size={15} className="text-blue-600" />
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Units must be completed linearly. Students cannot access next units until prerequisites are completed or recognized.
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFormData((prev) => ({ ...prev, progressionRule: 'flexible' }))
-                  }
-                  className={`p-3.5 rounded-xl border text-left transition-all ${
-                    formData.progressionRule === 'flexible'
-                      ? 'border-emerald-600 bg-emerald-50/60 dark:bg-emerald-950/30 ring-2 ring-emerald-500/20'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <GitBranch size={13} className="text-emerald-600" /> Flexible Progression
-                    </span>
-                    {formData.progressionRule === 'flexible' && (
-                      <CheckCircle2 size={15} className="text-emerald-600" />
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Learners can pick any unit or module under this branch freely in customizable order.
-                  </p>
-                </button>
-              </div>
-            </div>
+          {/* SECTION 1: UNIFIED STRUCTURE, PLACEMENT & LEARNING SERIES */}
+          <div className="pb-6 border-b border-slate-200 dark:border-slate-800">
+            <ProgrammeStructureSection
+              value={{
+                parentProgramId: formData.parentProgramId,
+                sortOrder: Number(formData.sortOrder) || 1,
+                nodeType: formData.nodeType,
+                containerRole: formData.containerRole,
+                canContainChildren: formData.canContainChildren,
+                isEnrollable: formData.isEnrollable,
+                isRequired: formData.isRequired,
+                showAsStandalone: formData.showAsStandalone,
+                progressionRule: formData.progressionRule,
+                prerequisiteProgramIds: formData.prerequisiteProgramIds,
+              }}
+              onChange={handleStructureChange}
+              programsMap={programsMap}
+              editingProgram={editingProgramRecord}
+              programmeTitlePreview={formData.title}
+              initialEditingParentId={initialLoadedParentId}
+            />
           </div>
 
           {/* SECTION 2: CORE IDENTITY */}
@@ -1612,81 +1431,21 @@ const AdminProgramForm: React.FC = () => {
             </div>
           </div>
 
-          {/* SECTION 4: PREREQUISITES */}
-          <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-black text-gray-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
-                  <Lock size={15} className="text-brand-red" />
-                  <span>3. Prerequisite Programmes (Optional)</span>
-                </h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Select programmes that a student must complete (or have Prior-Learning Recognition approved for) before unlocking this unit.
-                </p>
-              </div>
-              <input
-                type="text"
-                value={prereqSearch}
-                onChange={(e) => setPrereqSearch(e.target.value)}
-                placeholder="Filter prerequisites..."
-                className="px-3 py-1.5 text-xs border border-gray-300 rounded-lg dark:bg-slate-900 dark:border-slate-700 dark:text-white"
-              />
-            </div>
+          {/* SECTION 3B: TUTOR ASSIGNMENT & EARNINGS CONFIGURATION */}
+          <ProgrammeTutorEarningsEditor
+            assignments={formData.tutorAssignments}
+            onChange={(next) =>
+              setFormData((prev) => ({
+                ...prev,
+                tutorAssignments: next,
+              }))
+            }
+            programmeFee={formData.paymentRequired ? Number(formData.publicGroupAmount || 0) : 0}
+            programmeTitle={formData.title}
+            darkSurface={true}
+          />
 
-            {formData.prerequisiteProgramIds.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {formData.prerequisiteProgramIds.map((pid) => {
-                  const p = programsMap.get(pid);
-                  return (
-                    <span
-                      key={pid}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-red/10 text-brand-red text-xs font-bold"
-                    >
-                      <span>{p?.title || pid}</span>
-                      <button
-                        type="button"
-                        onClick={() => togglePrerequisite(pid)}
-                        className="hover:text-red-900"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  );
-                })}
-              </div>
-            )}
 
-            <div className="max-h-40 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-1.5 p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              {eligibleParentOptions
-                .filter(
-                  (opt) =>
-                    opt.program.id !== id &&
-                    (!prereqSearch.trim() ||
-                      opt.breadcrumbPath.toLowerCase().includes(prereqSearch.toLowerCase()))
-                )
-                .map((opt) => {
-                  const checked = formData.prerequisiteProgramIds.includes(opt.program.id);
-                  return (
-                    <label
-                      key={opt.program.id}
-                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
-                        checked
-                          ? 'bg-red-50 dark:bg-red-950/30 text-brand-red font-bold'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => togglePrerequisite(opt.program.id)}
-                        className="rounded border-gray-300 text-brand-red"
-                      />
-                      <span className="truncate">{opt.breadcrumbPath}</span>
-                    </label>
-                  );
-                })}
-            </div>
-          </div>
 
           {/* SESSIONS & SCHEDULE CONFIGURATION */}
           <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 space-y-4">
@@ -2061,6 +1820,60 @@ const AdminProgramForm: React.FC = () => {
                 />
               </div>
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Time-limited programmes with an End Date automatically transition to <strong>Completed / Concluded</strong> once the end date passes (blocking new enrolments while staying visible as historical).
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 cursor-pointer">
+                <div>
+                  <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                    Pause Programme
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Temporarily halts new enrolments and marks card as Paused
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  name="isPaused"
+                  checked={formData.isPaused}
+                  onChange={handleChange}
+                  className="w-4 h-4 rounded border-slate-300 text-amber-600"
+                />
+              </label>
+              <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <div>
+                  <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                    Mark Completed / Concluded
+                  </span>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Immediately ends active access and greys out card in Explore Programmes
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  name="manuallyCompleted"
+                  checked={formData.manuallyCompleted}
+                  onChange={handleChange}
+                  className="w-4 h-4 rounded border-slate-300 text-slate-600"
+                />
+              </label>
+            </div>
+            {formData.isPaused && (
+              <div className="text-xs">
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Pause Notice (Optional)
+                </label>
+                <input
+                  type="text"
+                  name="pausedReason"
+                  value={formData.pausedReason}
+                  onChange={handleChange}
+                  placeholder="e.g. Cohort intake paused until next term"
+                  className="w-full px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-8 py-4 border-t border-gray-100 dark:border-slate-800">

@@ -187,7 +187,11 @@ export const handler: Handler = async (event) => {
         queueQuery(database.collection("enrollments").where("parentId", "==", targetDocId).get()),
         queueQuery(database.collection("enrollment_requests").where("parentId", "==", targetDocId).get()),
         queueQuery(database.collection("enrollment_requests").where("parentEmail", "==", targetEmail).get()),
+        queueQuery(database.collection("enrollment_requests").where("studentId", "==", targetDocId).get()),
+        queueQuery(database.collection("enrollment_requests").where("linkedStudentId", "==", targetDocId).get()),
+        queueQuery(database.collection("enrollment_requests").where("studentDocId", "==", targetDocId).get()),
         queueQuery(database.collection("enrollmentRequests").where("parentId", "==", targetDocId).get()),
+        queueQuery(database.collection("enrollmentRequests").where("studentId", "==", targetDocId).get()),
         queueQuery(database.collection("student_requests").where("parentId", "==", targetDocId).get()),
         queueQuery(database.collection("student_requests").where("email", "==", targetEmail).get()),
         queueQuery(database.collection("jdiExamAttempts").where("studentUid", "==", targetDocId).get()),
@@ -206,6 +210,43 @@ export const handler: Handler = async (event) => {
       ];
 
       await Promise.allSettled(promises);
+
+      // Remove deleted student ID from any linked parent's children/linkedStudentIds arrays
+      const linkedParentId = String(targetData.parentId || targetData.parentUid || "").trim();
+      const idsToStrip = Array.from(
+        new Set(
+          [targetDocId, targetData.studentDocId, targetData.linkedStudentId, targetData.firebaseUid]
+            .map((v: any) => String(v || "").trim())
+            .filter(Boolean)
+        )
+      );
+      if (linkedParentId && idsToStrip.length > 0) {
+        for (const parentCol of ["parents", "users"]) {
+          try {
+            const pRef = database.collection(parentCol).doc(linkedParentId);
+            const pSnap = await pRef.get();
+            if (!pSnap.exists) continue;
+            const pData = pSnap.data() || {};
+            const patch: Record<string, any> = {};
+            let changed = false;
+            for (const arrField of ["children", "linkedStudentIds", "studentIds"]) {
+              if (!Array.isArray(pData[arrField])) continue;
+              const nextArr = pData[arrField].filter((item: any) => {
+                const cid = String(item && typeof item === "object" ? item.id || item.studentId : item || "").trim();
+                return !idsToStrip.includes(cid);
+              });
+              if (nextArr.length !== pData[arrField].length) {
+                patch[arrField] = nextArr;
+                changed = true;
+              }
+            }
+            if (changed) {
+              patch.updatedAt = new Date().toISOString();
+              await pRef.set(patch, { merge: true });
+            }
+          } catch {}
+        }
+      }
 
       // Deduplicate refs by path
       const uniqueRefsMap = new Map<string, FirebaseFirestore.DocumentReference>();

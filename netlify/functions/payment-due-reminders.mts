@@ -10,6 +10,7 @@ import {
   buildReminderDocumentId,
   evaluateSubscriptionState,
   formatLagosDate,
+  isHistoricalOrNonBillableProgrammeEntry,
   resolveScheduledReminderStage,
 } from '../../api/_lib/subscription-core';
 import { normalizeSubscriptionFromSource } from '../../api/_lib/subscription-service';
@@ -89,6 +90,18 @@ async function collectReminderCandidates(): Promise<ReminderCandidate[]> {
   const canonicalSnap = await adminDb.collection('billingSubscriptions').limit(1000).get();
   for (const docSnap of canonicalSnap.docs) {
     const raw = { id: docSnap.id, ...(docSnap.data() || {}) } as Record<string, any>;
+    const rawStatusUpper = asString(raw.status).toUpperCase();
+    if (
+      raw.accountDeleted === true ||
+      raw.deleted === true ||
+      raw.isDeleted === true ||
+      raw.archived === true ||
+      raw.completed === true ||
+      raw.reassigned === true ||
+      ['CANCELLED', 'CANCELED', 'COMPLETED', 'CONCLUDED', 'ARCHIVED', 'HISTORICAL', 'REASSIGNED', 'DELETED'].includes(rawStatusUpper)
+    ) {
+      continue;
+    }
     const accountType = (asString(raw.accountType).toUpperCase() || 'INDIVIDUAL_STUDENT') as BillingSubscriptionRecord['accountType'];
     const sub = normalizeSubscriptionFromSource({
       id: docSnap.id,
@@ -268,7 +281,12 @@ async function collectReminderCandidates(): Promise<ReminderCandidate[]> {
     if (candidatesById.has(subId)) continue;
     const e = eDoc.data() || {};
     const statusNorm = asString(e.enrollmentStatus).toUpperCase();
-    if (['REJECTED', 'CANCELLED', 'PENDING_ADMIN_REVIEW'].includes(statusNorm)) continue;
+    if (
+      ['REJECTED', 'CANCELLED', 'CANCELED', 'PENDING_ADMIN_REVIEW', 'COMPLETED', 'CONCLUDED', 'EXPIRED', 'HISTORICAL', 'REASSIGNED', 'ARCHIVED', 'INACTIVE'].includes(statusNorm) ||
+      isHistoricalOrNonBillableProgrammeEntry(e)
+    ) {
+      continue;
+    }
     const sub = normalizeSubscriptionFromSource({
       id: subId,
       accountType: 'STUDENT_SELF_FUNDED_PROGRAMME',

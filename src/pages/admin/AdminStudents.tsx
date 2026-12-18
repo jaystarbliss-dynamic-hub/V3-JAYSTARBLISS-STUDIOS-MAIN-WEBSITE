@@ -51,6 +51,7 @@ import { StudentProgrammePaymentsPanel } from '../../components/admin/StudentPro
 import { AdminStudentFamilyLinkCard } from '../../components/admin/AdminFamilyLinkingPanel';
 import { pickLatestStudentCodingLabOverride, type StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
 import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
+import { billingPost } from '../../lib/billing';
 
 export interface AssignedStudentTutor {
   tutorId: string;
@@ -196,6 +197,68 @@ const AdminStudents: React.FC = () => {
   const [editingAccessCode, setEditingAccessCode] = useState(false);
   const [accessCodeDraft, setAccessCodeDraft] = useState('');
   const [savingAccessCode, setSavingAccessCode] = useState(false);
+  const [editingNameStudent, setEditingNameStudent] = useState<UnifiedStudent | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingStudentName, setSavingStudentName] = useState(false);
+
+  const openEditNameModal = (student: UnifiedStudent) => {
+    setEditingNameStudent(student);
+    setNameDraft(student.fullName || '');
+  };
+
+  const handleSaveStudentName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingNameStudent) return;
+    const cleanName = nameDraft.trim().replace(/\s+/g, ' ');
+    if (cleanName.length < 2) {
+      toast.error('Please enter a valid student full name (at least 2 characters).');
+      return;
+    }
+
+    setSavingStudentName(true);
+    try {
+      let syncedViaServer = false;
+      try {
+        await billingPost('admin-student-update', {
+          studentId: editingNameStudent.id,
+          fullName: cleanName,
+          sourceCollection: editingNameStudent.docSource,
+        });
+        syncedViaServer = true;
+      } catch (serverErr: any) {
+        // Fallback to direct Firestore update if serverless function is unreachable in local dev
+        const msg = String(serverErr?.message || '');
+        if (/401|403|400/.test(msg)) {
+          throw serverErr;
+        }
+        const nowIso = new Date().toISOString();
+        const payload = { fullName: cleanName, name: cleanName, studentName: cleanName, updatedAt: nowIso };
+        await Promise.all([
+          updateDoc(doc(db, 'students', editingNameStudent.id), payload).catch(() => undefined),
+          updateDoc(doc(db, 'individualStudents', editingNameStudent.id), payload).catch(() => undefined),
+          updateDoc(doc(db, 'users', editingNameStudent.id), payload).catch(() => undefined),
+        ]);
+      }
+
+      const applyLocalName = (item: UnifiedStudent): UnifiedStudent =>
+        item.id === editingNameStudent.id ? { ...item, fullName: cleanName } : item;
+
+      setStudents((prev) => prev.map(applyLocalName));
+      setManagingStudent((prev) => (prev ? applyLocalName(prev) : null));
+      setInspectedStudent((prev) => (prev ? applyLocalName(prev) : null));
+      setEditingNameStudent(null);
+      setNameDraft('');
+      toast.success(
+        syncedViaServer
+          ? `Student name updated to "${cleanName}" across all linked records.`
+          : `Student name updated to "${cleanName}".`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not update student name. Please try again.');
+    } finally {
+      setSavingStudentName(false);
+    }
+  };
 
   // Forms — no hardcoded generic fallback tracks
   const [form, setForm] = useState({
@@ -879,6 +942,7 @@ const AdminStudents: React.FC = () => {
         assignedProgramIds: assignedUnitIds,
         assignedTrackIds: scope.selectedNodes.map((n) => n.id),
         enrolledRootProgramIds: rootIds,
+        enrolledSeriesIds: scope.enrolledSeriesIds,
         optionalProgramIds: form.optionalProgramIds,
         enrolledPrograms: selectedTitles,
         programId: scope.selectedNodes[0]?.id || null,
@@ -938,6 +1002,7 @@ const AdminStudents: React.FC = () => {
         assignedProgramIds: assignedUnitIds,
         assignedTrackIds: scope.selectedNodes.map((n) => n.id),
         enrolledRootProgramIds: rootIds,
+        enrolledSeriesIds: scope.enrolledSeriesIds,
         optionalProgramIds: form.optionalProgramIds,
         enrolledPrograms: selectedTitles,
         deliveryType: form.deliveryType,
@@ -2120,6 +2185,12 @@ const AdminStudents: React.FC = () => {
               },
             },
             {
+              id: 'edit-name',
+              label: 'Edit Student Name',
+              icon: <Edit2 size={14} />,
+              onClick: () => openEditNameModal(target),
+            },
+            {
               id: 'settings',
               label: 'Full Settings & Pathways',
               icon: <Settings size={14} />,
@@ -2897,6 +2968,25 @@ const AdminStudents: React.FC = () => {
                   <>
                     {/* Profile & Credentials Grid */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {/* Student Full Name (Editable) */}
+                      <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40 sm:col-span-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-zinc-400">
+                            Student Full Name
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openEditNameModal(managingStudent)}
+                            className="text-[11px] font-bold text-slate-700 dark:text-zinc-200 hover:border-[#B91C1C] hover:text-[#B91C1C] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit2 size={11} /> Edit Name
+                          </button>
+                        </div>
+                        <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white truncate">
+                          {managingStudent.fullName}
+                        </p>
+                      </div>
+
                       {/* Email */}
                       <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40">
                         <div className="flex items-center justify-between">
@@ -3691,6 +3781,88 @@ const AdminStudents: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Student Name Modal */}
+      {editingNameStudent && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-student-name-title"
+        >
+          <form
+            onSubmit={handleSaveStudentName}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-zinc-800">
+              <div>
+                <h2 id="edit-student-name-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                  Edit Student Name
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Syncs across student, parent, school, billing, and examination records.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingStudentName}
+                onClick={() => setEditingNameStudent(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                aria-label="Close edit name dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-edit-student-fullname"
+                  className="block text-xs font-semibold text-slate-700 dark:text-zinc-300"
+                >
+                  Corrected Full Name *
+                </label>
+                <input
+                  id="admin-edit-student-fullname"
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  disabled={savingStudentName}
+                  placeholder="Enter student full name"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-700 bg-white dark:bg-[#09090B] text-sm font-semibold text-slate-900 dark:text-white focus:border-[#B91C1C] outline-none"
+                />
+                {editingNameStudent.username && (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Account ID: <span className="font-mono">@{editingNameStudent.username}</span> (unchanged)
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
+                <button
+                  type="button"
+                  disabled={savingStudentName}
+                  onClick={() => setEditingNameStudent(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStudentName || nameDraft.trim().length < 2}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <Save size={13} />
+                  <span>{savingStudentName ? 'Saving…' : 'Save Name'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>

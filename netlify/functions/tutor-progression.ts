@@ -2,17 +2,22 @@ import { Handler } from "@netlify/functions";
 import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
 import {
   assertZeroFinancialMutation,
+  evaluateAllStudentSeriesProgressions,
   evaluateStudentStageProgression,
+  isDuplicateStageCompletion,
   sanitizeTutorStudentUpdate,
   validateTutorStageTransition,
   verifyTutorAssignedToStudent,
+  type SeriesProgressionStateRecord,
   type StudentProgressionHistoryRecord,
   type TutorProgressionActionType,
 } from "../../api/_lib/tutor-progression-core";
 import {
-  getRootCategoryId,
   buildProgramHierarchyIndex,
+  getRootCategoryId,
   normalizeProgramRecord,
+  partitionProgramsIntoPathways,
+  resolveProgramPathwayScope,
   type ProgramRecord,
 } from "../../src/lib/programHierarchy";
 
@@ -157,6 +162,24 @@ async function loadAllProgramRecords(): Promise<ProgramRecord[]> {
   return snap.docs.map((d) => normalizeProgramRecord(d.id, d.data()));
 }
 
+function normalizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((item) => {
+          if (typeof item === "string") return item.trim();
+          if (item && typeof item === "object") {
+            const obj = item as Record<string, unknown>;
+            return String(obj.programId || obj.programmeId || obj.id || "").trim();
+          }
+          return "";
+        })
+        .filter(Boolean)
+    )
+  );
+}
+
 export const handler: Handler = async (event) => {
   if (event.httpMethod !== "POST") {
     return jsonResponse(405, { error: "Method Not Allowed" });
@@ -187,25 +210,26 @@ export const handler: Handler = async (event) => {
       studentData.name || studentData.studentName || studentData.fullName || "Learner"
     ).trim();
 
+    const parentEmailNorm = String(studentData.parentEmail || "").trim().toLowerCase();
+    const studentEmailNorm = String(studentData.email || "").trim().toLowerCase();
+    const isStudentOwner =
+      caller.uid === studentId ||
+      caller.uid === String(studentData.userId || "") ||
+      caller.uid === String(studentData.firebaseUid || "") ||
+      caller.uid === String(studentData.parentId || "") ||
+      caller.uid === String(studentData.parentUid || "") ||
+      (Boolean(caller.email) &&
+        (caller.email === parentEmailNorm || caller.email === studentEmailNorm));
+
     // Read-only progression history retrieval (allowed for admin, assigned tutor, or the student/parent owner)
     if (action === "get_progression_history") {
-      const parentEmailNorm = String(studentData.parentEmail || "").trim().toLowerCase();
-      const studentEmailNorm = String(studentData.email || "").trim().toLowerCase();
-      const isStudentOwner =
-        caller.uid === studentId ||
-        caller.uid === String(studentData.userId || "") ||
-        caller.uid === String(studentData.firebaseUid || "") ||
-        caller.uid === String(studentData.parentId || "") ||
-        caller.uid === String(studentData.parentUid || "") ||
-        (Boolean(caller.email) &&
-          (caller.email === parentEmailNorm || caller.email === studentEmailNorm));
-
       if (!caller.isAdmin && !isStudentOwner) {
         if (!caller.isTutor) {
           return jsonResponse(403, { error: "Unauthorized to view progression history." });
         }
         const assignmentCheck = verifyTutorAssignedToStudent({
           tutorUid: caller.uid,
+          tutorEmail: caller.email,
           tutorDocIds: caller.tutorDocIds,
           tutorAssignedSchoolIds: caller.tutorAssignedSchoolIds,
           tutorAssignedStudentIds: caller.tutorAssignedStudentIds,
@@ -242,67 +266,146 @@ export const handler: Handler = async (event) => {
       });
     }
 
-    // Mutating actions require admin or assigned tutor
-    if (!caller.isTutor && !caller.isAdmin) {
-      return jsonResponse(403, {
-        error: "Only authorized tutors or administrators can manage programme progression.",
-      });
+    // Read-only multi-series progression state inspection
+    if (action === "get_student_progression_state") {
+      if (!caller.isAdmin && !isStudentOwner) {
+        if (!caller.isTutor) {
+          return jsonResponse(403, { error: "Unauthorized to view progression state." });
+        }
+        const assignmentCheck = verifyTutorAssignedToStudent({
+          tutorUid: caller.uid,
+          tutorEmail: caller.email,
+          tutorDocIds: caller.tutorDocIds,
+          tutorAssignedSchoolIds: caller.tutorAssignedSchoolIds,
+          tutorAssignedStudentIds: caller.tutorAssignedStudentIds,
+          tutorAssignedProgramIds: caller.tutorAssignedProgramIds,
+          studentId,
+          studentDoc: studentData,
+        });
+        if (!assignmentCheck.authorized) {
+          return jsonResponse(403, { error: assignmentCheck.reason });
+        }
+      }
+    } else {
+      // Mutating actions require admin or assigned tutor
+      if (!caller.isTutor && !caller.isAdmin) {
+        return jsonResponse(403, {
+          error: "Only authorized tutors or administrators can manage programme progression.",
+        });
+      }
     }
 
     const actorRole: "tutor" | "admin" = caller.isAdmin ? "admin" : "tutor";
 
-    // Block any financial field in the request body for tutors
-    assertZeroFinancialMutation(body, actorRole);
+    if (action !== "get_student_progression_state") {
+      // Block any financial field in the request body for tutors
+      assertZeroFinancialMutation(body, actorRole);
 
-    if (!caller.isAdmin) {
-      const assignmentCheck = verifyTutorAssignedToStudent({
-        tutorUid: caller.uid,
-        tutorDocIds: caller.tutorDocIds,
-        tutorAssignedSchoolIds: caller.tutorAssignedSchoolIds,
-        tutorAssignedStudentIds: caller.tutorAssignedStudentIds,
-        tutorAssignedProgramIds: caller.tutorAssignedProgramIds,
-        studentId,
-        studentDoc: studentData,
-      });
-      if (!assignmentCheck.authorized) {
-        return jsonResponse(403, { error: assignmentCheck.reason });
+      if (!caller.isAdmin) {
+        const assignmentCheck = verifyTutorAssignedToStudent({
+          tutorUid: caller.uid,
+          tutorEmail: caller.email,
+          tutorDocIds: caller.tutorDocIds,
+          tutorAssignedSchoolIds: caller.tutorAssignedSchoolIds,
+          tutorAssignedStudentIds: caller.tutorAssignedStudentIds,
+          tutorAssignedProgramIds: caller.tutorAssignedProgramIds,
+          studentId,
+          studentDoc: studentData,
+        });
+        if (!assignmentCheck.authorized) {
+          return jsonResponse(403, { error: assignmentCheck.reason });
+        }
       }
     }
 
     const allPrograms = await loadAllProgramRecords();
     const index = buildProgramHierarchyIndex(allPrograms);
 
-    // Gather existing completed stages from courseProgress + student doc
-    const progressSnap = await adminDb!
-      .collection("courseProgress")
-      .where("studentId", "==", studentId)
-      .get();
+    // Gather existing completed stages from courseProgress + student doc + seriesProgression map
+    const [progressSnap, priorLearningSnap, legacyEnrollSnap, snakeEnrollByStudentIdSnap] =
+      await Promise.all([
+        adminDb!.collection("courseProgress").where("studentId", "==", studentId).get(),
+        adminDb!.collection("priorLearningRecognitions").where("studentId", "==", studentId).get(),
+        adminDb!.collection("programmeEnrollments").where("studentId", "==", studentId).get(),
+        adminDb!.collection("programme_enrollments").where("studentId", "==", studentId).get(),
+      ]);
+
+    const studentUidCandidate = String(
+      studentData.userId || studentData.firebaseUid || studentId
+    ).trim();
+    const snakeEnrollByUidSnap =
+      studentUidCandidate && studentUidCandidate !== studentId
+        ? await adminDb!
+            .collection("programme_enrollments")
+            .where("studentUid", "==", studentUidCandidate)
+            .get()
+        : await adminDb!
+            .collection("programme_enrollments")
+            .where("studentUid", "==", studentId)
+            .get();
 
     const completedStageSet = new Set<string>(
-      Array.isArray(studentData.completedStageProgramIds)
-        ? studentData.completedStageProgramIds.map(String)
-        : []
+      normalizeStringArray(studentData.completedStageProgramIds)
     );
     progressSnap.docs.forEach((d) => {
       const p = d.data() || {};
       const status = String(p.status || "").toLowerCase();
-      if (status === "completed" || Number(p.progressPercent || 0) >= 100) {
+      if (
+        status === "completed" ||
+        Number(p.progressPercent || 0) >= 100 ||
+        Number(p.progress || 0) >= 100
+      ) {
         const pid = String(p.programId || p.courseId || "").trim();
         if (pid) completedStageSet.add(pid);
       }
     });
 
-    // Gather enrolled root programme IDs (commercial enrolment scope)
-    const enrolledRootIds = new Set<string>();
+    const existingSeriesProgressionMap: Record<string, SeriesProgressionStateRecord> =
+      studentData.seriesProgression && typeof studentData.seriesProgression === "object"
+        ? { ...(studentData.seriesProgression as Record<string, SeriesProgressionStateRecord>) }
+        : {};
+
+    Object.values(existingSeriesProgressionMap).forEach((entry) => {
+      if (Array.isArray(entry?.completedStageProgramIds)) {
+        entry.completedStageProgramIds.forEach((id) => {
+          const clean = String(id || "").trim();
+          if (clean) completedStageSet.add(clean);
+        });
+      }
+    });
+
+    // Gather approved Prior-Learning Recognition program IDs
+    const priorLearningApprovedSet = new Set<string>();
+    priorLearningSnap.docs.forEach((d) => {
+      const rec = d.data() || {};
+      if (String(rec.status || "").toUpperCase() === "APPROVED") {
+        const pid = String(rec.programId || rec.programmeId || "").trim();
+        if (pid) priorLearningApprovedSet.add(pid);
+      }
+    });
+
+    // Gather commercial enrolment scope (selectedProgramIds, enrolledSeriesIds, enrolledRootIds)
+    const selectedProgramSet = new Set<string>([
+      ...normalizeStringArray(studentData.selectedProgramIds),
+      ...normalizeStringArray(studentData.selectedPrograms),
+      ...normalizeStringArray(studentData.assignedProgramIds),
+      ...normalizeStringArray(studentData.assignedTrackIds),
+    ]);
+    const enrolledSeriesSet = new Set<string>(
+      normalizeStringArray(studentData.enrolledSeriesIds)
+    );
+    const enrolledRootIds = new Set<string>(
+      normalizeStringArray(studentData.enrolledRootProgramIds)
+        .map((id) => getRootCategoryId(id, index) || id)
+        .filter(Boolean)
+    );
+
     const rawEnrolledCandidates = [
       studentData.enrolledProgramId,
       studentData.programId,
-      ...(Array.isArray(studentData.enrolledProgramIds) ? studentData.enrolledProgramIds : []),
-      ...(Array.isArray(studentData.selectedPrograms)
-        ? studentData.selectedPrograms.map((p: any) =>
-            typeof p === "string" ? p : p?.programId || p?.id
-          )
-        : []),
+      ...normalizeStringArray(studentData.enrolledProgramIds),
+      ...Array.from(selectedProgramSet),
+      ...Array.from(enrolledSeriesSet),
     ]
       .map((v) => String(v || "").trim())
       .filter(Boolean);
@@ -312,38 +415,75 @@ export const handler: Handler = async (event) => {
       if (rootId) enrolledRootIds.add(rootId);
     }
 
-    // Also inspect programmeEnrollments for this student
-    const enrollmentSnap = await adminDb!
-      .collection("programmeEnrollments")
-      .where("studentId", "==", studentId)
-      .get();
-    enrollmentSnap.docs.forEach((d) => {
-      const e = d.data() || {};
-      const status = String(e.status || "").toUpperCase();
-      if (status !== "CANCELLED" && status !== "ARCHIVED") {
-        const pid = String(e.programmeId || e.programId || "").trim();
-        if (pid) {
-          const r = getRootCategoryId(pid, index);
-          if (r) enrolledRootIds.add(r);
+    const collectEnrollmentDocs = (docs: FirebaseFirestore.QueryDocumentSnapshot[]) => {
+      docs.forEach((d) => {
+        const e = d.data() || {};
+        const status = String(e.status || "").toUpperCase();
+        if (status !== "CANCELLED" && status !== "ARCHIVED" && status !== "REJECTED") {
+          const pid = String(e.programmeId || e.programId || "").trim();
+          if (pid) {
+            selectedProgramSet.add(pid);
+            const r = getRootCategoryId(pid, index);
+            if (r) enrolledRootIds.add(r);
+          }
         }
-      }
-    });
+      });
+    };
 
-    const assignedStageIds: string[] = Array.isArray(studentData.assignedStageProgramIds)
-      ? studentData.assignedStageProgramIds.map(String).filter(Boolean)
-      : [];
-    const currentStageId = String(
+    collectEnrollmentDocs(legacyEnrollSnap.docs);
+    collectEnrollmentDocs(snakeEnrollByStudentIdSnap.docs);
+    collectEnrollmentDocs(snakeEnrollByUidSnap.docs);
+
+    const assignedStageIds: string[] = Array.from(
+      new Set([
+        ...normalizeStringArray(studentData.assignedStageProgramIds),
+        ...normalizeStringArray(studentData.assignedProgramIds),
+        ...normalizeStringArray(studentData.assignedTrackIds),
+      ])
+    );
+    const optionalStageIds: string[] = normalizeStringArray(studentData.optionalProgramIds);
+
+    const globalCurrentStageId = String(
       studentData.currentStageProgramId ||
         studentData.programId ||
         assignedStageIds[0] ||
         ""
     ).trim();
 
+    if (action === "get_student_progression_state") {
+      const multiEval = evaluateAllStudentSeriesProgressions({
+        allPrograms,
+        selectedProgramIds: Array.from(selectedProgramSet),
+        assignedStageIds,
+        enrolledRootProgramIds: Array.from(enrolledRootIds),
+        enrolledSeriesIds: Array.from(enrolledSeriesSet),
+        completedStageIds: Array.from(completedStageSet),
+        priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+        optionalStageIds,
+        seriesProgressionMap: existingSeriesProgressionMap,
+        fallbackCurrentStageId: globalCurrentStageId || null,
+      });
+
+      return jsonResponse(200, {
+        ok: true,
+        seriesEvaluations: multiEval.seriesEvaluations,
+        standaloneEvaluations: multiEval.standaloneEvaluations,
+        seriesProgression: existingSeriesProgressionMap,
+        completedStageProgramIds: Array.from(completedStageSet),
+        priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+      });
+    }
+
     const nowIso = new Date().toISOString();
 
-    if (action === "mark_stage_completed" || action === "advance_to_next_stage" || action === "correct_progression_stage") {
+    if (
+      action === "mark_stage_completed" ||
+      action === "advance_to_next_stage" ||
+      action === "correct_progression_stage"
+    ) {
       const targetStageId = String(body.stageProgramId || body.targetStageId || "").trim();
       const nextStageId = String(body.nextStageProgramId || "").trim();
+      const requestedSeriesId = String(body.seriesId || body.pathwayId || "").trim() || null;
       const notes = String(body.notes || body.tutorComment || "").trim();
       const evidenceReference = String(body.evidenceReference || "").trim() || null;
       const completionDate = String(body.completionDate || nowIso).trim();
@@ -359,34 +499,145 @@ export const handler: Handler = async (event) => {
           ? "ADVANCE_TO_NEXT_STAGE"
           : "MARK_STAGE_COMPLETED";
 
+      const effectiveTargetId =
+        action === "advance_to_next_stage" && nextStageId ? nextStageId : targetStageId;
+      const targetScope = resolveProgramPathwayScope(effectiveTargetId, index);
+      const resolvedScopeKey =
+        targetScope?.kind === "series" ? targetScope.seriesProgram.id : effectiveTargetId;
+      const existingSeriesState = existingSeriesProgressionMap[resolvedScopeKey];
+
+      // Determine the current stage scoped strictly to this series/standalone unit
+      const scopeStageIdSet = new Set<string>(
+        targetScope?.kind === "series"
+          ? targetScope.orderedStages.map((s) => s.id)
+          : [effectiveTargetId]
+      );
+      const scopedCurrentStageId =
+        existingSeriesState?.currentStageProgramId &&
+        scopeStageIdSet.has(existingSeriesState.currentStageProgramId)
+          ? existingSeriesState.currentStageProgramId
+          : globalCurrentStageId && scopeStageIdSet.has(globalCurrentStageId)
+          ? globalCurrentStageId
+          : null;
+
+      // If advancing to nextStageId while also marking current stageProgramId completed, validate step 1 first
+      let validationCompletedIds = Array.from(completedStageSet);
+      if (
+        action === "advance_to_next_stage" &&
+        nextStageId &&
+        targetStageId !== nextStageId &&
+        body.markCurrentCompleted !== false
+      ) {
+        const currentCheck = validateTutorStageTransition({
+          allPrograms,
+          enrolledRootProgramIds: Array.from(enrolledRootIds),
+          selectedProgramIds: Array.from(selectedProgramSet),
+          enrolledSeriesIds: Array.from(enrolledSeriesSet),
+          assignedStageIds,
+          completedStageIds: validationCompletedIds,
+          priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+          optionalStageIds,
+          currentStageId: scopedCurrentStageId,
+          seriesId: requestedSeriesId,
+          targetStageId,
+          actionType: "MARK_STAGE_COMPLETED",
+          actorRole,
+        });
+        if (!currentCheck.allowed) {
+          return jsonResponse(400, {
+            ok: false,
+            code: currentCheck.code,
+            error: currentCheck.reason,
+          });
+        }
+        validationCompletedIds = Array.from(new Set([...validationCompletedIds, targetStageId]));
+      }
+
       const transitionValidation = validateTutorStageTransition({
         allPrograms,
         enrolledRootProgramIds: Array.from(enrolledRootIds),
+        selectedProgramIds: Array.from(selectedProgramSet),
+        enrolledSeriesIds: Array.from(enrolledSeriesSet),
         assignedStageIds,
-        completedStageIds: Array.from(completedStageSet),
-        currentStageId,
-        targetStageId: action === "advance_to_next_stage" && nextStageId ? nextStageId : targetStageId,
+        completedStageIds: validationCompletedIds,
+        priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+        optionalStageIds,
+        currentStageId: scopedCurrentStageId,
+        seriesId: requestedSeriesId,
+        targetStageId: effectiveTargetId,
         actionType,
         actorRole,
-        progressionRuleOverride:
-          studentData.progressionMode === "flexible" || studentData.progressionMode === "sequential"
-            ? studentData.progressionMode
-            : null,
       });
 
       if (!transitionValidation.allowed) {
         return jsonResponse(400, {
           ok: false,
           code: transitionValidation.code,
-          error: transitionValidation.message,
+          error: transitionValidation.reason,
+        });
+      }
+
+      const resolvedSeriesId =
+        transitionValidation.targetSeriesId || resolvedScopeKey || targetStageId;
+      const resolvedSeriesTitle =
+        transitionValidation.targetSeriesTitle ||
+        (targetScope?.kind === "series"
+          ? targetScope.seriesProgram.title
+          : index.byId.get(targetStageId)?.title || targetStageId);
+
+      // Idempotent duplicate completion guard — prevent duplicate studentProgressionHistory docs
+      const alreadyCompletedTarget = isDuplicateStageCompletion({
+        stageProgramId: targetStageId,
+        completedStageIds: Array.from(completedStageSet),
+        seriesCompletedStageIds: existingSeriesState?.completedStageProgramIds,
+      });
+
+      if (
+        action === "mark_stage_completed" &&
+        alreadyCompletedTarget &&
+        !body.autoAdvanceToNext
+      ) {
+        const evalExisting = evaluateStudentStageProgression({
+          allPrograms,
+          enrolledProgramIds: [resolvedSeriesId],
+          assignedStageIds,
+          completedStageIds: Array.from(completedStageSet),
+          priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+          optionalStageIds,
+          currentStageId: scopedCurrentStageId,
+          seriesId: targetScope?.kind === "series" ? resolvedSeriesId : null,
+          targetStageId,
+        });
+
+        return jsonResponse(200, {
+          ok: true,
+          alreadyCompleted: true,
+          seriesId: resolvedSeriesId,
+          seriesTitle: resolvedSeriesTitle,
+          currentStageProgramId:
+            evalExisting.currentStage?.id || scopedCurrentStageId || targetStageId,
+          currentStageTitle: evalExisting.currentStage?.title || "",
+          completedStageProgramIds: Array.from(completedStageSet),
+          seriesProgression: existingSeriesProgressionMap,
+          nextEligibleStage: evalExisting.nextEligibleStage
+            ? {
+                id: evalExisting.nextEligibleStage.id,
+                title: evalExisting.nextEligibleStage.title,
+              }
+            : null,
         });
       }
 
       const targetProg = index.byId.get(targetStageId);
-      const previousProg = currentStageId ? index.byId.get(currentStageId) : null;
+      const previousProg = scopedCurrentStageId
+        ? index.byId.get(scopedCurrentStageId)
+        : null;
 
       // Mark targetStageId completed in courseProgress when action is mark_stage_completed or advance_to_next_stage
-      if (action === "mark_stage_completed" || (action === "advance_to_next_stage" && body.markCurrentCompleted !== false)) {
+      if (
+        action === "mark_stage_completed" ||
+        (action === "advance_to_next_stage" && body.markCurrentCompleted !== false)
+      ) {
         completedStageSet.add(targetStageId);
         const progressDocId = `${studentId}_${targetStageId}`;
         await adminDb!
@@ -398,9 +649,12 @@ export const handler: Handler = async (event) => {
               studentName,
               programId: targetStageId,
               courseId: targetStageId,
+              seriesId: targetScope?.kind === "series" ? resolvedSeriesId : null,
               programTitle: targetProg?.title || "",
+              progress: 100,
               progressPercent: 100,
-              status: "completed",
+              selfProgress: 100,
+              status: "COMPLETED",
               completedAt: completionDate,
               completedByUid: caller.uid,
               completedByName: caller.displayName,
@@ -413,18 +667,22 @@ export const handler: Handler = async (event) => {
           );
       }
 
-      // Re-evaluate student stage progression to determine next stage
+      // Re-evaluate progression strictly within THIS series / standalone scope
       const evalAfter = evaluateStudentStageProgression({
         allPrograms,
-        enrolledProgramIds: Array.from(enrolledRootIds),
+        enrolledProgramIds: [resolvedSeriesId],
         assignedStageIds,
         completedStageIds: Array.from(completedStageSet),
+        priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+        optionalStageIds,
         currentStageId:
           action === "advance_to_next_stage" && nextStageId
             ? nextStageId
             : action === "correct_progression_stage"
             ? targetStageId
-            : currentStageId,
+            : scopedCurrentStageId,
+        seriesId: targetScope?.kind === "series" ? resolvedSeriesId : null,
+        targetStageId: effectiveTargetId,
       });
 
       const resolvedNewStage =
@@ -444,35 +702,83 @@ export const handler: Handler = async (event) => {
         ])
       );
 
-      // Update ONLY academic stage pointers on the student document — NEVER financial fields
-      const studentAcademicPatch = sanitizeTutorStudentUpdate(
-        {
+      // Update ONLY THIS series's entry in seriesProgression — sibling series remain 100% untouched!
+      const seriesStageIds = evalAfter.orderedStages.map((s) => s.id);
+      const seriesStageIdSet = new Set(seriesStageIds);
+      const seriesCompletedIds = Array.from(completedStageSet).filter((id) =>
+        seriesStageIdSet.has(id)
+      );
+      const seriesAssignedIds = Array.from(
+        new Set([
+          ...(existingSeriesState?.assignedStageProgramIds || []),
+          ...seriesStageIds.filter((id) => updatedAssignedStageIds.includes(id)),
+          targetStageId,
+          ...(resolvedNewStage?.id && seriesStageIdSet.has(resolvedNewStage.id)
+            ? [resolvedNewStage.id]
+            : []),
+        ])
+      );
+
+      const updatedSeriesProgressionMap: Record<string, SeriesProgressionStateRecord> = {
+        ...existingSeriesProgressionMap,
+        [resolvedSeriesId]: {
+          seriesId: resolvedSeriesId,
+          seriesTitle: resolvedSeriesTitle,
+          scopeKind: evalAfter.scopeKind,
+          progressionRule: evalAfter.progressionRule,
           currentStageProgramId: resolvedNewStage?.id || targetStageId,
           currentStageTitle: resolvedNewStage?.title || targetProg?.title || "",
-          completedStageProgramIds: Array.from(completedStageSet),
-          assignedStageProgramIds: updatedAssignedStageIds,
-          lastProgressionUpdatedAt: nowIso,
-          lastProgressionUpdatedByUid: caller.uid,
-          lastProgressionUpdatedByName: caller.displayName,
+          completedStageProgramIds: seriesCompletedIds,
+          assignedStageProgramIds: seriesAssignedIds,
+          updatedAt: nowIso,
         },
-        actorRole
+      };
+
+      const updatedEnrolledSeriesIds = Array.from(
+        new Set([
+          ...Array.from(enrolledSeriesSet),
+          ...(evalAfter.scopeKind === "series" ? [resolvedSeriesId] : []),
+        ])
       );
+
+      // Update ONLY academic stage pointers on the student document — NEVER financial fields
+      const rawAcademicPatch: Record<string, unknown> = {
+        currentStageProgramId: resolvedNewStage?.id || targetStageId,
+        currentStageTitle: resolvedNewStage?.title || targetProg?.title || "",
+        completedStageProgramIds: Array.from(completedStageSet),
+        assignedStageProgramIds: updatedAssignedStageIds,
+        enrolledSeriesIds: updatedEnrolledSeriesIds,
+        seriesProgression: updatedSeriesProgressionMap,
+        lastProgressionUpdatedAt: nowIso,
+        lastProgressionUpdatedByUid: caller.uid,
+        lastProgressionUpdatedByName: caller.displayName,
+        updatedAt: nowIso,
+      };
+
+      assertZeroFinancialMutation(rawAcademicPatch, actorRole);
+      const studentAcademicPatch = sanitizeTutorStudentUpdate(rawAcademicPatch, actorRole);
 
       await studentResolved.ref.set(studentAcademicPatch, { merge: true });
 
-      // Ensure new current stage has an active courseProgress entry if not already completed
+      // Ensure new current stage within THIS series has an active courseProgress entry if not already completed
       if (resolvedNewStage && !completedStageSet.has(resolvedNewStage.id)) {
         const nextProgressId = `${studentId}_${resolvedNewStage.id}`;
-        const existingNextSnap = await adminDb!.collection("courseProgress").doc(nextProgressId).get();
+        const existingNextSnap = await adminDb!
+          .collection("courseProgress")
+          .doc(nextProgressId)
+          .get();
         if (!existingNextSnap.exists) {
           await adminDb!.collection("courseProgress").doc(nextProgressId).set({
             studentId,
             studentName,
             programId: resolvedNewStage.id,
             courseId: resolvedNewStage.id,
+            seriesId: evalAfter.scopeKind === "series" ? resolvedSeriesId : null,
             programTitle: resolvedNewStage.title,
+            progress: 10,
             progressPercent: 10,
-            status: "in_progress",
+            selfProgress: 10,
+            status: "CURRENT",
             startedAt: nowIso,
             unlockedByUid: caller.uid,
             unlockedByName: caller.displayName,
@@ -498,7 +804,9 @@ export const handler: Handler = async (event) => {
         parentId: studentData.parentId ? String(studentData.parentId) : null,
         rootProgramId: rootId || targetStageId,
         rootProgramName: rootProg?.title || targetProg?.title || "",
-        previousStageId: previousProg?.id || currentStageId || null,
+        seriesId: evalAfter.scopeKind === "series" ? resolvedSeriesId : null,
+        seriesTitle: resolvedSeriesTitle,
+        previousStageId: previousProg?.id || scopedCurrentStageId || null,
         previousStageName: previousProg?.title || null,
         newStageId: resolvedNewStage?.id || targetStageId,
         newStageName: resolvedNewStage?.title || targetProg?.title || "",
@@ -510,10 +818,10 @@ export const handler: Handler = async (event) => {
         notes:
           notes ||
           (actionType === "MARK_STAGE_COMPLETED"
-            ? `Marked "${targetProg?.title || targetStageId}" as completed.`
+            ? `Marked "${targetProg?.title || targetStageId}" as completed in "${resolvedSeriesTitle}".`
             : actionType === "ADVANCE_TO_NEXT_STAGE"
-            ? `Advanced learner to "${resolvedNewStage?.title || targetStageId}".`
-            : `Updated stage progression to "${resolvedNewStage?.title || targetStageId}".`),
+            ? `Advanced learner to "${resolvedNewStage?.title || targetStageId}" in "${resolvedSeriesTitle}".`
+            : `Updated stage progression to "${resolvedNewStage?.title || targetStageId}" in "${resolvedSeriesTitle}".`),
         evidenceReference,
         createdAt: nowIso,
       };
@@ -522,10 +830,14 @@ export const handler: Handler = async (event) => {
 
       return jsonResponse(200, {
         ok: true,
+        alreadyCompleted: false,
+        seriesId: resolvedSeriesId,
+        seriesTitle: resolvedSeriesTitle,
         historyRecord,
         currentStageProgramId: studentAcademicPatch.currentStageProgramId,
         currentStageTitle: studentAcademicPatch.currentStageTitle,
         completedStageProgramIds: studentAcademicPatch.completedStageProgramIds,
+        seriesProgression: updatedSeriesProgressionMap,
         nextEligibleStage: evalAfter.nextEligibleStage
           ? {
               id: evalAfter.nextEligibleStage.id,
@@ -543,57 +855,110 @@ export const handler: Handler = async (event) => {
         body.progressionMode === "flexible" ? "flexible" : "sequential";
       const notes = String(body.notes || "").trim();
 
-      // Verify all requested stages belong to an enrolled root programme for tutors
+      // Verify all requested stages belong to an enrolled pathway/root for tutors
       for (const sid of requestedStageIds) {
         const check = validateTutorStageTransition({
           allPrograms,
           enrolledRootProgramIds: Array.from(enrolledRootIds),
+          selectedProgramIds: Array.from(selectedProgramSet),
+          enrolledSeriesIds: Array.from(enrolledSeriesSet),
           assignedStageIds,
           completedStageIds: Array.from(completedStageSet),
-          currentStageId,
+          priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+          optionalStageIds,
+          currentStageId: globalCurrentStageId,
           targetStageId: sid,
           actionType: "ASSIGN_STAGE",
           actorRole,
-          progressionRuleOverride: "flexible",
         });
-        if (!check.allowed && check.code === "REQUIRES_ADMIN_ENROLLMENT") {
+        if (
+          !check.allowed &&
+          (check.code === "REQUIRES_ADMIN_ENROLLMENT" ||
+            check.code === "INVALID_STAGE_CONTAINER" ||
+            check.code === "STAGE_NOT_FOUND")
+        ) {
           return jsonResponse(400, {
             ok: false,
             code: check.code,
-            error: check.message,
+            error: check.reason,
           });
         }
       }
 
-      const evalAfter = evaluateStudentStageProgression({
-        allPrograms,
-        enrolledProgramIds: Array.from(enrolledRootIds),
-        assignedStageIds: requestedStageIds,
-        completedStageIds: Array.from(completedStageSet),
-        currentStageId,
-        progressionRuleOverride: progressionMode,
-      });
-
-      const resolvedCurrent =
-        evalAfter.currentStage ||
-        (requestedStageIds[0] ? index.byId.get(requestedStageIds[0]) || null : null);
-
-      const studentAcademicPatch = sanitizeTutorStudentUpdate(
-        {
-          assignedStageProgramIds: requestedStageIds,
-          progressionMode,
-          currentStageProgramId: resolvedCurrent?.id || currentStageId,
-          currentStageTitle: resolvedCurrent?.title || "",
-          pathwayNotes: notes,
-          pathwayConfiguredByUid: caller.uid,
-          pathwayConfiguredByRole: actorRole,
-          pathwayUpdatedAt: nowIso,
-        },
-        actorRole
+      const partitioned = partitionProgramsIntoPathways(
+        requestedStageIds.length > 0 ? requestedStageIds : Array.from(selectedProgramSet),
+        index
       );
+      const nextSeriesProgressionMap: Record<string, SeriesProgressionStateRecord> = {
+        ...existingSeriesProgressionMap,
+      };
+
+      for (const sp of partitioned.seriesPathways) {
+        const existingEntry = nextSeriesProgressionMap[sp.seriesId];
+        const seriesEval = evaluateStudentStageProgression({
+          allPrograms,
+          enrolledProgramIds: [sp.seriesId],
+          assignedStageIds: sp.stages.map((s) => s.id),
+          completedStageIds: Array.from(completedStageSet),
+          priorLearningApprovedIds: Array.from(priorLearningApprovedSet),
+          optionalStageIds,
+          currentStageId: existingEntry?.currentStageProgramId || null,
+          seriesId: sp.seriesId,
+        });
+        const spStageSet = new Set(seriesEval.orderedStages.map((s) => s.id));
+        nextSeriesProgressionMap[sp.seriesId] = {
+          seriesId: sp.seriesId,
+          seriesTitle: sp.seriesProgram.title,
+          scopeKind: "series",
+          progressionRule: seriesEval.progressionRule,
+          currentStageProgramId: seriesEval.currentStage?.id || sp.stages[0]?.id || null,
+          currentStageTitle: seriesEval.currentStage?.title || sp.stages[0]?.title || null,
+          completedStageProgramIds: Array.from(completedStageSet).filter((id) =>
+            spStageSet.has(id)
+          ),
+          assignedStageProgramIds: sp.stages.map((s) => s.id),
+          updatedAt: nowIso,
+        };
+      }
+
+      const firstSeriesEval = partitioned.seriesPathways[0]
+        ? nextSeriesProgressionMap[partitioned.seriesPathways[0].seriesId]
+        : null;
+      const resolvedCurrentId =
+        firstSeriesEval?.currentStageProgramId ||
+        requestedStageIds[0] ||
+        globalCurrentStageId;
+      const resolvedCurrentTitle =
+        firstSeriesEval?.currentStageTitle ||
+        (resolvedCurrentId ? index.byId.get(resolvedCurrentId)?.title || "" : "");
+
+      const rawAcademicPatch: Record<string, unknown> = {
+        assignedStageProgramIds: requestedStageIds,
+        enrolledSeriesIds: Array.from(
+          new Set([...Array.from(enrolledSeriesSet), ...partitioned.enrolledSeriesIds])
+        ),
+        seriesProgression: nextSeriesProgressionMap,
+        currentStageProgramId: resolvedCurrentId,
+        currentStageTitle: resolvedCurrentTitle,
+        lastProgressionUpdatedAt: nowIso,
+        lastProgressionUpdatedByUid: caller.uid,
+        lastProgressionUpdatedByName: caller.displayName,
+        updatedAt: nowIso,
+      };
+      if (actorRole === "admin") {
+        rawAcademicPatch.progressionMode = progressionMode;
+        rawAcademicPatch.pathwayNotes = notes;
+        rawAcademicPatch.pathwayConfiguredByUid = caller.uid;
+        rawAcademicPatch.pathwayConfiguredByRole = actorRole;
+        rawAcademicPatch.pathwayUpdatedAt = nowIso;
+      }
+
+      assertZeroFinancialMutation(rawAcademicPatch, actorRole);
+      const studentAcademicPatch = sanitizeTutorStudentUpdate(rawAcademicPatch, actorRole);
 
       await studentResolved.ref.set(studentAcademicPatch, { merge: true });
 
+      const rootId = resolvedCurrentId ? getRootCategoryId(resolvedCurrentId, index) : "";
       const historyRef = adminDb!.collection("studentProgressionHistory").doc();
       const historyRecord: StudentProgressionHistoryRecord = {
         id: historyRef.id,
@@ -602,12 +967,16 @@ export const handler: Handler = async (event) => {
         studentSourceCollection: studentResolved.collectionName,
         schoolId: studentData.schoolId ? String(studentData.schoolId) : null,
         parentId: studentData.parentId ? String(studentData.parentId) : null,
-        rootProgramId: evalAfter.rootProgramId || currentStageId,
-        rootProgramName: evalAfter.rootProgramName || "",
-        previousStageId: currentStageId || null,
-        previousStageName: currentStageId ? index.byId.get(currentStageId)?.title || null : null,
-        newStageId: resolvedCurrent?.id || currentStageId,
-        newStageName: resolvedCurrent?.title || "",
+        rootProgramId: rootId || resolvedCurrentId,
+        rootProgramName: (rootId ? index.byId.get(rootId)?.title : "") || "",
+        seriesId: partitioned.seriesPathways[0]?.seriesId || null,
+        seriesTitle: partitioned.seriesPathways[0]?.seriesProgram.title || null,
+        previousStageId: globalCurrentStageId || null,
+        previousStageName: globalCurrentStageId
+          ? index.byId.get(globalCurrentStageId)?.title || null
+          : null,
+        newStageId: resolvedCurrentId,
+        newStageName: resolvedCurrentTitle,
         actionType: "ASSIGN_STAGE",
         completionDate: null,
         tutorId: caller.uid,
@@ -615,7 +984,7 @@ export const handler: Handler = async (event) => {
         actorRole,
         notes:
           notes ||
-          `Configured ${requestedStageIds.length} stage(s) in ${progressionMode} mode.`,
+          `Configured ${requestedStageIds.length} stage(s) across ${partitioned.seriesPathways.length} series.`,
         evidenceReference: null,
         createdAt: nowIso,
       };
@@ -626,6 +995,8 @@ export const handler: Handler = async (event) => {
         historyRecord,
         currentStageProgramId: studentAcademicPatch.currentStageProgramId,
         currentStageTitle: studentAcademicPatch.currentStageTitle,
+        seriesProgression: nextSeriesProgressionMap,
+        enrolledSeriesIds: studentAcademicPatch.enrolledSeriesIds,
       });
     }
 

@@ -142,7 +142,13 @@ export function getDefaultAdminDb(): Firestore | null {
   if (cachedDefaultDb) return cachedDefaultDb;
   const app = getAdminApp();
   if (!app) return null;
-  cachedDefaultDb = getFirestore(app);
+  const instance = getFirestore(app);
+  try {
+    instance.settings({ ignoreUndefinedProperties: true });
+  } catch {
+    // Firestore instance settings already applied in warm serverless runtime
+  }
+  cachedDefaultDb = instance;
   return cachedDefaultDb;
 }
 
@@ -151,7 +157,13 @@ export function getLegacyNamedAdminDb(): Firestore | null {
   const app = getAdminApp();
   if (!app) return null;
   try {
-    cachedLegacyNamedDb = getFirestore(app, LEGACY_NAMED_DATABASE_ID);
+    const instance = getFirestore(app, LEGACY_NAMED_DATABASE_ID);
+    try {
+      instance.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Firestore instance settings already applied
+    }
+    cachedLegacyNamedDb = instance;
     return cachedLegacyNamedDb;
   } catch {
     return null;

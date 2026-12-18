@@ -14,9 +14,14 @@ import {
   previewBranchMove,
   getProgramBreadcrumbs,
   getAllDescendants,
+  getExistingPrimaryParentPrograms,
+  getSelectableChildParents,
+  resolveParentPlacementContext,
+  buildCanonicalStructureValues,
   slugifyTitle,
   type ProgramRecord,
   type ProgramNodeType,
+  type ProgrammeBehaviourOption,
 } from '../../../lib/programHierarchy';
 import {
   CATEGORY_OPTIONS,
@@ -53,8 +58,12 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
 
   useEffect(() => {
     if (!program) return;
-    setDestinationParentId(program.parentProgramId || 'root-technology-programme');
-  }, [program]);
+    setDestinationParentId(
+      program.parentProgramId && programsMap.has(program.parentProgramId)
+        ? program.parentProgramId
+        : ''
+    );
+  }, [program, programsMap]);
 
   if (!program) return null;
 
@@ -143,6 +152,7 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
                   onChange={(e) => setDestinationParentId(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl text-slate-900 font-semibold"
                 >
+                  <option value="">Select destination parent programme...</option>
                   {candidateTargets.map(
                     ({ prog, path, isSelf, isDescendant, disallowsChildren }) => {
                       let suffix = `[${NODE_TYPE_META[prog.nodeType].badgeLabel}]`;
@@ -457,69 +467,113 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
   onSaveProgramme,
 }) => {
   const [step, setStep] = useState<number>(1);
-  const [title, setTitle] = useState('Robotics Fundamentals');
+  const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState('DIGITAL_AND_TECHNOLOGY');
   const [parentProgramId, setParentProgramId] = useState(
-    initialParentId || 'prog-smart-techies'
+    initialParentId && programsMap.has(initialParentId) ? initialParentId : ''
   );
-  const [shortDescription, setShortDescription] = useState(
-    'Hands-on robotics, sensors, and embedded programming for young innovators.'
-  );
-  const [nodeType, setNodeType] = useState<ProgramNodeType>('ENROLLABLE');
+  const [shortDescription, setShortDescription] = useState('');
+  const [behaviour, setBehaviour] = useState<ProgrammeBehaviourOption>('STANDARD_ENROLLABLE');
+  const [isLearningSeriesContainer, setIsLearningSeriesContainer] = useState(false);
   const [deliveryFormat, setDeliveryFormat] = useState<'ONLINE' | 'PHYSICAL' | 'HYBRID'>(
     'HYBRID'
   );
   const [duration, setDuration] = useState('8 weeks');
   const [priceAmount, setPriceAmount] = useState<number>(35000);
-  const [modulesText, setModulesText] = useState(
-    'Introduction to Robotics & Sensors\nMicrocontroller Logic & Actuators\nAutonomous Robot Build'
-  );
+  const [modulesText, setModulesText] = useState('');
   const [hasCodingLab, setHasCodingLab] = useState(false);
   const [hasEdclub, setHasEdclub] = useState(false);
   const [hasLiveClasses, setHasLiveClasses] = useState(true);
   const [hasAssessments, setHasAssessments] = useState(true);
   const [hasResources, setHasResources] = useState(true);
+  const [validationError, setValidationError] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setStep(1);
-      setParentProgramId(initialParentId || 'prog-smart-techies');
+      setTitle('');
+      setShortDescription('');
+      setModulesText('');
+      setBehaviour('STANDARD_ENROLLABLE');
+      setIsLearningSeriesContainer(false);
+      setValidationError('');
+      setParentProgramId(
+        initialParentId && programsMap.has(initialParentId) ? initialParentId : ''
+      );
       setHasCodingLab(false);
       setHasEdclub(false);
       setHasLiveClasses(true);
       setHasAssessments(true);
       setHasResources(true);
     }
-  }, [isOpen, initialParentId]);
+  }, [isOpen, initialParentId, programsMap]);
 
-  const eligibleParents = useMemo(() => {
-    const list: Array<{ id: string; title: string }> = [];
-    for (const p of programsMap.values()) {
-      if (!p.isArchived && p.canContainChildren) {
-        list.push({ id: p.id, title: p.title });
+  const primaryParents = useMemo(
+    () => getExistingPrimaryParentPrograms(programsMap),
+    [programsMap]
+  );
+
+  const placementContext = useMemo(
+    () => resolveParentPlacementContext(parentProgramId || null, programsMap),
+    [parentProgramId, programsMap]
+  );
+
+  const selectedPrimaryId = placementContext.primaryParent?.id || '';
+
+  const nestedSubParents = useMemo(() => {
+    if (!selectedPrimaryId) return [];
+    const results: Array<{ id: string; title: string; path: string }> = [];
+    const walk = (pid: string, depth: number) => {
+      if (depth > 8) return;
+      const children = getSelectableChildParents(pid, programsMap);
+      for (const child of children) {
+        results.push({
+          id: child.id,
+          title: child.title,
+          path: getProgramBreadcrumbs(child.id, programsMap)
+            .slice(1)
+            .map((b) => b.title)
+            .join(' → '),
+        });
+        walk(child.id, depth + 1);
       }
-    }
-    return list;
-  }, [programsMap]);
+    };
+    walk(selectedPrimaryId, 0);
+    return results;
+  }, [selectedPrimaryId, programsMap]);
 
   if (!isOpen) return null;
 
   const handleComplete = () => {
     if (!title.trim()) {
+      setValidationError('Please enter a programme title.');
       setStep(1);
       return;
     }
+    if (!parentProgramId || !programsMap.has(parentProgramId)) {
+      setValidationError('Please select one of the primary parent programmes first.');
+      setStep(1);
+      return;
+    }
+    const canonical = buildCanonicalStructureValues({
+      behaviour,
+      isLearningSeriesContainer: behaviour !== 'STANDARD_ENROLLABLE' && isLearningSeriesContainer,
+      progressionRule: 'sequential',
+    });
+    const nodeType: ProgramNodeType = canonical.nodeType;
     onSaveProgramme(
       {
         title: title.trim(),
         slug: slugifyTitle(title.trim()),
         categoryId,
-        parentProgramId: parentProgramId || null,
+        parentProgramId,
         shortDescription: shortDescription.trim(),
         fullDescription: shortDescription.trim(),
         nodeType,
-        canContainChildren: nodeType !== 'ENROLLABLE',
-        isEnrollable: nodeType !== 'CONTAINER',
+        containerRole: canonical.containerRole,
+        canContainChildren: canonical.canContainChildren,
+        isEnrollable: canonical.isEnrollable,
+        progressionRule: canonical.progressionRule,
         deliveryFormat,
         deliveryMode: getDeliveryFormatLabel(deliveryFormat),
         duration,
@@ -617,6 +671,11 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
           <div className="sm:col-span-7 p-6 space-y-4 text-xs">
             {step === 1 && (
               <>
+                {validationError && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[#B91C1C] font-semibold">
+                    {validationError}
+                  </div>
+                )}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1.5">
                     Programme Title <span className="text-[#B91C1C]">*</span>
@@ -624,11 +683,59 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                   <input
                     type="text"
                     value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Robotics Fundamentals"
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      if (validationError) setValidationError('');
+                    }}
+                    placeholder="Enter programme title"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
                   />
                 </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1.5">
+                    Primary Parent Programme <span className="text-[#B91C1C]">*</span>
+                  </label>
+                  <select
+                    value={selectedPrimaryId}
+                    onChange={(e) => {
+                      setParentProgramId(e.target.value);
+                      if (validationError) setValidationError('');
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                  >
+                    <option value="">Select primary parent programme...</option>
+                    {primaryParents.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedPrimaryId && nestedSubParents.length > 0 && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1.5">
+                      Sub-Group / Series Placement (Optional)
+                    </label>
+                    <select
+                      value={parentProgramId === selectedPrimaryId ? '' : parentProgramId}
+                      onChange={(e) => {
+                        setParentProgramId(e.target.value || selectedPrimaryId);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                    >
+                      <option value="">
+                        Place directly under {placementContext.primaryParent?.title}
+                      </option>
+                      {nestedSubParents.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.path || sub.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1.5">
@@ -646,23 +753,6 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                     ))}
                   </select>
                 </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
-                    Parent Programme
-                  </label>
-                  <select
-                    value={parentProgramId}
-                    onChange={(e) => setParentProgramId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
-                  >
-                    {eligibleParents.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </>
             )}
 
@@ -670,18 +760,42 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
               <>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1.5">
-                    Node Type
+                    Programme Behaviour
                   </label>
                   <select
-                    value={nodeType}
-                    onChange={(e) => setNodeType(e.target.value as ProgramNodeType)}
+                    value={behaviour}
+                    onChange={(e) => {
+                      const next = e.target.value as ProgrammeBehaviourOption;
+                      setBehaviour(next);
+                      if (next === 'STANDARD_ENROLLABLE') {
+                        setIsLearningSeriesContainer(false);
+                      }
+                    }}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900"
                   >
-                    <option value="ENROLLABLE">Enrollable Unit</option>
-                    <option value="HYBRID">Hybrid Programme</option>
-                    <option value="CONTAINER">Container Folder</option>
+                    <option value="STANDARD_ENROLLABLE">Standard Enrollable Programme</option>
+                    <option value="ORGANISATIONAL_GROUP">Ordinary Programme Group (Container)</option>
+                    <option value="HYBRID">Hybrid Programme (Enrollable + Sub-Programmes)</option>
                   </select>
                 </div>
+                {behaviour !== 'STANDARD_ENROLLABLE' && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isLearningSeriesContainer}
+                      onChange={(e) => setIsLearningSeriesContainer(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#B91C1C]"
+                    />
+                    <span>
+                      <span className="font-bold text-slate-800 block">
+                        Classify as a Learning Series
+                      </span>
+                      <span className="text-[11px] text-slate-500 block">
+                        Leave unchecked for an ordinary grouping folder without series progression.
+                      </span>
+                    </span>
+                  </label>
+                )}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1.5">
                     Short Description
@@ -690,6 +804,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                     rows={3}
                     value={shortDescription}
                     onChange={(e) => setShortDescription(e.target.value)}
+                    placeholder="Brief overview of what students learn..."
                     className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-900"
                   />
                 </div>

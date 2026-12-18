@@ -30,11 +30,12 @@ import {
   getAllDescendants,
   getDirectChildren,
   getProgramBreadcrumbs,
+  resolveProgramContainerRole,
   type ProgramTreeNode,
 } from '../../../lib/programHierarchy';
 import {
-  NODE_TYPE_META,
   getCategoryLabel,
+  getContainerRoleLabel,
   getDeliveryFormatLabel,
   getProgramCoverImage,
   type PreviewProgramRecord,
@@ -214,6 +215,29 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
               </span>
             )}
           </div>
+          {!prog.isPrimaryRoot && (
+            <span
+              className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                resolveProgramContainerRole(prog, programsMap) === 'series'
+                  ? 'bg-blue-50 text-blue-700'
+                  : prog.nodeType === 'CONTAINER'
+                  ? 'bg-amber-50 text-amber-700'
+                  : prog.nodeType === 'HYBRID'
+                  ? 'bg-indigo-50 text-indigo-700'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {resolveProgramContainerRole(prog, programsMap) === 'series'
+                ? 'Series'
+                : prog.nodeType === 'CONTAINER'
+                ? 'Branch'
+                : prog.nodeType === 'HYBRID'
+                ? 'Hybrid'
+                : getContainerRoleLabel(prog, programsMap) === 'Standalone Programme'
+                ? 'Standalone'
+                : 'Stage'}
+            </span>
+          )}
         </div>
 
         {/* Render Nested Children with vertical tree guide line */}
@@ -329,7 +353,7 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                           {selectedProgram.isPublished ? 'Published' : 'Draft'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                          {NODE_TYPE_META[selectedProgram.nodeType]?.badgeLabel}
+                          {getContainerRoleLabel(selectedProgram, programsMap)}
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 mt-1 leading-relaxed">
@@ -431,9 +455,9 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                             </span>
                           </div>
                           <div className="py-2 flex items-center justify-between gap-3">
-                            <span className="text-slate-500 font-medium">Type:</span>
+                            <span className="text-slate-500 font-medium">Classification:</span>
                             <span className="font-bold text-slate-900 text-right">
-                              {NODE_TYPE_META[selectedProgram.nodeType]?.badgeLabel || 'Hybrid'}
+                              {getContainerRoleLabel(selectedProgram, programsMap)}
                             </span>
                           </div>
                           <div className="py-2 flex items-center justify-between gap-3">
@@ -448,7 +472,10 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                             <span className="text-slate-500 font-medium">Price:</span>
                             <span className="font-extrabold text-indigo-950 font-mono text-right">
                               {selectedProgram.nodeType === 'CONTAINER'
-                                ? 'Branch Container'
+                                ? resolveProgramContainerRole(selectedProgram, programsMap) ===
+                                  'series'
+                                  ? 'Learning Series'
+                                  : 'Branch Container'
                                 : `₦${(
                                     selectedProgram.publicGroupPricing?.amount ??
                                     selectedProgram.price ??
@@ -459,7 +486,10 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                           <div className="py-2 flex items-center justify-between gap-3">
                             <span className="text-slate-500 font-medium">Progression:</span>
                             <span className="font-bold text-slate-900 capitalize text-right">
-                              {selectedProgram.progressionRule || 'Sequential'}
+                              {selectedProgram.nodeType === 'CONTAINER' &&
+                              resolveProgramContainerRole(selectedProgram, programsMap) === 'branch'
+                                ? 'Organisational Branch (No shared sequence)'
+                                : selectedProgram.progressionRule || 'Sequential'}
                             </span>
                           </div>
                           <div className="py-2 flex items-center justify-between gap-3">
@@ -525,7 +555,7 @@ export const ProgrammeHierarchyView: React.FC<ProgrammeHierarchyViewProps> = ({
                                     {child.title}
                                   </div>
                                   <div className="text-[11px] text-slate-500">
-                                    {NODE_TYPE_META[child.nodeType]?.badgeLabel} •{' '}
+                                    {getContainerRoleLabel(child, programsMap)} •{' '}
                                     {child.duration || '4 Weeks'}
                                   </div>
                                 </div>

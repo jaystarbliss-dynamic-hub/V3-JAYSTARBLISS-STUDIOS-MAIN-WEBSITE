@@ -1134,6 +1134,211 @@ export const PortalCourses: React.FC = () => {
               )}
             </div>
           )}
+          {/* INDEPENDENT LEARNING SERIES & STANDALONE PROGRAMMES OVERVIEW */}
+          {pathwaySummary &&
+            (pathwaySummary.seriesPathways.length > 0 ||
+              pathwaySummary.standaloneUnits.length > 0) && (
+              <section className="space-y-4">
+                {pathwaySummary.seriesPathways.length > 0 && (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-[#14284B] dark:text-white flex items-center gap-1.5">
+                        <FolderTree size={15} className="text-[#B91C1C]" />
+                        <span>
+                          Learning Series Pathways ({pathwaySummary.seriesPathways.length})
+                        </span>
+                      </h2>
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        Each series progresses independently along its own sequence
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {pathwaySummary.seriesPathways.map((series) => (
+                        <div
+                          key={series.seriesId}
+                          className="rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 p-4 space-y-3 shadow-2xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              {series.parentBranch && (
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500 truncate">
+                                  {series.parentBranch.title}
+                                </p>
+                              )}
+                              <h3 className="text-sm font-extrabold text-[#14284B] dark:text-white truncate">
+                                {series.seriesProgram.title}
+                              </h3>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[10px] font-bold text-slate-700 dark:text-zinc-300 capitalize">
+                                {series.progressionRule}
+                              </span>
+                              <span className="text-xs font-extrabold text-[#B91C1C] dark:text-red-400 tabular-nums">
+                                {series.progressPercent}%
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                            <div
+                              className="h-full bg-[#B91C1C] transition-all"
+                              style={{ width: `${series.progressPercent}%` }}
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            {series.stages.map((st, sIdx) => {
+                              const isDone =
+                                st.selfStatus === 'COMPLETED' ||
+                                st.selfStatus === 'PRIOR_LEARNING_APPROVED';
+                              const isCurrent =
+                                series.currentStage?.program.id === st.program.id;
+                              const isLocked = st.isLockedByPrerequisite;
+                              const matchingMod = modules.find((m) => m.id === st.program.id);
+                              return (
+                                <button
+                                  key={st.program.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (matchingMod) setSelectedId(matchingMod.id);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 transition-colors ${
+                                    matchingMod ? 'cursor-pointer' : 'cursor-default'
+                                  } ${
+                                    isCurrent
+                                      ? 'border-[#B91C1C]/40 bg-red-50/40 dark:bg-[#B91C1C]/10'
+                                      : isDone
+                                      ? 'border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20'
+                                      : isLocked
+                                      ? 'border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 opacity-75'
+                                      : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] hover:border-slate-300 dark:hover:border-zinc-700'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-zinc-800 text-[10px] font-extrabold text-slate-700 dark:text-zinc-300 flex items-center justify-center shrink-0 tabular-nums">
+                                      {sIdx + 1}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <span className="font-bold text-[#14284B] dark:text-white block truncate">
+                                        {st.program.title}
+                                      </span>
+                                      {isLocked && st.missingPrerequisites.length > 0 && (
+                                        <span className="text-[10px] text-amber-700 dark:text-amber-400 block truncate">
+                                          Unlocks after:{' '}
+                                          {st.missingPrerequisites
+                                            .map((p) => p.title)
+                                            .join(', ')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <span
+                                    className={`inline-flex items-center gap-1 text-[10px] font-bold shrink-0 ${
+                                      isDone
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : isCurrent
+                                        ? 'text-[#B91C1C] dark:text-red-400'
+                                        : isLocked
+                                        ? 'text-slate-400 dark:text-zinc-500'
+                                        : !st.isRequiredForStudent
+                                        ? 'text-slate-500 dark:text-zinc-400'
+                                        : 'text-slate-600 dark:text-zinc-300'
+                                    }`}
+                                  >
+                                    {isDone ? (
+                                      <>
+                                        <CheckCircle2 size={12} />
+                                        <span>
+                                          {st.selfStatus === 'PRIOR_LEARNING_APPROVED'
+                                            ? 'Prior Credit'
+                                            : 'Completed'}
+                                        </span>
+                                      </>
+                                    ) : isLocked ? (
+                                      <>
+                                        <Lock size={11} />
+                                        <span>Locked</span>
+                                      </>
+                                    ) : isCurrent ? (
+                                      <span>Current</span>
+                                    ) : !st.isRequiredForStudent ? (
+                                      <span>Optional</span>
+                                    ) : (
+                                      <span>Upcoming</span>
+                                    )}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {pathwaySummary.standaloneUnits.length > 0 && (
+                  <div className="rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 p-4 space-y-2.5 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-[#14284B] dark:text-white flex items-center gap-1.5">
+                        <BookOpen size={15} className="text-[#14284B] dark:text-zinc-300" />
+                        <span>
+                          Standalone Programmes ({pathwaySummary.standaloneUnits.length})
+                        </span>
+                      </h2>
+                      <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        Tracked independently alongside your series
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {pathwaySummary.standaloneUnits.map((unit) => {
+                        const isDone =
+                          unit.selfStatus === 'COMPLETED' ||
+                          unit.selfStatus === 'PRIOR_LEARNING_APPROVED';
+                        const matchingMod = modules.find((m) => m.id === unit.program.id);
+                        return (
+                          <button
+                            key={unit.program.id}
+                            type="button"
+                            onClick={() => {
+                              if (matchingMod) setSelectedId(matchingMod.id);
+                            }}
+                            className={`text-left p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-[#18181B] flex items-center justify-between gap-2 ${
+                              matchingMod
+                                ? 'hover:border-[#B91C1C]/40 cursor-pointer'
+                                : 'cursor-default'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-[#14284B] dark:text-white truncate">
+                                {unit.program.title}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                                {unit.breadcrumbPath}
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[10px] font-bold shrink-0 tabular-nums ${
+                                isDone
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : unit.isLockedByPrerequisite
+                                  ? 'text-slate-400'
+                                  : 'text-[#B91C1C] dark:text-red-400'
+                              }`}
+                            >
+                              {isDone ? 'Completed' : `${unit.selfProgress}%`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
           {/* MASTER-DETAIL 2-COLUMN TRACKS WORKSPACE */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT COLUMN: Your Learning Tracks Selector */}

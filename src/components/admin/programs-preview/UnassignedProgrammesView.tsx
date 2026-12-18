@@ -109,7 +109,11 @@ export const UnassignedProgrammesView: React.FC<UnassignedProgrammesViewProps> =
 
   const handleOpenAssignModal = (prog: PreviewProgramRecord) => {
     setReviewingProgram(prog);
-    setSelectedParentId(prog.suggestedParentId || 'root-technology-programme');
+    setSelectedParentId(
+      prog.suggestedParentId && programsMap.has(prog.suggestedParentId)
+        ? prog.suggestedParentId
+        : ''
+    );
   };
 
   const handleConfirmPlacement = () => {
@@ -430,6 +434,7 @@ export const UnassignedProgrammesView: React.FC<UnassignedProgrammesViewProps> =
                   onChange={(e) => setSelectedParentId(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-md text-[#0F172A] font-medium focus:outline-hidden focus:ring-2 focus:ring-[#1E293B]"
                 >
+                  <option value="">Select confirmed parent programme...</option>
                   {eligibleParents.map(({ prog, breadcrumbPath }) => (
                     <option key={prog.id} value={prog.id}>
                       {breadcrumbPath} [{NODE_TYPE_META[prog.nodeType].shortLabel}]

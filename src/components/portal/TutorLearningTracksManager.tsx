@@ -111,6 +111,8 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
   const [showProgressionHistory, setShowProgressionHistory] = useState(false);
   const [stageActionModal, setStageActionModal] = useState<{
     mode: 'mark_stage_completed' | 'advance_to_next_stage';
+    seriesId?: string | null;
+    seriesTitle?: string | null;
     currentStageNode: ComputedProgramNodeProgress;
     nextStageNode: ComputedProgramNodeProgress | null;
   } | null>(null);
@@ -278,6 +280,7 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
             : 'students',
         schoolId: currentStudent.schoolId || null,
         parentId: currentStudent.parentId || null,
+        seriesId: stageActionModal.seriesId || null,
         stageProgramId: stageActionModal.currentStageNode.program.id,
         nextStageProgramId: stageActionModal.nextStageNode?.program.id || null,
         previousStageId: stageActionModal.currentStageNode.program.id,
@@ -713,22 +716,37 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
                         type="button"
                         disabled={isUpdating}
                         onClick={() => {
-                          const nextCandidate =
-                            pathwaySummary.nextRecommendedUnits.find(
-                              (u) => u.program.id !== node.program.id && !u.isLockedByPrerequisite
-                            ) || null;
+                          const matchedSeries = pathwaySummary.seriesPathways.find((sp) =>
+                            sp.stages.some((st) => st.program.id === node.program.id)
+                          );
+                          let nextCandidate: ComputedProgramNodeProgress | null = null;
+                          if (matchedSeries) {
+                            const idxInSeries = matchedSeries.stages.findIndex(
+                              (st) => st.program.id === node.program.id
+                            );
+                            const remainingInSeries = matchedSeries.stages
+                              .slice(idxInSeries + 1)
+                              .filter(
+                                (st) =>
+                                  st.selfStatus !== 'COMPLETED' &&
+                                  st.selfStatus !== 'PRIOR_LEARNING_APPROVED'
+                              );
+                            nextCandidate = remainingInSeries[0] || null;
+                          }
                           setStageCompletionDate(new Date().toISOString().slice(0, 10));
                           setStageActionNotes(node.tutorNotes || '');
                           setStageActionEvidence(node.evidenceReference || '');
                           setStageAutoAdvance(Boolean(nextCandidate));
                           setStageActionModal({
                             mode: 'mark_stage_completed',
+                            seriesId: matchedSeries?.seriesId || null,
+                            seriesTitle: matchedSeries?.seriesProgram.title || node.program.title,
                             currentStageNode: node,
                             nextStageNode: nextCandidate,
                           });
                         }}
                         className="px-2.5 py-1.5 rounded-lg bg-[#14284B] text-white text-[11px] font-bold hover:bg-[#0F172A] cursor-pointer"
-                        title="Mark stage as completed and optionally advance to next stage"
+                        title="Mark stage as completed within its series"
                       >
                         Mark Completed
                       </button>
@@ -976,159 +994,252 @@ export const TutorLearningTracksManager: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Part 2: Active Stage, Completed Stages & Next Eligible Stage Quick Progression Bar */}
-      {currentStudent && pathwaySummary.rootBranches.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-slate-50/80 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800">
-          {/* Card 1: Current Active Stage */}
-          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-                Current Active Stage
-              </div>
-              {pathwaySummary.currentUnits[0] ? (
-                <>
-                  <div className="text-sm font-black text-slate-900 dark:text-white mt-1">
-                    {pathwaySummary.currentUnits[0].program.title}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                    {pathwaySummary.currentUnits[0].breadcrumbPath}
-                  </div>
-                </>
-              ) : (
-                <div className="text-xs font-semibold text-slate-500 mt-1">
-                  All assigned stages completed
+      {/* Series-Scoped Multi-Pathway & Standalone Progression Cards */}
+      {currentStudent &&
+        (pathwaySummary.seriesPathways.length > 0 || pathwaySummary.standaloneUnits.length > 0) && (
+          <div className="space-y-4">
+            {pathwaySummary.seriesPathways.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
+                    <GitBranch size={14} className="text-[#B91C1C]" />
+                    <span>
+                      Active Learning Series ({pathwaySummary.seriesPathways.length})
+                    </span>
+                  </h4>
+                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Each series tracks its own stage progression independently
+                  </span>
                 </div>
-              )}
-            </div>
-            {pathwaySummary.currentUnits[0] && (
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const current = pathwaySummary.currentUnits[0];
-                    const next =
-                      pathwaySummary.nextRecommendedUnits.find(
-                        (u) => u.program.id !== current.program.id && !u.isLockedByPrerequisite
-                      ) || null;
-                    setStageCompletionDate(new Date().toISOString().slice(0, 10));
-                    setStageActionNotes(current.tutorNotes || '');
-                    setStageActionEvidence(current.evidenceReference || '');
-                    setStageAutoAdvance(Boolean(next));
-                    setStageActionModal({
-                      mode: 'mark_stage_completed',
-                      currentStageNode: current,
-                      nextStageNode: next,
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14284B] text-white text-xs font-bold hover:bg-[#0F172A] cursor-pointer"
-                >
-                  <CheckCircle2 size={13} />
-                  <span>Mark as Completed</span>
-                </button>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                  {pathwaySummary.seriesPathways.map((series) => {
+                    const currentInSeries = series.currentStage;
+                    const idxCurrent = currentInSeries
+                      ? series.stages.findIndex(
+                          (st) => st.program.id === currentInSeries.program.id
+                        )
+                      : -1;
+                    const nextInSeries =
+                      idxCurrent >= 0
+                        ? series.stages
+                            .slice(idxCurrent + 1)
+                            .find(
+                              (st) =>
+                                st.selfStatus !== 'COMPLETED' &&
+                                st.selfStatus !== 'PRIOR_LEARNING_APPROVED'
+                            ) || null
+                        : series.nextEligibleStage;
+
+                    return (
+                      <div
+                        key={series.seriesId}
+                        className="p-4 rounded-xl bg-slate-50/80 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            {series.parentBranch && (
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500 truncate">
+                                {series.parentBranch.title}
+                              </div>
+                            )}
+                            <div className="text-sm font-black text-slate-900 dark:text-white truncate">
+                              {series.seriesProgram.title}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 text-[10px] font-bold text-blue-700 dark:text-blue-300 capitalize">
+                              {series.progressionRule}
+                            </span>
+                            <span className="text-xs font-extrabold text-slate-700 dark:text-zinc-200 tabular-nums">
+                              {series.completedRequiredCount}/{series.totalRequiredCount}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-zinc-800 overflow-hidden">
+                          <div
+                            className="h-full bg-[#B91C1C] transition-all"
+                            style={{ width: `${series.progressPercent}%` }}
+                          />
+                        </div>
+
+                        {/* Ordered Stages Strip */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {series.stages.map((st, idx) => {
+                            const isDone =
+                              st.selfStatus === 'COMPLETED' ||
+                              st.selfStatus === 'PRIOR_LEARNING_APPROVED';
+                            const isCurr = currentInSeries?.program.id === st.program.id;
+                            const isLocked = st.isLockedByPrerequisite;
+                            return (
+                              <span
+                                key={st.program.id}
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                                  isDone
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50 text-emerald-700 dark:text-emerald-300'
+                                    : isCurr
+                                    ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900/50 text-[#B91C1C] dark:text-red-300'
+                                    : isLocked
+                                    ? 'bg-slate-100 dark:bg-zinc-900 border-slate-200 dark:border-zinc-800 text-slate-400 dark:text-zinc-500'
+                                    : 'bg-white dark:bg-[#111114] border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                {isDone ? (
+                                  <CheckCircle2 size={11} />
+                                ) : isLocked ? (
+                                  <Lock size={10} />
+                                ) : null}
+                                <span>
+                                  {idx + 1}. {st.program.title}
+                                </span>
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        {/* Series-Scoped Actions */}
+                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 dark:border-zinc-800">
+                          <div className="text-[11px] text-slate-600 dark:text-zinc-400 min-w-0">
+                            {series.isCompleted ? (
+                              <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                Series completed
+                              </span>
+                            ) : currentInSeries ? (
+                              <span>
+                                Current:{' '}
+                                <strong className="text-slate-900 dark:text-white">
+                                  {currentInSeries.program.title}
+                                </strong>
+                                {nextInSeries ? ` · Next: ${nextInSeries.program.title}` : ''}
+                              </span>
+                            ) : (
+                              <span>No active stage</span>
+                            )}
+                          </div>
+
+                          {currentInSeries && !series.isCompleted && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                                  setStageActionNotes(currentInSeries.tutorNotes || '');
+                                  setStageActionEvidence(currentInSeries.evidenceReference || '');
+                                  setStageAutoAdvance(Boolean(nextInSeries));
+                                  setStageActionModal({
+                                    mode: 'mark_stage_completed',
+                                    seriesId: series.seriesId,
+                                    seriesTitle: series.seriesProgram.title,
+                                    currentStageNode: currentInSeries,
+                                    nextStageNode: nextInSeries,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14284B] text-white text-[11px] font-bold hover:bg-[#0F172A] cursor-pointer"
+                              >
+                                <CheckCircle2 size={12} />
+                                <span>Mark Completed</span>
+                              </button>
+                              {nextInSeries && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                                    setStageActionNotes(currentInSeries.tutorNotes || '');
+                                    setStageActionEvidence(currentInSeries.evidenceReference || '');
+                                    setStageAutoAdvance(true);
+                                    setStageActionModal({
+                                      mode: 'advance_to_next_stage',
+                                      seriesId: series.seriesId,
+                                      seriesTitle: series.seriesProgram.title,
+                                      currentStageNode: currentInSeries,
+                                      nextStageNode: nextInSeries,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#B91C1C] text-white text-[11px] font-bold hover:bg-[#991B1B] cursor-pointer"
+                                >
+                                  <ArrowRight size={12} />
+                                  <span>Advance</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Card 2: Next Eligible Stage */}
-          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-black uppercase tracking-wider text-[#14284B] dark:text-zinc-300">
-                Next Eligible Stage
-              </div>
-              {(() => {
-                const current = pathwaySummary.currentUnits[0];
-                const nextCandidate = pathwaySummary.nextRecommendedUnits.find(
-                  (u) => !current || u.program.id !== current.program.id
-                );
-                if (!nextCandidate) {
-                  return (
-                    <div className="text-xs font-semibold text-slate-500 mt-1">
-                      No additional pending stages in current scope
-                    </div>
-                  );
-                }
-                return (
-                  <>
-                    <div className="text-sm font-black text-slate-900 dark:text-white mt-1">
-                      {nextCandidate.program.title}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                      {nextCandidate.breadcrumbPath}
-                    </div>
-                    {nextCandidate.isLockedByPrerequisite && (
-                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 mt-1 flex items-center gap-1">
-                        <Lock size={11} />
-                        <span>
-                          Unlocks after:{' '}
-                          {nextCandidate.missingPrerequisites.map((m) => m.title).join(', ')}
-                        </span>
+            {pathwaySummary.standaloneUnits.length > 0 && (
+              <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-zinc-300">
+                    Standalone Programmes ({pathwaySummary.standaloneUnits.length})
+                  </h4>
+                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Independent of sibling learning series
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {pathwaySummary.standaloneUnits.map((unit) => {
+                    const isDone =
+                      unit.selfStatus === 'COMPLETED' ||
+                      unit.selfStatus === 'PRIOR_LEARNING_APPROVED';
+                    return (
+                      <div
+                        key={unit.program.id}
+                        className="p-3 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {unit.program.title}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
+                            {unit.selfProgress}% · {unit.selfStatus.replace(/_/g, ' ')}
+                          </div>
+                        </div>
+                        {!isDone && !unit.isLockedByPrerequisite ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStageCompletionDate(new Date().toISOString().slice(0, 10));
+                              setStageActionNotes(unit.tutorNotes || '');
+                              setStageActionEvidence(unit.evidenceReference || '');
+                              setStageAutoAdvance(false);
+                              setStageActionModal({
+                                mode: 'mark_stage_completed',
+                                seriesId: null,
+                                seriesTitle: unit.program.title,
+                                currentStageNode: unit,
+                                nextStageNode: null,
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#14284B] text-white text-[10px] font-bold hover:bg-[#0F172A] shrink-0 cursor-pointer"
+                          >
+                            Mark Completed
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
+                            {isDone ? 'Completed' : 'Locked'}
+                          </span>
+                        )}
                       </div>
-                    )}
-                  </>
-                );
-              })()}
-            </div>
-            {(() => {
-              const current = pathwaySummary.currentUnits[0];
-              const nextCandidate = pathwaySummary.nextRecommendedUnits.find(
-                (u) => !current || u.program.id !== current.program.id
-              );
-              if (!current || !nextCandidate) return null;
-              return (
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStageCompletionDate(new Date().toISOString().slice(0, 10));
-                      setStageActionNotes(current.tutorNotes || '');
-                      setStageActionEvidence(current.evidenceReference || '');
-                      setStageAutoAdvance(true);
-                      setStageActionModal({
-                        mode: 'advance_to_next_stage',
-                        currentStageNode: current,
-                        nextStageNode: nextCandidate,
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] text-white text-xs font-bold hover:bg-[#991B1B] cursor-pointer"
-                  >
-                    <ArrowRight size={13} />
-                    <span>Advance to Next Stage</span>
-                  </button>
+                    );
+                  })}
                 </div>
-              );
-            })()}
-          </div>
-
-          {/* Card 3: Completed Stages Summary */}
-          <div className="p-3.5 rounded-xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-col justify-between gap-2">
-            <div>
-              <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                Completed Stages ({pathwaySummary.completedUnitsList.length})
               </div>
-              {pathwaySummary.completedUnitsList.length === 0 ? (
-                <div className="text-xs text-slate-500 mt-1">
-                  No stages marked completed yet.
-                </div>
-              ) : (
-                <div className="mt-1.5 space-y-1 max-h-24 overflow-y-auto">
-                  {pathwaySummary.completedUnitsList.slice(0, 4).map((doneNode) => (
-                    <div
-                      key={doneNode.program.id}
-                      className="text-xs font-bold text-slate-800 dark:text-zinc-200 flex items-center gap-1.5"
-                    >
-                      <CheckCircle2 size={12} className="text-emerald-600 shrink-0" />
-                      <span className="truncate">{doneNode.program.title}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-              Academic progression never alters billing or tuition balances.
+            )}
+
+            <div className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center justify-between px-1">
+              <span>
+                Completed Stages: <strong>{pathwaySummary.completedUnitsList.length}</strong>
+              </span>
+              <span>Academic progression never alters billing or tuition balances.</span>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Part 2: Immutable Progression Audit History Drawer */}
       {showProgressionHistory && currentStudent && (

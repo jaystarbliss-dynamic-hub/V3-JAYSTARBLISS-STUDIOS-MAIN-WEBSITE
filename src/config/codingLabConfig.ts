@@ -145,7 +145,7 @@ export const CODING_LAB_CONFIG = {
         ? import.meta.env.VITE_CODING_LAB_SOURCE_REPO_URL.trim()
         : null,
     independentProductNotice:
-      'Jaystarbliss Coding Lab is an original 3D visual programming learning environment powered by Blockly (Apache-2.0) and Three.js (MIT). Legacy Scratch archive review uses self-hosted open-source Scratch technology and is not affiliated with or endorsed by the Scratch Foundation or TurboWarp.',
+      'Coding Lab is an original 3D visual programming learning environment powered by Blockly (Apache-2.0) and Three.js (MIT). Legacy Scratch archive review uses self-hosted open-source Scratch technology and is not affiliated with or endorsed by the Scratch Foundation or TurboWarp.',
     requiredScratchAttribution:
       'Scratch is developed by the Scratch Foundation and its partners and affiliates. See https://scratch.org/.',
   },

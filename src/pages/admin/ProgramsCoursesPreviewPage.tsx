@@ -5,7 +5,9 @@ import {
   normalizeProgramRecord,
   getDirectChildren,
   generateHierarchyMigrationPreview,
+  previewBranchMove,
   slugifyTitle,
+  wouldCreateHierarchyCycle,
 } from '../../lib/programHierarchy';
 import {
   createBackupSnapshot,
@@ -271,16 +273,58 @@ export const ProgramsCoursesPreviewPage: React.FC<ProgramsCoursesWorkspaceProps>
     );
   };
 
+  const handleTogglePause = (prog: PreviewProgramRecord) => {
+    const nextPaused = !Boolean(prog.isPaused);
+    const nowIso = new Date().toISOString();
+    setPrograms((prev) =>
+      prev.map((p) => {
+        if (p.id !== prog.id) return p;
+        const updated: PreviewProgramRecord = {
+          ...p,
+          isPaused: nextPaused,
+          pausedAt: nextPaused ? nowIso : null,
+          pausedReason: nextPaused ? p.pausedReason || 'Paused by administrator' : null,
+          updatedAt: nowIso,
+        };
+        if (onPersistProgram) {
+          Promise.resolve(onPersistProgram(updated)).catch((err) => {
+            console.error('Failed to update pause status:', err);
+            showToast('Could not update pause status in Firestore.');
+          });
+        }
+        return updated;
+      })
+    );
+    showToast(`"${prog.title}" has been ${nextPaused ? 'paused' : 'resumed'}.`);
+  };
+
   const handleConfirmMove = (programId: string, newParentProgramId: string | null) => {
+    const cycleCheck = wouldCreateHierarchyCycle(programId, newParentProgramId, programsMap);
+    if (cycleCheck.invalid) {
+      showToast(
+        cycleCheck.reason ||
+          'Invalid move: a programme cannot be moved under itself or one of its own descendants.'
+      );
+      return;
+    }
+    const movePreview = previewBranchMove(programId, newParentProgramId, programsMap);
+    if (!movePreview.valid) {
+      showToast(movePreview.error || 'Move rejected due to hierarchy constraint.');
+      return;
+    }
+
     setPrograms((prev) => {
       const targetSiblings = getDirectChildren(newParentProgramId, prev);
+      const nextOrder = targetSiblings.length + 1;
       const updated = prev.map((p) =>
         p.id === programId
           ? {
               ...p,
               parentProgramId: newParentProgramId,
               isUnassigned: !newParentProgramId && !p.isPrimaryRoot,
-              sortOrder: targetSiblings.length + 1,
+              sortOrder: nextOrder,
+              order: nextOrder,
+              stageNumber: nextOrder,
               updatedAt: new Date().toISOString(),
             }
           : p
@@ -338,9 +382,11 @@ export const ProgramsCoursesPreviewPage: React.FC<ProgramsCoursesWorkspaceProps>
       const orderMap = new Map<string, number>();
       reorderedIds.forEach((id, idx) => orderMap.set(id, idx + 1));
 
-      const next = prev.map((p) =>
-        orderMap.has(p.id) ? { ...p, sortOrder: orderMap.get(p.id)! } : p
-      );
+      const next = prev.map((p) => {
+        if (!orderMap.has(p.id)) return p;
+        const pos = orderMap.get(p.id)!;
+        return { ...p, sortOrder: pos, order: pos, stageNumber: pos };
+      });
       if (onPersistBatchPrograms) void onPersistBatchPrograms(next);
       return next;
     });
@@ -851,6 +897,7 @@ export const ProgramsCoursesPreviewPage: React.FC<ProgramsCoursesWorkspaceProps>
           onMoveProgram={(prog) => setMovingProgramId(prog.id)}
           onRenameProgram={(prog) => setRenamingProgramId(prog.id)}
           onTogglePublish={handleTogglePublish}
+          onTogglePause={handleTogglePause}
           onRequestArchiveToggle={(prog) => setArchivingProgramId(prog.id)}
           onNavigateToSection={(sec) => {
             if (sec === 'unassigned') {

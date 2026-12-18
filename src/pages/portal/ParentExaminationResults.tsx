@@ -428,6 +428,48 @@ export default function ParentExaminationResults() {
                     <strong className="text-slate-900 dark:text-white">Teacher Remarks:</strong> {result.feedback}
                   </div>
                 )}
+                {Array.isArray(result.questionResults) && result.questionResults.length > 0 && (
+                  <details className="mt-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3 text-xs">
+                    <summary className="cursor-pointer font-bold text-slate-800 dark:text-slate-200 select-none">
+                      View Question Breakdown ({result.questionResults.length} item{result.questionResults.length === 1 ? "" : "s"})
+                    </summary>
+                    <div className="mt-2.5 space-y-2">
+                      {result.questionResults.map((qr: any, idx: number) => {
+                        const qMeta = Array.isArray(result.questions)
+                          ? result.questions.find((q: any) => String(q?.id) === String(qr?.questionId))
+                          : null;
+                        const promptText = qr?.prompt || qMeta?.prompt || `Question ${idx + 1}`;
+                        const ansText = qr?.answer ?? result.answers?.[qr?.questionId];
+                        const expectedText = qr?.correctAnswer || qMeta?.correctAnswer;
+                        return (
+                          <div
+                            key={String(qr?.questionId || idx)}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                Q{idx + 1}. {String(promptText)}
+                              </span>
+                              <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
+                                {qr?.pointsAwarded ?? 0} / {qr?.maxPoints ?? qMeta?.points ?? 0}
+                              </span>
+                            </div>
+                            {ansText !== undefined && String(ansText).trim() !== "" && (
+                              <p className="text-slate-600 dark:text-slate-300">
+                                <span className="font-semibold">Student Answer:</span> {String(ansText)}
+                              </p>
+                            )}
+                            {expectedText && (
+                              <p className="text-emerald-700 dark:text-emerald-400">
+                                <span className="font-semibold">Expected Answer:</span> {String(expectedText)}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                )}
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
                   <span>Submitted: {formatDate(result.submittedAt)}</span>
                   <button

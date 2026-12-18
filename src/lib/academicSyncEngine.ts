@@ -670,19 +670,30 @@ export async function resolveParentLinkedChildren(
   const snaps = await Promise.all(queryPromises);
   const enrollmentDocs: Array<{ id: string; data: Record<string, any> }> = [];
 
+  const isInactiveChild = (d: Record<string, any>) => {
+    if (!d || typeof d !== 'object') return true;
+    if (d.deleted === true || d.isDeleted === true || d.archived === true || d.isArchived === true || d.unlinkedFromParent === true || d.deletedAt) {
+      return true;
+    }
+    const st = normLower(d.status || d.accountStatus);
+    return ['deleted', 'archived', 'unlinked', 'removed', 'rejected', 'cancelled', 'canceled'].includes(st);
+  };
+
   snaps.forEach((snap) => {
     snap?.docs?.forEach((d: any) => {
       const path = d.ref?.parent?.id || '';
+      const raw = d.data() || {};
       if (path === 'enrollment_requests') {
-        enrollmentDocs.push({ id: d.id, data: d.data() || {} });
-      } else {
-        recordDocEntry(d.id, d.data() || {});
+        enrollmentDocs.push({ id: d.id, data: raw });
+      } else if (!isInactiveChild(raw)) {
+        recordDocEntry(d.id, raw);
       }
     });
   });
 
-  // Resolve any explicit child IDs from parents/users or enrollment_requests
+  // Resolve any explicit child IDs from parents/users or non-deleted enrollment_requests
   enrollmentDocs.forEach((er) => {
+    if (isInactiveChild(er.data)) return;
     const targetSid = norm(er.data.studentDocId || er.data.linkedStudentId || er.data.studentId);
     if (targetSid) explicitChildIds.add(targetSid);
   });
@@ -697,19 +708,24 @@ export async function resolveParentLinkedChildren(
             getDoc(doc(db, 'individualStudents', cid)).catch(() => null),
             getDoc(doc(db, 'students', cid)).catch(() => null),
           ]);
-          if (indDoc?.exists()) recordDocEntry(indDoc.id, indDoc.data() || {});
-          if (stdDoc?.exists()) recordDocEntry(stdDoc.id, stdDoc.data() || {});
+          if (indDoc?.exists() && !isInactiveChild(indDoc.data() || {})) {
+            recordDocEntry(indDoc.id, indDoc.data() || {});
+          }
+          if (stdDoc?.exists() && !isInactiveChild(stdDoc.data() || {})) {
+            recordDocEntry(stdDoc.id, stdDoc.data() || {});
+          }
         })()
       );
     });
     await Promise.all(directLookups);
   }
 
-  // Also include approved/active enrollment_requests that represent a child
+  // Only include genuinely pending enrollment_requests (never resurrect deleted students from stale approved requests)
   enrollmentDocs.forEach((er) => {
     const d = er.data;
+    if (isInactiveChild(d)) return;
     const status = normLower(d.status);
-    if (status === 'rejected' || status === 'cancelled') return;
+    if (status !== 'pending' && status !== 'pending_admin_review') return;
     const targetSid = norm(
       d.studentDocId || d.linkedStudentId || d.studentId || er.id
     );

@@ -37,6 +37,12 @@ import {
   normalizeSchoolProgrammeRecord,
   type SchoolProgrammeAllocationItem,
 } from "./school-programme-entitlement";
+import {
+  allocateProgrammeTutorEarningsForPayment,
+  programHasConfiguredTutorAssignments,
+  reverseProgrammeTutorEarningsForPayment,
+  type ResolvedProgrammeTutorConfig,
+} from "./programme-tutor-earnings-service";
 
 const asString = (value: unknown) => String(value ?? "").trim();
 
@@ -565,6 +571,23 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
           { merge: true }
         )
         .catch(() => undefined);
+
+      await allocateProgrammeTutorEarningsForPayment(adminDb, {
+        paymentReference: reference,
+        programmeEnrollmentId,
+        programId: asString(paymentData.programId) || null,
+        programTitle: asString(paymentData.programTitle || paymentData.plan) || "Programme",
+        studentId: asString(paymentData.studentId || userId) || null,
+        studentName: asString(paymentData.studentName) || "Student",
+        payerId: userId,
+        payerRole: "student",
+        paidAmount: Number(paymentData.baseAmount || 0),
+        currency: "NGN",
+        paymentSource: "PAYSTACK_ONLINE",
+        paidAt: paidAt.toISOString(),
+      }).catch((err) => {
+        console.error("[payment-reconciliation] Programme tutor earnings allocation failed:", err);
+      });
     }
 
     return { created, payment: paymentData, reference };
@@ -882,6 +905,30 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   const enrollmentRef = enrollmentRequestId ? adminDb.collection("enrollment_requests").doc(enrollmentRequestId) : null;
   let created = false;
   let paymentData: Record<string, any> = {};
+
+  // Pre-resolve programme-based tutor percentage splits for non-school payments
+  const itemProgrammeSplitMap = new Map<string, ResolvedProgrammeTutorConfig>();
+  let singleProgrammeSplitConfig: ResolvedProgrammeTutorConfig | null = null;
+  if (role !== "school") {
+    if (verifiedSelectedItems.length > 0) {
+      await Promise.all(
+        verifiedSelectedItems.map(async (item) => {
+          const cfg = await programHasConfiguredTutorAssignments(adminDb, {
+            programId: item.programId || null,
+            programTitle: item.programName || null,
+          });
+          if (cfg) {
+            itemProgrammeSplitMap.set(item.id, cfg);
+          }
+        })
+      );
+    } else if (plan) {
+      singleProgrammeSplitConfig = await programHasConfiguredTutorAssignments(adminDb, {
+        programId: plan.id || planId || null,
+        programTitle: plan.name || null,
+      });
+    }
+  }
 
   await adminDb.runTransaction(async transaction => {
     const paymentSnap = await transaction.get(canonicalPaymentRef);
@@ -1531,6 +1578,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     if (verifiedSelectedItems.length > 0) {
       const tutorAmounts = new Map<string, number>();
       for (const item of verifiedSelectedItems) {
+        // Items with programme-level tutor splits are allocated right after commit
+        if (itemProgrammeSplitMap.has(item.id)) continue;
         const itemTid = asString(item.tutorId);
         const itemAmt = Number(item.amount || 0);
         if (itemTid && itemTid !== "lead_tutor" && itemAmt > 0) {
@@ -1544,7 +1593,7 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
           updatedAt: new Date()
         }, { merge: true });
       }
-    } else if (tutorId) {
+    } else if (tutorId && !singleProgrammeSplitConfig) {
       transaction.set(adminDb.collection("staffWallets").doc(tutorId), {
         availableBalance: FieldValue.increment(plan.baseAmount),
         lifetimeEarned: FieldValue.increment(plan.baseAmount),
@@ -1554,6 +1603,55 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   });
 
   if (!created) return { created: false, payment: null };
+
+  // Automatically allocate programme-based tutor earnings for non-school payments
+  if (role !== "school") {
+    const paidAtIso =
+      paymentData.paidAt instanceof Date
+        ? paymentData.paidAt.toISOString()
+        : new Date().toISOString();
+
+    if (verifiedSelectedItems.length > 0 && itemProgrammeSplitMap.size > 0) {
+      for (const item of verifiedSelectedItems) {
+        const cfg = itemProgrammeSplitMap.get(item.id);
+        if (!cfg || item.amount <= 0) continue;
+        await allocateProgrammeTutorEarningsForPayment(adminDb, {
+          paymentReference: reference,
+          itemKey: item.id,
+          programId: cfg.programId,
+          programTitle: cfg.programTitle,
+          studentId: item.childId,
+          studentName: item.childName,
+          payerId: userId,
+          payerRole: role,
+          paidAmount: item.amount,
+          currency: "NGN",
+          paymentSource: "PAYSTACK_ONLINE",
+          paidAt: paidAtIso,
+          preResolvedConfig: cfg,
+        }).catch((err) => {
+          console.error("[payment-reconciliation] Programme tutor split failed for item:", item.id, err);
+        });
+      }
+    } else if (singleProgrammeSplitConfig && plan.baseAmount > 0) {
+      await allocateProgrammeTutorEarningsForPayment(adminDb, {
+        paymentReference: reference,
+        programId: singleProgrammeSplitConfig.programId,
+        programTitle: singleProgrammeSplitConfig.programTitle,
+        studentId: asString(paymentData.studentId || userId) || null,
+        studentName: asString(paymentData.studentName) || "Student",
+        payerId: userId,
+        payerRole: role,
+        paidAmount: plan.baseAmount,
+        currency: "NGN",
+        paymentSource: "PAYSTACK_ONLINE",
+        paidAt: paidAtIso,
+        preResolvedConfig: singleProgrammeSplitConfig,
+      }).catch((err) => {
+        console.error("[payment-reconciliation] Programme tutor split failed:", err);
+      });
+    }
+  }
 
   // Clear ONLY payment-related restrictions for this account; independent manual administrative restrictions remain active
   const settledTargetIds = [
@@ -1589,7 +1687,7 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       data: { paymentId: reference, payerId: userId, payerRole: role, schoolId: paymentData.schoolId, studentId: paymentData.studentId, amount: paymentData.customerTotal, currency: "NGN" }
     })));
   await createPortalNotification({ recipientId: userId, email: paymentData.email, title: "Payment confirmed", message: `${paymentData.plan} payment for ${paymentData.studentName || "your account"} was verified. Tuition: ₦${paymentData.baseAmount.toLocaleString()}, Paystack fee: ₦${paymentData.transactionFee.toLocaleString()}, customer total: ₦${paymentData.customerTotal.toLocaleString()}. Your paid-through date is ${formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")}.`, type: "PAYMENT_CONFIRMED", data: { paymentId: reference, planId, studentId: paymentData.studentId, tutorId: paymentData.tutorId, baseAmount: paymentData.baseAmount, transactionFee: paymentData.transactionFee, customerTotal: paymentData.customerTotal } });
-  if (paymentData.tutorId && paymentData.tutorEmail) await createPortalNotification({ recipientId: paymentData.tutorId, email: paymentData.tutorEmail, title: "Student payment received", message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`, type: "STUDENT_PAYMENT", data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount } });
+  if (paymentData.tutorId && paymentData.tutorEmail && !singleProgrammeSplitConfig && itemProgrammeSplitMap.size === 0) await createPortalNotification({ recipientId: paymentData.tutorId, email: paymentData.tutorEmail, title: "Student payment received", message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`, type: "STUDENT_PAYMENT", data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount } });
   return { created: true, payment: paymentData };
 }
 
@@ -1842,6 +1940,15 @@ export async function reconcileReversedCharge(
           )
           .catch(() => undefined);
       }
+      await reverseProgrammeTutorEarningsForPayment(adminDb, {
+        paymentReference: reference,
+        reason: asString(txData?.gateway_response) || `Paystack charge reversed (${source})`,
+        actorUid: source,
+        actorName: source,
+        source: "PAYSTACK_REVERSAL",
+      }).catch((err) => {
+        console.error("[payment-reconciliation] Programme tutor earnings reversal failed:", err);
+      });
     }
   }
 

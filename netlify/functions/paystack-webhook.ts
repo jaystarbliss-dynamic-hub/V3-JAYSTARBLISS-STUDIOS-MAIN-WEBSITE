@@ -8,6 +8,7 @@ import {
 } from "../../api/_lib/payment-reconciliation";
 import { verifyPaystackWebhookSignature } from "../../api/_lib/paystack-policy";
 import { createPortalNotification } from "../../api/_lib/email";
+import { allocateProgrammeTutorEarningsForPayment } from "../../api/_lib/programme-tutor-earnings-service";
 
 const json = (statusCode: number, body: string) => ({
   statusCode,
@@ -319,6 +320,23 @@ export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = 
                     data: { programmeEnrollmentId: enrId, reference, amount: paidNaira },
                   });
                 }
+
+                await allocateProgrammeTutorEarningsForPayment(db, {
+                  paymentReference: reference,
+                  programmeEnrollmentId: enrId || null,
+                  programId: subData.programmeId || null,
+                  programTitle: subData.programmeName || subData.planName || "Programme",
+                  studentId: subData.studentId || subData.accountId || null,
+                  studentName: subData.accountName || subData.studentName || renewalEmail || "Student",
+                  payerId: subData.accountId || null,
+                  payerRole: "student",
+                  paidAmount: paidNaira,
+                  currency: String(data.currency || "NGN").toUpperCase(),
+                  paymentSource: "PAYSTACK_RECURRING_RENEWAL",
+                  paidAt: paidAtIso,
+                }).catch((err) => {
+                  console.error("[paystack-webhook] Programme tutor earnings allocation failed on renewal:", err);
+                });
               }
               await webhookEventRef
                 .set(

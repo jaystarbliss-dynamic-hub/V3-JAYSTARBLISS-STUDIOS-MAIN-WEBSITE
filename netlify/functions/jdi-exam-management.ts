@@ -1749,6 +1749,345 @@ export const handler: Handler = async event => {
         });
       }
 
+      if (action === "record_external_result") {
+        const deliveryModeNorm = String(exam.deliveryMode || "").trim().toUpperCase();
+        const isExternalExam =
+          deliveryModeNorm === "EXTERNAL_LINK" ||
+          Boolean(String(exam.externalUrl || exam.url || "").trim());
+        if (!isExternalExam) {
+          return json(400, {
+            error: "External result recording is only available for external-link assessments.",
+          });
+        }
+
+        const studentId = String(body.studentId || "").trim();
+        if (!studentId) {
+          return json(400, { error: "Select a student before recording a result." });
+        }
+
+        const entryMode =
+          String(body.entryMode || "SCORE_ONLY").trim().toUpperCase() === "DETAILED_QA"
+            ? "DETAILED_QA"
+            : "SCORE_ONLY";
+        const saveMode =
+          String(body.saveMode || "DRAFT").trim().toUpperCase() === "RELEASE"
+            ? "RELEASE"
+            : "DRAFT";
+        const feedback = String(body.feedback ?? body.tutorFeedback ?? "").trim().slice(0, 4000);
+
+        // Resolve canonical student metadata server-side
+        let studentRecordData: Record<string, any> = {};
+        for (const col of ["individualStudents", "students", "users"]) {
+          const snap = await adminDb.collection(col).doc(studentId).get().catch(() => null);
+          if (snap?.exists) {
+            studentRecordData = { ...studentRecordData, ...(snap.data() || {}) };
+          }
+        }
+        const resolvedStudentUid = String(
+          body.studentUid || studentRecordData.firebaseUid || studentRecordData.uid || studentId
+        ).trim();
+        const resolvedStudentName = String(
+          body.studentName ||
+            studentRecordData.fullName ||
+            studentRecordData.studentName ||
+            studentRecordData.name ||
+            "Student"
+        )
+          .trim()
+          .slice(0, 160);
+        const resolvedClassName = String(
+          body.className ||
+            studentRecordData.className ||
+            studentRecordData.class ||
+            studentRecordData.grade ||
+            exam.targetClass ||
+            exam.className ||
+            ""
+        ).trim();
+        const resolvedSchoolId = String(
+          body.schoolId || studentRecordData.schoolId || exam.schoolId || ""
+        ).trim();
+        const resolvedSchoolName = String(
+          body.schoolName || studentRecordData.schoolName || exam.schoolName || ""
+        ).trim();
+
+        const safeStudentKey = studentId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+        const attemptId = String(body.attemptId || `ext_${examId}_${safeStudentKey}`).trim();
+        if (!attemptId || attemptId.includes("/")) {
+          return json(400, { error: "Invalid attempt identifier." });
+        }
+
+        let existingAttemptData: Record<string, any> = {};
+        for (const dbInst of getAllAdminDbs()) {
+          const snap = await dbInst.collection("jdiExamAttempts").doc(attemptId).get().catch(() => null);
+          if (snap?.exists) {
+            existingAttemptData = snap.data() || {};
+            break;
+          }
+        }
+
+        let finalScore = 0;
+        let finalMaxScore = 0;
+        let recordedQuestions: any[] = [];
+        let recordedAnswers: Record<string, any> = {};
+        let recordedQuestionResults: any[] = [];
+        let recordedManualMarks: any[] = [];
+
+        if (entryMode === "DETAILED_QA") {
+          const rawItems = Array.isArray(body.items) ? body.items : [];
+          if (rawItems.length === 0) {
+            return json(400, {
+              error: "Add at least one question entry when using Detailed Questions & Answers mode.",
+            });
+          }
+          if (rawItems.length > 200) {
+            return json(400, { error: "A maximum of 200 question entries is supported per result." });
+          }
+          let sumScore = 0;
+          let sumMax = 0;
+          for (let i = 0; i < rawItems.length; i++) {
+            const item = rawItems[i] || {};
+            const qId = String(item.questionId || item.id || `ext_q_${i + 1}`).trim();
+            const prompt = String(item.prompt || item.question || "").trim().slice(0, 2000);
+            if (!prompt) {
+              return json(400, { error: `Question #${i + 1} requires a question prompt.` });
+            }
+            const studentAnswer = String(item.studentAnswer ?? item.answer ?? "").trim().slice(0, 4000);
+            const correctAnswer = String(item.correctAnswer ?? item.expectedAnswer ?? "").trim().slice(0, 4000);
+            const maxPts = Number(item.maxPoints ?? item.points ?? 1);
+            const awardedPts = Number(item.pointsAwarded ?? item.score ?? 0);
+            if (!Number.isFinite(maxPts) || maxPts <= 0) {
+              return json(400, { error: `Question #${i + 1} must have max marks greater than 0.` });
+            }
+            if (!Number.isFinite(awardedPts) || awardedPts < 0 || awardedPts > maxPts) {
+              return json(400, {
+                error: `Question #${i + 1} awarded marks must be between 0 and ${maxPts}.`,
+              });
+            }
+            sumScore += awardedPts;
+            sumMax += maxPts;
+            recordedQuestions.push({
+              id: qId,
+              prompt,
+              type: "short_answer",
+              points: Number(maxPts.toFixed(2)),
+              correctAnswer,
+            });
+            recordedAnswers[qId] = studentAnswer;
+            recordedManualMarks.push({
+              questionId: qId,
+              pointsAwarded: Number(awardedPts.toFixed(2)),
+              maxPoints: Number(maxPts.toFixed(2)),
+            });
+            recordedQuestionResults.push({
+              questionId: qId,
+              prompt,
+              answer: studentAnswer,
+              correctAnswer,
+              correct: awardedPts >= maxPts && maxPts > 0,
+              manualReview: false,
+              gradedByTutor: true,
+              pointsAwarded: Number(awardedPts.toFixed(2)),
+              maxPoints: Number(maxPts.toFixed(2)),
+            });
+          }
+
+          const hasOverrideMax =
+            body.maxScore !== undefined &&
+            body.maxScore !== null &&
+            String(body.maxScore).trim() !== "";
+          const hasOverrideScore =
+            body.score !== undefined &&
+            body.score !== null &&
+            String(body.score).trim() !== "";
+
+          finalMaxScore = hasOverrideMax ? Number(body.maxScore) : sumMax;
+          finalScore = hasOverrideScore ? Number(body.score) : sumScore;
+          if (!Number.isFinite(finalMaxScore) || finalMaxScore <= 0) {
+            return json(400, { error: "Maximum score must be a valid number greater than 0." });
+          }
+          if (!Number.isFinite(finalScore) || finalScore < 0 || finalScore > finalMaxScore) {
+            return json(400, {
+              error: `Total score must be between 0 and ${finalMaxScore}.`,
+            });
+          }
+          finalScore = Number(finalScore.toFixed(2));
+          finalMaxScore = Number(finalMaxScore.toFixed(2));
+        } else {
+          finalScore = Number(body.score);
+          finalMaxScore = Number(body.maxScore);
+          if (!Number.isFinite(finalMaxScore) || finalMaxScore <= 0) {
+            return json(400, { error: "Provide a valid maximum score greater than 0." });
+          }
+          if (!Number.isFinite(finalScore) || finalScore < 0 || finalScore > finalMaxScore) {
+            return json(400, {
+              error: `Score must be between 0 and ${finalMaxScore}.`,
+            });
+          }
+          finalScore = Number(finalScore.toFixed(2));
+          finalMaxScore = Number(finalMaxScore.toFixed(2));
+        }
+
+        const percentage = calculateScorePercentage(finalScore, finalMaxScore);
+        const alreadyReleased = Boolean(
+          existingAttemptData.resultReleased || existingAttemptData.releasedAt
+        );
+        const shouldRelease = saveMode === "RELEASE";
+        const refNo = resolveAttemptReferenceNumber(attemptId, existingAttemptData);
+        const normRef = normalizeReferenceCode(refNo);
+        const auditRef = ref.collection("events").doc();
+
+        const externalPayload: Record<string, any> = {
+          examId,
+          examTitle: String(exam.title || "External Assessment"),
+          subject: String(exam.subject || "General"),
+          deliveryMode: "EXTERNAL_LINK",
+          externalResultEntry: true,
+          entryMode,
+          studentId,
+          studentUid: resolvedStudentUid,
+          studentName: resolvedStudentName,
+          className: resolvedClassName,
+          schoolId: resolvedSchoolId,
+          schoolName: resolvedSchoolName,
+          referenceNumber: refNo,
+          normalizedRef: normRef,
+          score: finalScore,
+          maxScore: finalMaxScore,
+          percentage,
+          feedback,
+          tutorFeedback: feedback,
+          questions: recordedQuestions,
+          questionsSnapshot: recordedQuestions,
+          answers: recordedAnswers,
+          manualMarks: recordedManualMarks,
+          questionResults: recordedQuestionResults,
+          status: "graded",
+          autoGraded: false,
+          resultReleased: shouldRelease,
+          submittedAt: existingAttemptData.submittedAt || FieldValue.serverTimestamp(),
+          gradedBy: c.uid,
+          gradedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          ...(shouldRelease
+            ? {
+                releasedAt: existingAttemptData.releasedAt || FieldValue.serverTimestamp(),
+                releasedBy: c.uid,
+                releaseAuditId: existingAttemptData.releaseAuditId || auditRef.id,
+              }
+            : {
+                releasedAt: FieldValue.delete(),
+                releasedBy: FieldValue.delete(),
+              }),
+        };
+
+        const writes: Promise<any>[] = [
+          ...getAllAdminDbs().map(dbInst =>
+            dbInst
+              .collection("jdiExamAttempts")
+              .doc(attemptId)
+              .set(externalPayload, { merge: true })
+              .catch(() => undefined)
+          ),
+          auditRef
+            .set({
+              type: shouldRelease ? "external_result_released" : "external_result_saved_draft",
+              attemptId,
+              studentId,
+              studentName: resolvedStudentName,
+              entryMode,
+              actorUid: c.uid,
+              score: finalScore,
+              maxScore: finalMaxScore,
+              percentage,
+              feedback,
+              createdAt: FieldValue.serverTimestamp(),
+            })
+            .catch(() => undefined),
+        ];
+
+        if (shouldRelease) {
+          writes.push(
+            upsertAcademicReferenceIndex(adminDb, {
+              refNo,
+              normalizedRef: normRef,
+              recordType: "ASSESSMENT_ATTEMPT_REPORT",
+              sourceCollection: "jdiExamAttempts",
+              sourceId: attemptId,
+              title: String(exam.title || "Official Assessment Script"),
+              studentId,
+              studentUid: resolvedStudentUid,
+              studentName: resolvedStudentName,
+              schoolId: resolvedSchoolId,
+              schoolName: resolvedSchoolName,
+              className: resolvedClassName,
+              programName: String(exam.programName || exam.subject || ""),
+              examId,
+              attemptId,
+              tutorId: String(exam.tutorId || exam.createdBy || c.uid),
+              status: "RELEASED",
+              scoreSummary: `${finalScore}/${finalMaxScore} (${percentage.toFixed(1)}%)`,
+              percentage,
+              generatedAt: new Date().toISOString(),
+              generatedBy: c.uid,
+            }).catch(() => undefined)
+          );
+        }
+
+        await Promise.all(writes);
+
+        if (shouldRelease && !alreadyReleased) {
+          const resultRecipients = [resolvedStudentUid];
+          if (exam.createdBy) resultRecipients.push(String(exam.createdBy));
+          const parentId = String(
+            studentRecordData.parentId ||
+              studentRecordData.parentUid ||
+              studentRecordData.guardianId ||
+              ""
+          );
+          if (parentId) resultRecipients.push(parentId);
+          if (resolvedSchoolId) {
+            const schoolUsers = await adminDb
+              .collection("users")
+              .where("schoolId", "==", resolvedSchoolId)
+              .limit(50)
+              .get()
+              .catch(() => null);
+            schoolUsers?.docs.forEach(d => {
+              const role = String(d.data().role || "").toUpperCase();
+              if (schoolRoles.includes(role)) resultRecipients.push(d.id);
+            });
+          }
+          await notify(
+            resultRecipients,
+            {
+              type: "exam_result_released",
+              title: "Assessment result released",
+              message:
+                "The result for " +
+                String(exam.title || "an assessment") +
+                " has been released.",
+              examId,
+              attemptId,
+            },
+            "result-release:" + examId + ":" + attemptId
+          );
+        }
+
+        return json(200, {
+          ok: true,
+          attemptId,
+          studentId,
+          studentName: resolvedStudentName,
+          entryMode,
+          resultReleased: shouldRelease,
+          score: finalScore,
+          maxScore: finalMaxScore,
+          percentage,
+          auditId: auditRef.id,
+        });
+      }
+
       if (action === "activate") {
         const rawRequestedStatus = String(body.status || "active").trim().toLowerCase();
         if (!["active", "scheduled", "completed", "closed", "archived", "draft"].includes(rawRequestedStatus)) {

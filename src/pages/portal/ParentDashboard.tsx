@@ -34,6 +34,13 @@ import {
   BarChart3,
   BookOpen,
   Code2,
+  Video,
+  Unlink,
+  Trash2,
+  Settings2,
+  X,
+  AlertTriangle,
+  Check,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -85,9 +92,11 @@ import {
   resolveParentLinkedChildren,
   fetchAssessmentsAndQuizzesForParent,
   fetchAssignmentsForParent,
+  clearAcademicSyncMemoryCache,
 } from '../../lib/academicSyncEngine';
 import {
   PORTAL_CACHE_TTL,
+  clearAllPortalCaches,
   getPortalCache,
   invalidatePortalCacheByTag,
   setPortalCache,
@@ -96,6 +105,13 @@ import {
   usePortalPageState,
   usePortalScrollRestoration,
 } from '../../hooks/usePortalPageState';
+import { billingPost } from '../../lib/billing';
+import {
+  createParentChildDeduplicator,
+  dedupeParentChildList,
+  extractMeetingLinkAndCleanSchedule,
+  isDeletedOrUnlinkedChildRecord,
+} from '../../lib/parentChildHelpers';
 
 interface ChildRecord {
   id: string;
@@ -120,6 +136,10 @@ interface ChildRecord {
   tutorId?: string;
   mentorName?: string;
   meetingLink?: string;
+  liveClassLink?: string;
+  teamsLink?: string;
+  schoolId?: string;
+  enrolledPrograms?: any[];
 }
 
 interface ProgressRecord {
@@ -195,6 +215,75 @@ const ParentDashboard: React.FC = () => {
   const [enrollSuccess, setEnrollSuccess] = useState('');
   const [enrollError, setEnrollError] = useState('');
   const [selectedTx, setSelectedTx] = useState<TransactionReceiptData | null>(null);
+  const [managingChild, setManagingChild] = useState<ChildRecord | null>(null);
+  const [manageMode, setManageMode] = useState<'choose' | 'unlink' | 'delete'>('choose');
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [manageActionBusy, setManageActionBusy] = useState(false);
+  const [manageActionError, setManageActionError] = useState('');
+  const [copiedLinkChildId, setCopiedLinkChildId] = useState<string | null>(null);
+
+  const openManageChildModal = (child: ChildRecord) => {
+    setManagingChild(child);
+    setManageMode('choose');
+    setDeleteConfirmInput('');
+    setManageActionError('');
+  };
+
+  const closeManageChildModal = () => {
+    if (manageActionBusy) return;
+    setManagingChild(null);
+    setManageMode('choose');
+    setDeleteConfirmInput('');
+    setManageActionError('');
+  };
+
+  const handleConfirmChildManagement = async () => {
+    if (!managingChild) return;
+    const action = manageMode === 'delete' ? 'delete_child' : 'unlink_child';
+    if (action === 'delete_child' && deleteConfirmInput.trim().toUpperCase() !== 'DELETE') {
+      setManageActionError('Please type DELETE to confirm permanent removal.');
+      return;
+    }
+
+    setManageActionBusy(true);
+    setManageActionError('');
+    try {
+      const result = await billingPost('parent-child-management', {
+        action,
+        studentId: managingChild.id,
+        confirmText: action === 'delete_child' ? 'DELETE' : undefined,
+      });
+
+      const removedId = managingChild.id;
+      const removedName = managingChild.fullName || managingChild.name || 'Student';
+
+      setChildren((prev) => prev.filter((c) => c.id !== removedId));
+      if (expandedChildId === removedId) {
+        setExpandedChildId(null);
+      }
+      if (analyticsChildId === removedId) {
+        setAnalyticsChildId('all');
+      }
+
+      invalidatePortalCacheByTag('parent');
+      clearAllPortalCaches();
+      clearAcademicSyncMemoryCache();
+
+      toast.success(
+        (result as { message?: string })?.message ||
+          (action === 'delete_child'
+            ? `${removedName} has been permanently deleted.`
+            : `${removedName} has been unlinked from your parent account.`)
+      );
+      setManagingChild(null);
+      setManageMode('choose');
+      setDeleteConfirmInput('');
+    } catch (err: any) {
+      setManageActionError(err?.message || 'Unable to complete this action. Please try again.');
+    } finally {
+      setManageActionBusy(false);
+    }
+  };
 
   const lockedChildIdsKey = (entitlement?.lockedChildIds || []).join(',');
   const allChildrenLocked = Boolean(entitlement?.isLocked && entitlement?.allChildrenLocked);
@@ -223,15 +312,16 @@ const ParentDashboard: React.FC = () => {
         { allowStale: true, staleMaxAgeMs: PORTAL_CACHE_TTL.DASHBOARD_STALE_MS }
       );
       if (cached?.data) {
-        setChildren(cached.data.children || []);
+        const dedupedCachedChildren = dedupeParentChildList(cached.data.children || []);
+        setChildren(dedupedCachedChildren);
         setPayments(cached.data.payments || []);
         setEnrollments(cached.data.enrollments || []);
         setChildProgress(cached.data.childProgress || {});
         setSchedules(cached.data.schedules || []);
         setAssessments(cached.data.assessments || []);
         setAssignments(cached.data.assignments || []);
-        if ((cached.data.children || []).length === 1 && !expandedChildId) {
-          setExpandedChildId(cached.data.children[0].id);
+        if (dedupedCachedChildren.length === 1 && !expandedChildId) {
+          setExpandedChildId(dedupedCachedChildren[0].id);
         }
         setLoading(false);
         if (cached.isFresh) {
@@ -250,42 +340,19 @@ const ParentDashboard: React.FC = () => {
         if (!user && !effective.isMasquerading) return;
         const userEmail = (effective.effectiveEmail || user?.email || '').toLowerCase();
         const userUid = effective.effectiveUid || user?.uid || '';
-        const allStudentsMap = new Map<string, ChildRecord>();
-        const studentIdentityKey = (studentDoc: any, data: any) =>
-          String(
-            data.linkedStudentId ||
-              data.studentDocId ||
-              data.firebaseUid ||
-              data.studentUid ||
-              data.username ||
-              data.accessCode ||
-              data.email ||
-              data.parentChildId ||
-              studentDoc.id
-          )
-            .trim()
-            .toLowerCase();
+        const childDeduper = createParentChildDeduplicator<ChildRecord>();
 
         const addStudentRecord = (docId: string, data: any) => {
-          const targetId = String(data.linkedStudentId || data.studentDocId || docId).trim();
-          const key = studentIdentityKey({ id: targetId }, data);
-          const existing = allStudentsMap.get(key);
-          if (
-            !existing ||
-            (String(data.status || '').toLowerCase() === 'active' &&
-              String(existing.status || '').toLowerCase() !== 'active')
-          ) {
-            const normalizedClass = formatNormalizedClassDisplay(
-              data.class || data.grade || data.studentAge,
-              ''
-            );
-            allStudentsMap.set(key, {
-              ...(existing || {}),
-              id: targetId,
-              ...data,
-              ...(normalizedClass ? { class: normalizedClass, grade: normalizedClass } : {}),
-            } as ChildRecord);
-          }
+          if (isDeletedOrUnlinkedChildRecord(data)) return;
+          const normalizedClass = formatNormalizedClassDisplay(
+            data.class || data.grade || data.studentAge,
+            ''
+          );
+          childDeduper.add(
+            docId,
+            data,
+            normalizedClass ? { class: normalizedClass, grade: normalizedClass } : undefined
+          );
         };
 
         const collectChildren = (snap: any) => {
@@ -364,19 +431,12 @@ const ParentDashboard: React.FC = () => {
           } catch (error) {
             console.warn('students parent email lookup failed:', error);
           }
-          try {
-            collectChildren(
-              await getDocs(
-                query(collection(db, 'enrollment_requests'), where('parentEmail', '==', userEmail))
-              )
-            );
-          } catch (error) {
-            console.warn('enrollment_requests parent email lookup failed:', error);
-          }
+          // Note: enrollment_requests are NOT added directly to linked children so deleted/removed
+          // students can never reappear as ghost cards. Pending requests appear in the Enrollment section.
         }
 
         if (cancelled) return;
-        const childList = Array.from(allStudentsMap.values());
+        const childList = childDeduper.values();
         setChildren(childList);
         if (childList.length === 1) {
           setExpandedChildId(childList[0].id);
@@ -1168,127 +1228,223 @@ const ParentDashboard: React.FC = () => {
                         <span>Timetable</span>
                         <ChevronRight size={13} aria-hidden="true" />
                       </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openManageChildModal(child);
+                        }}
+                        className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        title="Unlink or delete child account"
+                      >
+                        <Settings2 size={12} aria-hidden="true" />
+                        <span className="hidden sm:inline">Manage</span>
+                      </button>
                     </div>
                   </div>
 
                   {/* Expanded Student Details Panel */}
-                  {isExpanded && (
-                    <div
-                      id={panelId}
-                      className="px-4 sm:px-5 pb-5 pt-2 bg-slate-50/70 dark:bg-slate-900/40 border-t border-slate-100 dark:border-slate-800/80"
-                    >
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-5 pt-2 text-xs">
-                        {/* Column 1: Credentials & Identity */}
-                        <div className="space-y-2.5">
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Account &amp; Access Details
-                          </p>
-                          {child.accessCode ? (
-                            <div className="p-3 rounded-lg bg-slate-900 text-white border border-slate-800 space-y-1">
-                              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                                <span className="inline-flex items-center gap-1 font-semibold">
-                                  <KeyRound size={12} aria-hidden="true" /> Student Access Code
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(child.accessCode || '');
-                                    toast.success(
-                                      `Copied access code for ${child.fullName || child.name}: ${child.accessCode}`
-                                    );
-                                  }}
-                                  className="text-red-300 hover:text-white font-bold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Copy size={11} aria-hidden="true" /> Copy
-                                </button>
-                              </div>
-                              <p className="font-mono text-sm font-bold tracking-wider text-white">
-                                {child.accessCode}
-                              </p>
-                              {child.username && (
-                                <p className="font-mono text-[11px] text-slate-400">
-                                  Username: {child.username}
+                  {isExpanded && (() => {
+                    const meetingInfo = extractMeetingLinkAndCleanSchedule(
+                      child.schedule,
+                      child.meetingLink || child.liveClassLink || child.teamsLink
+                    );
+                    const isCopiedLink = copiedLinkChildId === child.id;
+
+                    return (
+                      <div
+                        id={panelId}
+                        className="px-4 sm:px-5 pb-5 pt-3 bg-slate-50/75 dark:bg-[#0D1017]/80 border-t border-slate-100 dark:border-slate-800/80"
+                      >
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1 text-xs">
+                          {/* Card 1: Credentials & Identity */}
+                          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#131722] p-4 space-y-3">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Account &amp; Access
+                            </p>
+                            {child.accessCode ? (
+                              <div className="p-3 rounded-xl bg-slate-900 dark:bg-[#0B0D14] text-white border border-slate-800/90 space-y-1">
+                                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <KeyRound size={12} aria-hidden="true" /> Access Code
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(child.accessCode || '');
+                                      toast.success(
+                                        `Copied access code for ${child.fullName || child.name}: ${child.accessCode}`
+                                      );
+                                    }}
+                                    className="text-red-300 hover:text-white font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Copy size={11} aria-hidden="true" /> Copy
+                                  </button>
+                                </div>
+                                <p className="font-mono text-sm font-bold tracking-wider text-white">
+                                  {child.accessCode}
                                 </p>
+                                {child.username && (
+                                  <p className="font-mono text-[11px] text-slate-400">
+                                    @{child.username}
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <p className="text-slate-500 dark:text-slate-400">Access code pending issuance.</p>
+                            )}
+                            <div className="space-y-2 pt-0.5">
+                              <InfoRow label="Class / Grade" value={classDisplay} />
+                              {(child.tutorName || child.mentorName) && (
+                                <InfoRow
+                                  label="Assigned Mentor"
+                                  value={child.tutorName || child.mentorName || 'Faculty Instructor'}
+                                />
                               )}
                             </div>
-                          ) : (
-                            <p className="text-slate-500">Access code pending issuance.</p>
-                          )}
-                          <InfoRow label="Class / Grade" value={classDisplay} />
-                          {(child.tutorName || child.mentorName) && (
-                            <InfoRow
-                              label="Assigned Mentor"
-                              value={child.tutorName || child.mentorName || 'Faculty Instructor'}
-                            />
-                          )}
-                        </div>
-
-                        {/* Column 2: Programmes & Module Completion */}
-                        <div className="space-y-2.5">
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Programmes &amp; Module Progress
-                          </p>
-                          <div className="text-slate-800 dark:text-slate-200 font-medium">
-                            {subjects.join(' · ')}
                           </div>
-                          <div className="pt-1">
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                              <span className="text-slate-500 dark:text-slate-400">Module Completion</span>
-                              <strong className="font-bold text-slate-900 dark:text-white tabular-nums">
-                                {progress?.total ? `${percentage}%` : '—'}
-                              </strong>
+
+                          {/* Card 2: Programmes & Module Completion */}
+                          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#131722] p-4 flex flex-col justify-between gap-3">
+                            <div className="space-y-3">
+                              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                Programme &amp; Progress
+                              </p>
+                              <div className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-slate-800 dark:text-slate-100 font-semibold leading-snug">
+                                {subjects.join(' · ')}
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between gap-2 mb-1.5">
+                                  <span className="text-slate-500 dark:text-slate-400">Module Completion</span>
+                                  <strong className="font-bold text-slate-900 dark:text-white tabular-nums">
+                                    {progress?.total ? `${percentage}%` : '—'}
+                                  </strong>
+                                </div>
+                                <div
+                                  className="h-2 rounded-full overflow-hidden bg-slate-200 dark:bg-slate-800"
+                                  aria-hidden="true"
+                                >
+                                  <div
+                                    className="h-full rounded-full bg-brand-red transition-all"
+                                    style={{ width: `${percentage}%` }}
+                                  />
+                                </div>
+                                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {progress && progress.total > 0
+                                    ? `${progress.completed} of ${progress.total} modules completed`
+                                    : 'No assigned modules recorded yet.'}
+                                </p>
+                              </div>
                             </div>
-                            <div
-                              className="h-1.5 overflow-hidden bg-slate-200 dark:bg-slate-800"
-                              aria-hidden="true"
-                            >
-                              <div
-                                className="h-full bg-brand-red transition-all"
-                                style={{ width: `${percentage}%` }}
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {child.schoolId ? 'School-managed account' : 'Parent-linked account'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openManageChildModal(child)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-brand-red dark:hover:text-red-400 cursor-pointer"
+                              >
+                                <Settings2 size={12} aria-hidden="true" />
+                                Manage Child
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Card 3: Schedule, Live Class Link & Tuition */}
+                          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#131722] p-4 space-y-3">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                              Schedule &amp; Tuition
+                            </p>
+                            <div className="space-y-2">
+                              {meetingInfo.cleanScheduleText && (
+                                <InfoRow label="Assigned Slot" value={meetingInfo.cleanScheduleText} />
+                              )}
+                              {child.plan && <InfoRow label="Programme Track" value={child.plan} />}
+                              <InfoRow
+                                label="Tuition Fee"
+                                value={feeAmount > 0 ? `₦${feeAmount.toLocaleString()}` : 'Configured in Billing'}
                               />
                             </div>
-                            <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                              {progress && progress.total > 0
-                                ? `${progress.completed} of ${progress.total} modules completed`
-                                : 'No assigned modules recorded yet.'}
-                            </p>
-                          </div>
-                        </div>
 
-                        {/* Column 3: Schedule & Tuition */}
-                        <div className="space-y-2.5">
-                          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                            Schedule &amp; Tuition
-                          </p>
-                          {child.schedule && <InfoRow label="Assigned Slot" value={child.schedule} />}
-                          {child.plan && <InfoRow label="Programme Track" value={child.plan} />}
-                          <InfoRow
-                            label="Tuition Fee"
-                            value={feeAmount > 0 ? `₦${feeAmount.toLocaleString()}` : 'Configured in Billing'}
-                          />
-                          <div className="flex flex-wrap items-center gap-3 pt-2">
-                            <button
-                              type="button"
-                              onClick={() => navigate(PORTAL_BILLING_ROUTES.parent)}
-                              className="px-3 py-1.5 rounded-lg bg-brand-red hover:bg-red-800 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <CreditCard size={12} aria-hidden="true" />
-                              {feeAmount > 0
-                                ? `Settle Tuition (₦${feeAmount.toLocaleString()})`
-                                : 'Open Billing Center'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/portal/parent/calendar')}
-                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-semibold inline-flex items-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800"
-                            >
-                              Full Timetable <ChevronRight size={12} aria-hidden="true" />
-                            </button>
+                            {/* Dedicated Live Class / Microsoft Teams Link Box */}
+                            {meetingInfo.meetingUrl && (
+                              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/70 dark:bg-indigo-950/30 p-3 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
+                                    <Video size={13} aria-hidden="true" />
+                                    {meetingInfo.providerLabel || 'Live Class Link'}
+                                  </span>
+                                  <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
+                                    Online Live
+                                  </span>
+                                </div>
+                                <p
+                                  className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate bg-white/80 dark:bg-slate-950/60 px-2.5 py-1.5 rounded-lg border border-indigo-100 dark:border-indigo-900/40"
+                                  title={meetingInfo.meetingUrl}
+                                >
+                                  {meetingInfo.meetingUrl}
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(meetingInfo.meetingUrl || '');
+                                      setCopiedLinkChildId(child.id);
+                                      toast.success('Live class link copied to clipboard.');
+                                      window.setTimeout(() => {
+                                        setCopiedLinkChildId((curr) => (curr === child.id ? null : curr));
+                                      }, 2000);
+                                    }}
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 cursor-pointer transition-colors"
+                                  >
+                                    {isCopiedLink ? (
+                                      <>
+                                        <Check size={12} aria-hidden="true" /> Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy size={12} aria-hidden="true" /> Copy Link
+                                      </>
+                                    )}
+                                  </button>
+                                  <a
+                                    href={meetingInfo.meetingUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors"
+                                  >
+                                    <ExternalLink size={12} aria-hidden="true" />
+                                    Go to Class
+                                  </a>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => navigate(PORTAL_BILLING_ROUTES.parent)}
+                                className="flex-1 min-w-[140px] px-3 py-2 rounded-xl bg-brand-red hover:bg-red-800 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                              >
+                                <CreditCard size={12} aria-hidden="true" />
+                                {feeAmount > 0
+                                  ? `Settle Tuition (₦${feeAmount.toLocaleString()})`
+                                  : 'Open Billing Center'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/portal/parent/calendar')}
+                                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                              >
+                                Full Timetable <ChevronRight size={12} aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -1767,6 +1923,186 @@ const ParentDashboard: React.FC = () => {
           transaction={selectedTx}
           onClose={() => setSelectedTx(null)}
         />
+      )}
+
+      {/* Manage Child Account Modal (Unlink vs. Delete) */}
+      {managingChild && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manage-child-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111520] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h2 id="manage-child-title" className="text-sm font-bold text-slate-900 dark:text-white">
+                  Manage Child Account
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {managingChild.fullName || managingChild.name || 'Student'}
+                  {managingChild.username ? ` (@${managingChild.username})` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeManageChildModal}
+                disabled={manageActionBusy}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close manage child dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {manageActionError && (
+                <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                  <span>{manageActionError}</span>
+                </div>
+              )}
+
+              {manageMode === 'choose' && (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Choose whether to disconnect this child from your parent dashboard or permanently delete a parent-created child record.
+                  </p>
+
+                  {/* Option 1: Unlink */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManageMode('unlink');
+                      setManageActionError('');
+                    }}
+                    className="w-full text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 hover:border-amber-400/70 dark:hover:border-amber-500/60 p-4 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                        <Unlink size={16} />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white">
+                          Unlink Child from My Account
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Removes this child from your parent dashboard immediately without deleting their student account or academic records.
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+
+                  {/* Option 2: Delete */}
+                  <button
+                    type="button"
+                    disabled={Boolean(managingChild.schoolId)}
+                    onClick={() => {
+                      setManageMode('delete');
+                      setDeleteConfirmInput('');
+                      setManageActionError('');
+                    }}
+                    className="w-full text-left rounded-2xl border border-red-200/80 dark:border-red-900/40 bg-red-50/40 dark:bg-red-950/20 hover:border-red-400 dark:hover:border-red-500/60 disabled:opacity-50 disabled:cursor-not-allowed p-4 transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 flex items-center justify-center shrink-0">
+                        <Trash2 size={16} />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold text-red-700 dark:text-red-300">
+                          Delete Child Record Permanently
+                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {managingChild.schoolId
+                            ? 'This student is managed by a partner school and cannot be deleted from a parent account. You may unlink them instead.'
+                            : 'Permanently removes this parent-created child profile and revokes their portal login. Historical payment receipts remain archived for accounting.'}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {manageMode === 'unlink' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                    <p className="font-bold">Confirm Unlink</p>
+                    <p className="leading-relaxed">
+                      <strong>{managingChild.fullName || managingChild.name}</strong> will be disconnected from your parent account right away. Their student profile, grades, and academy history will remain intact.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={manageActionBusy}
+                      onClick={() => setManageMode('choose')}
+                      className="flex-1 min-h-9 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={manageActionBusy}
+                      onClick={handleConfirmChildManagement}
+                      className="flex-1 min-h-9 rounded-xl bg-amber-600 hover:bg-amber-700 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {manageActionBusy ? 'Unlinking…' : 'Unlink Child'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {manageMode === 'delete' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-3.5 text-xs text-red-900 dark:text-red-200 flex items-start gap-2.5">
+                    <AlertTriangle size={16} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                    <div className="space-y-1">
+                      <p className="font-bold">Permanent Deletion Warning</p>
+                      <p className="leading-relaxed">
+                        Deleting <strong>{managingChild.fullName || managingChild.name}</strong> permanently removes their student account and login access. This action cannot be undone.
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="confirm-delete-child"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Type <span className="font-mono font-bold text-red-600 dark:text-red-400">DELETE</span> to confirm
+                    </label>
+                    <input
+                      id="confirm-delete-child"
+                      type="text"
+                      value={deleteConfirmInput}
+                      onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                      placeholder="DELETE"
+                      disabled={manageActionBusy}
+                      className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-mono text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={manageActionBusy}
+                      onClick={() => setManageMode('choose')}
+                      className="flex-1 min-h-9 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={manageActionBusy || deleteConfirmInput.trim().toUpperCase() !== 'DELETE'}
+                      onClick={handleConfirmChildManagement}
+                      className="flex-1 min-h-9 rounded-xl bg-red-600 hover:bg-red-700 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {manageActionBusy ? 'Deleting…' : 'Delete Permanently'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

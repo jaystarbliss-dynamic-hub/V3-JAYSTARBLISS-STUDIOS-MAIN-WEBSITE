@@ -1,8 +1,10 @@
-import type {
-  ProgramRecord,
-  ProgramNodeType,
-  ProgramDeliveryOption,
-  TutorProgramProposal,
+import {
+  resolveProgramContainerRole,
+  resolveProgramPathwayScope,
+  type ProgramRecord,
+  type ProgramNodeType,
+  type ProgramDeliveryOption,
+  type TutorProgramProposal,
 } from '../../../lib/programHierarchy';
 
 export type WorkspaceSectionId =
@@ -164,6 +166,37 @@ export const NODE_TYPE_META: Record<
       'Learners can enrol in the overall programme package or be placed into specific nested child units.',
   },
 };
+
+export function getContainerRoleLabel(
+  prog: Partial<ProgramRecord> | null | undefined,
+  programsMap?: Map<string, ProgramRecord> | ProgramRecord[]
+): string {
+  if (!prog) return 'Programme';
+  const fullRecord = prog as ProgramRecord;
+  const map =
+    programsMap instanceof Map
+      ? programsMap
+      : new Map((programsMap || []).map((p) => [p.id, p]));
+  const role = resolveProgramContainerRole(fullRecord, map);
+  if (prog.nodeType === 'CONTAINER') {
+    if (role === 'series') {
+      return prog.progressionRule === 'flexible'
+        ? 'Series (Flexible)'
+        : 'Series (Sequential)';
+    }
+    return 'Branch';
+  }
+  if (prog.nodeType === 'HYBRID') {
+    return role === 'series' ? 'Hybrid Series' : 'Hybrid Branch';
+  }
+  if (prog.id && map.size > 0) {
+    const scope = resolveProgramPathwayScope(prog.id, map);
+    if (scope?.kind === 'series') {
+      return prog.isRequired === false ? 'Optional Stage' : 'Series Stage';
+    }
+  }
+  return 'Standalone Programme';
+}
 
 export function getCategoryLabel(categoryId: string): string {
   const found = CATEGORY_OPTIONS.find((c) => c.value === categoryId);

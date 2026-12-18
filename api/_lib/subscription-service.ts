@@ -757,6 +757,17 @@ async function resolveLinkedChildrenForParent(parentUid: string, parentEmail: st
   const absorb = (docSnap: any) => {
     if (!docSnap?.exists) return;
     const data = docSnap.data() || {};
+    const statusLow = asLower(data.status || data.accountStatus);
+    if (
+      data.deleted === true ||
+      data.isDeleted === true ||
+      data.archived === true ||
+      data.unlinkedFromParent === true ||
+      data.deletedAt ||
+      ["deleted", "archived", "unlinked", "removed"].includes(statusLow)
+    ) {
+      return;
+    }
     const existing = childrenMap.get(docSnap.id) || {};
     const mergedOverride = pickLatestStudentCodingLabOverride(
       existing.codingLabAccessOverride,
@@ -1793,17 +1804,42 @@ export async function resolveEntitlementForUser(params: {
     enrollmentDoc?: Record<string, any>;
   }> = [];
   if (selfFundedSnap?.docs) {
+    const IGNORED_HISTORICAL_ENROLLMENT_STATUSES = new Set([
+      "REJECTED",
+      "CANCELLED",
+      "CANCELED",
+      "COMPLETED",
+      "CONCLUDED",
+      "HISTORICAL",
+      "REASSIGNED",
+      "ARCHIVED",
+      "INACTIVE",
+      "SUPERSEDED",
+    ]);
     for (const docSnap of selfFundedSnap.docs) {
       const d = docSnap.data() || {};
+      const st = asUpper(d.enrollmentStatus || d.status);
+      const isArchivedOrCompleted =
+        IGNORED_HISTORICAL_ENROLLMENT_STATUSES.has(st) ||
+        d.completed === true ||
+        d.archived === true ||
+        d.reassigned === true ||
+        d.isHistorical === true ||
+        d.isDeleted === true ||
+        d.accountDeleted === true ||
+        Boolean(d.completedAt) ||
+        Boolean(d.concludedAt);
       if (asString(d.billingResponsibility) !== "STUDENT_SELF_FUNDED") {
-        const st = asUpper(d.enrollmentStatus || d.status);
-        if (st !== "REJECTED" && st !== "CANCELLED") {
+        if (!isArchivedOrCompleted) {
           nonSelfFundedEnrollmentEntries.push({
             programmeId: asString(d.programId),
             programmeName: asString(d.programTitle),
             enrollmentDoc: d,
           });
         }
+        continue;
+      }
+      if (isArchivedOrCompleted) {
         continue;
       }
       if (asString(d.programId)) selfFundedProgramIds.add(asString(d.programId));

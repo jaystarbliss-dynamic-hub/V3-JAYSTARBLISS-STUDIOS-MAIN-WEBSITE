@@ -62,6 +62,10 @@ import {
 import { NativeQuestionCard, type NativeQuestionData, type QuestionTypeChoice } from './NativeQuestionCard';
 import { AssessmentLayoutBuilder } from './AssessmentLayoutBuilder';
 import {
+  ExternalExamResultModal,
+  type ExternalResultCandidateStudent,
+} from './ExternalExamResultModal';
+import {
   SectionBanner,
   ContentBlockCard,
   ComprehensionPassagePanel,
@@ -183,6 +187,28 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
   const [previewSubmitted, setPreviewSubmitted] = useState<boolean>(false);
   const [previewConfirmingSubmit, setPreviewConfirmingSubmit] = useState<boolean>(false);
   const [previewShowKey, setPreviewShowKey] = useState<boolean>(false);
+  const [externalResultModalOpen, setExternalResultModalOpen] = useState<boolean>(false);
+  const [externalResultInitialStudentId, setExternalResultInitialStudentId] = useState<string | undefined>(undefined);
+
+  const externalResultCandidates = useMemo<ExternalResultCandidateStudent[]>(() => {
+    const map = new Map<string, ExternalResultCandidateStudent>();
+    const absorb = (st: RecipientPrivateStudent) => {
+      const sid = String(st.id || '').trim();
+      if (!sid || map.has(sid)) return;
+      map.set(sid, {
+        id: sid,
+        studentUid: String((st as any).firebaseUid || (st as any).uid || sid),
+        name: String(st.name || 'Student'),
+        className: String(st.className || ''),
+        schoolId: String(st.schoolId || ''),
+        schoolName: String(st.schoolName || ''),
+        email: st.email,
+      });
+    };
+    assignedPrivateStudents.forEach(absorb);
+    assignedSchoolStudents.forEach(absorb);
+    return Array.from(map.values());
+  }, [assignedPrivateStudents, assignedSchoolStudents]);
 
   useEffect(() => {
     if (initialPreviewOpen) {
@@ -2764,6 +2790,20 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                     </button>
                   )}
 
+                {deliveryMode === 'EXTERNAL_LINK' && initialExam?.id && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExternalResultInitialStudentId(undefined);
+                      setExternalResultModalOpen(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Record External Results</span>
+                  </button>
+                )}
+
                 {onExportCsv && (
                   <button
                     type="button"
@@ -2865,9 +2905,31 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
             {responsesSubTab === 'live' && (
               <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#121620] overflow-hidden shadow-xs">
                 {examAttempts.length === 0 ? (
-                  <div className="p-8 sm:p-10 text-center text-xs text-slate-500">
-                    No student has started this assessment yet. Share the access code{' '}
-                    <strong className="font-mono">{passcode}</strong> with eligible learners.
+                  <div className="p-8 sm:p-10 text-center text-xs text-slate-500 space-y-3">
+                    {deliveryMode === 'EXTERNAL_LINK' ? (
+                      <>
+                        <p>
+                          No external exam results have been recorded yet. Record student scores or detailed question-by-question results once learners complete the external link.
+                        </p>
+                        {initialExam?.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExternalResultInitialStudentId(undefined);
+                              setExternalResultModalOpen(true);
+                            }}
+                            className="px-4 py-2 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus size={14} /> Record First External Result
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <p>
+                        No student has started this assessment yet. Share the access code{' '}
+                        <strong className="font-mono">{passcode}</strong> with eligible learners.
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -2886,6 +2948,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                         {examAttempts.map((at) => {
                           const isSubmitted = ['submitted', 'completed', 'graded', 'expired'].includes(at.status);
                           const answeredCount = Object.keys(at.answers || {}).length;
+                          const isExternalEntry = deliveryMode === 'EXTERNAL_LINK' || Boolean(at.externalResultEntry);
 
                           return (
                             <tr
@@ -2903,12 +2966,16 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                   <span
                                     className={`inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider ${
                                       at.resultReleased
-                                        ? 'text-[#1E293B] dark:text-white'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
                                         : 'text-[#B91C1C] dark:text-red-400'
                                     }`}
                                   >
                                     <CheckCircle2 size={11} />
-                                    {at.resultReleased ? 'Released' : 'Submitted'}
+                                    {at.resultReleased
+                                      ? 'Released'
+                                      : isExternalEntry
+                                      ? 'Draft (Hidden)'
+                                      : 'Submitted'}
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -2921,6 +2988,10 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                                   ? isSubmitted
                                     ? 'Project Submitted'
                                     : 'Working in Coding Lab'
+                                  : isExternalEntry
+                                  ? Array.isArray(at.questionResults) && at.questionResults.length > 0
+                                    ? `${at.questionResults.length} Q&A item(s) recorded`
+                                    : 'Score Only Recorded'
                                   : `${answeredCount} / ${questions.length} answered`}
                               </td>
                               <td className="px-4 py-3 font-bold tabular-nums">
@@ -2930,6 +3001,18 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <div className="inline-flex items-center justify-end gap-2">
+                                  {isExternalEntry && initialExam?.id && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setExternalResultInitialStudentId(String(at.studentId || at.studentUid || ''));
+                                        setExternalResultModalOpen(true);
+                                      }}
+                                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold transition-colors cursor-pointer"
+                                    >
+                                      Edit Result
+                                    </button>
+                                  )}
                                   {deliveryMode === 'CODING_LAB' && isSubmitted && (
                                     <button
                                       type="button"
@@ -5475,6 +5558,23 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
           onClose={() => setReviewCodingAttempt(null)}
           onGraded={() => {
             setSaveBannerMessage('Coding Lab grade and feedback saved.');
+            setTimeout(() => setSaveBannerMessage(''), 4000);
+          }}
+        />
+      )}
+
+      {deliveryMode === 'EXTERNAL_LINK' && initialExam?.id && (
+        <ExternalExamResultModal
+          open={externalResultModalOpen}
+          onClose={() => setExternalResultModalOpen(false)}
+          examId={String(initialExam.id)}
+          examTitle={title || initialExam.title || 'External Assessment'}
+          defaultMaxScore={totalMarks || 100}
+          students={externalResultCandidates}
+          existingAttempts={examAttempts}
+          initialStudentId={externalResultInitialStudentId}
+          onSaved={() => {
+            setSaveBannerMessage('External exam result saved.');
             setTimeout(() => setSaveBannerMessage(''), 4000);
           }}
         />

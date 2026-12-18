@@ -175,7 +175,14 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
     const progSnap = await adminDb.collection("programs").doc(resolvedProgramId).get().catch(() => null);
     if (progSnap && progSnap.exists) {
       const pData = progSnap.data() || {};
-      const dbProgFee = Number(pData.tuitionFee ?? pData.price ?? pData.fee ?? pData.amount ?? 0);
+      const prefersPrivate =
+        String(student.deliveryType || student.billingModel || "").toUpperCase() === "PRIVATE_MENTORSHIP";
+      const structuredProgFee = prefersPrivate
+        ? (pData.privateMentorshipPricing?.amount ?? pData.publicGroupPricing?.amount)
+        : (pData.publicGroupPricing?.amount ?? pData.privateMentorshipPricing?.amount);
+      const dbProgFee = Number(
+        pData.tuitionFee ?? structuredProgFee ?? pData.price ?? pData.fee ?? pData.amount ?? 0
+      );
       if (Number.isFinite(dbProgFee) && dbProgFee > 0) resolvedAmount = dbProgFee;
       if (!resolvedTutorId && (pData.tutorId || pData.leadTutorId)) {
         resolvedTutorId = String(pData.tutorId || pData.leadTutorId).trim();
@@ -192,7 +199,16 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
     const remaining = Number(student.remainingBalance ?? 0);
     const studentFee = isPartial && remaining > 0
       ? remaining
-      : Number(student.tuitionFee ?? student.fee ?? student.amount ?? student.price ?? 0);
+      : Number(
+          student.tuitionFee ??
+            student.agreedFee ??
+            student.approvedFee ??
+            student.pricingArrangement?.amount ??
+            student.fee ??
+            student.amount ??
+            student.price ??
+            0
+        );
     if (Number.isFinite(studentFee) && studentFee > 0) {
       resolvedAmount = studentFee;
     }

@@ -20,6 +20,8 @@ import {
   type ProgramDeliveryOption,
   buildProgramTree,
   getProgramBreadcrumbs,
+  resolveProgramContainerRole,
+  resolveProgramPathwayScope,
 } from '../../lib/programHierarchy';
 import { resolveEnrolmentScope } from '../../lib/learningPathwayEngine';
 
@@ -237,12 +239,22 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
                     {p.title}
                   </span>
                   {p.nodeType === 'CONTAINER' ? (
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-500">
-                      · Branch
-                    </span>
+                    resolveProgramContainerRole(p, programsMap) === 'series' ? (
+                      <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
+                        · Series ({p.progressionRule === 'flexible' ? 'Flexible' : 'Sequential'})
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                        · Branch
+                      </span>
+                    )
                   ) : p.nodeType === 'HYBRID' ? (
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-zinc-500">
+                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
                       · Hybrid
+                    </span>
+                  ) : resolveProgramPathwayScope(p.id, programsMap)?.kind === 'standalone' ? (
+                    <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      · Standalone
                     </span>
                   ) : null}
                   {isInheritedInScope && (
@@ -360,10 +372,12 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
         </div>
       ) : (
         <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#18181B] border border-slate-200 dark:border-zinc-800 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-zinc-300">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-600 dark:text-zinc-300">
             <span>
-              Selected: {selectedProgramIds.length} track{selectedProgramIds.length === 1 ? '' : 's'} ·{' '}
-              {resolvedScope.requiredLearningUnits.length} unit{resolvedScope.requiredLearningUnits.length === 1 ? '' : 's'}
+              Selected: {selectedProgramIds.length} item{selectedProgramIds.length === 1 ? '' : 's'} ·{' '}
+              {resolvedScope.seriesPathways.length} series ·{' '}
+              {resolvedScope.standalonePrograms.length} standalone ·{' '}
+              {resolvedScope.requiredLearningUnits.length} required unit{resolvedScope.requiredLearningUnits.length === 1 ? '' : 's'}
             </span>
             {suggestedTotalAmount > 0 && (
               <span className="text-slate-900 dark:text-white tabular-nums">
@@ -371,6 +385,31 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
               </span>
             )}
           </div>
+          {(resolvedScope.seriesPathways.length > 0 || resolvedScope.standalonePrograms.length > 0) && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {resolvedScope.seriesPathways.map((sp) => (
+                <span
+                  key={sp.seriesId}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 text-[10px] font-bold text-blue-700 dark:text-blue-300"
+                >
+                  <GitBranch size={10} />
+                  <span>
+                    {sp.seriesProgram.title} ({sp.stages.length} stage{sp.stages.length === 1 ? '' : 's'},{' '}
+                    {sp.progressionRule})
+                  </span>
+                </span>
+              ))}
+              {resolvedScope.standalonePrograms.map((prog) => (
+                <span
+                  key={prog.id}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/50 text-[10px] font-bold text-emerald-700 dark:text-emerald-300"
+                >
+                  <BookOpen size={10} />
+                  <span>{prog.title} (Standalone)</span>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="divide-y divide-slate-200/70 dark:divide-zinc-800 text-xs">
             {selectedProgramIds.map((pid) => {
               const crumbs = getProgramBreadcrumbs(pid, programsMap);

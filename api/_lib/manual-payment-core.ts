@@ -119,6 +119,38 @@ export function buildManualDuplicateFingerprint(params: {
   return `${params.subscriptionId}|${Math.round(Number(params.amount || 0) * 100)}|${dayKey}|${normRef}`;
 }
 
+export interface ManualPaymentValidityPreview {
+  effectiveStartIso: string;
+  validThroughIso: string;
+  nextDueAtIso: string;
+  graceEndsAtIso: string;
+  durationWeeks: number;
+  durationDays: number;
+}
+
+export function computeManualPaymentValidityPreview(
+  effectiveStartDate: Date | string,
+  durationWeeks: number,
+  gracePeriodDays = 7
+): ManualPaymentValidityPreview {
+  const safeWeeks = Math.max(1, Math.round(Number(durationWeeks || 4)));
+  const start = parseDateSafe(effectiveStartDate) || new Date();
+  const calc = calculateRenewedPeriod({
+    paidAt: start,
+    durationWeeks: safeWeeks,
+    gracePeriodDays,
+    overrideEffectiveStartAt: start,
+  });
+  return {
+    effectiveStartIso: calc.periodStartAt.toISOString(),
+    validThroughIso: calc.periodEndAt.toISOString(),
+    nextDueAtIso: calc.nextDueAt.toISOString(),
+    graceEndsAtIso: calc.graceEndsAt.toISOString(),
+    durationWeeks: safeWeeks,
+    durationDays: safeWeeks * 7,
+  };
+}
+
 export function computeManualPaymentRecordAndTransition(
   input: ManualPaymentInput
 ): ManualPaymentComputationResult {

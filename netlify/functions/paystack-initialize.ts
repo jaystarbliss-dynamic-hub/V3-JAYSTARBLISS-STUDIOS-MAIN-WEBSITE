@@ -173,6 +173,22 @@ async function findReusableActiveAttempt(params: {
   }
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    const cleaned: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        cleaned[k] = stripUndefinedDeep(v);
+      }
+    }
+    return cleaned as T;
+  }
+  return value;
+}
+
 /**
  * Atomically reserves a unique application-owned transaction reference in
  * `paystackPaymentAttempts/{reference}` BEFORE calling Paystack `/transaction/initialize`.
@@ -184,7 +200,7 @@ async function reservePaystackAttemptAtomically(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const now = new Date();
     const reference = generatePaystackTransactionReference(now);
-    const record = buildRecord(reference, now.toISOString());
+    const record = stripUndefinedDeep(buildRecord(reference, now.toISOString()));
     const attemptRef = adminDb.collection("paystackPaymentAttempts").doc(reference);
     const paymentRef = adminDb.collection("payments").doc(reference);
 
@@ -224,7 +240,7 @@ export const handler: Handler = async (event) => {
     const token = tokenFromEvent(event);
     if (!token) return json(401, { error: "Authentication required." });
     const decoded = await adminAuth.verifyIdToken(token);
-    const user = await getUserRecord(decoded.uid);
+    const user = await getUserRecord(decoded.uid, decoded.email);
     const actualRole = normaliseRole(user.role);
     if (!isActiveRecord(user)) {
       return json(403, { error: "Your account is not active." });
@@ -1145,10 +1161,11 @@ export const handler: Handler = async (event) => {
       enrollmentRequestId,
       studentId: resolvedStudentId,
       studentName: resolvedStudentName,
-      selectedItems: verifiedSelectedItems.length > 0 ? verifiedSelectedItems : undefined,
-      selectedProgramIds: verifiedSchoolProgramIds.length > 0 ? verifiedSchoolProgramIds : undefined,
-      schoolProgrammeAllocations:
-        verifiedSchoolAllocations.length > 0 ? verifiedSchoolAllocations : undefined,
+      ...(verifiedSelectedItems.length > 0 ? { selectedItems: verifiedSelectedItems } : {}),
+      ...(verifiedSchoolProgramIds.length > 0 ? { selectedProgramIds: verifiedSchoolProgramIds } : {}),
+      ...(verifiedSchoolAllocations.length > 0
+        ? { schoolProgrammeAllocations: verifiedSchoolAllocations }
+        : {}),
       schoolId: resolvedSchoolId,
       paymentPolicyAccepted: true,
       paymentPolicyVersion: policyValidation.policyVersion,

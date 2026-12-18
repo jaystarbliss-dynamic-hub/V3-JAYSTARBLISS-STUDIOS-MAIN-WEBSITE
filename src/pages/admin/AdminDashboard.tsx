@@ -1276,7 +1276,18 @@ const AdminDashboard: React.FC = () => {
             setIsApprovalModalOpen(false);
             setSelectedRequestForApproval(null);
           }}
-          onSuccess={() => {
+          onSuccess={(result) => {
+            const approvedReqId = result?.requestId || selectedRequestForApproval?.id;
+            if (approvedReqId) {
+              setPendingEnrollmentList((prev) => prev.filter((item) => item.id !== approvedReqId));
+              setMetrics((prev) => ({
+                ...prev,
+                pendingEnrollments: Math.max(0, prev.pendingEnrollments - 1),
+                students: prev.students + 1,
+              }));
+            }
+            setIsApprovalModalOpen(false);
+            setSelectedRequestForApproval(null);
             void fetchDashboardData(true);
           }}
         />

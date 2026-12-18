@@ -18,10 +18,14 @@ import {
   ArrowRight,
   CheckCircle2,
   X,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
 import {
   PRIMARY_PROGRAM_ROOTS,
   getDirectChildren,
+  getProgramAvailabilityBadgeMeta,
+  resolveProgramAvailabilityStatus,
   type ProgramNodeType,
 } from '../../../lib/programHierarchy';
 import {
@@ -46,6 +50,7 @@ interface ProgrammeCatalogueViewProps {
   onMoveProgram: (program: PreviewProgramRecord) => void;
   onRenameProgram: (program: PreviewProgramRecord) => void;
   onTogglePublish: (program: PreviewProgramRecord) => void;
+  onTogglePause?: (program: PreviewProgramRecord) => void;
   onRequestArchiveToggle: (program: PreviewProgramRecord) => void;
   onNavigateToSection: (
     section: 'hierarchy' | 'proposals' | 'unassigned' | 'archive-tools'
@@ -63,6 +68,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
   onMoveProgram,
   onRenameProgram,
   onTogglePublish,
+  onTogglePause,
   onRequestArchiveToggle,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -564,15 +570,21 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                             <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
                               Archived
                             </span>
-                          ) : prog.isPublished ? (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              Published
-                            </span>
-                          ) : (
+                          ) : !prog.isPublished ? (
                             <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                               Draft
                             </span>
-                          )}
+                          ) : (() => {
+                            const availability = resolveProgramAvailabilityStatus(prog);
+                            const meta = getProgramAvailabilityBadgeMeta(availability);
+                            return (
+                              <span
+                                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold border ${meta.badgeClass}`}
+                              >
+                                {meta.label}
+                              </span>
+                            );
+                          })()}
                         </td>
 
                         {/* Actions (3-dots menu) */}
@@ -631,6 +643,28 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                   <BookOpen size={14} className="text-slate-400" />
                                   <span>Curriculum Builder</span>
                                 </button>
+                                {onTogglePause && !prog.isArchived && resolveProgramAvailabilityStatus(prog) !== 'COMPLETED' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      onTogglePause(prog);
+                                    }}
+                                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  >
+                                    {prog.isPaused ? (
+                                      <>
+                                        <PlayCircle size={14} className="text-emerald-600" />
+                                        <span>Resume Programme</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <PauseCircle size={14} className="text-amber-600" />
+                                        <span>Pause Programme</span>
+                                      </>
+                                    )}
+                                  </button>
+                                )}
                                 {prog.canContainChildren && (
                                   <button
                                     type="button"

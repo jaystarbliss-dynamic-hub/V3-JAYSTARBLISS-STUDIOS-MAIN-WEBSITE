@@ -48,6 +48,11 @@ import {
   getLagosCalendarDateKey,
   normalizeSchoolProgrammeRecord,
 } from "../../api/_lib/school-programme-entitlement";
+import {
+  allocateProgrammeTutorEarningsForPayment,
+  programHasConfiguredTutorAssignments,
+  reverseProgrammeTutorEarningsForPayment,
+} from "../../api/_lib/programme-tutor-earnings-service";
 import { randomUUID } from "node:crypto";
 
 const tokenFromEvent = (event: any) => {
@@ -925,6 +930,33 @@ export const handler: Handler = async event => {
         const studentId = String(body.studentId || "").trim();
         if (!studentId) return response(400, { error: "Student ID is required for student offline payments." });
 
+        // Pre-check if target programme has programme-based tutor percentage splits configured
+        const [preIndSnap, preStdSnap] = await Promise.all([
+          adminDb.collection("individualStudents").doc(studentId).get(),
+          adminDb.collection("students").doc(studentId).get(),
+        ]);
+        const preStudentDoc = preIndSnap.exists
+          ? preIndSnap.data() || {}
+          : preStdSnap.exists
+          ? preStdSnap.data() || {}
+          : {};
+        const offlineProgramId = String(
+          body.programId || body.programmeId || preStudentDoc.programId || ""
+        ).trim();
+        const offlineProgramTitle = String(
+          body.planName || preStudentDoc.programName || preStudentDoc.plan || preStudentDoc.course || ""
+        ).trim();
+        const offlineProgrammeSplitConfig = await programHasConfiguredTutorAssignments(adminDb, {
+          programId: offlineProgramId || null,
+          programTitle: offlineProgramTitle || null,
+        });
+        let offlineStudentName = String(
+          preStudentDoc.fullName || preStudentDoc.studentName || preStudentDoc.name || body.studentName || "Student"
+        );
+        let offlineParentId = String(
+          body.parentId || preStudentDoc.parentId || preStudentDoc.parentUid || ""
+        ).trim();
+
         await adminDb.runTransaction(async transaction => {
           const indRef = adminDb.collection("individualStudents").doc(studentId);
           const stdRef = adminDb.collection("students").doc(studentId);
@@ -971,6 +1003,10 @@ export const handler: Handler = async event => {
           const resolvedParentId = String(body.parentId || studentDoc.parentId || studentDoc.parentUid || "").trim();
           const studentName = String(studentDoc.fullName || studentDoc.studentName || studentDoc.name || body.studentName || "Student");
           const planName = String(body.planName || studentDoc.programName || studentDoc.plan || studentDoc.course || "Private Tuition");
+          offlineStudentName = studentName;
+          offlineParentId = resolvedParentId;
+
+          const useProgrammeSplit = Boolean(offlineProgrammeSplitConfig);
 
           const paymentRecord = {
             id: txRef,
@@ -981,6 +1017,8 @@ export const handler: Handler = async event => {
             parentName: body.parentName || studentDoc.parentName || "",
             email: studentDoc.parentEmail || studentDoc.email || body.email || "",
             role: "parent",
+            programId: offlineProgrammeSplitConfig?.programId || offlineProgramId || null,
+            programTitle: offlineProgrammeSplitConfig?.programTitle || planName,
             planId: studentDoc.programId || "private_tuition",
             plan: `${planName}${remaining > 0 ? " (Partial Payment)" : ""}`,
             description: notes || `Direct Bank Transfer (${cycle}) for ${studentName}`,
@@ -997,16 +1035,16 @@ export const handler: Handler = async event => {
             paymentMethod,
             cycle,
             durationWeeks,
-            tutorId: resolvedTutorId || null,
-            tutorName: resolvedTutorName || null,
+            tutorId: useProgrammeSplit ? null : (resolvedTutorId || null),
+            tutorName: useProgrammeSplit ? null : (resolvedTutorName || null),
             paidAt: paymentDateIso,
             createdAt: new Date().toISOString(),
             paidThrough: nextDueDateIso,
             nextDueDate: nextDueDateIso,
             recordedBy: decoded.uid,
             recordedOffline: true,
-            walletCredited: Boolean(resolvedTutorId && payAmount > 0),
-            walletCreditedAmount: resolvedTutorId ? payAmount : 0
+            walletCredited: !useProgrammeSplit && Boolean(resolvedTutorId && payAmount > 0),
+            walletCreditedAmount: !useProgrammeSplit && resolvedTutorId ? payAmount : 0
           };
 
           transaction.create(paymentRef, paymentRecord);
@@ -1031,7 +1069,7 @@ export const handler: Handler = async event => {
           if (indSnap.exists) transaction.set(indRef, studentUpdate, { merge: true });
           if (stdSnap.exists) transaction.set(stdRef, studentUpdate, { merge: true });
 
-          if (resolvedTutorId && payAmount > 0) {
+          if (!useProgrammeSplit && resolvedTutorId && payAmount > 0) {
             transaction.set(adminDb.collection("staffWallets").doc(resolvedTutorId), {
               availableBalance: FieldValue.increment(payAmount),
               lifetimeEarned: FieldValue.increment(payAmount),
@@ -1039,6 +1077,25 @@ export const handler: Handler = async event => {
             }, { merge: true });
           }
         });
+
+        if (offlineProgrammeSplitConfig && payAmount > 0) {
+          await allocateProgrammeTutorEarningsForPayment(adminDb, {
+            paymentReference: txRef,
+            programId: offlineProgrammeSplitConfig.programId,
+            programTitle: offlineProgrammeSplitConfig.programTitle,
+            studentId,
+            studentName: offlineStudentName,
+            payerId: offlineParentId || studentId,
+            payerRole: "parent",
+            paidAmount: payAmount,
+            currency: "NGN",
+            paymentSource: "ADMIN_OFFLINE_PAYMENT",
+            paidAt: paymentDateIso,
+            preResolvedConfig: offlineProgrammeSplitConfig,
+          }).catch((err) => {
+            console.error("[billing-admin] Programme tutor earnings allocation failed on offline payment:", err);
+          });
+        }
 
         return response(200, { recorded: true, reference: txRef, status: resultingStatus, remainingBalance: resultingRemainingBalance });
       }
@@ -1081,10 +1138,20 @@ export const handler: Handler = async event => {
       const paymentRef = adminDb.collection("payments").doc(reference);
 
       let resultSummary: Record<string, any> = {};
+      let manualProgrammeMeta: {
+        programId?: string | null;
+        programTitle?: string | null;
+        programmeEnrollmentId?: string | null;
+        studentId?: string | null;
+        studentName?: string | null;
+        payerId?: string | null;
+        payerRole?: string;
+      } | null = null;
       let notifyUid = "";
       let notifyEmail = "";
       let notifyTitle = "Manual Payment Confirmed";
       let notifyBody = "";
+      const unlockTargetIds = new Set<string>([targetId, childId].filter(Boolean));
 
       await adminDb.runTransaction(async (transaction) => {
         const existingPaySnap = await transaction.get(paymentRef);
@@ -1525,6 +1592,7 @@ export const handler: Handler = async event => {
               remainingBalance: computed.remainingBalance,
               paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
               enrollmentStatus: nextEnrollStatus,
+              durationWeeks,
               paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
               nextDueDate: computed.subscriptionPatch.nextDueAt,
               lastPaymentReference: reference,
@@ -1540,6 +1608,8 @@ export const handler: Handler = async event => {
                 verifiedBy: decoded.uid,
                 verifiedByName: actorName,
                 paidAt: paymentDateIso,
+                paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                durationWeeks,
                 channel: paymentMethod,
                 method: paymentMethod,
                 notes,
@@ -1585,22 +1655,63 @@ export const handler: Handler = async event => {
             { merge: true }
           );
 
+          if (studentUid) unlockTargetIds.add(studentUid);
+          if (studentDocId) unlockTargetIds.add(studentDocId);
+
           if (computed.accessUnlocked && programId && studentUid) {
-            const activationFields = {
+            const activationFields: Record<string, any> = {
               selectedProgramIds: FieldValue.arrayUnion(programId),
               assignedProgramIds: FieldValue.arrayUnion(programId),
               selfFundedProgramIds: FieldValue.arrayUnion(programId),
               enrolledPrograms: FieldValue.arrayUnion(programTitle),
               updatedAt: new Date().toISOString(),
             };
+            const indData = indSnap?.exists ? indSnap.data() || {} : null;
+            const stdData = stdSnap?.exists ? stdSnap.data() || {} : null;
+            const matchesCurrentStudentProg = (doc: Record<string, any> | null) => {
+              if (!doc) return false;
+              const pId = String(doc.currentProgramId || doc.programId || doc.approvedProgramId || "").trim();
+              const pTitle = String(doc.programTitle || doc.programName || doc.plan || "").trim().toLowerCase();
+              return (!pId && !pTitle) || pId === programId || (Boolean(programTitle) && pTitle === programTitle.toLowerCase());
+            };
+            const paidSyncFields = {
+              paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+              status: "ACTIVE",
+              durationWeeks,
+              paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+              nextDueDate: computed.subscriptionPatch.nextDueAt,
+              lastPaidAt: paymentDateIso,
+              lastPaymentReference: reference,
+            };
             transaction.set(adminDb.collection("users").doc(studentUid), activationFields, { merge: true });
-            if (indRef && indSnap?.exists) transaction.set(indRef, activationFields, { merge: true });
-            if (stdRef && stdSnap?.exists) transaction.set(stdRef, activationFields, { merge: true });
+            if (indRef && indSnap?.exists) {
+              transaction.set(
+                indRef,
+                matchesCurrentStudentProg(indData) ? { ...activationFields, ...paidSyncFields } : activationFields,
+                { merge: true }
+              );
+            }
+            if (stdRef && stdSnap?.exists) {
+              transaction.set(
+                stdRef,
+                matchesCurrentStudentProg(stdData) ? { ...activationFields, ...paidSyncFields } : activationFields,
+                { merge: true }
+              );
+            }
           }
 
           notifyUid = studentUid;
           notifyEmail = String(eData.studentEmail || "");
           notifyBody = `Your manual payment of ₦${payAmount.toLocaleString()} for ${programTitle} (ref: ${reference}) has been verified.`;
+          manualProgrammeMeta = {
+            programId: programId || null,
+            programTitle: programTitle || null,
+            programmeEnrollmentId: targetId,
+            studentId: studentDocId || studentUid || null,
+            studentName: String(eData.studentName || "Student"),
+            payerId: studentUid || null,
+            payerRole: "student",
+          };
           resultSummary = {
             reference,
             programmeEnrollmentId: targetId,
@@ -1736,12 +1847,14 @@ export const handler: Handler = async event => {
               remainingBalance: computed.subscriptionPatch.remainingBalance,
               paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
               status: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
+              durationWeeks,
               lastPaidAt: paymentDateIso,
               lastPaymentReference: reference,
               paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
               nextDueDate: computed.subscriptionPatch.nextDueAt,
               updatedAt: new Date().toISOString(),
             };
+            if (childData?.firebaseUid) unlockTargetIds.add(String(childData.firebaseUid));
             if (indRef && indSnap?.exists) transaction.set(indRef, childPatch, { merge: true });
             if (stdRef && stdSnap?.exists) transaction.set(stdRef, childPatch, { merge: true });
           } else {
@@ -1754,6 +1867,7 @@ export const handler: Handler = async event => {
                   amountPaid: computed.subscriptionPatch.amountPaid,
                   remainingBalance: computed.subscriptionPatch.remainingBalance,
                   status: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+                  durationWeeks,
                   lastPaidAt: paymentDateIso,
                   lastPaymentReference: reference,
                   paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
@@ -1768,6 +1882,15 @@ export const handler: Handler = async event => {
           notifyUid = targetId;
           notifyEmail = parentEmail;
           notifyBody = `Manual payment of ₦${payAmount.toLocaleString()} for ${childName || "your family account"} (ref: ${reference}) has been verified.`;
+          manualProgrammeMeta = {
+            programId: String(body.programId || body.programmeId || childData?.programId || "") || null,
+            programTitle: String(body.planName || childData?.programName || childData?.plan || "") || null,
+            programmeEnrollmentId: null,
+            studentId: childId || null,
+            studentName: childName || String(parentData.fullName || parentData.name || "Family Learner"),
+            payerId: targetId,
+            payerRole: "parent",
+          };
           resultSummary = {
             reference,
             subscriptionId: effectiveSubId,
@@ -1885,6 +2008,7 @@ export const handler: Handler = async event => {
             amountPaid: computed.subscriptionPatch.amountPaid,
             remainingBalance: computed.subscriptionPatch.remainingBalance,
             status: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
+            durationWeeks,
             lastPaidAt: paymentDateIso,
             lastPaymentReference: reference,
             paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
@@ -1897,18 +2021,29 @@ export const handler: Handler = async event => {
             remainingBalance: computed.subscriptionPatch.remainingBalance,
             paymentStatus: computed.isPartial ? "PARTIALLY_PAID" : "PAID",
             status: computed.accessUnlocked ? "ACTIVE" : "PARTIALLY_PAID",
+            durationWeeks,
             lastPaidAt: paymentDateIso,
             lastPaymentReference: reference,
             paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
             nextDueDate: computed.subscriptionPatch.nextDueAt,
             updatedAt: new Date().toISOString(),
           };
+          if (uData.studentDocId) unlockTargetIds.add(String(uData.studentDocId));
           if (indSnap.exists) transaction.set(indRef, studentDocPatch, { merge: true });
           if (stdSnap.exists) transaction.set(stdRef, studentDocPatch, { merge: true });
 
           notifyUid = targetId;
           notifyEmail = studentEmail;
           notifyBody = `Your manual payment of ₦${payAmount.toLocaleString()} for ${planName} (ref: ${reference}) has been verified.`;
+          manualProgrammeMeta = {
+            programId: String(body.programId || body.programmeId || sData.programId || uData.approvedProgramId || "") || null,
+            programTitle: planName || null,
+            programmeEnrollmentId: null,
+            studentId: childId || targetId,
+            studentName,
+            payerId: targetId,
+            payerRole: "student",
+          };
           resultSummary = {
             reference,
             subscriptionId: subId,
@@ -1919,6 +2054,32 @@ export const handler: Handler = async event => {
           };
         }
       });
+
+      // Automatically allocate programme-based tutor earnings for non-school confirmed payments
+      if (targetType !== "SCHOOL" && manualProgrammeMeta && payAmount > 0) {
+        const allocation = await allocateProgrammeTutorEarningsForPayment(adminDb, {
+          paymentReference: reference,
+          programmeEnrollmentId: manualProgrammeMeta.programmeEnrollmentId || null,
+          programId: manualProgrammeMeta.programId || null,
+          programTitle: manualProgrammeMeta.programTitle || null,
+          studentId: manualProgrammeMeta.studentId || null,
+          studentName: manualProgrammeMeta.studentName || "Student",
+          payerId: manualProgrammeMeta.payerId || null,
+          payerRole: manualProgrammeMeta.payerRole || "student",
+          paidAmount: payAmount,
+          currency: "NGN",
+          paymentSource: "ADMIN_MANUAL_PAYMENT",
+          paidAt: paymentDateIso,
+        }).catch((err) => {
+          console.error("[billing-admin] Programme tutor earnings allocation failed:", err);
+          return null;
+        });
+        if (allocation?.allocated) {
+          resultSummary.programmeTutorEarningsAllocated = true;
+          resultSummary.programmeTutorAllocatedTotal = allocation.totalAllocatedAmount;
+          resultSummary.programmeTutorCount = allocation.createdCount;
+        }
+      }
 
       // Immutable admin audit trail
       await adminDb.collection("adminAuditLogs").add({
@@ -1939,7 +2100,7 @@ export const handler: Handler = async event => {
 
       if (resultSummary?.accessUnlocked) {
         await resolvePaymentRestrictionsOnPaymentSuccess({
-          targetAccountIds: [targetId, childId].filter(Boolean),
+          targetAccountIds: Array.from(unlockTargetIds),
           subscriptionIds: resultSummary?.subscriptionId ? [String(resultSummary.subscriptionId)] : [],
           programmeEnrollmentId: targetType === "PROGRAMME_ENROLLMENT" ? targetId : null,
           paymentReference: reference,
@@ -2126,7 +2287,23 @@ export const handler: Handler = async event => {
         };
       });
 
-      return response(200, reversalSummary);
+      const tutorReversal = await reverseProgrammeTutorEarningsForPayment(adminDb, {
+        paymentReference: reference,
+        reason,
+        actorUid: decoded.uid,
+        actorName,
+        source: "ADMIN_MANUAL_PAYMENT_REVERSAL",
+      }).catch((err) => {
+        console.error("[billing-admin] Failed to reverse programme tutor earnings:", err);
+        return null;
+      });
+
+      return response(200, {
+        ...reversalSummary,
+        programmeTutorEarningsReversed: tutorReversal?.reversedCount || 0,
+        programmeTutorReversedAmount: tutorReversal?.totalReversedAmount || 0,
+        programmeTutorClawbackDeficit: tutorReversal?.totalClawbackDeficit || 0,
+      });
     }
 
     // =========================================================================

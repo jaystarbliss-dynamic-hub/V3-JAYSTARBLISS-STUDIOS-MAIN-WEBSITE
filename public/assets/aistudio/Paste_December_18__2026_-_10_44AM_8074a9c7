@@ -1,0 +1,1053 @@
+# MASTER IMPLEMENTATION PROMPT
+## Audit, Repair and Complete the Programme Hierarchy, Series Management & Student Progression System
+
+You are acting as a senior full-stack software engineer, software architect, Firebase specialist, and technical lead working on the **Jaystarbliss Studios – V3 Dynamic Hub** codebase.
+
+Your assignment is to thoroughly inspect, understand, repair, and complete the existing **Programmes & Courses management system**, particularly its programme hierarchy, branches, series, standalone programmes, student enrolment, learning pathways, and tutor-managed stage progression.
+
+This is an implementation task, not just a code review.
+
+**You are expected to work directly on the existing codebase, fix the identified problems, preserve working functionality, and verify your changes through appropriate tests.**
+
+Repository:
+
+`https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+Do not assume that the findings described in this prompt are necessarily still accurate. Treat them as an initial technical assessment. Inspect the actual repository and verify every relevant implementation detail before making changes.
+
+---
+
+# PART 1 — UNDERSTAND THE EXISTING SYSTEM BEFORE MODIFYING IT
+
+Start by inspecting the entire relevant programme-management and student-progression implementation.
+
+Pay particular attention to these files and their dependencies:
+
+### Programme hierarchy and management
+
+- `src/lib/programHierarchy.ts`
+- `src/components/admin/ProgramHierarchySelector.tsx`
+- `src/pages/admin/AdminPrograms.tsx`
+- `src/pages/admin/AdminProgramForm.tsx`
+- `src/pages/admin/ProgramsCoursesPreviewPage.tsx`
+- `src/components/admin/programs-preview/ProgrammeEditorView.tsx`
+- `src/components/admin/programs-preview/ProgrammeHierarchyView.tsx`
+- `src/components/admin/programs-preview/ProgrammeCatalogueView.tsx`
+- `src/components/admin/programs-preview/PreviewAdminShell.tsx`
+
+### Learning pathway and progression
+
+- `src/lib/learningPathwayEngine.ts`
+- `api/_lib/tutor-progression-core.ts`
+- `netlify/functions/tutor-progression.ts`
+- `src/pages/admin/AdminStudents.tsx`
+- `src/pages/portal/PortalCourses.tsx`
+
+### Tests
+
+Inspect the existing programme hierarchy, enrolment, progression, and billing tests. In particular, check:
+
+- `tests/programme-ecosystem-v3.test.mjs`
+- `tests/programme-progression-billing-entitlement.test.mjs`
+
+Also search the entire repository for references to:
+
+- `parentProgramId`
+- `nodeType`
+- `sortOrder`
+- `progressionRule`
+- `prerequisiteProgramIds`
+- `seriesName`
+- `programPack`
+- `stageNumber`
+- `nextProgramTitle`
+- `assignedStageProgramIds`
+- `completedStageProgramIds`
+- `currentStageProgramId`
+- `studentProgressionHistory`
+- `enrolledRootProgramIds`
+- `assignedTrackIds`
+
+Do not limit your investigation to the listed files. Trace the complete flow from programme creation to editing, catalogue display, student enrolment, progress calculation, tutor progression actions, and the student-facing interface.
+
+Before changing anything, establish:
+
+1. How programmes are stored in Firestore.
+2. How parent-child relationships are represented.
+3. How the system distinguishes containers from enrolable programmes.
+4. How programme ordering is determined.
+5. How students are assigned to programmes.
+6. How the learning pathway determines completed, current, locked, and upcoming stages.
+7. How the tutor progression API determines the current and next stage.
+8. How the old and new programme editors differ.
+9. Which existing services, utilities, APIs, and data structures can be reused.
+
+Do not create a second programme management system or a competing progression engine.
+
+The goal is to repair and complete the existing implementation.
+
+---
+
+# PART 2 — THE PROGRAMME STRUCTURE WE NEED
+
+The system must support three clearly distinguishable concepts.
+
+## A. Branches
+
+A branch is an organisational grouping of related programmes.
+
+Example:
+
+TECHNOLOGY PROGRAMME
+└── SMART TECHIES
+
+Smart Techies is a branch that can contain multiple programmes and multiple independent series.
+
+A branch may have children, but that does not automatically mean every child belongs to one common sequence.
+
+## B. Series
+
+A series is a collection of programmes that form a defined learning sequence.
+
+Example:
+
+SMART TECHIES
+└── WEB DEVELOPMENT SERIES
+    ├── HTML FOUNDATIONS
+    ├── CSS FOUNDATIONS
+    └── JAVASCRIPT FOUNDATIONS
+
+The expected progression is:
+
+HTML Foundations → CSS Foundations → JavaScript Foundations.
+
+The series must have its own progression configuration and must remain independent of other series under the same branch.
+
+## C. Standalone programmes
+
+A standalone programme belongs to a branch but does not belong to a particular series.
+
+Example:
+
+SMART TECHIES
+├── WEB DEVELOPMENT SERIES
+│   ├── HTML FOUNDATIONS
+│   ├── CSS FOUNDATIONS
+│   └── JAVASCRIPT FOUNDATIONS
+│
+├── PYTHON PROGRAMMING
+│
+└── ROBOTICS
+
+Python Programming and Robotics belong to Smart Techies, but they are not part of the Web Development Series.
+
+They must not automatically become stages in that series.
+
+The hierarchy must preserve this distinction at the data, business-logic, enrolment, and user-interface levels.
+
+## D. Multiple independent series within one branch
+
+The system must also support this:
+
+SMART TECHIES
+│
+├── WEB DEVELOPMENT SERIES
+│   ├── HTML FOUNDATIONS
+│   ├── CSS FOUNDATIONS
+│   └── JAVASCRIPT FOUNDATIONS
+│
+├── PYTHON PROGRAMMING SERIES
+│   ├── PYTHON INTRODUCTION
+│   ├── PYTHON INTERMEDIATE
+│   └── PYTHON ADVANCED
+│
+├── ROBOTICS
+│
+└── DIGITAL PRODUCTIVITY
+
+The Web Development Series and Python Programming Series are two independent pathways.
+
+A student progressing through Web Development must not accidentally be moved into Python Introduction because both programmes happen to belong to Smart Techies.
+
+Similarly, completing a Python stage must not unlock or mark a Web Development stage as completed.
+
+---
+
+# PART 3 — REPAIR THE HIERARCHY DATA MODEL
+
+The existing programme model reportedly uses fields such as:
+
+- `parentProgramId`
+- `nodeType`
+- `sortOrder`
+- `canContainChildren`
+- `isEnrollable`
+- `isRequired`
+- `progressionRule`
+- `prerequisiteProgramIds`
+- `showAsStandalone`
+
+It also retains legacy fields such as:
+
+- `seriesName`
+- `programPack`
+- `stageNumber`
+- `stageName`
+- `nextProgramTitle`
+
+Inspect the actual model and determine the safest way to represent branches, series, and standalone programmes without breaking existing records.
+
+### Important architectural requirement
+
+The system must be able to identify whether a container is:
+
+1. An ordinary organisational branch.
+2. A learning series that defines a progression sequence.
+
+Do not assume that every container is a series.
+
+If the current model cannot reliably distinguish the two, introduce the smallest suitable backward-compatible field or relationship to make that distinction explicit.
+
+For example, you may consider a clear grouping classification such as:
+
+- `branch`
+- `series`
+
+However, do not blindly introduce these exact field values without examining the existing conventions.
+
+Choose a consistent model, document it, and use it across all relevant features.
+
+A series container should own its own progression configuration.
+
+An ordinary branch should not automatically impose a sequence on every descendant.
+
+### Preserve existing capabilities
+
+The repaired model must continue supporting:
+
+- Container-only programmes.
+- Directly enrolable programmes.
+- Hybrid programmes that can be enrolled in and can also contain children.
+- Required and optional learning units.
+- Explicit prerequisites.
+- Public catalogue visibility.
+- Independently displayed nested programmes where configured.
+- Existing student enrolments and historical progress.
+
+Do not remove or rename existing fields unnecessarily.
+
+Do not break the existing Firestore document structure without a clear migration and compatibility strategy.
+
+---
+
+# PART 4 — FIX THE PROGRESSION ENGINE
+
+This is the most important functional correction.
+
+The existing tutor progression implementation appears to collect all non-container descendants under a canonical root programme and treat them as one ordered stage list.
+
+That behaviour is unsuitable for the required structure.
+
+A branch can contain several independent series and standalone programmes. The tutor progression engine must respect those boundaries.
+
+## A. Progression must be series-scoped
+
+When evaluating a student's progression, the engine must identify the exact series or progression pathway to which the learning stage belongs.
+
+For example:
+
+SMART TECHIES
+├── WEB DEVELOPMENT SERIES
+│   ├── HTML
+│   ├── CSS
+│   └── JAVASCRIPT
+│
+├── PYTHON PROGRAMMING SERIES
+│   ├── PYTHON INTRODUCTION
+│   ├── PYTHON INTERMEDIATE
+│   └── PYTHON ADVANCED
+│
+└── ROBOTICS
+
+Expected behaviour:
+
+**Web Development student**
+
+- Current stage: HTML.
+- Next stage: CSS.
+- Following stage: JavaScript.
+- Python and Robotics do not appear as Web Development stages.
+
+**Python student**
+
+- Current stage: Python Introduction.
+- Next stage: Python Intermediate.
+- Following stage: Python Advanced.
+- HTML, CSS, JavaScript, and Robotics do not appear as Python stages.
+
+The progression engine must resolve the nearest applicable series or explicit progression-group assignment, rather than blindly collecting all descendants beneath the root branch.
+
+If a programme is directly under a branch and does not belong to a series, it should remain an independent programme.
+
+## B. Support multiple progression sequences for one student
+
+Do not assume that one student can only have one current stage globally.
+
+A student may be enrolled in multiple independent series simultaneously.
+
+For example:
+
+- Web Development Series: currently learning CSS.
+- Python Programming Series: currently learning Python Introduction.
+- Robotics: independently enrolled.
+
+The system should be able to track the student's progress separately in each applicable pathway.
+
+The data model and progression API should support identifying the relevant series when performing stage actions.
+
+Preserve existing student-level progression fields where needed for compatibility, but do not rely on a single global `currentStageProgramId` as the only source of truth when a student can follow multiple pathways.
+
+## C. Sequential progression
+
+For a sequential series:
+
+Stage 1 → Stage 2 → Stage 3.
+
+A later stage must not become the next eligible stage until the required preceding stage has been completed or approved through the appropriate recognition process.
+
+For example:
+
+HTML → CSS → JavaScript.
+
+After HTML is completed:
+
+- HTML: Completed.
+- CSS: Current / Eligible.
+- JavaScript: Locked / Upcoming.
+
+After CSS is completed:
+
+- HTML: Completed.
+- CSS: Completed.
+- JavaScript: Current / Eligible.
+
+Use the existing status terminology and learning-pathway behaviour where possible.
+
+## D. Flexible progression
+
+The system must retain flexible progression.
+
+A flexible series allows students to take eligible stages without enforcing a strict sequential order, subject to any configured prerequisites.
+
+Do not treat flexible progression as if it were sequential.
+
+Do not remove explicit prerequisite checks when repairing series-based progression.
+
+## E. Ordering must be consistent
+
+The existing implementation reportedly prioritises legacy `stageNumber` over the newer `sortOrder`.
+
+This can cause a programme to display in one order in the hierarchy editor but progress in another order in the tutor progression engine.
+
+Fix this.
+
+Establish one canonical ordering rule across:
+
+- Admin hierarchy display.
+- Programme editing.
+- Student enrolment.
+- Student pathway display.
+- Tutor progression.
+- API responses.
+
+Use the newer hierarchy order (`sortOrder`) as the primary ordering source wherever applicable.
+
+Retain a safe compatibility fallback for older records that do not have a valid ordering value.
+
+Do not allow a stale legacy `stageNumber` to silently override an explicitly configured hierarchy order.
+
+Ensure deterministic ordering when two programmes have the same order value.
+
+Do not compare stages across different parent containers when sorting a particular series.
+
+---
+
+# PART 5 — REPAIR STUDENT ENROLMENT
+
+Inspect the existing student registration flow in:
+
+`src/pages/admin/AdminStudents.tsx`
+
+and the selector:
+
+`src/components/admin/ProgramHierarchySelector.tsx`
+
+The student enrolment system must preserve the actual hierarchy and sequence context.
+
+### Required behaviour
+
+When an administrator selects an entire branch:
+
+- Include the relevant enrolable descendants.
+- Preserve the identity of each series.
+- Keep separate series as separate progression pathways.
+- Include independent programmes without incorrectly attaching them to one of the nested series.
+
+When an administrator selects a particular series:
+
+- Include the relevant programmes within that series.
+- Do not automatically include unrelated sibling series.
+- Do not include standalone sibling programmes.
+- Preserve the selected series as the student's progression context.
+
+When an administrator selects one standalone programme:
+
+- Enrol the student in that programme.
+- Do not silently enrol the student in unrelated programmes under the same branch.
+
+When an administrator selects a hybrid programme:
+
+- Respect its own enrolment eligibility.
+- Respect its descendant relationships.
+- Avoid counting its progress twice.
+
+### Preserve existing enrolment features
+
+The repaired implementation must continue supporting:
+
+- Required and optional programme selection.
+- Prior-learning recognition.
+- Approved prior-learning credits.
+- Private and group delivery types.
+- Existing assigned programme IDs.
+- Existing enrolment roots and track assignments.
+- Existing student registration and editing workflows.
+
+Where necessary, improve the stored enrolment data so the system can reliably determine which series a student is following.
+
+Do not infer the student's sequence later by simply collecting every descendant under a broad root branch.
+
+Preserve enough context during enrolment to resolve each student's pathway correctly.
+
+---
+
+# PART 6 — REPAIR LEARNING PATHWAY CALCULATIONS
+
+Inspect:
+
+`src/lib/learningPathwayEngine.ts`
+
+and the student-facing programme display in:
+
+`src/pages/portal/PortalCourses.tsx`
+
+The current learning pathway should remain the main source of information about what a student has completed and what they should learn next.
+
+It must work consistently with the corrected series-scoped progression engine.
+
+### Required status tracking
+
+For each enrolled series or standalone programme, display appropriate statuses such as:
+
+- Completed.
+- Currently Learning.
+- Locked.
+- Upcoming.
+- Optional.
+- Prior Learning Approved.
+
+For sequential series, the pathway should identify the next eligible stage based on completed stages and prerequisites.
+
+For flexible series, it should allow progression according to its configured rules.
+
+### Progress calculations
+
+Preserve the existing progress calculation sources where valid:
+
+- Programme progress records.
+- Attendance records.
+- Tutor-approved completion overrides.
+- Approved prior-learning credits.
+
+Do not discard existing attendance-based calculations or manual tutor overrides.
+
+Ensure that:
+
+1. Containers do not incorrectly count as learning units.
+2. Required and optional units are treated correctly.
+3. Hybrid programmes are not double-counted.
+4. Prior-learning recognition applies to the correct programme.
+5. Completion of one series does not affect another series.
+6. A completed standalone programme does not accidentally advance an unrelated sequence.
+
+The student-facing interface should make separate series visually understandable.
+
+For example:
+
+**Web Development Series**
+- HTML Foundations — Completed
+- CSS Foundations — Currently Learning
+- JavaScript Foundations — Locked
+
+**Python Programming Series**
+- Python Introduction — Upcoming
+- Python Intermediate — Locked
+- Python Advanced — Locked
+
+**Standalone Programmes**
+- Robotics — Not Started
+
+Avoid presenting several independent learning sequences as one confusing list.
+
+---
+
+# PART 7 — REPAIR THE TUTOR PROGRESSION SYSTEM
+
+Inspect the progression API and core logic:
+
+- `api/_lib/tutor-progression-core.ts`
+- `netlify/functions/tutor-progression.ts`
+
+The tutor progression system must be updated to respect the corrected programme structure.
+
+Tutors and administrators should be able to:
+
+- View the student's assigned series.
+- View completed stages.
+- Identify the current stage.
+- Identify the next eligible stage.
+- Mark the appropriate stage as completed.
+- Advance the student to the next eligible stage.
+- Correct an incorrect progression record where authorised.
+- View progression history.
+
+### API requirements
+
+Progression actions must operate on the correct progression pathway.
+
+If the student has multiple series, the API must know which one is being updated.
+
+Do not let a tutor completing a stage in Web Development advance the student in Python Programming.
+
+Validate that:
+
+- The target stage belongs to the relevant series.
+- The student is actually enrolled in the applicable pathway.
+- The stage is eligible for the requested operation.
+- The caller has the necessary permission.
+- Duplicate completion requests are handled safely.
+- Progression history accurately records the action.
+
+Preserve existing authorisation rules and API conventions.
+
+Do not move business logic into the client just to make the interface work.
+
+The server-side logic must enforce the actual progression rules.
+
+---
+
+# PART 8 — FIX THE ADMIN PROGRAMME EDITORS
+
+There appears to be more than one programme editor:
+
+- The newer editor under the `/admin/programs` workspace.
+- The older editor under `/admin/programs/new` and `/admin/programs/:id`.
+
+They reportedly write to the same Firestore collection but expose different configuration options.
+
+This inconsistency needs to be resolved.
+
+## A. One consistent editing experience
+
+The administrator must have a consistent way to create and edit programmes regardless of the route used to access the editor.
+
+Prefer consolidating the editors around one reusable form or shared programme-editing logic.
+
+If full consolidation would be too disruptive, make sure both interfaces expose and save the same supported configuration.
+
+Do not allow one editor to silently erase fields configured in the other.
+
+## B. Required configuration options
+
+The programme editor must provide a clear way to configure:
+
+- Programme title and description.
+- Parent programme.
+- Branch or series classification where appropriate.
+- Sort order.
+- Node type.
+- Whether the node can contain children.
+- Whether the node can be enrolled in directly.
+- Whether it is required or optional.
+- Progression mode: sequential or flexible.
+- Prerequisite programmes.
+- Whether it should also appear independently in the catalogue, where supported.
+
+The prerequisite selector must be fully functional.
+
+If the current implementation has a search input that does not actually allow programmes to be selected and removed, repair the entire interaction.
+
+The UI must save all selected values and restore them when the programme is edited.
+
+## C. Make hierarchy configuration understandable
+
+Avoid exposing technical field names as confusing administrative language.
+
+Use clear labels and descriptions.
+
+For example:
+
+**Programme Type**
+- Branch / Organisational Group.
+- Series / Learning Sequence.
+- Enrollable Programme.
+
+Adapt these labels to the final data model and existing node types.
+
+The administrator should understand the difference between:
+
+- Creating a folder for organising programmes.
+- Creating a series where progression order matters.
+- Creating an independently enrolable programme.
+
+Provide contextual explanations where necessary.
+
+## D. Preserve hierarchy operations
+
+Verify the following actions:
+
+- Add child programme.
+- Edit child programme.
+- Move programme.
+- Reorder sibling programmes.
+- Rename programme.
+- Archive programme.
+- View child programmes.
+- View progression settings.
+
+Moving a programme between branches or series must update the hierarchy and progression context safely.
+
+Do not allow a move operation to create an invalid parent relationship or circular hierarchy.
+
+Consider the effect of moving a programme on existing student enrolments and historical progress.
+
+Do not silently rewrite or invalidate students' historical progression.
+
+---
+
+# PART 9 — PROGRAMME CATALOGUE AND DISCOVERY
+
+Inspect the programme catalogue and public-facing programme discovery flow.
+
+The hierarchy should remain usable for administrators without making the public catalogue confusing.
+
+Ensure:
+
+- Branches can organise related programmes.
+- Series can display their stages in the intended order.
+- Standalone programmes remain independently discoverable where configured.
+- `showAsStandalone` retains its intended catalogue behaviour.
+- Container-only nodes are not accidentally presented as normal enrolable courses.
+- Hybrid nodes retain their supported behaviour.
+- Archived nodes are excluded appropriately.
+
+A programme appearing independently in the public catalogue must not automatically become independent of its original parent or progression sequence.
+
+Catalogue visibility and progression membership are separate concepts.
+
+---
+
+# PART 10 — DATA COMPATIBILITY AND MIGRATION
+
+This project already has existing programme records and student enrolments.
+
+**Protect existing data.**
+
+Do not perform destructive schema changes.
+
+Before introducing or modifying fields, examine existing records and determine how old records will continue working.
+
+### Legacy compatibility
+
+Pay special attention to:
+
+- `seriesName`
+- `programPack`
+- `stageNumber`
+- `stageName`
+- `nextProgramTitle`
+
+Determine whether they are still used elsewhere.
+
+Do not remove them simply because the newer hierarchy model exists.
+
+Where necessary:
+
+- Support legacy records during reads.
+- Use canonical fields for new writes.
+- Avoid conflicting values between old and new representations.
+- Provide a safe migration strategy for existing records.
+
+### Migration safety
+
+If data migration is required:
+
+1. Create an explicit migration script or utility.
+2. Make the migration idempotent.
+3. Support dry-run mode.
+4. Report the records that would be changed.
+5. Preserve existing enrolments and progress histories.
+6. Avoid overwriting administrator-configured values without clear justification.
+7. Provide a rollback or recovery strategy where practical.
+
+Do not run a destructive migration against production Firestore.
+
+Do not modify real student records or live programme data as part of this code task unless explicitly authorised.
+
+Do not expose Firebase credentials, service-account keys, environment variables, or private configuration in logs or generated files.
+
+---
+
+# PART 11 — TESTING REQUIREMENTS
+
+Do not consider this task complete merely because the code compiles.
+
+Add or update automated tests that verify the actual required behaviour.
+
+Use the project's existing testing framework and conventions.
+
+At minimum, test the following scenarios.
+
+### Test 1: One branch, one series, two standalone programmes
+
+Structure:
+
+SMART TECHIES
+├── WEB DEVELOPMENT SERIES
+│   ├── HTML
+│   ├── CSS
+│   └── JAVASCRIPT
+├── PYTHON
+└── ROBOTICS
+
+Expected:
+
+- HTML, CSS, and JavaScript form one progression sequence.
+- Python remains standalone.
+- Robotics remains standalone.
+- Python and Robotics do not become Web Development stages.
+
+### Test 2: Multiple independent series
+
+Structure:
+
+SMART TECHIES
+├── WEB DEVELOPMENT SERIES
+│   ├── HTML
+│   ├── CSS
+│   └── JAVASCRIPT
+└── PYTHON SERIES
+    ├── PYTHON INTRODUCTION
+    ├── PYTHON INTERMEDIATE
+    └── PYTHON ADVANCED
+
+Expected:
+
+- Each series has its own current stage.
+- Each series has its own next eligible stage.
+- Completing one series does not change the other.
+- Ordering is calculated independently within each series.
+
+### Test 3: Branch enrolment
+
+When a student is enrolled in Smart Techies:
+
+- The relevant eligible descendants are included.
+- Both series remain separate.
+- Standalone programmes remain standalone.
+- No unrelated programme is incorrectly attached to a series.
+
+### Test 4: Series-only enrolment
+
+When a student is enrolled in Web Development Series:
+
+- HTML, CSS, and JavaScript are included.
+- Python stages are excluded.
+- Python standalone programmes are excluded.
+- Robotics is excluded.
+
+### Test 5: Sequential progression
+
+For HTML → CSS → JavaScript:
+
+- Initially, HTML is the first eligible stage.
+- Completing HTML makes CSS eligible.
+- Completing CSS makes JavaScript eligible.
+- JavaScript cannot become current before its required predecessors are completed.
+
+### Test 6: Flexible progression
+
+Verify that a flexible series does not enforce a sequential order unnecessarily while still respecting explicit prerequisites.
+
+### Test 7: Ordering consistency
+
+Test records containing conflicting `sortOrder` and legacy `stageNumber` values.
+
+Ensure the canonical hierarchy order is respected and that fallback behaviour for older records is deterministic.
+
+### Test 8: Prerequisites
+
+A programme with unmet prerequisites must remain locked or ineligible according to the existing rules.
+
+Once the prerequisite is satisfied or valid prior-learning credit is approved, the programme should become eligible.
+
+### Test 9: Existing students
+
+Verify that existing student records without newly introduced series fields continue to load and use a safe compatibility resolution strategy.
+
+### Test 10: Hybrid and optional programmes
+
+Confirm:
+
+- Hybrid programme progress is not double-counted.
+- Optional programmes do not inflate required-unit completion.
+- Prior-learning approval applies to the correct stage.
+- Containers do not count as learning units.
+
+### Test 11: Tutor progression isolation
+
+Complete a stage in one series and verify that no other series is advanced, modified, or marked complete.
+
+### Test 12: Invalid operations
+
+Verify that:
+
+- A programme cannot become its own parent.
+- Circular parent relationships are rejected.
+- Invalid stage transitions are rejected.
+- Tutors cannot update unrelated or unassigned progression pathways.
+- Duplicate completion operations do not produce duplicate history records.
+
+Add any additional tests uncovered during the repository audit.
+
+---
+
+# PART 12 — USER INTERFACE QUALITY
+
+Do not focus only on backend correctness.
+
+The administrator and student experiences must be straightforward.
+
+The interface should make it easy to understand:
+
+- Which programmes belong to a branch.
+- Which programmes belong to a series.
+- Which programmes are standalone.
+- Which stages must come first.
+- Which progression mode a series uses.
+- What a student has completed.
+- What the student is currently learning.
+- What the next stage is.
+
+Avoid unnecessary cards, repeated explanations, crowded layouts, and duplicated controls.
+
+Use the existing design system, components, spacing, typography, icons, and responsive conventions already established in the project.
+
+Do not introduce an unrelated visual redesign.
+
+The objective is to improve the existing interface without disrupting the application's established appearance.
+
+Ensure that desktop and mobile layouts remain usable.
+
+---
+
+# PART 13 — IMPLEMENTATION RULES
+
+Follow these rules throughout the task.
+
+1. **Inspect before modifying.** Never edit files based only on assumptions in this prompt.
+2. **Reuse existing architecture.** Extend current models, APIs, utilities, and components where appropriate.
+3. **Avoid duplicated business logic.** There should be one authoritative way to resolve a student's progression sequence.
+4. **Maintain backwards compatibility.** Existing students, programmes, and progress histories must not be casually invalidated.
+5. **Keep progression enforcement server-side.** The client must not be trusted to decide whether a stage transition is valid.
+6. **Protect existing functionality.** Do not break attendance, billing, tutor assignments, course access, or other unrelated modules.
+7. **Avoid unnecessary dependencies.** Use existing packages and utilities unless a new dependency is genuinely necessary.
+8. **Respect existing authorisation.** Do not weaken Firebase security rules or API permission checks.
+9. **Do not hardcode programme names or IDs.** All progression must be data-driven.
+10. **Do not fabricate successful tests.** Run them and report the actual results.
+11. **Do not hide errors.** Handle failures appropriately and provide useful feedback to the relevant user.
+12. **Do not commit, push, publish, or deploy changes without explicit approval.**
+
+Do not perform an unrelated rewrite of the application.
+
+Do not modify the existing tutor payment, school compensation, or financial ledger logic as part of this task unless a direct dependency is discovered and must be preserved. Keep those systems working as they currently do.
+
+---
+
+# PART 14 — REQUIRED WORKFLOW
+
+Work through the following phases.
+
+## Phase 1: Repository inspection
+
+Inspect the relevant files, trace dependencies, and identify the actual root causes.
+
+Produce a concise technical map for your own implementation, covering the data model, admin editors, enrolment, learning pathway, tutor progression, and tests.
+
+Do not stop at a superficial list of possible problems.
+
+## Phase 2: Confirm the implementation design
+
+Determine the canonical representation of:
+
+- Branches.
+- Series.
+- Standalone programmes.
+- Enrollable programmes.
+- Required and optional stages.
+- Sequential and flexible progression.
+
+Identify any necessary schema additions and explain why they are needed.
+
+Preserve existing records and conventions.
+
+## Phase 3: Implement the backend corrections
+
+Fix:
+
+- Series identification.
+- Sequence resolution.
+- Independent progression.
+- Stage ordering.
+- Enrolment context.
+- Prerequisite evaluation.
+- Tutor progression actions.
+- Progression history.
+- Legacy compatibility.
+
+The backend must become authoritative and consistent.
+
+## Phase 4: Implement the admin interface corrections
+
+Fix the create/edit experience.
+
+Ensure both existing editor entry points remain consistent or converge on the same shared implementation.
+
+Add clear branch and series configuration.
+
+Repair prerequisite selection and ensure all supported fields save and reload correctly.
+
+## Phase 5: Implement student and tutor-facing corrections
+
+Ensure the student pathway displays separate sequences correctly.
+
+Ensure tutors can manage the correct series without accidentally advancing another pathway.
+
+Preserve the existing learning progress, attendance, and prior-learning mechanisms.
+
+## Phase 6: Add and execute tests
+
+Run the relevant unit tests and integration tests.
+
+Add new tests for the required multi-series and standalone scenarios.
+
+Run the project's build, lint, type-check, or equivalent verification commands where available.
+
+Fix any regressions caused by your changes.
+
+## Phase 7: Final verification
+
+Inspect the modified files again.
+
+Confirm that the admin editor, programme hierarchy, student enrolment, learning pathway, and tutor progression all use compatible data structures and consistent rules.
+
+Do not report features as completed unless the relevant code has actually been implemented and verified.
+
+---
+
+# PART 15 — DEFINITION OF DONE
+
+This task is complete only when all the following are true:
+
+- An administrator can create a branch.
+- An administrator can create multiple series inside that branch.
+- Each series can contain its own ordered learning stages.
+- An administrator can create standalone programmes directly under the branch.
+- Standalone programmes are not accidentally added to nested series.
+- Different series have independent progression rules.
+- The student enrolment process preserves the correct pathway context.
+- A student can follow multiple independent series.
+- Each series independently displays completed, current, and next eligible stages.
+- Sequential progression works correctly.
+- Flexible progression works correctly.
+- Explicit prerequisites remain enforced.
+- Legacy programme records remain compatible.
+- The old and new programme editing experiences no longer conflict.
+- Tutor progression actions affect only the intended series.
+- Student-facing progress displays the correct programme structure.
+- Relevant automated tests pass.
+- The production build succeeds, or any existing unrelated build issue is clearly identified.
+- No production data has been changed destructively.
+- No unrelated modules have been broken.
+
+---
+
+# PART 16 — FINAL IMPLEMENTATION REPORT
+
+After completing the work, provide a clear report with these sections:
+
+### 1. What was wrong
+Explain the actual problems discovered in the repository, distinguishing confirmed issues from assumptions that were disproved.
+
+### 2. What you changed
+List the important changes and the files affected.
+
+### 3. How the new hierarchy works
+Show an example with:
+
+- One branch.
+- Two independent series.
+- Two standalone programmes.
+
+### 4. How student progression now works
+Explain how a student can be enrolled in multiple series and how each sequence determines its own current and next eligible stage.
+
+### 5. Data compatibility
+Explain how existing programme records, student enrolments, and historical progression are preserved.
+
+Identify any migration that remains necessary. Do not claim a migration was executed unless it actually was.
+
+### 6. Tests and verification
+List the actual tests and commands executed, with their results.
+
+Clearly identify anything that could not be tested.
+
+### 7. Remaining work
+List any genuine unresolved issues, limitations, or decisions that still require attention.
+
+### 8. Deployment status
+Confirm whether the changes are only in the working repository or whether anything was committed, pushed, or deployed.
+
+Do not deploy or push without approval.
+
+---
+
+## FINAL INSTRUCTION
+
+I do not want a report that simply tells me what should be fixed.
+
+I want you to **inspect the actual implementation, understand the existing architecture, make the necessary corrections, and verify the finished work.**
+
+Work carefully because this system already contains programme records, student enrolments, learning progress, tutor workflows, and existing business logic.
+
+Do not replace working features just to achieve the new behaviour.
+
+Do not introduce a second way of managing programmes.
+
+Do not flatten separate learning series into one progression sequence.
+
+The central requirement is simple:
+
+**A branch can contain multiple independent series and standalone programmes. Every series must manage its own progression, and each student must be able to see and follow the correct learning pathway without programmes from unrelated sequences interfering with one another.**
+
+Deliver a working, backwards-compatible implementation—not just a proposed architecture.
