@@ -1021,8 +1021,8 @@ export const handler: Handler = async event => {
               feeItems.push({ ...itemObj, billedTo: "PARENT" });
             }
           });
-        } else if (isSchoolChild) {
-          // School learner's core programme is strictly SCHOOL_FUNDED — never billed to parent!
+        } else if (isSchoolChild && classifyProgrammeBillingSource(null, child) === "SCHOOL_FUNDED") {
+          // School learner's un-switched core programme is strictly SCHOOL_FUNDED — never billed to parent!
           schoolSponsoredItems.push({
             id: `${child.id}::${childTutorId || "unassigned"}::core_program`,
             childId: child.id,
@@ -1043,7 +1043,7 @@ export const handler: Handler = async event => {
             paidThrough: null,
             nextDueDate: null,
           });
-        } else if (Array.isArray(child.subjects) && child.subjects.length > 1) {
+        } else if (!isSchoolChild && Array.isArray(child.subjects) && child.subjects.length > 1) {
           const perSubjectFee = childFee > 0 ? Math.round(childFee / child.subjects.length) : 0;
           child.subjects.forEach((subj: string, index: number) => {
             const progId = `subj_${index}_${subj.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;

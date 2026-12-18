@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { billingPost, formatNaira } from '../../lib/billing';
 import { useToast } from '../../contexts/ToastContext';
+import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 
 export interface AccountDrawerTarget {
   accountType: 'PARENT' | 'PARENT_CHILD' | 'INDIVIDUAL_STUDENT' | 'SCHOOL' | string;
@@ -239,6 +240,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
       toast(`Updated "${prog.programName}" for ${child.childName} to ${label}.`, 'success');
       setEditingPayerKey(null);
       await loadDetails();
+      triggerEntitlementRefresh();
       onRefreshParent?.();
     } catch (err: any) {
       toast(err?.message || 'Could not update programme billing responsibility.', 'error');
@@ -376,6 +378,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
       setNotes('');
       setProofUrl('');
       await loadDetails();
+      triggerEntitlementRefresh();
       onRefreshParent?.();
     } catch (err: any) {
       toast(err?.message || 'Unable to record manual payment.', 'error');

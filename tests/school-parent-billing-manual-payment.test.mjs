@@ -360,3 +360,92 @@ test('Fee resolution helpers prevent stray 0s or stale remainingBalance: 0 from 
   assert.match(drawerSrc, /Activate Fee/);
 });
 
+test('Admin payer override on school-linked student persists PARENT_FUNDED/COMPLIMENTARY while un-switched school stays SCHOOL_FUNDED', () => {
+  const baseSchoolStudent = {
+    id: 'sch_abduljabbar_1',
+    fullName: 'Abduljabbar Adeniyi',
+    studentType: 'school',
+    registrationType: 'school',
+    schoolId: 'sch-sapphire',
+    schoolName: 'Sapphire Explorer Montessori School',
+    parentId: 'parent-aminat',
+    programId: 'scratch-coding',
+    programName: 'Scratch Coding',
+  };
+
+  assert.equal(classifyProgrammeBillingSource(null, baseSchoolStudent), 'SCHOOL_FUNDED');
+
+  const parentSwitched = {
+    ...baseSchoolStudent,
+    billingSource: 'PARENT_FUNDED',
+    billingSourceSetByAdmin: true,
+    parentFunded: true,
+    billingResponsibility: 'PARENT',
+  };
+  assert.equal(classifyProgrammeBillingSource(null, parentSwitched), 'PARENT_FUNDED');
+  // Enrollment doc whose explicit source was also switched follows suit
+  assert.equal(
+    classifyProgrammeBillingSource(
+      { programId: 'scratch-coding', billingSource: 'PARENT_FUNDED', billingSourceSetByAdmin: true, parentFunded: true },
+      parentSwitched
+    ),
+    'PARENT_FUNDED'
+  );
+  // Explicit school-sponsored enrollment stays SCHOOL_FUNDED even when sibling/student flags change
+  assert.equal(
+    classifyProgrammeBillingSource(
+      { programId: 'school-core', billingResponsibility: 'SCHOOL_FUNDED', schoolSponsored: true },
+      parentSwitched
+    ),
+    'SCHOOL_FUNDED'
+  );
+
+  const complimentarySwitched = {
+    ...baseSchoolStudent,
+    billingSource: 'COMPLIMENTARY',
+    billingSourceSetByAdmin: true,
+    isComplimentary: true,
+    parentFunded: false,
+  };
+  assert.equal(classifyProgrammeBillingSource(null, complimentarySwitched), 'COMPLIMENTARY');
+});
+
+test('Payer switch stops creating skeleton guardrail docs and list_subscriptions suppresses/hydrates phantom rows', () => {
+  const billingAdminSrc = fs.readFileSync(path.resolve('netlify/functions/billing-admin.ts'), 'utf8');
+  const fallbackBillingSrc = fs.readFileSync(path.resolve('src/lib/billingFirestoreFallback.ts'), 'utf8');
+
+  for (const src of [billingAdminSrc, fallbackBillingSrc]) {
+    assert.match(src, /if\s*\(\s*subSnap\.exists/);
+    // Should not synthesize blank "Tuition Plan" skeleton docs on payer toggle
+    assert.doesNotMatch(src, /set_programme_billing_source[\s\S]*subRef\.set\([\s\S]*Tuition Plan/);
+    // Guardrails listing hydrates missing names/accountType and suppresses empty skeleton docs
+    assert.match(src, /parentChildMatch/);
+    assert.match(src, /inferredAccountType/);
+    assert.match(src, /isPhantomPayerSkeleton/);
+  }
+});
+
+test('Server and client entitlement resolvers share full Coding Lab & manual-payment activation parity', () => {
+  const serverEntSrc = fs.readFileSync(path.resolve('api/_lib/subscription-service.ts'), 'utf8');
+  const clientEntSrc = fs.readFileSync(path.resolve('src/lib/subscriptionEntitlementFallback.ts'), 'utf8');
+  const drawerSrc = fs.readFileSync(path.resolve('src/components/admin/AdminAccountBillingDrawer.tsx'), 'utf8');
+  const guardrailsSrc = fs.readFileSync(path.resolve('src/components/admin/AdminSubscriptionGuardrailsPanel.tsx'), 'utf8');
+  const progPanelSrc = fs.readFileSync(path.resolve('src/components/admin/StudentProgrammePaymentsPanel.tsx'), 'utf8');
+  const adminBillingSrc = fs.readFileSync(path.resolve('src/pages/admin/AdminBilling.tsx'), 'utf8');
+
+  for (const src of [serverEntSrc, clientEntSrc]) {
+    assert.match(src, /classifyProgrammeBillingSource/);
+    assert.match(src, /altChildSubId/);
+    assert.match(src, /altIndSubId/);
+    assert.match(src, /parentCapabilityUnion\.codingLabAccess/);
+    assert.match(src, /activeCodingLabChild/);
+    assert.match(src, /parentPaidAddons/);
+    assert.match(src, /where\(['"]studentDocId['"]/);
+  }
+
+  for (const uiSrc of [drawerSrc, guardrailsSrc, progPanelSrc, adminBillingSrc]) {
+    assert.match(uiSrc, /triggerEntitlementRefresh/);
+  }
+});
+
+

@@ -22,6 +22,7 @@ import {
 } from '../../lib/billing';
 import SEO from '../../components/ui/SEO';
 import { useToast } from '../../contexts/ToastContext';
+import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 import { collection, getDocs, getDoc, doc, setDoc, updateDoc, increment, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { FintechTransactionHistory } from '../../components/portal/FintechTransactionHistory';
@@ -39,6 +40,7 @@ import { AdminAccountBillingDrawer, type AccountDrawerTarget } from '../../compo
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 import {
+  classifyProgrammeBillingSource,
   resolveProgrammeContractFee,
   resolveProgrammeRemainingBalance
 } from '../../../api/_lib/billing-responsibility';
@@ -280,21 +282,37 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       // and tag them as school-sponsored so their school tuition never transfers to the parent total.
       const parentStudentsMap = new Map<string, UnifiedParentStudent>();
 
+      const resolveIsSchoolBilled = (item: any, fallbackFlag: boolean): boolean => {
+        if (!fallbackFlag) return false;
+        const coreSource = classifyProgrammeBillingSource(null, item);
+        if (coreSource !== 'SCHOOL_FUNDED') return false;
+        if (Array.isArray(item.enrolledPrograms)) {
+          const hasParentEmbedded = item.enrolledPrograms.some(
+            (ep: any) => ep && typeof ep === 'object' && classifyProgrammeBillingSource(ep, item) === 'PARENT_FUNDED'
+          );
+          if (hasParentEmbedded) return false;
+        }
+        return true;
+      };
+
       // 1. From individualStudents
       indivSnap.docs.forEach((d: any) => {
         const item = d.data();
         const isSchoolChild = isSchoolStudentDoc(item);
         if (isSchoolChild && !hasExplicitParentUid(item)) return;
+        const isSchoolBilled = resolveIsSchoolBilled(item, isSchoolChild);
         const resolvedParent = resolveParentForStudent(d.id, item);
         const sId = isSchoolChild ? String(item.schoolId || '').trim() : '';
         const sName = isSchoolChild
           ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
           : '';
-        const contractFee = isSchoolChild ? 0 : resolveProgrammeContractFee(item);
-        const paidAmt = isSchoolChild ? 0 : Number(item.amountPaid || 0);
+        const coreSource = classifyProgrammeBillingSource(null, item);
+        const isComplimentaryCore = coreSource === 'COMPLIMENTARY';
+        const contractFee = isSchoolBilled || isComplimentaryCore ? 0 : resolveProgrammeContractFee(item);
+        const paidAmt = isSchoolBilled || isComplimentaryCore ? 0 : Number(item.amountPaid || 0);
         const rawPayStatus = String(item.paymentStatus || '').toUpperCase();
         const isPaidRaw = rawPayStatus === 'PAID' || rawPayStatus === 'COMPLETED';
-        const remBal = isSchoolChild
+        const remBal = isSchoolBilled || isComplimentaryCore
           ? 0
           : resolveProgrammeRemainingBalance({
               contractFee,
@@ -303,9 +321,11 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
               isPaid: isPaidRaw,
               billingSource: 'PARENT_FUNDED'
             });
-        const resolvedPayStatus = isSchoolChild
+        const resolvedPayStatus = isSchoolBilled
           ? 'SCHOOL_BILLED'
-          : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
+          : isComplimentaryCore
+            ? 'EXEMPT'
+            : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'individualStudents',
@@ -317,8 +337,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentPhone: resolvedParent.parentPhone,
           plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
           amount: contractFee,
-          cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
-          teachingMode: item.teachingMode || item.mode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
+          cycle: item.cycle || (isSchoolBilled ? 'termly' : 'monthly'),
+          teachingMode: item.teachingMode || item.mode || (isSchoolBilled ? 'School Programme' : 'Online 1-on-1'),
           tutorId: item.tutorId || item.assignedTutorId,
           tutorName: item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
@@ -326,7 +346,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           paymentStatus: resolvedPayStatus,
           amountPaid: paidAmt,
           remainingBalance: remBal,
-          isSchoolStudent: isSchoolChild,
+          isSchoolStudent: isSchoolBilled,
           schoolId: sId || undefined,
           schoolName: sName || undefined,
           age: item.age,
@@ -339,16 +359,17 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       studSnap.docs.forEach((d: any) => {
         const item = d.data();
         const isSchoolChild = isSchoolStudentDoc(item);
+        const isSchoolBilled = resolveIsSchoolBilled(item, isSchoolChild);
+        const coreSource = classifyProgrammeBillingSource(null, item);
+        const isComplimentaryCore = coreSource === 'COMPLIMENTARY';
         if (parentStudentsMap.has(d.id)) {
+          const existing = parentStudentsMap.get(d.id)!;
           if (isSchoolChild) {
-            const existing = parentStudentsMap.get(d.id)!;
             const sId = String(item.schoolId || existing.schoolId || '').trim();
-            existing.isSchoolStudent = true;
             existing.schoolId = sId || undefined;
             existing.schoolName = String(
               item.schoolName || existing.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School'
             );
-            existing.amount = 0;
             if (!existing.parentId && hasExplicitParentUid(item)) {
               const resolvedParent = resolveParentForStudent(d.id, item);
               existing.parentId = resolvedParent.parentId || undefined;
@@ -358,6 +379,27 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
               if (!existing.parentPhone) existing.parentPhone = resolvedParent.parentPhone;
             }
           }
+          if (!isSchoolBilled && !isComplimentaryCore && existing.isSchoolStudent) {
+            const contractFee = resolveProgrammeContractFee(item);
+            const paidAmt = Number(item.amountPaid || 0);
+            const rawPayStatus = String(item.paymentStatus || '').toUpperCase();
+            const isPaidRaw = rawPayStatus === 'PAID' || rawPayStatus === 'COMPLETED';
+            const remBal = resolveProgrammeRemainingBalance({
+              contractFee,
+              amountPaid: paidAmt,
+              rawRemainingBalance: item.remainingBalance,
+              isPaid: isPaidRaw,
+              billingSource: 'PARENT_FUNDED',
+            });
+            existing.isSchoolStudent = false;
+            existing.amount = contractFee;
+            existing.amountPaid = paidAmt;
+            existing.remainingBalance = remBal;
+            existing.paymentStatus =
+              rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
+          } else if (isSchoolBilled && existing.isSchoolStudent) {
+            existing.amount = 0;
+          }
           return;
         }
         if (isSchoolChild && !hasExplicitParentUid(item)) return;
@@ -366,11 +408,11 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         const sName = isSchoolChild
           ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
           : '';
-        const contractFee = isSchoolChild ? 0 : resolveProgrammeContractFee(item);
-        const paidAmt = isSchoolChild ? 0 : Number(item.amountPaid || 0);
+        const contractFee = isSchoolBilled || isComplimentaryCore ? 0 : resolveProgrammeContractFee(item);
+        const paidAmt = isSchoolBilled || isComplimentaryCore ? 0 : Number(item.amountPaid || 0);
         const rawPayStatus = String(item.paymentStatus || '').toUpperCase();
         const isPaidRaw = rawPayStatus === 'PAID' || rawPayStatus === 'COMPLETED';
-        const remBal = isSchoolChild
+        const remBal = isSchoolBilled || isComplimentaryCore
           ? 0
           : resolveProgrammeRemainingBalance({
               contractFee,
@@ -379,9 +421,11 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
               isPaid: isPaidRaw,
               billingSource: 'PARENT_FUNDED'
             });
-        const resolvedPayStatus = isSchoolChild
+        const resolvedPayStatus = isSchoolBilled
           ? 'SCHOOL_BILLED'
-          : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
+          : isComplimentaryCore
+            ? 'EXEMPT'
+            : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'students',
@@ -393,8 +437,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentPhone: resolvedParent.parentPhone,
           plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
           amount: contractFee,
-          cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
-          teachingMode: item.teachingMode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
+          cycle: item.cycle || (isSchoolBilled ? 'termly' : 'monthly'),
+          teachingMode: item.teachingMode || (isSchoolBilled ? 'School Programme' : 'Online 1-on-1'),
           tutorId: item.tutorId || item.assignedTutorId,
           tutorName: item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
@@ -402,7 +446,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           paymentStatus: resolvedPayStatus,
           amountPaid: paidAmt,
           remainingBalance: remBal,
-          isSchoolStudent: isSchoolChild,
+          isSchoolStudent: isSchoolBilled,
           schoolId: sId || undefined,
           schoolName: sName || undefined,
           age: item.age,
@@ -1183,6 +1227,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       });
 
       await load();
+      triggerEntitlementRefresh();
     } catch (err: any) {
       toast.error('Failed to record bank settlement: ' + err.message);
     } finally {

@@ -235,17 +235,43 @@ export function classifyProgrammeBillingSource(
     return "SCHOOL_FUNDED";
   }
 
-  // 5. School student's core/untagged programmes ALWAYS stay school-funded,
+  // 5. Explicit admin/student-level payer override or complimentary/parent-funded flag
+  //    MUST take precedence over default school-student classification so that
+  //    switching a school-linked child's core track to Parent-Paid or Complimentary persists.
+  const studentExplicit =
+    normalizeBillingSourceToken(stu.billingResponsibility) ||
+    normalizeBillingSourceToken(stu.fundingResponsibility) ||
+    normalizeBillingSourceToken(stu.billingSource) ||
+    normalizeBillingSourceToken(stu.paymentResponsibility);
+  const hasAdminStudentOverride =
+    stu.billingSourceSetByAdmin === true ||
+    stu.parentFunded === true ||
+    stu.isComplimentary === true;
+
+  if (
+    studentExplicit &&
+    (hasAdminStudentOverride ||
+      studentExplicit === "PARENT_FUNDED" ||
+      studentExplicit === "COMPLIMENTARY")
+  ) {
+    return studentExplicit;
+  }
+  if (stu.isComplimentary === true || stu.complimentary === true) {
+    return "COMPLIMENTARY";
+  }
+  if (
+    stu.parentFunded === true ||
+    (stu.billingSourceSetByAdmin === true && stu.parentSelected === true)
+  ) {
+    return "PARENT_FUNDED";
+  }
+
+  // 6. School student's un-switched core/untagged programmes ALWAYS stay school-funded,
   //    even after the student is linked to a parent account!
   if (isSchoolStudentRecord(stu)) {
     return "SCHOOL_FUNDED";
   }
 
-  // 6. Explicit student-level billing source if programme doesn't specify one
-  const studentExplicit =
-    normalizeBillingSourceToken(stu.billingResponsibility) ||
-    normalizeBillingSourceToken(stu.fundingResponsibility) ||
-    normalizeBillingSourceToken(stu.billingSource);
   if (studentExplicit) {
     return studentExplicit;
   }

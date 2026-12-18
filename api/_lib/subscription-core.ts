@@ -1524,6 +1524,7 @@ export function extractStudentAssignedProgramRefs(
     addFromArray(rec.enrolledPrograms, true);
     addFromArray(rec.programs, true);
     addFromArray(rec.plans, true);
+    addFromArray(rec.subjects, true);
 
     addTitle(rec.program);
     addTitle(rec.programTitle);

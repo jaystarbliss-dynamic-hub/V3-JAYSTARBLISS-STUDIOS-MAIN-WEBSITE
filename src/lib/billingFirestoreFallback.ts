@@ -471,6 +471,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       canonicalSnap,
       schoolsSnap,
       usersSnap,
+      studentsSnap,
+      indivStudentsSnap,
       enrollSnap,
       remindersSnap,
       auditSnap,
@@ -480,6 +482,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       getDocs(query(collection(db, 'billingSubscriptions'), limit(500))).catch(() => ({ docs: [] } as any)),
       getDocs(query(collection(db, 'schools'), limit(300))).catch(() => ({ docs: [] } as any)),
       getDocs(query(collection(db, 'users'), limit(500))).catch(() => ({ docs: [] } as any)),
+      getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] } as any)),
+      getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => ({ docs: [] } as any)),
       getDocs(
         query(
           collection(db, 'programme_enrollments'),
@@ -492,6 +496,20 @@ export async function handleBillingAdminFirestoreFallback<T>(
       getDocs(query(collection(db, 'accountRestrictions'), limit(300))).catch(() => ({ docs: [] } as any)),
       getDocs(query(collection(db, 'restrictionAuditLogs'), limit(200))).catch(() => ({ docs: [] } as any)),
     ]);
+
+    const userById = new Map<string, Record<string, any>>();
+    for (const uDoc of usersSnap.docs || []) {
+      userById.set(uDoc.id, uDoc.data() || {});
+    }
+    const schoolById = new Map<string, Record<string, any>>();
+    for (const sDoc of schoolsSnap.docs || []) {
+      schoolById.set(sDoc.id, sDoc.data() || {});
+    }
+    const studentById = new Map<string, Record<string, any>>();
+    for (const sDoc of [...(studentsSnap.docs || []), ...(indivStudentsSnap.docs || [])]) {
+      const prev = studentById.get(sDoc.id) || {};
+      studentById.set(sDoc.id, { ...prev, ...(sDoc.data() || {}) });
+    }
 
     const allRestrictions: AccountRestrictionRecord[] = (restrictionsSnap.docs || [])
       .map((d: any) => ({ restrictionId: d.id, ...(d.data() || {}) }) as AccountRestrictionRecord)
@@ -551,19 +569,102 @@ export async function handleBillingAdminFirestoreFallback<T>(
 
     for (const docSnap of canonicalSnap.docs) {
       const d = { id: docSnap.id, ...(docSnap.data() || {}) } as Record<string, any>;
+      const hasAnyPayment =
+        Number(d.amountPaid || 0) > 0 || Boolean(d.lastPaymentReference || d.lastSuccessfulPaymentAt);
+      const hasAnyScheduleOrGuardrail = Boolean(
+        d.currentPeriodEndAt ||
+          d.nextDueAt ||
+          d.override ||
+          d.exemption ||
+          d.isComplimentary ||
+          d.manuallyLocked ||
+          d.manuallyUnlocked
+      );
+      const isPhantomPayerSkeleton =
+        !d.accountName &&
+        !d.accountType &&
+        d.billingSourceSetByAdmin === true &&
+        !hasAnyPayment &&
+        !hasAnyScheduleOrGuardrail;
+      if (isPhantomPayerSkeleton) continue;
+
+      const parentChildMatch = docSnap.id.match(/^parent_([^_]+)_child_(.+)$/);
+      const parentOnlyMatch = !parentChildMatch ? docSnap.id.match(/^parent_(.+)$/) : null;
+      const studentOnlyMatch = docSnap.id.match(/^student_(.+)$/);
+      const schoolMatch = docSnap.id.match(/^school_(.+)$/);
+
+      const inferredParentId = String(d.parentId || parentChildMatch?.[1] || parentOnlyMatch?.[1] || '').trim() || null;
+      const inferredStudentId = String(d.studentId || parentChildMatch?.[2] || studentOnlyMatch?.[1] || '').trim() || null;
+      const inferredSchoolId = String(d.schoolId || schoolMatch?.[1] || '').trim() || null;
+
+      const inferredAccountType = String(
+        d.accountType ||
+          (parentChildMatch
+            ? 'PARENT_CHILD'
+            : parentOnlyMatch
+              ? 'PARENT'
+              : schoolMatch
+                ? 'SCHOOL'
+                : 'INDIVIDUAL_STUDENT')
+      ).toUpperCase() as BillingSubscriptionRecord['accountType'];
+
+      const parentUser = inferredParentId ? userById.get(inferredParentId) : undefined;
+      const stuMeta = inferredStudentId ? studentById.get(inferredStudentId) || userById.get(inferredStudentId) : undefined;
+      const schMeta = inferredSchoolId ? schoolById.get(inferredSchoolId) : undefined;
+
+      const hydratedStudentName = String(
+        d.studentName || stuMeta?.fullName || stuMeta?.studentName || stuMeta?.name || ''
+      ).trim();
+      const hydratedAccountName = String(
+        d.accountName ||
+          (inferredAccountType === 'PARENT_CHILD'
+            ? hydratedStudentName || parentUser?.fullName || parentUser?.name || 'Student'
+            : inferredAccountType === 'PARENT'
+              ? parentUser?.fullName || parentUser?.name || 'Parent Account'
+              : inferredAccountType === 'SCHOOL'
+                ? schMeta?.schoolName || schMeta?.name || 'Partner School'
+                : hydratedStudentName || stuMeta?.email || 'Student')
+      ).trim();
+      const hydratedEmail = String(
+        d.recipientEmail || parentUser?.email || stuMeta?.email || schMeta?.contactEmail || schMeta?.email || ''
+      ).trim();
+      const hydratedPlanName = String(
+        d.programmeName ||
+          d.planName ||
+          stuMeta?.programTitle ||
+          stuMeta?.programName ||
+          stuMeta?.plan ||
+          (inferredAccountType === 'SCHOOL' ? schMeta?.plan || 'School Subscription' : 'Learning Programme')
+      ).trim();
+
       const sub = normalizeSubscriptionFromClientSource({
         id: docSnap.id,
-        accountType: String(d.accountType || 'INDIVIDUAL_STUDENT').toUpperCase() as BillingSubscriptionRecord['accountType'],
-        accountId: String(d.accountId || docSnap.id),
-        accountName: String(d.accountName || ''),
-        recipientEmail: String(d.recipientEmail || ''),
-        schoolId: d.schoolId || null,
-        parentId: d.parentId || null,
-        studentId: d.studentId || null,
-        studentName: d.studentName || null,
+        accountType: inferredAccountType,
+        accountId: String(
+          d.accountId ||
+            (inferredAccountType === 'PARENT'
+              ? inferredParentId || docSnap.id
+              : inferredStudentId || inferredSchoolId || docSnap.id)
+        ),
+        accountName: hydratedAccountName,
+        recipientEmail: hydratedEmail,
+        schoolId: inferredSchoolId,
+        parentId: inferredParentId,
+        studentId: inferredStudentId,
+        studentName: hydratedStudentName || null,
         programmeEnrollmentId: d.programmeEnrollmentId || null,
-        billingResponsibility: d.billingResponsibility || 'STUDENT',
-        canonicalDoc: d,
+        billingResponsibility:
+          d.billingResponsibility ||
+          (inferredAccountType === 'PARENT_CHILD' || inferredAccountType === 'PARENT'
+            ? 'PARENT'
+            : inferredAccountType === 'SCHOOL'
+              ? 'SCHOOL'
+              : 'STUDENT'),
+        canonicalDoc: {
+          ...d,
+          planName: d.planName || hydratedPlanName,
+          programmeName: d.programmeName || hydratedPlanName,
+        },
       });
       pushEntry(sub, 'canonical');
     }
@@ -1001,31 +1102,88 @@ export async function handleBillingAdminFirestoreFallback<T>(
         nextDueAt: computed.subscriptionPatch.nextDueAt,
       };
     } else if (targetType === 'PARENT') {
+      const reqEnrId = asStr(body.programmeEnrollmentId);
       const parentRef = doc(db, 'users', targetId);
-      const effectiveSubId = childId ? `parent_${targetId}_child_${childId}` : `parent_${targetId}`;
+      const effectiveSubId = reqEnrId
+        ? `prog_enr_${reqEnrId}`
+        : childId
+          ? `parent_${targetId}_child_${childId}`
+          : `parent_${targetId}`;
       const subRef = doc(db, 'billingSubscriptions', effectiveSubId);
-      const [parentSnap, subSnap, indSnap, stdSnap] = await Promise.all([
+      const enrRef = reqEnrId ? doc(db, 'programme_enrollments', reqEnrId) : null;
+      const [parentSnap, subSnap, indSnap, stdSnap, enrSnap] = await Promise.all([
         getDoc(parentRef).catch(() => null),
         getDoc(subRef).catch(() => null),
         childId ? getDoc(doc(db, 'individualStudents', childId)).catch(() => null) : Promise.resolve(null),
         childId ? getDoc(doc(db, 'students', childId)).catch(() => null) : Promise.resolve(null),
+        enrRef ? getDoc(enrRef).catch(() => null) : Promise.resolve(null),
       ]);
       const parentData = parentSnap?.exists() ? parentSnap.data() : {};
       const existingSub = subSnap?.exists() ? subSnap.data() : null;
       const childData = indSnap?.exists() ? indSnap.data() : stdSnap?.exists() ? stdSnap.data() : null;
+      const reqEnrData = enrSnap?.exists() ? enrSnap.data() : null;
+      const reqProgId = asStr(body.programId || body.programmeId || reqEnrData?.programId || childData?.programId || childData?.assignedProgramId);
+
+      if (childId && childData) {
+        if (!doesStudentDocBelongToParentStrict(childData, targetId)) {
+          throw new Error('This student is not linked to the selected parent account.');
+        }
+        const matchedEmbedded = Array.isArray(childData.enrolledPrograms)
+          ? childData.enrolledPrograms.find(
+              (ep: any) =>
+                ep &&
+                typeof ep === 'object' &&
+                ((reqProgId && String(ep.programId || ep.id || '').trim() === reqProgId) ||
+                  (body.planName &&
+                    String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() ===
+                      String(body.planName || '').trim().toLowerCase()))
+            )
+          : null;
+        const singleSource = classifyProgrammeBillingSource(
+          reqEnrData || matchedEmbedded || (reqProgId ? { programId: reqProgId, programName: body.planName } : null),
+          childData
+        );
+        if (singleSource === 'SCHOOL_FUNDED') {
+          throw new Error('School-sponsored programmes must be billed under School Billing.');
+        }
+      }
 
       const childName = String(body.childName || childData?.fullName || childData?.name || existingSub?.studentName || '').trim();
       const parentName = String(parentData.fullName || parentData.name || body.accountName || 'Parent');
       const parentEmail = String(parentData.email || body.email || '');
-      const planName = String(body.planName || childData?.programName || childData?.plan || existingSub?.planName || 'Family Programme Tuition');
-      const contractAmount = Number(
-        body.contractAmount || existingSub?.amount || childData?.tuitionFee || childData?.fee || parentData.billing?.baseAmount || payAmount
+      const planName = String(
+        body.planName ||
+          reqEnrData?.programTitle ||
+          reqEnrData?.programName ||
+          childData?.programName ||
+          childData?.programTitle ||
+          childData?.plan ||
+          existingSub?.planName ||
+          'Family Programme Tuition'
       );
-      const wasPartial = isPartialStatus(existingSub?.status) || isPartialStatus(childData?.paymentStatus || parentData.billing?.status);
-      const priorPaid = wasPartial ? Number(existingSub?.amountPaid ?? childData?.amountPaid ?? parentData.billing?.amountPaid ?? 0) : 0;
+      const resolvedProgId =
+        reqProgId && reqProgId !== 'core_program' && reqProgId !== 'school_core'
+          ? reqProgId
+          : String(childData?.programId || childData?.assignedProgramId || '').trim();
+      const contractAmount = Number(
+        body.contractAmount ||
+          reqEnrData?.agreedFee ||
+          reqEnrData?.tuitionFee ||
+          existingSub?.amount ||
+          childData?.tuitionFee ||
+          childData?.fee ||
+          parentData.billing?.baseAmount ||
+          payAmount
+      );
+      const wasPartial =
+        isPartialStatus(existingSub?.status) ||
+        isPartialStatus(reqEnrData?.paymentStatus || childData?.paymentStatus || parentData.billing?.status);
+      const priorPaid = wasPartial
+        ? Number(existingSub?.amountPaid ?? reqEnrData?.amountPaid ?? childData?.amountPaid ?? parentData.billing?.amountPaid ?? 0)
+        : 0;
       const durationWeeks = resolvePlanDurationWeeks({
-        durationWeeks: body.durationWeeks || existingSub?.durationWeeks || childData?.durationWeeks || parentData.billing?.durationWeeks,
-        cycle: body.cycle || existingSub?.billingCycle || parentData.billing?.cycle || 'monthly',
+        durationWeeks: body.durationWeeks || reqEnrData?.durationWeeks || existingSub?.durationWeeks || childData?.durationWeeks || parentData.billing?.durationWeeks,
+        cycle: body.cycle || reqEnrData?.billingCycle || existingSub?.billingCycle || parentData.billing?.cycle || 'monthly',
         fallbackWeeks: 4,
       });
 
@@ -1037,6 +1195,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
         parentId: targetId,
         studentId: childId || null,
         studentName: childName || null,
+        programmeEnrollmentId: reqEnrId || null,
+        programmeId: resolvedProgId || null,
         programmeName: planName,
         planName,
         subscriptionId: effectiveSubId,
@@ -1052,14 +1212,42 @@ export async function handleBillingAdminFirestoreFallback<T>(
         proofUrl,
         cycle: String(body.cycle || (durationWeeks >= 12 ? 'termly' : 'monthly')),
         durationWeeks,
-        existingPeriodEndAt: existingSub?.currentPeriodEndAt || existingSub?.nextDueAt || childData?.nextDueDate || childData?.paidThrough || parentData.billing?.nextDueDate,
+        existingPeriodEndAt:
+          reqEnrData?.paidThrough ||
+          reqEnrData?.nextDueDate ||
+          existingSub?.currentPeriodEndAt ||
+          existingSub?.nextDueAt ||
+          childData?.nextDueDate ||
+          childData?.paidThrough ||
+          parentData.billing?.nextDueDate,
         existingGraceEndsAt: existingSub?.graceEndsAt || null,
         verifiedByUid: actor.uid,
         verifiedByName: actor.name,
         verifiedByEmail: actor.email,
       });
 
-      await setDoc(paymentRef, { ...computed.paymentRecord, createdAt: serverTimestamp() });
+      await setDoc(paymentRef, {
+        ...computed.paymentRecord,
+        schoolId: null,
+        ...(childId
+          ? {
+              studentIds: [childId],
+              selectedItems: [
+                {
+                  childId,
+                  childName: childName || 'Student',
+                  programId: resolvedProgId || 'core_program',
+                  programName: planName,
+                  programmeEnrollmentId: reqEnrId || null,
+                  amount: payAmount,
+                  paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                  nextDueDate: computed.subscriptionPatch.nextDueAt,
+                },
+              ],
+            }
+          : {}),
+        createdAt: serverTimestamp(),
+      });
       await setDoc(
         subRef,
         buildCanonicalSubPayload({
@@ -1071,6 +1259,9 @@ export async function handleBillingAdminFirestoreFallback<T>(
           parentId: targetId,
           studentId: childId || null,
           studentName: childName || null,
+          programmeEnrollmentId: reqEnrId || null,
+          programmeId: resolvedProgId || null,
+          planId: resolvedProgId || null,
           billingResponsibility: 'PARENT',
           status: computed.subscriptionPatch.status,
           planName,
@@ -1091,20 +1282,111 @@ export async function handleBillingAdminFirestoreFallback<T>(
         { merge: true }
       );
 
-      if (childId) {
-        const childPatch = {
-          amountPaid: computed.subscriptionPatch.amountPaid,
-          remainingBalance: computed.subscriptionPatch.remainingBalance,
-          paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
-          status: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
-          lastPaidAt: paymentDateIso,
-          lastPaymentReference: reference,
-          paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
-          nextDueDate: computed.subscriptionPatch.nextDueAt,
-          updatedAt: serverTimestamp(),
-        };
-        if (indSnap?.exists()) await setDoc(doc(db, 'individualStudents', childId), childPatch, { merge: true });
-        if (stdSnap?.exists()) await setDoc(doc(db, 'students', childId), childPatch, { merge: true });
+      if (enrRef && enrSnap?.exists()) {
+        await setDoc(
+          enrRef,
+          {
+            amountPaid: computed.subscriptionPatch.amountPaid,
+            remainingBalance: computed.subscriptionPatch.remainingBalance,
+            paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+            enrollmentStatus: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
+            paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+            nextDueDate: computed.subscriptionPatch.nextDueAt,
+            lastPaymentReference: reference,
+            lastPaidAt: paymentDateIso,
+            paymentHistory: arrayUnion({
+              reference,
+              amount: payAmount,
+              paymentMethod,
+              paymentSource: 'MANUAL_ADMIN',
+              recordedByUid: actor.uid,
+              paidAt: paymentDateIso,
+            }),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+
+      if (childId && childData) {
+        const isSchoolChild = isSchoolStudentRecord(childData);
+        const isCoreSchoolFunded = isSchoolChild && classifyProgrammeBillingSource(null, childData) === 'SCHOOL_FUNDED';
+        const updatedEmbedded = Array.isArray(childData.enrolledPrograms)
+          ? childData.enrolledPrograms.map((ep: any) => {
+              if (!ep || typeof ep !== 'object') return ep;
+              const matchId = resolvedProgId && String(ep.programId || ep.id || '').trim() === resolvedProgId;
+              const matchName =
+                planName &&
+                String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() === planName.toLowerCase();
+              if (!matchId && !matchName && childData.enrolledPrograms.length > 1) return ep;
+              if (classifyProgrammeBillingSource(ep, childData) !== 'PARENT_FUNDED') return ep;
+              return {
+                ...ep,
+                amountPaid: computed.subscriptionPatch.amountPaid,
+                remainingBalance: computed.subscriptionPatch.remainingBalance,
+                paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+                paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+                nextDueDate: computed.subscriptionPatch.nextDueAt,
+              };
+            })
+          : undefined;
+
+        if (!isCoreSchoolFunded) {
+          const childPatch: Record<string, any> = {
+            amountPaid: computed.subscriptionPatch.amountPaid,
+            remainingBalance: computed.subscriptionPatch.remainingBalance,
+            paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+            status: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
+            durationWeeks,
+            lastPaidAt: paymentDateIso,
+            lastPaymentReference: reference,
+            paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+            nextDueDate: computed.subscriptionPatch.nextDueAt,
+            updatedAt: serverTimestamp(),
+          };
+          if (isSchoolChild) {
+            childPatch.parentFunded = true;
+          }
+          if (updatedEmbedded) childPatch.enrolledPrograms = updatedEmbedded;
+          if (computed.accessUnlocked) {
+            childPatch.portalAccessEnabled = true;
+            childPatch.portalAccessStatus = 'active';
+            if (resolvedProgId) {
+              childPatch.selectedProgramIds = arrayUnion(resolvedProgId);
+              childPatch.assignedProgramIds = arrayUnion(resolvedProgId);
+            }
+          }
+          if (indSnap?.exists()) await setDoc(doc(db, 'individualStudents', childId), childPatch, { merge: true });
+          if (stdSnap?.exists()) await setDoc(doc(db, 'students', childId), childPatch, { merge: true });
+        } else {
+          const safeSchoolChildNote: Record<string, any> = {
+            lastParentManualPaymentAt: paymentDateIso,
+            lastParentManualPaymentReference: reference,
+            updatedAt: serverTimestamp(),
+          };
+          if (updatedEmbedded) safeSchoolChildNote.enrolledPrograms = updatedEmbedded;
+          if (computed.accessUnlocked && resolvedProgId) {
+            safeSchoolChildNote.selectedProgramIds = arrayUnion(resolvedProgId);
+            safeSchoolChildNote.assignedProgramIds = arrayUnion(resolvedProgId);
+          }
+          if (indSnap?.exists()) await setDoc(doc(db, 'individualStudents', childId), safeSchoolChildNote, { merge: true });
+          if (stdSnap?.exists()) await setDoc(doc(db, 'students', childId), safeSchoolChildNote, { merge: true });
+        }
+
+        if (computed.accessUnlocked && childData?.firebaseUid) {
+          const childUserPatch: Record<string, any> = {
+            portalAccessEnabled: true,
+            portalAccessStatus: 'active',
+            status: 'ACTIVE',
+            accountStatus: 'ACTIVE',
+            updatedAt: nowIso,
+          };
+          if (resolvedProgId) {
+            childUserPatch.selectedProgramIds = arrayUnion(resolvedProgId);
+            childUserPatch.assignedProgramIds = arrayUnion(resolvedProgId);
+          }
+          await setDoc(doc(db, 'users', String(childData.firebaseUid)), childUserPatch, { merge: true }).catch(() => undefined);
+        }
       } else {
         await setDoc(
           parentRef,
@@ -1115,6 +1397,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
               amountPaid: computed.subscriptionPatch.amountPaid,
               remainingBalance: computed.subscriptionPatch.remainingBalance,
               status: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+              durationWeeks,
               lastPaidAt: paymentDateIso,
               lastPaymentReference: reference,
               paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
@@ -1131,6 +1414,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       resultSummary = {
         reference,
         subscriptionId: effectiveSubId,
+        programmeEnrollmentId: reqEnrId || null,
+        childFirebaseUid: childData?.firebaseUid ? String(childData.firebaseUid) : null,
         status: computed.subscriptionPatch.status,
         accessUnlocked: computed.accessUnlocked,
         remainingBalance: computed.remainingBalance,
@@ -1157,7 +1442,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
 
       const studentName = String(body.studentName || uData.fullName || uData.name || sData.fullName || sData.name || body.accountName || 'Student');
       const studentEmail = String(body.email || uData.email || sData.email || '');
-      const planName = String(body.planName || sData.programName || sData.plan || existingSub?.planName || 'Individual Student Subscription');
+      const planName = String(body.planName || sData.programName || sData.programTitle || sData.plan || existingSub?.planName || 'Individual Student Subscription');
+      const resolvedProgId = asStr(body.programId || body.programmeId || sData.programId || sData.assignedProgramId || uData.approvedProgramId || existingSub?.programmeId);
       const contractAmount = Number(
         body.contractAmount || existingSub?.amount || uData.billing?.baseAmount || sData.tuitionFee || sData.fee || payAmount
       );
@@ -1176,6 +1462,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
         recipientEmail: studentEmail,
         studentId: studentDocKey,
         studentName,
+        programmeId: resolvedProgId || null,
         planName,
         programmeName: planName,
         subscriptionId: subId,
@@ -1209,6 +1496,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
           recipientEmail: studentEmail || null,
           studentId: studentDocKey,
           studentName,
+          programmeId: resolvedProgId || null,
+          planId: resolvedProgId || null,
           billingResponsibility: 'STUDENT',
           status: computed.subscriptionPatch.status,
           planName,
@@ -1230,38 +1519,55 @@ export async function handleBillingAdminFirestoreFallback<T>(
       );
 
       if (uSnap?.exists()) {
-        await setDoc(
-          userRef,
-          {
-            billing: {
-              ...(uData.billing || {}),
-              baseAmount: computed.subscriptionPatch.amount,
-              amountPaid: computed.subscriptionPatch.amountPaid,
-              remainingBalance: computed.subscriptionPatch.remainingBalance,
-              status: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
-              lastPaidAt: paymentDateIso,
-              lastPaymentReference: reference,
-              paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
-              nextDueDate: computed.subscriptionPatch.nextDueAt,
-              updatedAt: nowIso,
-            },
-            updatedAt: serverTimestamp(),
+        const uPatch: Record<string, any> = {
+          billing: {
+            ...(uData.billing || {}),
+            baseAmount: computed.subscriptionPatch.amount,
+            amountPaid: computed.subscriptionPatch.amountPaid,
+            remainingBalance: computed.subscriptionPatch.remainingBalance,
+            status: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+            durationWeeks,
+            lastPaidAt: paymentDateIso,
+            lastPaymentReference: reference,
+            paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+            nextDueDate: computed.subscriptionPatch.nextDueAt,
+            updatedAt: nowIso,
           },
-          { merge: true }
-        );
+          updatedAt: serverTimestamp(),
+        };
+        if (computed.accessUnlocked) {
+          uPatch.portalAccessEnabled = true;
+          uPatch.portalAccessStatus = 'active';
+          uPatch.status = 'ACTIVE';
+          uPatch.accountStatus = 'ACTIVE';
+          if (resolvedProgId) {
+            uPatch.selectedProgramIds = arrayUnion(resolvedProgId);
+            uPatch.assignedProgramIds = arrayUnion(resolvedProgId);
+          }
+        }
+        await setDoc(userRef, uPatch, { merge: true });
       }
 
-      const studentDocPatch = {
+      const studentDocPatch: Record<string, any> = {
         amountPaid: computed.subscriptionPatch.amountPaid,
         remainingBalance: computed.subscriptionPatch.remainingBalance,
         paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
         status: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
+        durationWeeks,
         lastPaidAt: paymentDateIso,
         lastPaymentReference: reference,
         paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
         nextDueDate: computed.subscriptionPatch.nextDueAt,
         updatedAt: serverTimestamp(),
       };
+      if (computed.accessUnlocked) {
+        studentDocPatch.portalAccessEnabled = true;
+        studentDocPatch.portalAccessStatus = 'active';
+        if (resolvedProgId) {
+          studentDocPatch.selectedProgramIds = arrayUnion(resolvedProgId);
+          studentDocPatch.assignedProgramIds = arrayUnion(resolvedProgId);
+        }
+      }
       if (indSnap?.exists()) await setDoc(indRef, studentDocPatch, { merge: true });
       if (stdSnap?.exists()) await setDoc(stdRef, studentDocPatch, { merge: true });
 
@@ -1294,10 +1600,40 @@ export async function handleBillingAdminFirestoreFallback<T>(
     }).catch(() => undefined);
 
     if (resultSummary?.accessUnlocked) {
+      const targetUnlockList = [
+        targetType === 'PARENT' && childId ? '' : targetId,
+        childId,
+        resultSummary?.childFirebaseUid ? String(resultSummary.childFirebaseUid) : '',
+      ].filter(Boolean);
+      if (targetType === 'PARENT' && childId) {
+        const [remInd, remStd] = await Promise.all([
+          getDocs(query(collection(db, 'individualStudents'), where('parentId', '==', targetId), limit(50))).catch(() => ({ docs: [] as any[] })),
+          getDocs(query(collection(db, 'students'), where('parentId', '==', targetId), limit(50))).catch(() => ({ docs: [] as any[] })),
+        ]);
+        let otherUnpaidParentChildExists = false;
+        for (const snap of [remInd, remStd]) {
+          for (const d of snap.docs || []) {
+            const c = d.data() || {};
+            if (!doesStudentDocBelongToParentStrict(c, targetId)) continue;
+            if (classifyProgrammeBillingSource(null, c) === 'SCHOOL_FUNDED') continue;
+            if (d.id === childId) continue;
+            const st = String(c.paymentStatus || '').toUpperCase();
+            if (st !== 'PAID' && st !== 'COMPLETED' && Number(c.remainingBalance ?? c.tuitionFee ?? 0) > 0) {
+              otherUnpaidParentChildExists = true;
+            }
+          }
+        }
+        if (!otherUnpaidParentChildExists) {
+          targetUnlockList.push(targetId);
+        }
+      }
       await resolvePaymentRestrictionsOnClientSuccess({
-        targetAccountIds: [targetId, childId].filter(Boolean),
+        targetAccountIds: Array.from(new Set(targetUnlockList)),
         subscriptionIds: resultSummary?.subscriptionId ? [String(resultSummary.subscriptionId)] : [],
-        programmeEnrollmentId: targetType === 'PROGRAMME_ENROLLMENT' ? targetId : null,
+        programmeEnrollmentId:
+          targetType === 'PROGRAMME_ENROLLMENT'
+            ? targetId
+            : (resultSummary?.programmeEnrollmentId ? String(resultSummary.programmeEnrollmentId) : null),
         paymentReference: reference,
         resolvedByUid: actor.uid,
       }).catch(() => undefined);
@@ -1313,6 +1649,10 @@ export async function handleBillingAdminFirestoreFallback<T>(
         readBy: [],
         createdAt: serverTimestamp(),
       }).catch(() => undefined);
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystarbliss:entitlement-refresh'));
     }
 
     return { recorded: true, ...resultSummary } as unknown as T;
@@ -2465,12 +2805,13 @@ export async function handleBillingAdminFirestoreFallback<T>(
           const coreName = String(child.programTitle || child.programName || child.plan || child.track || 'Academy Track');
           const coreProgId = String(child.programId || 'core_program');
           const billingSource = classifyProgrammeBillingSource(null, child);
+          const isCoreSchool = billingSource === 'SCHOOL_FUNDED';
           const ovMeta = readOverrideMeta(childSub);
           const catalogFee = lookupCatalogFee(coreProgId, coreName, child.teachingMode);
           const contractFee = resolveProgrammeContractFee(childSub, child);
-          const amountPaid = isSchoolChild ? 0 : Number(childSub?.amountPaid ?? child.amountPaid ?? 0);
+          const amountPaid = isCoreSchool ? 0 : Number(childSub?.amountPaid ?? child.amountPaid ?? 0);
           const paySt = String(childSub?.status || child.paymentStatus || '').toUpperCase();
-          const isPaid = !isSchoolChild && (paySt === 'PAID' || paySt === 'ACTIVE');
+          const isPaid = !isCoreSchool && (paySt === 'PAID' || paySt === 'ACTIVE');
           const rem = resolveProgrammeRemainingBalance({
             contractFee,
             amountPaid,
@@ -2485,12 +2826,12 @@ export async function handleBillingAdminFirestoreFallback<T>(
             programId: coreProgId,
             programName: coreName,
             billingSource,
-            billedTo: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL' : 'PARENT',
+            billedTo: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL' : billingSource === 'COMPLIMENTARY' ? 'COMPLIMENTARY' : 'PARENT',
             feeAmount: Math.max(0, contractFee),
             catalogFee,
             amountPaid: Math.max(0, amountPaid),
             remainingBalance: billingSource === 'PARENT_FUNDED' ? Math.max(0, rem) : 0,
-            status: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL_BILLED' : isPaid ? 'PAID' : isPartialStatus(paySt) ? 'PARTIALLY_PAID' : 'UNPAID',
+            status: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL_BILLED' : billingSource === 'COMPLIMENTARY' ? 'EXEMPT' : isPaid ? 'PAID' : isPartialStatus(paySt) ? 'PARTIALLY_PAID' : 'UNPAID',
             isPaid,
             isEligibleForManualPayment: billingSource === 'PARENT_FUNDED',
             paidThrough: plainIso(childSub?.currentPeriodEndAt || child.paidThrough),
@@ -2500,7 +2841,13 @@ export async function handleBillingAdminFirestoreFallback<T>(
             tutorName: String(child.tutorName || child.assignedTutorName || ''),
             ...ovMeta,
           });
-        } else if (isSchoolChild && !programmes.some((p) => p.billingSource === 'SCHOOL_FUNDED')) {
+        } else if (
+          isSchoolChild &&
+          !programmes.some((p) => p.billingSource === 'SCHOOL_FUNDED') &&
+          classifyProgrammeBillingSource(null, child) === 'SCHOOL_FUNDED' &&
+          !child.billingSourceSetByAdmin &&
+          !programmes.some((p) => !p.programmeEnrollmentId)
+        ) {
           const coreName = String(child.programTitle || child.programName || child.plan || child.track || 'School Programme');
           const coreProgId = String(child.programId || 'school_core');
           programmes.unshift({
@@ -2816,21 +3163,26 @@ export async function handleBillingAdminFirestoreFallback<T>(
       const enrData = enrSnap && enrSnap.exists() ? enrSnap.data() || {} : null;
       const existingSub = subSnap.exists() ? subSnap.data() || {} : null;
       const isSchoolChild = isSchoolStudentRecord(childData);
+      const isCoreSchoolFunded = isSchoolChild && classifyProgrammeBillingSource(null, childData) === 'SCHOOL_FUNDED';
       const childName = String(alloc.childName || childData.fullName || childData.name || 'Student');
+      const resolvedAllocProgId =
+        alloc.programId && alloc.programId !== 'core_program' && alloc.programId !== 'school_core'
+          ? alloc.programId
+          : String(enrData?.programId || childData.programId || childData.assignedProgramId || '').trim();
 
       const contractAmount = Number(
         alloc.contractAmount ||
           enrData?.agreedFee ||
           enrData?.tuitionFee ||
           existingSub?.amount ||
-          (!isSchoolChild ? childData.tuitionFee || childData.fee : 0) ||
+          (!isCoreSchoolFunded ? childData.tuitionFee || childData.fee : 0) ||
           alloc.amount
       );
       const wasPartial =
         isPartialStatus(existingSub?.status) ||
-        isPartialStatus(enrData?.paymentStatus || (!isSchoolChild ? childData.paymentStatus : ''));
+        isPartialStatus(enrData?.paymentStatus || (!isCoreSchoolFunded ? childData.paymentStatus : ''));
       const priorPaid = wasPartial
-        ? Number(existingSub?.amountPaid ?? enrData?.amountPaid ?? (!isSchoolChild ? childData.amountPaid : 0) ?? 0)
+        ? Number(existingSub?.amountPaid ?? enrData?.amountPaid ?? (!isCoreSchoolFunded ? childData.amountPaid : 0) ?? 0)
         : 0;
       const durationWeeks = resolvePlanDurationWeeks({
         durationWeeks: alloc.durationWeeks || enrData?.durationWeeks || existingSub?.durationWeeks,
@@ -2847,6 +3199,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
         studentId: alloc.childId,
         studentName: childName,
         programmeEnrollmentId: alloc.programmeEnrollmentId,
+        programmeId: resolvedAllocProgId || null,
         programmeName: alloc.programName,
         planName: alloc.programName,
         subscriptionId: subId,
@@ -2867,7 +3220,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
           enrData?.nextDueDate ||
           existingSub?.currentPeriodEndAt ||
           existingSub?.nextDueAt ||
-          (!isSchoolChild ? childData.paidThrough || childData.nextDueDate : null),
+          (!isCoreSchoolFunded ? childData.paidThrough || childData.nextDueDate : null),
         existingGraceEndsAt: existingSub?.graceEndsAt || null,
         overrideEffectiveStartAt,
         verifiedByUid: actor.uid,
@@ -2889,6 +3242,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
           studentId: alloc.childId,
           studentName: childName,
           programmeEnrollmentId: alloc.programmeEnrollmentId || null,
+          programmeId: resolvedAllocProgId || null,
+          planId: resolvedAllocProgId || null,
           billingResponsibility: 'PARENT',
           status: computed.subscriptionPatch.status,
           planName: alloc.programName,
@@ -2940,35 +3295,12 @@ export async function handleBillingAdminFirestoreFallback<T>(
         if (computed.accessUnlocked) unlockedEnrollmentIds.push(alloc.programmeEnrollmentId!);
       }
 
-      if (!isSchoolChild) {
-        const childPatch: Record<string, any> = {
-          amountPaid: computed.subscriptionPatch.amountPaid,
-          remainingBalance: computed.subscriptionPatch.remainingBalance,
-          paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
-          status: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
-          durationWeeks,
-          lastPaidAt: paymentDateIso,
-          lastPaymentReference: reference,
-          paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
-          nextDueDate: computed.subscriptionPatch.nextDueAt,
-          updatedAt: nowIso,
-        };
-        if (computed.accessUnlocked) {
-          childPatch.portalAccessEnabled = true;
-          childPatch.portalAccessStatus = 'active';
-        }
-        if (indSnap.exists()) batch.set(indRef, childPatch, { merge: true });
-        if (stdSnap.exists()) batch.set(stdRef, childPatch, { merge: true });
-      } else {
-        const safeSchoolChildUpdate: Record<string, any> = {
-          lastParentManualPaymentAt: paymentDateIso,
-          lastParentManualPaymentReference: reference,
-          updatedAt: nowIso,
-        };
-        if (Array.isArray(childData.enrolledPrograms)) {
-          safeSchoolChildUpdate.enrolledPrograms = childData.enrolledPrograms.map((ep: any) => {
+      const updatedBatchEmbedded = Array.isArray(childData.enrolledPrograms)
+        ? childData.enrolledPrograms.map((ep: any) => {
             if (!ep || typeof ep !== 'object') return ep;
-            const matchId = String(ep.programId || ep.id || '').trim() === alloc.programId;
+            const matchId =
+              String(ep.programId || ep.id || '').trim() === alloc.programId ||
+              (resolvedAllocProgId && String(ep.programId || ep.id || '').trim() === resolvedAllocProgId);
             const matchName =
               String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() ===
               alloc.programName.toLowerCase();
@@ -2982,7 +3314,46 @@ export async function handleBillingAdminFirestoreFallback<T>(
               paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
               nextDueDate: computed.subscriptionPatch.nextDueAt,
             };
-          });
+          })
+        : undefined;
+
+      if (!isCoreSchoolFunded) {
+        const childPatch: Record<string, any> = {
+          amountPaid: computed.subscriptionPatch.amountPaid,
+          remainingBalance: computed.subscriptionPatch.remainingBalance,
+          paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+          status: computed.accessUnlocked ? 'ACTIVE' : 'PARTIALLY_PAID',
+          durationWeeks,
+          lastPaidAt: paymentDateIso,
+          lastPaymentReference: reference,
+          paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+          nextDueDate: computed.subscriptionPatch.nextDueAt,
+          updatedAt: nowIso,
+        };
+        if (isSchoolChild) {
+          childPatch.parentFunded = true;
+        }
+        if (updatedBatchEmbedded) childPatch.enrolledPrograms = updatedBatchEmbedded;
+        if (computed.accessUnlocked) {
+          childPatch.portalAccessEnabled = true;
+          childPatch.portalAccessStatus = 'active';
+          if (resolvedAllocProgId) {
+            childPatch.selectedProgramIds = arrayUnion(resolvedAllocProgId);
+            childPatch.assignedProgramIds = arrayUnion(resolvedAllocProgId);
+          }
+        }
+        if (indSnap.exists()) batch.set(indRef, childPatch, { merge: true });
+        if (stdSnap.exists()) batch.set(stdRef, childPatch, { merge: true });
+      } else {
+        const safeSchoolChildUpdate: Record<string, any> = {
+          lastParentManualPaymentAt: paymentDateIso,
+          lastParentManualPaymentReference: reference,
+          updatedAt: nowIso,
+        };
+        if (updatedBatchEmbedded) safeSchoolChildUpdate.enrolledPrograms = updatedBatchEmbedded;
+        if (computed.accessUnlocked && resolvedAllocProgId) {
+          safeSchoolChildUpdate.selectedProgramIds = arrayUnion(resolvedAllocProgId);
+          safeSchoolChildUpdate.assignedProgramIds = arrayUnion(resolvedAllocProgId);
         }
         if (indSnap.exists()) batch.set(indRef, safeSchoolChildUpdate, { merge: true });
         if (stdSnap.exists()) batch.set(stdRef, safeSchoolChildUpdate, { merge: true });
@@ -2993,15 +3364,20 @@ export async function handleBillingAdminFirestoreFallback<T>(
         unlockedSubscriptionIds.push(subId);
         if (childData.firebaseUid) {
           unlockTargetIds.add(String(childData.firebaseUid));
+          const childUserPatch: Record<string, any> = {
+            portalAccessEnabled: true,
+            portalAccessStatus: 'active',
+            status: 'ACTIVE',
+            accountStatus: 'ACTIVE',
+            updatedAt: nowIso,
+          };
+          if (resolvedAllocProgId) {
+            childUserPatch.selectedProgramIds = arrayUnion(resolvedAllocProgId);
+            childUserPatch.assignedProgramIds = arrayUnion(resolvedAllocProgId);
+          }
           batch.set(
             doc(db, 'users', String(childData.firebaseUid)),
-            {
-              portalAccessEnabled: true,
-              portalAccessStatus: 'active',
-              status: 'ACTIVE',
-              accountStatus: 'ACTIVE',
-              updatedAt: nowIso,
-            },
+            childUserPatch,
             { merge: true }
           );
         }
@@ -3082,7 +3458,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
         for (const d of snap.docs || []) {
           const c = d.data() || {};
           if (!doesStudentDocBelongToParentStrict(c, parentId)) continue;
-          if (isSchoolStudentRecord(c)) continue;
+          if (classifyProgrammeBillingSource(null, c) === 'SCHOOL_FUNDED') continue;
           if (coveredSet.has(d.id)) continue;
           const st = String(c.paymentStatus || '').toUpperCase();
           if (st !== 'PAID' && st !== 'COMPLETED' && Number(c.remainingBalance ?? c.tuitionFee ?? 0) > 0) {
@@ -3118,6 +3494,10 @@ export async function handleBillingAdminFirestoreFallback<T>(
       coveredItems: appliedItems,
       createdAt: new Date().toISOString(),
     }).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystarbliss:entitlement-refresh'));
+    }
 
     return {
       recorded: true,
@@ -3200,6 +3580,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
       isSchoolSponsored,
       isComplimentary,
       parentSelected: isParentFunded,
+      parentFunded: isParentFunded,
       billingSourceSetByAdmin: true,
       billingSourceUpdatedAt: nowIso,
       billingSourceUpdatedByUid: actor.uid,
@@ -3237,7 +3618,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       if (Array.isArray(data.enrolledPrograms) && data.enrolledPrograms.length > 0) {
         const nextPrograms = data.enrolledPrograms.map((ep: any) => {
           if (!ep || typeof ep !== 'object') return ep;
-          const matchId = String(ep.programId || ep.id || '').trim() === programId;
+          const epId = String(ep.programId || ep.id || '').trim();
+          const matchId = epId && (epId === programId || programId === 'school_core' || programId === 'core_program');
           const matchName =
             String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() ===
             programName.toLowerCase();
@@ -3260,6 +3642,9 @@ export async function handleBillingAdminFirestoreFallback<T>(
         if (touchedEmbedded) {
           patch.enrolledPrograms = nextPrograms;
           updatedEmbeddedProgram = true;
+          if (data.enrolledPrograms.length === 1 && !updatedEnrollment) {
+            Object.assign(patch, payerFlags);
+          }
         }
       }
 
@@ -3284,9 +3669,29 @@ export async function handleBillingAdminFirestoreFallback<T>(
     stageStudentDoc(indRef, indSnap);
     stageStudentDoc(stdRef, stdSnap);
 
-    if (subSnap.exists() || (isParentFunded && parsedFee !== null) || isComplimentary) {
-      const existingSub = subSnap.exists() ? subSnap.data() || {} : {};
+    // Only update an existing subscription document — NEVER create a bare skeleton billingSubscriptions doc
+    // on a payer switch, which would render raw doc IDs in Subscription Guardrails.
+    if (subSnap.exists()) {
+      const existingSub = subSnap.data() || {};
+      const parentSnapForMeta = parentId
+        ? await getDoc(doc(db, 'users', parentId)).catch(() => null)
+        : null;
+      const parentMeta = parentSnapForMeta?.exists() ? parentSnapForMeta.data() || {} : {};
+      const resolvedChildName = String(
+        childData.fullName || childData.studentName || childData.name || existingSub.studentName || existingSub.accountName || 'Student'
+      ).trim();
       const subPatch: Record<string, any> = {
+        id: subId,
+        accountType: existingSub.accountType || (programmeEnrollmentId ? 'STUDENT_SELF_FUNDED_PROGRAMME' : parentId ? 'PARENT_CHILD' : 'INDIVIDUAL_STUDENT'),
+        accountId: existingSub.accountId || (programmeEnrollmentId ? String(enrData?.studentUid || childId) : childId),
+        accountName: existingSub.accountName || resolvedChildName,
+        studentId: existingSub.studentId || childId,
+        studentName: existingSub.studentName || resolvedChildName,
+        parentId: existingSub.parentId || parentId || null,
+        recipientEmail: existingSub.recipientEmail || String(parentMeta.email || childData.email || '') || null,
+        programmeId: existingSub.programmeId || (programId !== 'core_program' && programId !== 'school_core' ? programId : null),
+        programmeName: existingSub.programmeName || programName,
+        planName: existingSub.planName || programName,
         billingResponsibility,
         billingSource: rawSource,
         billingSourceSetByAdmin: true,
@@ -3344,6 +3749,10 @@ export async function handleBillingAdminFirestoreFallback<T>(
       updatedEmbeddedProgram,
       createdAt: nowIso,
     }).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystarbliss:entitlement-refresh'));
+    }
 
     return {
       updated: true,

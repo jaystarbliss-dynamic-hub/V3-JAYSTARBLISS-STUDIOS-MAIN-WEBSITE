@@ -14,6 +14,7 @@ import {
 import { useToast } from '../../contexts/ToastContext';
 import { db } from '../../lib/firebase';
 import { billingPost } from '../../lib/billing';
+import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 
 export interface StudentProgrammeEnrollmentRow {
   id: string;
@@ -315,6 +316,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
       setRecordingRow(null);
       studentEnrollmentsCache.delete(cacheKey);
       await fetchEnrollmentsForStudent(true);
+      triggerEntitlementRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to record manual payment.');
     } finally {
@@ -349,6 +351,7 @@ export const StudentProgrammePaymentsPanel: React.FC<StudentProgrammePaymentsPan
       setReversingRow(null);
       studentEnrollmentsCache.delete(cacheKey);
       await fetchEnrollmentsForStudent(true);
+      triggerEntitlementRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to reverse manual payment.');
     } finally {

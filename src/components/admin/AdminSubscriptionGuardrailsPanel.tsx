@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { billingPost, formatNaira } from '../../lib/billing';
 import { useToast } from '../../contexts/ToastContext';
+import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 import { RESET_CONFIRMATION_PHRASE } from '../../../api/_lib/financial-reset-core';
 import {
   RESTRICTION_TYPE_LABELS,
@@ -264,6 +265,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
       );
       setManualModalOpen(false);
       await loadData();
+      triggerEntitlementRefresh();
       onRefreshParent?.();
     } catch (err: any) {
       toast.error(err?.message || 'Failed to record manual payment.');
@@ -293,6 +295,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
       setOverrideTarget(null);
       setOverrideReason('');
       await loadData();
+      triggerEntitlementRefresh();
     } catch (err: any) {
       toast.error(err?.message || 'Unable to apply override.');
     } finally {
@@ -310,6 +313,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
       });
       toast.success('Temporary override revoked.');
       await loadData();
+      triggerEntitlementRefresh();
     } catch (err: any) {
       toast.error(err?.message || 'Unable to revoke override.');
     }
@@ -335,6 +339,7 @@ export const AdminSubscriptionGuardrailsPanel: React.FC<AdminSubscriptionGuardra
       setExemptTarget(null);
       setExemptReason('');
       await loadData();
+      triggerEntitlementRefresh();
     } catch (err: any) {
       toast.error(err?.message || 'Unable to update exemption.');
     } finally {

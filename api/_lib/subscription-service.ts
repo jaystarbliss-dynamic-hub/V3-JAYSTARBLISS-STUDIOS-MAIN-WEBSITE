@@ -8,6 +8,7 @@
 
 import { adminAuth, adminDb } from "./firebase-admin";
 import { normaliseRole } from "./billing";
+import { classifyProgrammeBillingSource } from "./billing-responsibility";
 import {
   type BillingResponsibility,
   type BillingSubscriptionRecord,
@@ -1343,8 +1344,74 @@ export async function resolveEntitlementForUser(params: {
       resolveLinkedChildrenForParent(params.uid, email, userRecord),
       loadProgramsCatalogMapAdmin(),
     ]);
-    const parentSubSnap = await adminDb.collection("billingSubscriptions").doc(`parent_${params.uid}`).get().catch(() => null);
+    const childDocIds = children.map((c) => asString(c.id)).filter(Boolean);
+    const childFirebaseUids = children.map((c) => asString(c.firebaseUid || c.userId)).filter(Boolean);
+    const parentEnrQueries: Promise<any>[] = [
+      adminDb.collection("billingSubscriptions").doc(`parent_${params.uid}`).get().catch(() => null),
+      adminDb.collection("programme_enrollments").where("parentId", "==", params.uid).limit(100).get().catch(() => null),
+    ];
+    for (let i = 0; i < childDocIds.length; i += 10) {
+      const chunk = childDocIds.slice(i, i + 10);
+      parentEnrQueries.push(
+        adminDb.collection("programme_enrollments").where("studentDocId", "in", chunk).limit(100).get().catch(() => null),
+        adminDb.collection("programme_enrollments").where("studentId", "in", chunk).limit(100).get().catch(() => null)
+      );
+    }
+    for (let i = 0; i < childFirebaseUids.length; i += 10) {
+      const chunk = childFirebaseUids.slice(i, i + 10);
+      parentEnrQueries.push(
+        adminDb.collection("programme_enrollments").where("studentUid", "in", chunk).limit(100).get().catch(() => null)
+      );
+    }
+    const [parentSubSnap, ...parentEnrSnaps] = await Promise.all(parentEnrQueries);
     const parentCanonical = parentSubSnap?.exists ? { id: parentSubSnap.id, ...(parentSubSnap.data() || {}) } : null;
+
+    const IGNORED_PARENT_ENROLLMENT_STATUSES = new Set([
+      "REJECTED",
+      "CANCELLED",
+      "CANCELED",
+      "COMPLETED",
+      "CONCLUDED",
+      "HISTORICAL",
+      "REASSIGNED",
+      "ARCHIVED",
+      "INACTIVE",
+      "SUPERSEDED",
+    ]);
+    const allParentEnrollmentsMap = new Map<string, Record<string, any>>();
+    for (const snap of parentEnrSnaps) {
+      for (const d of snap?.docs || []) {
+        if (allParentEnrollmentsMap.has(d.id)) continue;
+        const data = d.data() || {};
+        const st = asUpper(data.enrollmentStatus || data.status);
+        const isArchived =
+          IGNORED_PARENT_ENROLLMENT_STATUSES.has(st) ||
+          data.completed === true ||
+          data.archived === true ||
+          data.reassigned === true ||
+          data.isHistorical === true ||
+          data.isDeleted === true ||
+          data.accountDeleted === true ||
+          Boolean(data.completedAt) ||
+          Boolean(data.concludedAt);
+        if (!isArchived) {
+          allParentEnrollmentsMap.set(d.id, { id: d.id, ...data });
+        }
+      }
+    }
+    const allParentEnrollments = Array.from(allParentEnrollmentsMap.values());
+
+    // Preload catalog programme docs referenced by children or enrollments so hasCodingLab/hasEdclub resolve accurately
+    const parentCatalogCandidateIds: string[] = [];
+    for (const c of children) {
+      parentCatalogCandidateIds.push(...extractStudentAssignedProgramRefs(c, null).programIds);
+    }
+    for (const enr of allParentEnrollments) {
+      if (asString(enr.programId)) parentCatalogCandidateIds.push(asString(enr.programId));
+    }
+    if (parentCatalogCandidateIds.length > 0) {
+      await ensureCatalogProgramsPresentAdmin(programsMap, parentCatalogCandidateIds);
+    }
 
     const parentAccountRestrictions = await loadActiveRestrictionsForScope({
       targetAccountIds: [params.uid],
@@ -1359,12 +1426,24 @@ export async function resolveEntitlementForUser(params: {
 
     for (const child of children) {
       const childSchoolId = asString(child.schoolId);
-      const isSchoolFundedChild = Boolean(childSchoolId) && asLower(child.registrationSource) !== "parent-enrollment-approved" && !child.parentFunded;
+      const childBillingSource = classifyProgrammeBillingSource(null, child);
+      const isSchoolFundedChild = Boolean(childSchoolId) && childBillingSource === "SCHOOL_FUNDED";
       const childName = asString(child.fullName || child.studentName || child.name || "Enrolled Child");
       const programmeId = asString(child.programId || child.assignedProgramId) || null;
       const programmeName = asString(child.programTitle || child.programName || child.plan || child.track || "Learning Programme");
+      const childFbUid = asString(child.firebaseUid || child.userId);
+      const childEnrollments = allParentEnrollments.filter((enr) => {
+        const docIdMatch = asString(enr.studentDocId || enr.studentId) === child.id;
+        const uidMatch = childFbUid && asString(enr.studentUid) === childFbUid;
+        return docIdMatch || Boolean(uidMatch);
+      });
+      const childExtraEnrollments = childEnrollments.map((enr) => ({
+        programmeId: asString(enr.programId),
+        programmeName: asString(enr.programTitle || enr.programName),
+        enrollmentDoc: enr,
+      }));
 
-      // Parent is NEVER billed for a school-funded child programme
+      // School-funded child (while also honoring any separate parent-paid additional/manual programmes)
       if (isSchoolFundedChild) {
         const [schoolSnap, rosterAndSubs] = await Promise.all([
           adminDb.collection("schools").doc(childSchoolId).get().catch(() => null),
@@ -1471,6 +1550,114 @@ export async function resolveEntitlementForUser(params: {
           );
           childCapEntries.push(...extraCatalogEntries);
         }
+
+        // Honor parent-funded add-on enrollments or paid parent_child subscriptions on a school-linked child
+        const parentPaidAddons = childEnrollments.filter(
+          (enr) => classifyProgrammeBillingSource(enr, child) === "PARENT_FUNDED"
+        );
+        const childSubId = `parent_${params.uid}_child_${child.id}`;
+        const childSubSnap = await adminDb.collection("billingSubscriptions").doc(childSubId).get().catch(() => null);
+        const childSubCanonical = childSubSnap?.exists ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) } : null;
+        if (parentPaidAddons.length > 0 || childSubCanonical) {
+          const addonRestrictions = await loadActiveRestrictionsForScope({
+            targetAccountIds: [child.id],
+            subscriptionIds: [childSubId],
+            studentId: child.id,
+            now,
+          });
+          const combinedAddonRestrictions = [...parentAccountRestrictions, ...addonRestrictions];
+          if (childSubCanonical) {
+            const addonSub = normalizeSubscriptionFromSource({
+              id: childSubId,
+              accountType: "PARENT_CHILD",
+              accountId: child.id,
+              accountName: childName,
+              recipientEmail: email,
+              parentId: params.uid,
+              studentId: child.id,
+              studentName: childName,
+              billingResponsibility: "PARENT",
+              canonicalDoc: childSubCanonical,
+              fallbackPlanName: programmeName,
+            });
+            const addonEval = evaluateSubscriptionState({
+              subscription: addonSub,
+              activeRestrictions: combinedAddonRestrictions,
+              now,
+            });
+            if (!addonEval.isLocked && !addonEval.isManuallyLocked && !addonEval.hasNonPaymentRestriction) {
+              const addonCaps = resolveAssignedCatalogCapabilities({
+                studentDoc: child,
+                userRecord: null,
+                programsMap,
+                subscription: addonSub,
+                evaluated: addonEval,
+                extraEnrollments: parentPaidAddons.map((enr) => ({
+                  programmeId: asString(enr.programId),
+                  programmeName: asString(enr.programTitle || enr.programName),
+                  enrollmentDoc: enr,
+                })),
+                fallbackId: asString(addonSub.programmeId || programmeId || child.id),
+                fallbackName: asString(addonSub.programmeName || addonSub.planName || programmeName),
+                includeFallbackWhenEmpty: true,
+                now,
+              });
+              for (const entry of addonCaps) {
+                if (entry.isActive && !childCapEntries.some((existing) => existing.programmeId === entry.programmeId && existing.isActive)) {
+                  childCapEntries.push(entry);
+                }
+              }
+            }
+          }
+          for (const enr of parentPaidAddons) {
+            const progSubId = `prog_enr_${enr.id}`;
+            const progSubSnap = await adminDb.collection("billingSubscriptions").doc(progSubId).get().catch(() => null);
+            const progCanonical = progSubSnap?.exists ? { id: progSubSnap.id, ...(progSubSnap.data() || {}) } : null;
+            const enrSub = normalizeSubscriptionFromSource({
+              id: progSubId,
+              accountType: "STUDENT_SELF_FUNDED_PROGRAMME",
+              accountId: child.id,
+              accountName: childName,
+              recipientEmail: email,
+              parentId: params.uid,
+              studentId: child.id,
+              studentName: childName,
+              programmeEnrollmentId: enr.id,
+              billingResponsibility: "PARENT",
+              canonicalDoc: progCanonical,
+              legacyBilling: {
+                baseAmount: Number(enr.approvedFee ?? enr.agreedFee ?? enr.tuitionFee ?? 0),
+                amountPaid: Number(enr.amountPaid ?? 0),
+                remainingBalance: Number(enr.remainingBalance ?? 0),
+                status: enr.paymentStatus || enr.enrollmentStatus,
+                nextDueDate: enr.nextDueDate || enr.paidThrough,
+                paidThrough: enr.paidThrough,
+                durationWeeks: Number(enr.durationWeeks || 4),
+                programId: enr.programId,
+                programTitle: enr.programTitle,
+              },
+            });
+            const enrEval = evaluateSubscriptionState({
+              subscription: enrSub,
+              activeRestrictions: combinedAddonRestrictions,
+              now,
+            });
+            const matchedProgDoc = findProgramDocInMap(programsMap, enr.programId, enr.programTitle);
+            const capEntry = resolveLearnerProgrammeCapabilityEntry({
+              programmeId: asString(enr.programId || enr.id),
+              programmeName: asString(enr.programTitle || "Programme"),
+              programDoc: matchedProgDoc,
+              enrollmentDoc: enr,
+              subscription: enrSub,
+              evaluated: enrEval,
+              now,
+            });
+            if (capEntry.isActive && !childCapEntries.some((existing) => existing.programmeId === capEntry.programmeId && existing.isActive)) {
+              childCapEntries.push(capEntry);
+            }
+          }
+        }
+
         const childCaps = resolveLearnerCapabilityUnion(childCapEntries);
         const childCodingLabDecision = resolveEffectiveCodingLabAccess({
           studentDoc: child,
@@ -1485,8 +1672,10 @@ export async function resolveEntitlementForUser(params: {
         const childLocked =
           schoolEval.isManuallyLocked || schoolEval.hasNonPaymentRestriction
             ? schoolEval.isLocked
+            : childCaps.hasActiveProgrammes || childCaps.basicHistoricalOnlyMode
+            ? false
             : scSourceProgs.length > 0
-            ? !childCaps.hasActiveProgrammes && !childCaps.basicHistoricalOnlyMode
+            ? true
             : schoolEval.isLocked;
         if (!childLocked) {
           activeParentCapabilitySources.push(...childCapEntries.filter((e) => e.isActive));
@@ -1499,7 +1688,7 @@ export async function resolveEntitlementForUser(params: {
           programmeName,
           subscriptionId: schoolSub.id,
           billingResponsibility: "SCHOOL",
-          status: schoolEval.status,
+          status: !childLocked && childCaps.hasActiveProgrammes ? "ACTIVE" : schoolEval.status,
           isLocked: childLocked,
           inGracePeriod: schoolEval.inGracePeriod,
           amountDue: 0, // Parent does not owe school tuition
@@ -1517,18 +1706,30 @@ export async function resolveEntitlementForUser(params: {
       }
 
       const childSubId = `parent_${params.uid}_child_${child.id}`;
-      const childSubSnap = await adminDb.collection("billingSubscriptions").doc(childSubId).get().catch(() => null);
-      const childCanonical = childSubSnap?.exists ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) } : null;
+      const altChildSubId = childFbUid && childFbUid !== child.id ? `parent_${params.uid}_child_${childFbUid}` : "";
+      const [childSubSnap, altChildSubSnap] = await Promise.all([
+        adminDb.collection("billingSubscriptions").doc(childSubId).get().catch(() => null),
+        altChildSubId
+          ? adminDb.collection("billingSubscriptions").doc(altChildSubId).get().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const childCanonical = childSubSnap?.exists
+        ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) }
+        : altChildSubSnap?.exists
+        ? { id: altChildSubSnap.id, ...(altChildSubSnap.data() || {}) }
+        : null;
 
       const hasChildSpecificBilling = Boolean(
         childCanonical ||
           Number(child.tuitionFee || child.fee || child.remainingBalance || 0) > 0 ||
           child.nextDueDate ||
-          child.paidThrough
+          child.paidThrough ||
+          child.isComplimentary === true ||
+          childBillingSource === "COMPLIMENTARY"
       );
 
       const childSub = normalizeSubscriptionFromSource({
-        id: childCanonical ? childSubId : (parentCanonical ? `parent_${params.uid}` : childSubId),
+        id: childCanonical ? childCanonical.id : parentCanonical ? `parent_${params.uid}` : childSubId,
         accountType: "PARENT_CHILD",
         accountId: child.id,
         accountName: childName,
@@ -1540,28 +1741,33 @@ export async function resolveEntitlementForUser(params: {
         canonicalDoc: childCanonical || (!hasChildSpecificBilling ? parentCanonical : null),
         legacyBilling: hasChildSpecificBilling
           ? {
-              baseAmount: Number(child.tuitionFee ?? child.fee ?? child.amount ?? 0),
+              baseAmount: Number(child.agreedFee ?? child.tuitionFee ?? child.fee ?? child.amount ?? 0),
               amountPaid: Number(child.amountPaid ?? 0),
               remainingBalance:
                 child.remainingBalance !== undefined
                   ? Number(child.remainingBalance)
                   : asString(child.paymentStatus).toUpperCase() === "PAID"
                   ? 0
-                  : Number(child.tuitionFee ?? child.fee ?? 0),
+                  : Number(child.agreedFee ?? child.tuitionFee ?? child.fee ?? 0),
               status: child.paymentStatus || child.billingStatus || child.status,
               nextDueDate: child.nextDueDate || child.paidThrough || userRecord.billing?.nextDueDate || userRecord.billing?.paidThrough,
               paidThrough: child.paidThrough || userRecord.billing?.paidThrough,
               durationWeeks: child.durationWeeks || userRecord.billing?.durationWeeks || 4,
               planName: programmeName,
-              exempt: child.exempt || child.isExempt || userRecord.billing?.exempt,
+              exempt:
+                child.exempt ||
+                child.isExempt ||
+                child.isComplimentary ||
+                childBillingSource === "COMPLIMENTARY" ||
+                userRecord.billing?.exempt,
             }
           : (userRecord.billing || null),
         fallbackPlanName: programmeName,
       });
 
       const specificChildRestrictions = await loadActiveRestrictionsForScope({
-        targetAccountIds: [child.id],
-        subscriptionIds: [childSubId],
+        targetAccountIds: [child.id, ...(childFbUid ? [childFbUid] : [])],
+        subscriptionIds: [childSubId, ...(altChildSubId ? [altChildSubId] : [])],
         studentId: child.id,
         now,
       });
@@ -1578,13 +1784,25 @@ export async function resolveEntitlementForUser(params: {
         programsMap,
         subscription: childSub,
         evaluated: childEval,
-        fallbackId: programmeId || child.id,
+        extraEnrollments: childExtraEnrollments,
+        fallbackId: programmeId || childSub.programmeId || child.id,
         fallbackName: programmeName,
         includeFallbackWhenEmpty: true,
         now,
       });
       const childCapEntry = childCapEntries[0];
       const childCaps = resolveLearnerCapabilityUnion(childCapEntries);
+      const childCodingLabDecision = resolveEffectiveCodingLabAccess({
+        studentDoc: child,
+        userDoc: null,
+        schoolDoc: null,
+        schoolId: childSchoolId || null,
+        programmeHasCodingLab: childCaps.hasCodingLab,
+        hasNonPaymentAccountLock: childEval.isManuallyLocked || childEval.hasNonPaymentRestriction,
+        now,
+      });
+      childCaps.hasCodingLab = childCodingLabDecision.allowed;
+      childCaps.codingLabAccess = childCodingLabDecision;
       const allExpiredOneOff = childCapEntries.length > 0 && childCapEntries.every((e) => e.isExpiredOneOff);
       const childLocked =
         allExpiredOneOff && !childEval.hasNonPaymentRestriction && !childEval.hasPaymentRestriction
@@ -1593,7 +1811,7 @@ export async function resolveEntitlementForUser(params: {
       if (childLocked) {
         childActiveRestrictions.push(...childEval.activeRestrictionRecords);
       } else {
-        activeParentCapabilitySources.push(...childCapEntries);
+        activeParentCapabilitySources.push(...childCapEntries.filter((e) => e.isActive));
       }
 
       childSummaries.push({
@@ -1671,6 +1889,78 @@ export async function resolveEntitlementForUser(params: {
       (!parentAccountEval.hasNonPaymentRestriction && hasLockedChild);
     const hasNonPaymentRestriction = publicParentRestrictions.some((r) => !r.isPaymentRelated);
     const primaryPublic = publicParentRestrictions[0] || null;
+
+    // Populate Coding Lab decision on parentCapabilityUnion from active children
+    const activeCodingLabChild = childSummaries.find(
+      (c) => !c.isLocked && !c.basicHistoricalOnlyMode && Boolean(c.effectiveCapabilities?.hasCodingLab)
+    );
+    const grantOverrideChild = childSummaries.find(
+      (c) => !c.isLocked && c.effectiveCapabilities?.codingLabAccess?.source === "STUDENT_GRANT_OVERRIDE"
+    );
+    const schoolOpenOverrideChild = childSummaries.find(
+      (c) => !c.isLocked && c.effectiveCapabilities?.codingLabAccess?.source === "SCHOOL_OPEN_OVERRIDE"
+    );
+    const selectedChildDecision =
+      grantOverrideChild?.effectiveCapabilities?.codingLabAccess ||
+      schoolOpenOverrideChild?.effectiveCapabilities?.codingLabAccess ||
+      activeCodingLabChild?.effectiveCapabilities?.codingLabAccess;
+
+    if (isLocked || parentAccountEval.isManuallyLocked || parentAccountEval.hasNonPaymentRestriction || hasNonPaymentRestriction) {
+      parentCapabilityUnion.hasCodingLab = false;
+      parentCapabilityUnion.codingLabAccess = {
+        allowed: false,
+        source: "ACCOUNT_BLOCKED",
+        reason: primaryPublic?.userFacingMessage || "Coding Lab is locked while the account is restricted.",
+        isInheritedFromSchool: false,
+        isExplicitStudentGrant: false,
+        isExplicitStudentRevoke: false,
+        isExpiredOverride: false,
+        schoolOverrideActive: false,
+        studentOverrideMode: "DEFAULT",
+        activeOverrideExpiresAt: null,
+        activeOverrideGrantedByName: null,
+        activeOverrideGrantedAt: null,
+        activeOverrideReason: null,
+      };
+    } else if (parentCapabilityUnion.hasCodingLab || Boolean(activeCodingLabChild)) {
+      parentCapabilityUnion.hasCodingLab = true;
+      parentCapabilityUnion.codingLabAccess = selectedChildDecision
+        ? {
+            ...selectedChildDecision,
+            allowed: true,
+          }
+        : {
+            allowed: true,
+            source: "PROGRAMME_ENTITLEMENT",
+            reason: "Coding Lab access enabled via active enrolled programme.",
+            isInheritedFromSchool: false,
+            isExplicitStudentGrant: false,
+            isExplicitStudentRevoke: false,
+            isExpiredOverride: false,
+            schoolOverrideActive: false,
+            studentOverrideMode: "DEFAULT",
+            activeOverrideExpiresAt: null,
+            activeOverrideGrantedByName: null,
+            activeOverrideGrantedAt: null,
+            activeOverrideReason: null,
+          };
+    } else {
+      parentCapabilityUnion.codingLabAccess = {
+        allowed: false,
+        source: "NO_ENTITLEMENT",
+        reason: "No active child programme currently includes Coding Lab.",
+        isInheritedFromSchool: false,
+        isExplicitStudentGrant: false,
+        isExplicitStudentRevoke: false,
+        isExpiredOverride: false,
+        schoolOverrideActive: false,
+        studentOverrideMode: "DEFAULT",
+        activeOverrideExpiresAt: null,
+        activeOverrideGrantedByName: null,
+        activeOverrideGrantedAt: null,
+        activeOverrideReason: null,
+      };
+    }
 
     const totalAmountDue = parentFundedChildren.length > 0
       ? Number(
@@ -1768,9 +2058,26 @@ export async function resolveEntitlementForUser(params: {
     adminDb.collection("programme_enrollments").where("studentUid", "==", params.uid).limit(30).get().catch(() => null),
     loadProgramsCatalogMapAdmin(),
   ]);
+  const extraEnrollmentSnaps =
+    studentDocId && studentDocId !== params.uid
+      ? await Promise.all([
+          adminDb.collection("programme_enrollments").where("studentDocId", "==", studentDocId).limit(30).get().catch(() => null),
+          adminDb.collection("programme_enrollments").where("studentId", "==", studentDocId).limit(30).get().catch(() => null),
+        ])
+      : [];
+  const mergedEnrollmentDocsMap = new Map<string, any>();
+  for (const snap of [selfFundedSnap, ...extraEnrollmentSnaps]) {
+    for (const d of snap?.docs || []) {
+      if (!mergedEnrollmentDocsMap.has(d.id)) {
+        mergedEnrollmentDocsMap.set(d.id, d);
+      }
+    }
+  }
+  const mergedEnrollmentDocs = Array.from(mergedEnrollmentDocsMap.values());
+
   const studentDocFound = matchedStudentDocs.length > 0;
   const directRefsForLookup = extractStudentAssignedProgramRefs(studentDoc, userRecord);
-  const enrollmentProgramIds = (selfFundedSnap?.docs || []).map((d) => asString(d.data()?.programId)).filter(Boolean);
+  const enrollmentProgramIds = mergedEnrollmentDocs.map((d) => asString(d.data()?.programId)).filter(Boolean);
   await ensureCatalogProgramsPresentAdmin(programsMap, [...directRefsForLookup.programIds, ...enrollmentProgramIds]);
 
   const explicitStudentEdClubGrant = Boolean(
@@ -1787,23 +2094,39 @@ export async function resolveEntitlementForUser(params: {
   const parentId = asString(studentDoc.parentId || studentDoc.parentUid || userRecord.parentId || userRecord.parentUid);
   const regSource = asLower(studentDoc.registrationSource || userRecord.registrationSource);
   const regType = asLower(userRecord.studentRegistrationType || studentDoc.registrationType);
+  const classifiedStudentSource = classifyProgrammeBillingSource(null, studentDoc);
 
   let fundingCategory: StudentFundingCategory = "INDIVIDUAL_SELF_FUNDED";
-  if (schoolId && regType !== "individual" && regType !== "parent" && regSource !== "parent-enrollment-approved") {
+  if (
+    classifiedStudentSource === "SCHOOL_FUNDED" &&
+    schoolId &&
+    regType !== "individual" &&
+    regType !== "parent" &&
+    regSource !== "parent-enrollment-approved"
+  ) {
     fundingCategory = "SCHOOL_FUNDED";
-  } else if (parentId || regType === "parent" || regSource === "parent-enrollment-approved") {
+  } else if (
+    classifiedStudentSource === "PARENT_FUNDED" ||
+    parentId ||
+    regType === "parent" ||
+    regSource === "parent-enrollment-approved" ||
+    (classifiedStudentSource === "COMPLIMENTARY" && Boolean(parentId))
+  ) {
     fundingCategory = "PARENT_FUNDED";
+  } else if (schoolId && regType !== "individual" && regType !== "parent" && regSource !== "parent-enrollment-approved") {
+    fundingCategory = "SCHOOL_FUNDED";
   }
 
   const selfFundedProgrammes: SelfFundedProgrammeEntitlement[] = [];
   const selfFundedCapabilityEntries: LearnerProgrammeCapabilitySource[] = [];
   const selfFundedProgramIds = new Set<string>();
   const nonSelfFundedEnrollmentEntries: Array<{
+    id?: string;
     programmeId?: string;
     programmeName?: string;
     enrollmentDoc?: Record<string, any>;
   }> = [];
-  if (selfFundedSnap?.docs) {
+  if (mergedEnrollmentDocs.length > 0) {
     const IGNORED_HISTORICAL_ENROLLMENT_STATUSES = new Set([
       "REJECTED",
       "CANCELLED",
@@ -1816,7 +2139,7 @@ export async function resolveEntitlementForUser(params: {
       "INACTIVE",
       "SUPERSEDED",
     ]);
-    for (const docSnap of selfFundedSnap.docs) {
+    for (const docSnap of mergedEnrollmentDocs) {
       const d = docSnap.data() || {};
       const st = asUpper(d.enrollmentStatus || d.status);
       const isArchivedOrCompleted =
@@ -1832,6 +2155,7 @@ export async function resolveEntitlementForUser(params: {
       if (asString(d.billingResponsibility) !== "STUDENT_SELF_FUNDED") {
         if (!isArchivedOrCompleted) {
           nonSelfFundedEnrollmentEntries.push({
+            id: docSnap.id,
             programmeId: asString(d.programId),
             programmeName: asString(d.programTitle),
             enrollmentDoc: d,
@@ -2041,6 +2365,82 @@ export async function resolveEntitlementForUser(params: {
       schoolCapEntries.push(...assignedCatalogEntries);
     }
 
+    // Also include parent-funded add-on programmes or manual payments recorded under this student's parent
+    if (parentId) {
+      const childSubId = `parent_${parentId}_child_${studentDocId}`;
+      const [childSubSnap, parentRestr] = await Promise.all([
+        adminDb.collection("billingSubscriptions").doc(childSubId).get().catch(() => null),
+        loadActiveRestrictionsForScope({
+          targetAccountIds: [parentId, studentDocId, params.uid].filter(Boolean),
+          subscriptionIds: [childSubId, `parent_${parentId}`],
+          parentId,
+          studentId: studentDocId,
+          includeCascadingFromParent: true,
+          now,
+        }),
+      ]);
+      const childSubCanonical = childSubSnap?.exists ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) } : null;
+      const parentAddonEnrollments = nonSelfFundedEnrollmentEntries.filter(
+        (e) => e.enrollmentDoc && classifyProgrammeBillingSource(e.enrollmentDoc, studentDoc) === "PARENT_FUNDED"
+      );
+      if (childSubCanonical) {
+        const addonSub = normalizeSubscriptionFromSource({
+          id: childSubId,
+          accountType: "PARENT_CHILD",
+          accountId: studentDocId,
+          accountName: asString(studentDoc.fullName || studentDoc.name || displayName),
+          recipientEmail: email,
+          parentId,
+          studentId: studentDocId,
+          studentName: asString(studentDoc.fullName || studentDoc.name || displayName),
+          billingResponsibility: "PARENT",
+          canonicalDoc: childSubCanonical,
+        });
+        const addonEval = evaluateSubscriptionState({
+          subscription: addonSub,
+          activeRestrictions: parentRestr,
+          now,
+        });
+        if (!addonEval.isLocked && !addonEval.isManuallyLocked && !addonEval.hasNonPaymentRestriction) {
+          const addonEntries = resolveAssignedCatalogCapabilities({
+            studentDoc,
+            userRecord,
+            programsMap,
+            subscription: addonSub,
+            evaluated: addonEval,
+            skipProgramIds: selfFundedProgramIds,
+            extraEnrollments: parentAddonEnrollments,
+            fallbackId: asString(addonSub.programmeId || studentDoc.programId || studentDocId),
+            fallbackName: asString(addonSub.programmeName || addonSub.planName || studentDoc.programTitle || "Programme"),
+            includeFallbackWhenEmpty: true,
+            now,
+          });
+          for (const entry of addonEntries) {
+            if (entry.isActive && !schoolCapEntries.some((existing) => existing.programmeId === entry.programmeId && existing.isActive)) {
+              schoolCapEntries.push(entry);
+            }
+          }
+        }
+      }
+      for (const extra of parentAddonEnrollments) {
+        const enr = extra.enrollmentDoc || {};
+        if (asUpper(enr.paymentStatus) !== "PAID" && asUpper(enr.enrollmentStatus) !== "EXEMPT") continue;
+        const matchedProgDoc = findProgramDocInMap(programsMap, enr.programId, enr.programTitle);
+        const capEntry = resolveLearnerProgrammeCapabilityEntry({
+          programmeId: asString(enr.programId || extra.id || studentDocId),
+          programmeName: asString(enr.programTitle || "Programme"),
+          programDoc: matchedProgDoc,
+          enrollmentDoc: enr,
+          subscription: { status: "ACTIVE", remainingBalance: 0, billingResponsibility: "PARENT" },
+          evaluated: { isLocked: false, inGracePeriod: false, hasActiveOverride: false, isExempt: asUpper(enr.enrollmentStatus) === "EXEMPT", status: "ACTIVE" },
+          now,
+        });
+        if (capEntry.isActive && !schoolCapEntries.some((existing) => existing.programmeId === capEntry.programmeId && existing.isActive)) {
+          schoolCapEntries.push(capEntry);
+        }
+      }
+    }
+
     const effectiveCapabilities = resolveLearnerCapabilityUnion([
       ...schoolCapEntries,
       ...selfFundedCapabilityEntries,
@@ -2168,13 +2568,18 @@ export async function resolveEntitlementForUser(params: {
   if (fundingCategory === "PARENT_FUNDED") {
     const resolvedParentId = parentId || asString(studentDoc.parentUid);
     const childSubId = resolvedParentId ? `parent_${resolvedParentId}_child_${studentDocId}` : `student_${studentDocId}`;
-    const [childSubSnap, parentSubSnap, parentUserSnap, activeRestrictions] = await Promise.all([
+    const altChildSubId =
+      resolvedParentId && params.uid !== studentDocId ? `parent_${resolvedParentId}_child_${params.uid}` : "";
+    const [childSubSnap, altChildSubSnap, parentSubSnap, parentUserSnap, activeRestrictions] = await Promise.all([
       adminDb.collection("billingSubscriptions").doc(childSubId).get().catch(() => null),
+      altChildSubId
+        ? adminDb.collection("billingSubscriptions").doc(altChildSubId).get().catch(() => null)
+        : Promise.resolve(null),
       resolvedParentId ? adminDb.collection("billingSubscriptions").doc(`parent_${resolvedParentId}`).get().catch(() => null) : Promise.resolve(null),
       resolvedParentId ? adminDb.collection("users").doc(resolvedParentId).get().catch(() => null) : Promise.resolve(null),
       loadActiveRestrictionsForScope({
         targetAccountIds: [resolvedParentId, studentDocId, params.uid].filter(Boolean),
-        subscriptionIds: [childSubId, resolvedParentId ? `parent_${resolvedParentId}` : "", `student_${params.uid}`].filter(Boolean),
+        subscriptionIds: [childSubId, altChildSubId, resolvedParentId ? `parent_${resolvedParentId}` : "", `student_${params.uid}`].filter(Boolean),
         parentId: resolvedParentId || null,
         studentId: studentDocId,
         includeCascadingFromParent: true,
@@ -2182,12 +2587,16 @@ export async function resolveEntitlementForUser(params: {
       }),
     ]);
 
-    const childCanonical = childSubSnap?.exists ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) } : null;
+    const childCanonical = childSubSnap?.exists
+      ? { id: childSubSnap.id, ...(childSubSnap.data() || {}) }
+      : altChildSubSnap?.exists
+      ? { id: altChildSubSnap.id, ...(altChildSubSnap.data() || {}) }
+      : null;
     const parentCanonical = parentSubSnap?.exists ? { id: parentSubSnap.id, ...(parentSubSnap.data() || {}) } : null;
     const parentUser = parentUserSnap?.exists ? (parentUserSnap.data() || {}) : {};
 
     const sub = normalizeSubscriptionFromSource({
-      id: childCanonical ? childSubId : parentCanonical ? `parent_${resolvedParentId}` : childSubId,
+      id: childCanonical ? childCanonical.id : parentCanonical ? `parent_${resolvedParentId}` : childSubId,
       accountType: "PARENT_CHILD",
       accountId: studentDocId,
       accountName: asString(studentDoc.fullName || studentDoc.name || displayName),
@@ -2198,19 +2607,24 @@ export async function resolveEntitlementForUser(params: {
       billingResponsibility: "PARENT",
       canonicalDoc: childCanonical || parentCanonical,
       legacyBilling: {
-        baseAmount: Number(studentDoc.tuitionFee ?? studentDoc.fee ?? parentUser.billing?.baseAmount ?? 0),
+        baseAmount: Number(studentDoc.agreedFee ?? studentDoc.tuitionFee ?? studentDoc.fee ?? parentUser.billing?.baseAmount ?? 0),
         amountPaid: Number(studentDoc.amountPaid ?? parentUser.billing?.amountPaid ?? 0),
         remainingBalance:
           studentDoc.remainingBalance !== undefined
             ? Number(studentDoc.remainingBalance)
             : asString(studentDoc.paymentStatus).toUpperCase() === "PAID"
             ? 0
-            : Number(studentDoc.tuitionFee ?? studentDoc.fee ?? parentUser.billing?.remainingBalance ?? 0),
+            : Number(studentDoc.agreedFee ?? studentDoc.tuitionFee ?? studentDoc.fee ?? parentUser.billing?.remainingBalance ?? 0),
         status: studentDoc.paymentStatus || parentUser.billing?.status || studentDoc.status,
         nextDueDate: studentDoc.nextDueDate || studentDoc.paidThrough || parentUser.billing?.nextDueDate || parentUser.billing?.paidThrough,
         paidThrough: studentDoc.paidThrough || parentUser.billing?.paidThrough,
         durationWeeks: studentDoc.durationWeeks || parentUser.billing?.durationWeeks || 4,
-        exempt: studentDoc.exempt || studentDoc.isExempt || parentUser.billing?.exempt,
+        exempt:
+          studentDoc.exempt ||
+          studentDoc.isExempt ||
+          studentDoc.isComplimentary ||
+          classifiedStudentSource === "COMPLIMENTARY" ||
+          parentUser.billing?.exempt,
       },
     });
 
@@ -2350,19 +2764,27 @@ export async function resolveEntitlementForUser(params: {
 
   // 4C. Individually enrolled student
   const indSubId = `student_${params.uid}`;
-  const [indSubSnap, activeRestrictions] = await Promise.all([
+  const altIndSubId = studentDocId && studentDocId !== params.uid ? `student_${studentDocId}` : "";
+  const [indSubSnap, altIndSubSnap, activeRestrictions] = await Promise.all([
     adminDb.collection("billingSubscriptions").doc(indSubId).get().catch(() => null),
+    altIndSubId
+      ? adminDb.collection("billingSubscriptions").doc(altIndSubId).get().catch(() => null)
+      : Promise.resolve(null),
     loadActiveRestrictionsForScope({
       targetAccountIds: [params.uid, studentDocId].filter(Boolean),
-      subscriptionIds: [indSubId],
+      subscriptionIds: [indSubId, altIndSubId].filter(Boolean),
       studentId: studentDocId,
       now,
     }),
   ]);
-  const indCanonical = indSubSnap?.exists ? { id: indSubSnap.id, ...(indSubSnap.data() || {}) } : null;
+  const indCanonical = indSubSnap?.exists
+    ? { id: indSubSnap.id, ...(indSubSnap.data() || {}) }
+    : altIndSubSnap?.exists
+    ? { id: altIndSubSnap.id, ...(altIndSubSnap.data() || {}) }
+    : null;
 
   const indSub = normalizeSubscriptionFromSource({
-    id: indSubId,
+    id: indCanonical ? indCanonical.id : indSubId,
     accountType: "INDIVIDUAL_STUDENT",
     accountId: params.uid,
     accountName: asString(studentDoc.fullName || studentDoc.name || displayName),

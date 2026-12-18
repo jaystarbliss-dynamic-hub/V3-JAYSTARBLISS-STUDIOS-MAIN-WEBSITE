@@ -684,7 +684,7 @@ export const billingGet = async <T>(path: string): Promise<T> => {
                 feeItems.push({ ...itemObj, billedTo: 'PARENT' });
               }
             });
-          } else if (isSchoolChild) {
+          } else if (isSchoolChild && classifyProgrammeBillingSource(null, child) === 'SCHOOL_FUNDED') {
             schoolSponsoredItems.push({
               id: `${child.id}::${childTutorId || 'unassigned'}::core_program`,
               childId: child.id,

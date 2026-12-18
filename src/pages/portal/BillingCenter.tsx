@@ -1159,10 +1159,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             nextDueDate: ep.nextDueDate || ep.paidThrough || childValidUntil,
           });
         });
-      } else if (isSchoolChild) {
-        // School learner's core programme is strictly billed to their school, never to the parent
+      } else if (isSchoolChild && classifyProgrammeBillingSource(null, child) === 'SCHOOL_FUNDED') {
+        // School learner's un-switched core programme is strictly billed to their school, never to the parent
         return;
-      } else if (Array.isArray(child.subjects) && child.subjects.length > 1) {
+      } else if (!isSchoolChild && Array.isArray(child.subjects) && child.subjects.length > 1) {
         const perSubj = childFee > 0 ? Math.round(childFee / child.subjects.length) : 0;
         child.subjects.forEach((subj: string, idx: number) => {
           const progId = `subj_${idx}_${subj.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
@@ -1234,7 +1234,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     }
     const derived: any[] = [];
     (data.students || []).forEach((child: any) => {
-      if (!isSchoolStudentRecord(child)) return;
+      if (!isSchoolStudentRecord(child) || classifyProgrammeBillingSource(null, child) !== 'SCHOOL_FUNDED') return;
       derived.push({
         id: `${child.id}::school_core`,
         childId: child.id,
