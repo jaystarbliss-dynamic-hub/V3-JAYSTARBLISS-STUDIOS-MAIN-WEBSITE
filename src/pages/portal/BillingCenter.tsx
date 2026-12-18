@@ -56,6 +56,9 @@ import {
   classifyProgrammeBillingSource,
   isPaymentVisibleInParentHistory,
   isSchoolStudentRecord,
+  resolveCatalogProgramFee,
+  resolveProgrammeContractFee,
+  resolveProgrammeRemainingBalance,
 } from '../../../api/_lib/billing-responsibility';
 import {
   getAgreementStatusLabel,
@@ -352,27 +355,45 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             return matchesParentId || matchesParentEmail || matchesVerifiedId;
           });
 
-          // Add any linked learners missing from result.students
+          // Add any linked learners missing from result.students by hydrating their full Firestore doc
+          // so tuitionFee, agreedFee, enrolledPrograms, remainingBalance, and schoolId are never lost.
           const existingIds = new Set(sanitizedStudents.map((s: any) => s.id));
-          linkedLearners.forEach(learner => {
-            if (!existingIds.has(learner.id)) {
-              sanitizedStudents.push({
-                id: learner.id,
-                fullName: learner.fullName,
-                studentName: learner.fullName,
-                username: learner.username,
-                class: learner.className,
-                programName: learner.programName,
-                track: learner.programName,
-                subjects: learner.subjects,
-                tutorId: learner.tutorId,
-                tutorName: learner.tutorName,
-                parentId: pUid,
-                parentEmail: pEmail
-              });
-              existingIds.add(learner.id);
-            }
-          });
+          const missingLearners = linkedLearners.filter(l => !existingIds.has(l.id));
+          if (missingLearners.length > 0) {
+            const hydratedEntries = await Promise.all(
+              missingLearners.map(async (learner) => {
+                const [indSnap, stdSnap] = await Promise.all([
+                  getDoc(doc(db, 'individualStudents', learner.id)).catch(() => null),
+                  getDoc(doc(db, 'students', learner.id)).catch(() => null),
+                ]);
+                const rawDoc = {
+                  ...(stdSnap && stdSnap.exists() ? stdSnap.data() : {}),
+                  ...(indSnap && indSnap.exists() ? indSnap.data() : {}),
+                };
+                return {
+                  ...rawDoc,
+                  id: learner.id,
+                  fullName: rawDoc.fullName || rawDoc.studentName || learner.fullName,
+                  studentName: rawDoc.studentName || rawDoc.fullName || learner.fullName,
+                  username: rawDoc.username || learner.username,
+                  class: rawDoc.class || rawDoc.grade || learner.className,
+                  programName: rawDoc.programName || rawDoc.programTitle || learner.programName,
+                  track: rawDoc.track || learner.programName,
+                  subjects: rawDoc.subjects || learner.subjects,
+                  tutorId: rawDoc.tutorId || rawDoc.assignedTutorId || learner.tutorId,
+                  tutorName: rawDoc.tutorName || rawDoc.assignedTutorName || learner.tutorName,
+                  parentId: rawDoc.parentId || pUid,
+                  parentEmail: rawDoc.parentEmail || pEmail,
+                };
+              })
+            );
+            hydratedEntries.forEach((entry) => {
+              if (!existingIds.has(entry.id)) {
+                sanitizedStudents.push(entry);
+                existingIds.add(entry.id);
+              }
+            });
+          }
 
           const dedupedStudents = dedupeParentChildList(sanitizedStudents);
           result.students = dedupedStudents;
@@ -1005,13 +1026,37 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       return false;
     };
 
+    const catalogById = new Map<string, any>();
+    const catalogByTitle = new Map<string, any>();
+    (Array.isArray(data.programs) ? data.programs : []).forEach((p: any) => {
+      if (!p || typeof p !== 'object') return;
+      if (p.id) catalogById.set(String(p.id), p);
+      const t = String(p.title || p.name || '').trim().toLowerCase();
+      if (t) catalogByTitle.set(t, p);
+    });
+    const lookupCatalogFee = (progId?: string, progName?: string, mode?: string): number => {
+      const hit =
+        (progId ? catalogById.get(String(progId)) : null) ||
+        (progName ? catalogByTitle.get(String(progName).trim().toLowerCase()) : null) ||
+        null;
+      return resolveCatalogProgramFee(hit, mode);
+    };
+
     (data.students || []).forEach((child: any) => {
       const isSchoolChild = isSchoolStudentRecord(child);
       const childName = child.fullName || child.studentName || child.name || 'Student';
       const childPlan = child.programTitle || child.programName || child.plan || child.track || 'Academy Track';
-      const childFee = isSchoolChild ? 0 : Number(child.tuitionFee ?? child.fee ?? child.amount ?? 0);
+      const childContractFee = isSchoolChild ? 0 : resolveProgrammeContractFee(child);
+      const childAmountPaid = Number(child.amountPaid || 0);
+      const childFee = childContractFee;
       const childBillingStatus = String(child.paymentStatus || child.billingStatus || '').toUpperCase();
-      const childRemainingBalance = Number(child.remainingBalance || 0);
+      const childRemainingBalance = resolveProgrammeRemainingBalance({
+        contractFee: childContractFee,
+        amountPaid: childAmountPaid,
+        rawRemainingBalance: child.remainingBalance,
+        isPaid: childBillingStatus === 'PAID',
+        billingSource: isSchoolChild ? 'SCHOOL_FUNDED' : 'PARENT_FUNDED',
+      });
       const childValidThrough = isRecordValidThrough(child);
       const childValidUntil = child.paidThrough || child.nextDueDate || null;
       const tutorId = String(child.tutorId || child.staffId || child.assignedTutorId || child.assignedStaffId || 'unassigned');
@@ -1077,12 +1122,21 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           if (billingSource !== 'PARENT_FUNDED') return;
           const progId = String(ep.id || ep.programId || `prog_${idx}`);
           const progName = String(ep.name || ep.programName || ep.title || childPlan);
-          const progAmt = Number(
-            ep.fee ?? ep.amount ?? ep.tuitionFee ?? (childFee > 0 ? Math.round(childFee / activeEnrolledPrograms.length) : 0)
-          );
+          const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
+          const explicitEpFee = resolveProgrammeContractFee(ep);
+          const splitChildFee = childFee > 0 ? Math.round(childFee / activeEnrolledPrograms.length) : 0;
+          const progContractAmt = explicitEpFee > 0 ? explicitEpFee : (catalogFee > 0 ? catalogFee : splitChildFee);
+          const epPaid = Number(ep.amountPaid || 0);
           const progTutorId = String(ep.tutorId || tutorId);
           const progTutorName = String(ep.tutorName || tutorName);
           const itemStatus = resolveItemStatus(progId, progName, ep);
+          const effectiveProgAmt = resolveProgrammeRemainingBalance({
+            contractFee: progContractAmt,
+            amountPaid: epPaid,
+            rawRemainingBalance: ep.remainingBalance ?? (itemStatus === 'PARTIALLY_PAID' ? childRemainingBalance : undefined),
+            isPaid: itemStatus === 'PAID',
+            billingSource: 'PARENT_FUNDED',
+          });
           items.push({
             id: `${child.id}::${progTutorId}::${progId}`,
             childId: child.id,
@@ -1095,8 +1149,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             programName: progName,
             billingSource: 'PARENT_FUNDED',
             billedTo: 'PARENT',
-            amount: itemStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0 ? childRemainingBalance : Math.max(0, progAmt),
-            contractAmount: Math.max(0, progAmt),
+            amount: effectiveProgAmt,
+            contractAmount: Math.max(0, progContractAmt),
+            amountPaid: Math.max(0, epPaid),
+            catalogFee,
             status: itemStatus,
             cycle: ep.cycle || child.cycle || 'monthly',
             paidThrough: ep.paidThrough || ep.nextDueDate || childValidUntil,
@@ -1133,9 +1189,17 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         });
       } else {
         if (classifyProgrammeBillingSource(null, child) !== 'PARENT_FUNDED') return;
+        const coreProgId = String(child.currentProgramId || child.programId || 'core_program');
+        const catalogFee = lookupCatalogFee(coreProgId, childPlan, child.teachingMode);
+        const effectiveContractFee = childFee > 0 ? childFee : catalogFee;
         const itemStatus = resolveItemStatus('core_program', childPlan);
-        const effectiveAmt =
-          itemStatus === 'PARTIALLY_PAID' && childRemainingBalance > 0 ? childRemainingBalance : Math.max(0, childFee);
+        const effectiveAmt = resolveProgrammeRemainingBalance({
+          contractFee: effectiveContractFee,
+          amountPaid: childAmountPaid,
+          rawRemainingBalance: child.remainingBalance,
+          isPaid: itemStatus === 'PAID',
+          billingSource: 'PARENT_FUNDED',
+        });
         items.push({
           id: `${child.id}::${tutorId}::core_program`,
           childId: child.id,
@@ -1144,12 +1208,14 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           childClass: child.class || child.grade || 'Standard Track',
           tutorId,
           tutorName,
-          programId: String(child.currentProgramId || child.programId || 'core_program'),
+          programId: coreProgId,
           programName: childPlan,
           billingSource: 'PARENT_FUNDED',
           billedTo: 'PARENT',
           amount: effectiveAmt,
-          contractAmount: Math.max(0, childFee),
+          contractAmount: effectiveContractFee,
+          amountPaid: childAmountPaid,
+          catalogFee,
           status: itemStatus,
           cycle: child.cycle || 'monthly',
           paidThrough: childValidUntil,
@@ -1158,7 +1224,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       }
     });
     return items;
-  }, [role, data.feeItems, data.students, payments]);
+  }, [role, data.feeItems, data.students, data.programs, payments]);
 
   const schoolSponsoredItems = useMemo<any[]>(() => {
     if (role !== 'parent') return [];

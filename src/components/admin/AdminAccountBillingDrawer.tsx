@@ -14,6 +14,7 @@ import {
   RefreshCw,
   School,
   ShieldAlert,
+  SlidersHorizontal,
   Square,
   Unlock,
   Users,
@@ -87,6 +88,12 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Inline programme payer assignment (School vs Parent vs Complimentary)
+  const [editingPayerKey, setEditingPayerKey] = useState<string | null>(null);
+  const [draftBillingSource, setDraftBillingSource] = useState<'SCHOOL_FUNDED' | 'PARENT_FUNDED' | 'COMPLIMENTARY'>('PARENT_FUNDED');
+  const [draftFeeAmount, setDraftFeeAmount] = useState<string>('');
+  const [savingPayer, setSavingPayer] = useState(false);
+
   const loadDetails = useCallback(async () => {
     if (!open || !target) return;
     setLoading(true);
@@ -156,6 +163,89 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
     });
     return items;
   }, [childrenList]);
+
+  const programmeStatusCounts = useMemo(() => {
+    let paid = 0;
+    let partial = 0;
+    let unpaid = 0;
+    let schoolBilled = 0;
+    let complimentary = 0;
+    childrenList.forEach((child) => {
+      (child.programmes || []).forEach((prog: any) => {
+        if (prog.billingSource === 'SCHOOL_FUNDED') {
+          schoolBilled += 1;
+        } else if (prog.billingSource === 'COMPLIMENTARY') {
+          complimentary += 1;
+        } else if (prog.status === 'PAID' || prog.isPaid) {
+          paid += 1;
+        } else if (prog.status === 'PARTIALLY_PAID') {
+          partial += 1;
+        } else {
+          unpaid += 1;
+        }
+      });
+    });
+    return { paid, partial, unpaid, schoolBilled, complimentary };
+  }, [childrenList]);
+
+  const openPayerEditor = (prog: any) => {
+    const current =
+      prog.billingSource === 'SCHOOL_FUNDED'
+        ? 'SCHOOL_FUNDED'
+        : prog.billingSource === 'COMPLIMENTARY'
+          ? 'COMPLIMENTARY'
+          : 'PARENT_FUNDED';
+    setEditingPayerKey(String(prog.id));
+    setDraftBillingSource(current);
+    const suggested = Number(prog.feeAmount || 0) > 0 ? prog.feeAmount : Number(prog.catalogFee || 0);
+    setDraftFeeAmount(suggested > 0 ? String(suggested) : '');
+  };
+
+  const handleSavePayer = async (child: any, prog: any) => {
+    if (!details?.account?.id) return;
+    const trimmedFee = draftFeeAmount.trim();
+    if (draftBillingSource === 'PARENT_FUNDED' && trimmedFee !== '') {
+      const parsed = Number(trimmedFee);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        toast('Enter a valid non-negative parent fee amount.', 'error');
+        return;
+      }
+    }
+    setSavingPayer(true);
+    try {
+      const res = await billingPost<any>('billing-admin', {
+        action: 'set_programme_billing_source',
+        parentId: details.account.id,
+        childId: child.childId,
+        programmeEnrollmentId: prog.programmeEnrollmentId || undefined,
+        programId: prog.programId,
+        programName: prog.programName,
+        billingSource: draftBillingSource,
+        feeAmount:
+          draftBillingSource === 'PARENT_FUNDED' && trimmedFee !== ''
+            ? Number(trimmedFee)
+            : undefined,
+      });
+      if (res?.error) {
+        toast(res.error, 'error');
+        return;
+      }
+      const label =
+        draftBillingSource === 'SCHOOL_FUNDED'
+          ? 'School-Sponsored'
+          : draftBillingSource === 'COMPLIMENTARY'
+            ? 'Complimentary'
+            : 'Parent-Paid';
+      toast(`Updated "${prog.programName}" for ${child.childName} to ${label}.`, 'success');
+      setEditingPayerKey(null);
+      await loadDetails();
+      onRefreshParent?.();
+    } catch (err: any) {
+      toast(err?.message || 'Could not update programme billing responsibility.', 'error');
+    } finally {
+      setSavingPayer(false);
+    }
+  };
 
   const selectedEntries = useMemo(() => {
     const set = new Set(selectedProgrammeIds);
@@ -510,6 +600,32 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                     )}
                   </div>
 
+                  {/* Quick Programme Payment Status Breakdown */}
+                  {childrenList.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="px-2.5 py-1 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
+                        {programmeStatusCounts.paid} Paid
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60">
+                        {programmeStatusCounts.partial} Partially Paid
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full font-bold bg-red-50 text-[#B91C1C] dark:bg-red-950/40 dark:text-red-300 border border-red-200/70 dark:border-red-800/60">
+                        {programmeStatusCounts.unpaid} Unpaid
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/60">
+                        {programmeStatusCounts.schoolBilled} School-Billed
+                      </span>
+                      {programmeStatusCounts.complimentary > 0 && (
+                        <span className="px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                          {programmeStatusCounts.complimentary} Free
+                        </span>
+                      )}
+                      <span className="text-slate-400 ml-auto hidden sm:inline">
+                        Use <strong className="text-slate-600 dark:text-slate-300">Change Payer</strong> to separate School vs Parent programmes.
+                      </span>
+                    </div>
+                  )}
+
                   {childrenList.length === 0 ? (
                     <div className="p-6 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
                       No verified children are currently linked to this parent account.
@@ -579,14 +695,16 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                             <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
                               {(child.programmes || []).map((prog: any) => {
                                 const isSchoolFunded = prog.billingSource === 'SCHOOL_FUNDED';
+                                const isComplimentary = prog.billingSource === 'COMPLIMENTARY';
                                 const isEligible = prog.billingSource === 'PARENT_FUNDED' && prog.isEligibleForManualPayment;
                                 const isChecked = selectedProgrammeIds.includes(String(prog.id));
+                                const isEditingPayer = editingPayerKey === String(prog.id);
                                 const defaultAmt = Number(prog.remainingBalance || prog.feeAmount || 0);
 
                                 return (
                                   <div
                                     key={prog.id}
-                                    className={`px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                                    className={`px-4 py-3 space-y-2.5 ${
                                       isSchoolFunded
                                         ? 'bg-blue-50/30 dark:bg-blue-950/10'
                                         : isChecked
@@ -594,66 +712,198 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                           : ''
                                     }`}
                                   >
-                                    <div className="flex items-start gap-2.5 min-w-0">
-                                      {isEligible ? (
+                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                      <div className="flex items-start gap-2.5 min-w-0">
+                                        {isEligible ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleProgramme(String(prog.id), defaultAmt)}
+                                            className="mt-0.5 text-[#B91C1C] cursor-pointer shrink-0"
+                                          >
+                                            {isChecked ? <CheckSquare size={16} /> : <Square size={16} className="text-slate-400" />}
+                                          </button>
+                                        ) : (
+                                          <span className="mt-0.5 w-4 h-4 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0" />
+                                        )}
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            <p className="text-xs font-bold text-[#14284B] dark:text-white">
+                                              {prog.programName}
+                                            </p>
+                                            {isSchoolFunded ? (
+                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200">
+                                                School-Sponsored · Excluded
+                                              </span>
+                                            ) : isComplimentary ? (
+                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                                                Complimentary / Free
+                                              </span>
+                                            ) : prog.billingSource === 'PARENT_FUNDED' ? (
+                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                                Parent-Paid
+                                              </span>
+                                            ) : (
+                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                                {prog.billingSource}
+                                              </span>
+                                            )}
+                                            {prog.hasActiveOverride && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800"
+                                                title={prog.overrideReason || 'Temporary access override is active (fees remain due)'}
+                                              >
+                                                Override until {prog.overrideExpiresAt ? formatShortDate(prog.overrideExpiresAt) : 'active'}
+                                              </span>
+                                            )}
+                                            {prog.isExempt && !isComplimentary && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800"
+                                                title={prog.exemptionReason || 'Subscription is marked exempt'}
+                                              >
+                                                Exempt
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                            {isSchoolFunded
+                                              ? `Billed directly to the affiliated school — excluded from parent dues.${
+                                                  Number(prog.feeAmount || prog.catalogFee || 0) > 0
+                                                    ? ` (Ref fee: ${formatNaira(Number(prog.feeAmount || prog.catalogFee || 0))})`
+                                                    : ''
+                                                }`
+                                              : isComplimentary
+                                                ? 'Waived / free programme — no payment required.'
+                                                : `Fee: ${formatNaira(prog.feeAmount || 0)} · Paid: ${formatNaira(prog.amountPaid || 0)}${
+                                                    Number(prog.feeAmount || 0) <= 0 && Number(prog.catalogFee || 0) > 0
+                                                      ? ` · Catalog: ${formatNaira(prog.catalogFee)}`
+                                                      : ''
+                                                  }${
+                                                    prog.paidThrough ? ` · Valid until ${formatShortDate(prog.paidThrough)}` : ''
+                                                  }`}
+                                          </p>
+                                          {!isSchoolFunded &&
+                                            !isComplimentary &&
+                                            prog.status !== 'PAID' &&
+                                            Number(prog.feeAmount || 0) <= 0 && (
+                                              <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                                                No active parent fee set yet
+                                                {Number(prog.catalogFee || 0) > 0
+                                                  ? ` — catalog price is ${formatNaira(prog.catalogFee)}. Click "Activate Fee" to apply it.`
+                                                  : ' — click "Activate Fee" to set the amount.'}
+                                              </p>
+                                            )}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center flex-wrap gap-2 shrink-0 pl-6 sm:pl-0">
+                                        <span
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                            isSchoolFunded
+                                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200'
+                                              : isComplimentary
+                                                ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                                : prog.status === 'PAID'
+                                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                                                  : prog.status === 'PARTIALLY_PAID'
+                                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
+                                                    : 'bg-red-100 text-[#B91C1C] dark:bg-red-900/40 dark:text-red-300'
+                                          }`}
+                                        >
+                                          {isSchoolFunded
+                                            ? 'School-Billed'
+                                            : isComplimentary
+                                              ? 'Free'
+                                              : String(prog.status || 'UNPAID').replace(/_/g, ' ')}
+                                        </span>
+                                        {!isSchoolFunded && !isComplimentary && (
+                                          <span className="text-xs font-black text-[#14284B] dark:text-white tabular-nums">
+                                            {formatNaira(prog.remainingBalance || 0)}
+                                          </span>
+                                        )}
                                         <button
                                           type="button"
-                                          onClick={() => toggleProgramme(String(prog.id), defaultAmt)}
-                                          className="mt-0.5 text-[#B91C1C] cursor-pointer shrink-0"
+                                          onClick={() =>
+                                            isEditingPayer ? setEditingPayerKey(null) : openPayerEditor(prog)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-bold text-[#14284B] dark:text-slate-200 cursor-pointer transition-colors"
+                                          title="Explicitly assign this programme to School, Parent, or Complimentary billing and activate/update its fee"
                                         >
-                                          {isChecked ? <CheckSquare size={16} /> : <Square size={16} className="text-slate-400" />}
+                                          <SlidersHorizontal size={11} />
+                                          <span>
+                                            {isEditingPayer
+                                              ? 'Close'
+                                              : !isSchoolFunded && !isComplimentary && Number(prog.feeAmount || 0) <= 0
+                                                ? 'Activate Fee'
+                                                : 'Change Payer'}
+                                          </span>
                                         </button>
-                                      ) : (
-                                        <span className="mt-0.5 w-4 h-4 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0" />
-                                      )}
-                                      <div className="min-w-0">
-                                        <div className="flex items-center gap-1.5 flex-wrap">
-                                          <p className="text-xs font-bold text-[#14284B] dark:text-white">
-                                            {prog.programName}
-                                          </p>
-                                          {isSchoolFunded ? (
-                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200">
-                                              School-Sponsored · Excluded
-                                            </span>
-                                          ) : prog.billingSource === 'PARENT_FUNDED' ? (
-                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                              Parent-Funded
-                                            </span>
-                                          ) : (
-                                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                              {prog.billingSource}
-                                            </span>
-                                          )}
-                                        </div>
-                                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                          {isSchoolFunded
-                                            ? 'Billed directly to the affiliated school — cannot be paid under parent billing.'
-                                            : `Fee: ${formatNaira(prog.feeAmount || 0)} · Paid: ${formatNaira(prog.amountPaid || 0)}${
-                                                prog.paidThrough ? ` · Valid until ${formatShortDate(prog.paidThrough)}` : ''
-                                              }`}
-                                        </p>
                                       </div>
                                     </div>
-                                    <div className="flex items-center gap-2 shrink-0 pl-6 sm:pl-0">
-                                      <span
-                                        className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                          isSchoolFunded
-                                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200'
-                                            : prog.status === 'PAID'
-                                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                                              : prog.status === 'PARTIALLY_PAID'
-                                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
-                                                : 'bg-red-100 text-[#B91C1C] dark:bg-red-900/40 dark:text-red-300'
-                                        }`}
-                                      >
-                                        {isSchoolFunded ? 'School-Billed' : String(prog.status || 'UNPAID').replace(/_/g, ' ')}
-                                      </span>
-                                      {!isSchoolFunded && (
-                                        <span className="text-xs font-black text-[#14284B] dark:text-white tabular-nums">
-                                          {formatNaira(prog.remainingBalance || 0)}
-                                        </span>
-                                      )}
-                                    </div>
+
+                                    {isEditingPayer && (
+                                      <div className="ml-6 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/80 space-y-2.5">
+                                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                                          <div className="flex-1 min-w-[180px]">
+                                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                                              Who pays for this programme?
+                                            </label>
+                                            <select
+                                              value={draftBillingSource}
+                                              onChange={(e) =>
+                                                setDraftBillingSource(
+                                                  e.target.value as 'SCHOOL_FUNDED' | 'PARENT_FUNDED' | 'COMPLIMENTARY'
+                                                )
+                                              }
+                                              className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold text-[#14284B] dark:text-white"
+                                            >
+                                              <option value="SCHOOL_FUNDED">School-Sponsored (Billed to School)</option>
+                                              <option value="PARENT_FUNDED">Parent-Paid (Billed to Parent)</option>
+                                              <option value="COMPLIMENTARY">Complimentary / Free (₦0 Due)</option>
+                                            </select>
+                                          </div>
+                                          {draftBillingSource === 'PARENT_FUNDED' && (
+                                            <div className="w-full sm:w-40">
+                                              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                                                Parent Fee (₦ optional)
+                                              </label>
+                                              <input
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                value={draftFeeAmount}
+                                                onChange={(e) => setDraftFeeAmount(e.target.value)}
+                                                placeholder="Keep current"
+                                                className="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold text-[#14284B] dark:text-white"
+                                              />
+                                            </div>
+                                          )}
+                                          <div className="flex items-center gap-1.5 sm:self-end">
+                                            <button
+                                              type="button"
+                                              disabled={savingPayer}
+                                              onClick={() => void handleSavePayer(child, prog)}
+                                              className="h-9 px-3 rounded-lg bg-[#14284B] hover:bg-slate-800 dark:bg-[#B91C1C] dark:hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                                            >
+                                              {savingPayer ? <Loader2 size={12} className="animate-spin" /> : null}
+                                              <span>Save</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingPayerKey(null)}
+                                              className="h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                            >
+                                              Cancel
+                                            </button>
+                                          </div>
+                                        </div>
+                                        <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                          {draftBillingSource === 'SCHOOL_FUNDED'
+                                            ? 'This programme will be excluded from the parent dashboard dues and Paystack checkout. Past receipts remain untouched.'
+                                            : draftBillingSource === 'COMPLIMENTARY'
+                                              ? 'This programme will be waived with ₦0 due for both school and parent.'
+                                              : 'This programme will appear under the parent account for billing and manual/Paystack payment.'}
+                                        </p>
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}

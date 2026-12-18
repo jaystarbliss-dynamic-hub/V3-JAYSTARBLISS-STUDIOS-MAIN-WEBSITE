@@ -10,6 +10,14 @@ import {
   handleBillingAdminFirestoreFallback,
 } from './billingFirestoreFallback';
 import { computeSchoolProgrammeCheckoutSelection } from './schoolProgrammeEntitlement';
+import {
+  classifyProgrammeBillingSource,
+  isPaymentVisibleInParentHistory,
+  isSchoolStudentRecord,
+  resolveCatalogProgramFee,
+  resolveProgrammeContractFee,
+  resolveProgrammeRemainingBalance,
+} from '../../api/_lib/billing-responsibility';
 
 export interface FeePolicy { percentage: number; flat: number; cap: number; waiveFlatBelow: number; enabled: boolean; }
 export interface WithdrawalFeePolicy { percentage: number; flat: number; cap: number; enabled: boolean; }
@@ -350,38 +358,392 @@ export const billingGet = async <T>(path: string): Promise<T> => {
         } as unknown as T;
       }
 
-      // 3. Parent Role Handler
+      // 3. Parent Role Handler (complete parity with billing-data.ts)
       if (effectiveRole === 'parent') {
-        const userEmail = (user.email || '').toLowerCase();
-        const [paymentsSnap, enrollmentsSnap, studentsSnap, indivStudentsSnap, programsSnap, notifSnap] = await Promise.all([
-          getDocs(query(collection(db, 'payments'), limit(150))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'enrollment_requests'), limit(50))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'students'), limit(100))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'individualStudents'), limit(100))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'programs'), limit(50))).catch(() => ({ docs: [] } as any)),
-          getDocs(query(collection(db, 'notifications'), limit(25))).catch(() => ({ docs: [] } as any))
-        ]);
+        const userEmail = (user.email || String(userDocData?.email || '')).toLowerCase().trim();
+        const childQueries: Promise<any>[] = [
+          getDocs(query(collection(db, 'individualStudents'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'individualStudents'), where('parentUid', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'individualStudents'), where('parentUserId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'individualStudents'), where('guardianId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'students'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'students'), where('parentUid', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'students'), where('parentUserId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'students'), where('guardianId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'enrollment_requests'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'programs'), limit(200))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'notifications'), where('recipientId', '==', user.uid), limit(25))).catch(() => ({ docs: [] } as any)),
+        ];
+        if (userEmail) {
+          childQueries.push(
+            getDocs(query(collection(db, 'individualStudents'), where('parentEmail', '==', userEmail), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'individualStudents'), where('guardianEmail', '==', userEmail), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'students'), where('parentEmail', '==', userEmail), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'students'), where('guardianEmail', '==', userEmail), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'enrollment_requests'), where('parentEmail', '==', userEmail), limit(100))).catch(() => ({ docs: [] } as any))
+          );
+        }
 
-        const parentPayments = paymentsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })).filter((p: any) => 
-          String(p.parentId || '') === user.uid || 
-          String(p.userId || '') === user.uid ||
-          (userEmail && String(p.parentEmail || p.email || '').toLowerCase() === userEmail)
-        );
-        const verifiedParentPayments = parentPayments.filter((p: any) => isSuccessfulPaymentRecord(p));
-
+        const initialSnaps = await Promise.all(childQueries);
+        const programsSnap = initialSnaps[9];
+        const notifSnap = initialSnaps[10];
+        const enrollmentMap = new Map<string, any>();
         const childrenMap = new Map<string, any>();
-        [...indivStudentsSnap.docs, ...studentsSnap.docs].forEach((d: any) => {
-          const data = d.data();
-          const matches = String(data.parentId || '') === user.uid || 
-            String(data.userId || '') === user.uid ||
-            (userEmail && String(data.parentEmail || '').toLowerCase() === userEmail);
-          if (matches) {
-            childrenMap.set(d.id, { id: d.id, ...data });
-          }
+
+        const isInactiveStudent = (d: any) => {
+          const st = String(d?.status || d?.accountStatus || '').trim().toLowerCase();
+          return (
+            d?.deleted === true ||
+            d?.isDeleted === true ||
+            d?.archived === true ||
+            d?.unlinkedFromParent === true ||
+            Boolean(d?.deletedAt) ||
+            ['deleted', 'archived', 'unlinked', 'removed'].includes(st)
+          );
+        };
+
+        initialSnaps.forEach((snap: any, idx: number) => {
+          if (idx === 9 || idx === 10 || !snap?.docs) return;
+          snap.docs.forEach((d: any) => {
+            const raw = d.data() || {};
+            const col = d.ref?.parent?.id || '';
+            if (col === 'enrollment_requests' || idx === 8 || idx === 15) {
+              const erParentId = String(raw.parentId || raw.parentUid || '').trim();
+              const erEmail = String(raw.parentEmail || '').toLowerCase().trim();
+              if (erParentId === user.uid || (userEmail && erEmail === userEmail)) {
+                enrollmentMap.set(d.id, { id: d.id, ...raw });
+              }
+              return;
+            }
+            if (isInactiveStudent(raw)) return;
+            const docParentIds = [raw.parentId, raw.parentUid, raw.parentUserId, raw.guardianId, raw.linkedParentUid]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean);
+            const sParentEmail = String(raw.parentEmail || raw.guardianEmail || '').toLowerCase().trim();
+            const hasDifferentParentUid = docParentIds.some((id) => !id.includes('@') && id !== user.uid);
+            const verified =
+              docParentIds.includes(user.uid) ||
+              (!hasDifferentParentUid && Boolean(userEmail) && sParentEmail === userEmail);
+            if (!verified) return;
+            const canonicalId = String(raw.studentDocId || raw.linkedStudentId || d.id);
+            const prev = childrenMap.get(canonicalId);
+            childrenMap.set(canonicalId, prev ? { ...prev, ...raw, id: canonicalId } : { id: canonicalId, ...raw });
+          });
         });
 
-        const parentStudents = Array.from(childrenMap.values());
-        const publishedPrograms = programsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+        const parentStudents = Array.from(childrenMap.values()).map((c) => ({
+          ...c,
+          isSchoolStudent: isSchoolStudentRecord(c),
+        }));
+        const verifiedStudentIds = parentStudents.map((s) => s.id);
+        const verifiedStudentIdSet = new Set<string>(verifiedStudentIds);
+
+        const publishedPrograms = (programsSnap?.docs || []).map((d: any) => ({ id: d.id, ...d.data() }));
+        const catalogById = new Map<string, any>();
+        const catalogByTitle = new Map<string, any>();
+        publishedPrograms.forEach((p: any) => {
+          catalogById.set(p.id, p);
+          const t = String(p.title || p.name || '').trim().toLowerCase();
+          if (t) catalogByTitle.set(t, p);
+        });
+        const lookupCatalogFee = (progId: string, progName: string, mode?: string): number => {
+          const hit =
+            (progId ? catalogById.get(progId) : null) ||
+            (progName ? catalogByTitle.get(progName.trim().toLowerCase()) : null) ||
+            null;
+          return resolveCatalogProgramFee(hit, mode);
+        };
+
+        const relatedQueries: Promise<any>[] = [
+          getDocs(query(collection(db, 'programme_enrollments'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'billingSubscriptions'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'payments'), where('parentId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'payments'), where('userId', '==', user.uid), limit(100))).catch(() => ({ docs: [] } as any)),
+        ];
+        for (let i = 0; i < verifiedStudentIds.length; i += 10) {
+          const chunk = verifiedStudentIds.slice(i, i + 10);
+          relatedQueries.push(
+            getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', 'in', chunk), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'programme_enrollments'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'billingSubscriptions'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] } as any)),
+            getDocs(query(collection(db, 'payments'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] } as any))
+          );
+        }
+
+        const relSnaps = await Promise.all(relatedQueries);
+        const progEnrMap = new Map<string, any>();
+        const subMap = new Map<string, any>();
+        const subByEnrollmentId = new Map<string, any>();
+        const subByChildId = new Map<string, any>();
+        const payMap = new Map<string, any>();
+
+        const ingestRel = (snap: any, kind: 'enr' | 'sub' | 'pay') => {
+          (snap?.docs || []).forEach((d: any) => {
+            const data = { id: d.id, ...d.data() };
+            if (kind === 'enr') {
+              if (!progEnrMap.has(d.id)) progEnrMap.set(d.id, data);
+            } else if (kind === 'sub') {
+              if (!subMap.has(d.id)) {
+                subMap.set(d.id, data);
+                if (data.programmeEnrollmentId) subByEnrollmentId.set(String(data.programmeEnrollmentId), data);
+                if (data.studentId) subByChildId.set(String(data.studentId), data);
+              }
+            } else if (!payMap.has(d.id)) {
+              payMap.set(d.id, data);
+            }
+          });
+        };
+
+        ingestRel(relSnaps[0], 'enr');
+        ingestRel(relSnaps[1], 'sub');
+        ingestRel(relSnaps[2], 'pay');
+        ingestRel(relSnaps[3], 'pay');
+        for (let i = 4; i < relSnaps.length; i += 4) {
+          ingestRel(relSnaps[i], 'enr');
+          ingestRel(relSnaps[i + 1], 'enr');
+          ingestRel(relSnaps[i + 2], 'sub');
+          ingestRel(relSnaps[i + 3], 'pay');
+        }
+
+        const parentPayments = Array.from(payMap.values())
+          .filter((p: any) => isPaymentVisibleInParentHistory(p, { parentUid: user.uid, childIds: verifiedStudentIdSet }))
+          .sort((a: any, b: any) => new Date(b.paidAt || b.createdAt || 0).getTime() - new Date(a.paidAt || a.createdAt || 0).getTime());
+        const verifiedParentPayments = parentPayments.filter((p: any) => isSuccessfulPaymentRecord(p));
+
+        const nowMs = Date.now();
+        const feeItems: any[] = [];
+        const schoolSponsoredItems: any[] = [];
+        const allProgEnrollments = Array.from(progEnrMap.values());
+        const parentAssignedBase = Number(userDocData?.billing?.baseAmount || 0);
+
+        const readOverrideMeta = (subDoc: any) => {
+          const ov = subDoc?.override;
+          const ovExpMs = ov?.expiresAt ? new Date(ov.expiresAt).getTime() : NaN;
+          const hasActiveOverride = Boolean(ov?.active && Number.isFinite(ovExpMs) && ovExpMs > nowMs);
+          const isExempt = Boolean(
+            subDoc?.isComplimentary === true ||
+              subDoc?.exemption?.exempt === true ||
+              String(subDoc?.status || '').toUpperCase() === 'EXEMPT'
+          );
+          return {
+            hasActiveOverride,
+            overrideExpiresAt: hasActiveOverride ? String(ov.expiresAt) : null,
+            overrideReason: hasActiveOverride ? String(ov.reason || '') : null,
+            isExempt,
+            exemptionReason: isExempt ? String(subDoc?.exemption?.reason || '') : null,
+          };
+        };
+
+        const NON_BILLABLE_STATUSES = new Set([
+          'COMPLETED', 'CONCLUDED', 'HISTORICAL', 'EXPIRED', 'CANCELLED',
+          'CANCELED', 'REJECTED', 'REASSIGNED', 'INACTIVE', 'ARCHIVED', 'DELETED', 'SUPERSEDED',
+        ]);
+
+        parentStudents.forEach((child: any) => {
+          const isSchoolChild = isSchoolStudentRecord(child);
+          const childName = child.fullName || child.studentName || child.name || 'Student';
+          const childPlan = child.programTitle || child.programName || child.plan || child.track || 'Academy Track';
+          const childTutorId = String(child.tutorId || child.staffId || child.assignedTutorId || child.assignedStaffId || '');
+          const childTutorName = String(child.tutorName || child.assignedTutorName || child.mentorName || 'Assigned Academy Tutor');
+          const childSub = subByChildId.get(child.id) || subMap.get(`parent_${user.uid}_child_${child.id}`) || subMap.get(`student_${child.id}`) || null;
+          const childOvMeta = readOverrideMeta(childSub);
+          const childContractFee = resolveProgrammeContractFee(child, childSub) || (!isSchoolChild ? parentAssignedBase : 0);
+          const childAmountPaid = Number(child.amountPaid ?? childSub?.amountPaid ?? 0);
+          const childIsPartial = isPartiallyPaidStatus(child.paymentStatus ?? childSub?.status ?? child.status);
+          const seenKeys = new Set<string>();
+
+          // 1. programme_enrollments docs
+          const childEnrs = allProgEnrollments.filter((enr: any) => {
+            const ids = [enr.studentDocId, enr.studentId, enr.childId, enr.studentUid]
+              .map((v) => String(v || '').trim())
+              .filter(Boolean);
+            const matches = ids.includes(child.id) || (child.firebaseUid && ids.includes(String(child.firebaseUid)));
+            if (!matches) return false;
+            const st = String(enr.enrollmentStatus || enr.status || '').toUpperCase();
+            return !NON_BILLABLE_STATUSES.has(st);
+          });
+
+          childEnrs.forEach((enr: any) => {
+            const progId = String(enr.programId || enr.id).trim();
+            const progName = String(enr.programTitle || enr.programName || enr.title || childPlan).trim();
+            const key = `${progId}::${progName.toLowerCase()}`;
+            if (seenKeys.has(key)) return;
+            seenKeys.add(key);
+
+            const billingSource = classifyProgrammeBillingSource(enr, child);
+            const enrSub = subByEnrollmentId.get(enr.id) || subMap.get(`prog_enr_${enr.id}`) || childSub;
+            const ovMeta = readOverrideMeta(enrSub);
+            const stNorm = String(enr.paymentStatus || enr.enrollmentStatus || enr.status || '').toUpperCase();
+            const paid = Number(enr.amountPaid ?? enrSub?.amountPaid ?? 0);
+            const catalogFee = lookupCatalogFee(progId, progName, enr.teachingMode || child.teachingMode);
+            const rawContract = resolveProgrammeContractFee(enr, enrSub);
+            const contractFee = rawContract > 0 ? rawContract : (billingSource === 'PARENT_FUNDED' ? catalogFee : 0);
+            const validMs = enr.paidThrough || enr.nextDueDate ? new Date(enr.paidThrough || enr.nextDueDate).getTime() : NaN;
+            const isPaid =
+              (stNorm === 'PAID' || stNorm === 'COMPLETED') &&
+              (!Number.isFinite(validMs) || validMs > nowMs);
+            const amount = resolveProgrammeRemainingBalance({
+              contractFee,
+              amountPaid: paid,
+              rawRemainingBalance: enr.remainingBalance ?? enrSub?.remainingBalance,
+              isPaid,
+              billingSource,
+            });
+            const itemObj = {
+              id: `${child.id}::${String(enr.tutorId || childTutorId || 'unassigned')}::${progId}`,
+              programmeEnrollmentId: enr.id,
+              childId: child.id,
+              childName,
+              childUsername: child.username,
+              childClass: child.class || child.grade || 'Standard Track',
+              schoolName: isSchoolChild ? String(child.schoolName || enr.schoolName || 'Affiliated School') : '',
+              tutorId: String(enr.tutorId || enr.assignedTutorId || childTutorId),
+              tutorName: String(enr.tutorName || enr.assignedTutorName || childTutorName),
+              programId: progId,
+              programName: progName,
+              billingSource,
+              amount: billingSource === 'SCHOOL_FUNDED' || billingSource === 'COMPLIMENTARY' ? 0 : amount,
+              contractAmount: Math.max(0, contractFee),
+              amountPaid: Math.max(0, paid),
+              catalogFee,
+              status: isPaid ? 'PAID' : isPartiallyPaidStatus(stNorm) ? 'PARTIALLY_PAID' : 'DUE',
+              cycle: enr.cycle || enr.billingCycle || child.cycle || 'monthly',
+              paidThrough: enr.paidThrough || enr.nextDueDate || null,
+              nextDueDate: enr.nextDueDate || enr.paidThrough || null,
+              ...ovMeta,
+            };
+            if (billingSource === 'SCHOOL_FUNDED') {
+              schoolSponsoredItems.push({ ...itemObj, billedTo: 'SCHOOL' });
+            } else if (billingSource === 'PARENT_FUNDED') {
+              feeItems.push({ ...itemObj, billedTo: 'PARENT' });
+            }
+          });
+
+          // 2. Active enrolledPrograms objects
+          const activeEp = Array.isArray(child.enrolledPrograms)
+            ? child.enrolledPrograms.filter((ep: any) => {
+                if (!ep || typeof ep !== 'object') return false;
+                const st = String(ep.status || ep.enrollmentStatus || '').toUpperCase();
+                return !NON_BILLABLE_STATUSES.has(st) && ep.isCurrent !== false && ep.isActive !== false;
+              })
+            : [];
+
+          if (activeEp.length > 0) {
+            activeEp.forEach((ep: any, idx: number) => {
+              const progId = String(ep.programId || ep.id || `prog_${idx}`).trim();
+              const progName = String(ep.title || ep.programName || ep.name || childPlan).trim();
+              const key = `${progId}::${progName.toLowerCase()}`;
+              if (seenKeys.has(key)) return;
+              seenKeys.add(key);
+
+              const billingSource = classifyProgrammeBillingSource(ep, child);
+              const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
+              const explicitEpFee = resolveProgrammeContractFee(ep);
+              const splitFee = !isSchoolChild && childContractFee > 0 ? Math.round(childContractFee / activeEp.length) : 0;
+              const contractFee =
+                explicitEpFee > 0
+                  ? explicitEpFee
+                  : billingSource === 'PARENT_FUNDED'
+                    ? (catalogFee > 0 ? catalogFee : splitFee)
+                    : 0;
+              const paid = Number(ep.amountPaid ?? 0);
+              const stNorm = String(ep.paymentStatus || ep.status || '').toUpperCase();
+              const isPaid = stNorm === 'PAID' || stNorm === 'COMPLETED';
+              const progAmount = resolveProgrammeRemainingBalance({
+                contractFee,
+                amountPaid: paid,
+                rawRemainingBalance: ep.remainingBalance,
+                isPaid,
+                billingSource,
+              });
+              const itemObj = {
+                id: `${child.id}::${String(ep.tutorId || childTutorId || 'unassigned')}::${progId}`,
+                childId: child.id,
+                childName,
+                childUsername: child.username,
+                childClass: child.class || child.grade || 'Standard Track',
+                schoolName: isSchoolChild ? String(child.schoolName || ep.schoolName || 'Affiliated School') : '',
+                tutorId: String(ep.tutorId || ep.assignedTutorId || childTutorId),
+                tutorName: String(ep.tutorName || ep.assignedTutorName || childTutorName),
+                programId: progId,
+                programName: progName,
+                billingSource,
+                amount: billingSource === 'SCHOOL_FUNDED' || billingSource === 'COMPLIMENTARY' ? 0 : progAmount,
+                contractAmount: Math.max(0, contractFee),
+                amountPaid: Math.max(0, paid),
+                catalogFee,
+                status: isPaid ? 'PAID' : isPartiallyPaidStatus(stNorm) ? 'PARTIALLY_PAID' : 'DUE',
+                cycle: ep.cycle || child.cycle || 'monthly',
+                paidThrough: ep.paidThrough || ep.nextDueDate || child.paidThrough || null,
+                nextDueDate: ep.nextDueDate || ep.paidThrough || child.nextDueDate || null,
+                ...childOvMeta,
+              };
+              if (billingSource === 'SCHOOL_FUNDED') {
+                schoolSponsoredItems.push({ ...itemObj, billedTo: 'SCHOOL' });
+              } else if (billingSource === 'PARENT_FUNDED') {
+                feeItems.push({ ...itemObj, billedTo: 'PARENT' });
+              }
+            });
+          } else if (isSchoolChild) {
+            schoolSponsoredItems.push({
+              id: `${child.id}::${childTutorId || 'unassigned'}::core_program`,
+              childId: child.id,
+              childName,
+              childUsername: child.username,
+              childClass: child.class || child.grade || 'School Track',
+              schoolName: String(child.schoolName || 'Affiliated School'),
+              tutorId: childTutorId,
+              tutorName: childTutorName,
+              programId: String(child.currentProgramId || child.programId || 'core_program'),
+              programName: childPlan,
+              billingSource: 'SCHOOL_FUNDED',
+              billedTo: 'SCHOOL',
+              amount: 0,
+              contractAmount: 0,
+              status: 'SCHOOL_BILLED',
+              cycle: child.cycle || 'termly',
+              paidThrough: null,
+              nextDueDate: null,
+            });
+          } else if (childEnrs.length === 0) {
+            const coreBillingSource = classifyProgrammeBillingSource(null, child);
+            if (coreBillingSource === 'PARENT_FUNDED') {
+              const coreProgId = String(child.currentProgramId || child.programId || 'core_program');
+              const catalogFee = lookupCatalogFee(coreProgId, childPlan, child.teachingMode);
+              const effectiveContract = childContractFee > 0 ? childContractFee : catalogFee;
+              const isPaid = String(child.paymentStatus || childSub?.status || '').toUpperCase() === 'PAID';
+              const corePayable = resolveProgrammeRemainingBalance({
+                contractFee: effectiveContract,
+                amountPaid: childAmountPaid,
+                rawRemainingBalance: child.remainingBalance ?? childSub?.remainingBalance,
+                isPaid,
+                billingSource: coreBillingSource,
+              });
+              feeItems.push({
+                id: `${child.id}::${childTutorId || 'unassigned'}::core_program`,
+                childId: child.id,
+                childName,
+                childUsername: child.username,
+                childClass: child.class || child.grade || 'Standard Track',
+                tutorId: childTutorId,
+                tutorName: childTutorName,
+                programId: coreProgId,
+                programName: childPlan,
+                billingSource: 'PARENT_FUNDED',
+                billedTo: 'PARENT',
+                amount: corePayable,
+                contractAmount: effectiveContract,
+                amountPaid: childAmountPaid,
+                catalogFee,
+                status: isPaid ? 'PAID' : childIsPartial ? 'PARTIALLY_PAID' : 'DUE',
+                cycle: child.cycle || 'monthly',
+                paidThrough: child.paidThrough || childSub?.currentPeriodEndAt || null,
+                nextDueDate: child.nextDueDate || childSub?.nextDueAt || null,
+                ...childOvMeta,
+              });
+            }
+          }
+        });
 
         return {
           role: 'parent',
@@ -389,6 +751,8 @@ export const billingGet = async <T>(path: string): Promise<T> => {
           parentBilling: userDocData?.billing || null,
           payments: parentPayments,
           programs: publishedPrograms,
+          feeItems,
+          schoolSponsoredItems,
           billingSummary: {
             totalPaid: verifiedParentPayments.reduce((acc: number, p: any) => acc + extractPaymentAmountNaira(p), 0),
             monthlyRevenue: 0,
@@ -398,12 +762,9 @@ export const billingGet = async <T>(path: string): Promise<T> => {
             nextPaymentDue: null,
             overdue: false
           },
-          enrollments: enrollmentsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })).filter((e: any) => 
-            String(e.parentId || '') === user.uid ||
-            (userEmail && String(e.parentEmail || '').toLowerCase() === userEmail)
-          ),
+          enrollments: Array.from(enrollmentMap.values()),
           students: parentStudents,
-          notifications: notifSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })).filter((n: any) => String(n.recipientId || '') === user.uid)
+          notifications: (notifSnap?.docs || []).map((d: any) => ({ id: d.id, ...d.data() }))
         } as unknown as T;
       }
 

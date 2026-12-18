@@ -88,6 +88,10 @@ import {
   getProgramBreadcrumbs,
 } from '../../lib/programHierarchy';
 import {
+  classifyProgrammeBillingSource,
+  resolveProgrammeContractFee,
+} from '../../../api/_lib/billing-responsibility';
+import {
   type UnifiedAssessmentQuizRecord,
   type UnifiedAssignmentRecord,
   resolveParentLinkedChildren,
@@ -1255,7 +1259,20 @@ const ParentDashboard: React.FC = () => {
                     .split(',')
                     .map((s) => s.trim())
                     .filter(Boolean);
-              const feeAmount = Number(child.tuitionFee || child.fee || 0);
+              const epFeeSum = Array.isArray(child.enrolledPrograms)
+                ? child.enrolledPrograms.reduce((sum: number, ep: any) => {
+                    if (!ep || typeof ep !== 'object') return sum;
+                    return classifyProgrammeBillingSource(ep, child) === 'PARENT_FUNDED'
+                      ? sum + resolveProgrammeContractFee(ep)
+                      : sum;
+                  }, 0)
+                : 0;
+              const feeAmount =
+                epFeeSum > 0
+                  ? epFeeSum
+                  : classifyProgrammeBillingSource(null, child) === 'PARENT_FUNDED'
+                    ? resolveProgrammeContractFee(child)
+                    : 0;
               const classDisplay =
                 child.class || child.grade
                   ? formatNormalizedClassDisplay(child.class || child.grade, 'Grade 1')

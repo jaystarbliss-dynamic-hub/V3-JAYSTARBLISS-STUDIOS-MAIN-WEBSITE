@@ -35,11 +35,17 @@ import { AdminSubscriptionGuardrailsPanel } from '../../components/admin/AdminSu
 import { FinancialReconciliationCenter } from '../../components/admin/FinancialReconciliationCenter';
 import { AdminFamilyLinkingPanel } from '../../components/admin/AdminFamilyLinkingPanel';
 import { AdminProgrammeTutorEarningsPanel } from '../../components/admin/AdminProgrammeTutorEarningsPanel';
+import { AdminAccountBillingDrawer, type AccountDrawerTarget } from '../../components/admin/AdminAccountBillingDrawer';
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
+import {
+  resolveProgrammeContractFee,
+  resolveProgrammeRemainingBalance
+} from '../../../api/_lib/billing-responsibility';
 
 export interface ParentFamilyGroup {
   id: string;
+  parentId?: string;
   type: 'parent' | 'independent_student';
   parentName: string;
   parentEmail: string;
@@ -148,6 +154,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   // Parent & Tutor Modals
   const [isParentModalOpen, setIsParentModalOpen] = useState(false);
   const [selectedParentStudent, setSelectedParentStudent] = useState<UnifiedParentStudent | null>(null);
+  const [billingDrawerTarget, setBillingDrawerTarget] = useState<AccountDrawerTarget | null>(null);
   const [isTutorAllocModalOpen, setIsTutorAllocModalOpen] = useState(false);
   const [defaultAllocTutorId, setDefaultAllocTutorId] = useState<string | undefined>(undefined);
   const [defaultAllocSchoolId, setDefaultAllocSchoolId] = useState<string | undefined>(undefined);
@@ -283,6 +290,22 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         const sName = isSchoolChild
           ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
           : '';
+        const contractFee = isSchoolChild ? 0 : resolveProgrammeContractFee(item);
+        const paidAmt = isSchoolChild ? 0 : Number(item.amountPaid || 0);
+        const rawPayStatus = String(item.paymentStatus || '').toUpperCase();
+        const isPaidRaw = rawPayStatus === 'PAID' || rawPayStatus === 'COMPLETED';
+        const remBal = isSchoolChild
+          ? 0
+          : resolveProgrammeRemainingBalance({
+              contractFee,
+              amountPaid: paidAmt,
+              rawRemainingBalance: item.remainingBalance,
+              isPaid: isPaidRaw,
+              billingSource: 'PARENT_FUNDED'
+            });
+        const resolvedPayStatus = isSchoolChild
+          ? 'SCHOOL_BILLED'
+          : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'individualStudents',
@@ -293,13 +316,16 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentEmail: resolvedParent.parentEmail,
           parentPhone: resolvedParent.parentPhone,
           plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
-          amount: isSchoolChild ? 0 : Number(item.amount || item.tuitionFee || 0),
+          amount: contractFee,
           cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
           teachingMode: item.teachingMode || item.mode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
           tutorId: item.tutorId || item.assignedTutorId,
           tutorName: item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
           status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
+          paymentStatus: resolvedPayStatus,
+          amountPaid: paidAmt,
+          remainingBalance: remBal,
           isSchoolStudent: isSchoolChild,
           schoolId: sId || undefined,
           schoolName: sName || undefined,
@@ -340,6 +366,22 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         const sName = isSchoolChild
           ? String(item.schoolName || (sId ? schoolNameById.get(sId) : '') || 'Affiliated School')
           : '';
+        const contractFee = isSchoolChild ? 0 : resolveProgrammeContractFee(item);
+        const paidAmt = isSchoolChild ? 0 : Number(item.amountPaid || 0);
+        const rawPayStatus = String(item.paymentStatus || '').toUpperCase();
+        const isPaidRaw = rawPayStatus === 'PAID' || rawPayStatus === 'COMPLETED';
+        const remBal = isSchoolChild
+          ? 0
+          : resolveProgrammeRemainingBalance({
+              contractFee,
+              amountPaid: paidAmt,
+              rawRemainingBalance: item.remainingBalance,
+              isPaid: isPaidRaw,
+              billingSource: 'PARENT_FUNDED'
+            });
+        const resolvedPayStatus = isSchoolChild
+          ? 'SCHOOL_BILLED'
+          : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
         parentStudentsMap.set(d.id, {
           id: d.id,
           source: 'students',
@@ -350,13 +392,16 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentEmail: resolvedParent.parentEmail,
           parentPhone: resolvedParent.parentPhone,
           plan: normalizePlanText(item.track || item.plan || item.subjects || item.programTitle || item.programName),
-          amount: isSchoolChild ? 0 : Number(item.amount || item.tuitionFee || 0),
+          amount: contractFee,
           cycle: item.cycle || (isSchoolChild ? 'termly' : 'monthly'),
           teachingMode: item.teachingMode || (isSchoolChild ? 'School Programme' : 'Online 1-on-1'),
           tutorId: item.tutorId || item.assignedTutorId,
           tutorName: item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
           status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
+          paymentStatus: resolvedPayStatus,
+          amountPaid: paidAmt,
+          remainingBalance: remBal,
           isSchoolStudent: isSchoolChild,
           schoolId: sId || undefined,
           schoolName: sName || undefined,
@@ -2698,6 +2743,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           const canonicalKey = pId || pEmail || pNameKey;
           grp = {
             id: `parent-${canonicalKey}`,
+            parentId: pId || undefined,
             type: 'parent',
             parentName: pName || (pEmail ? pEmail.split('@')[0] : 'Parent Family Account'),
             parentEmail: String(student.parentEmail ?? ''),
@@ -2708,7 +2754,10 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           parentGroups.push(grp);
         }
 
-        if (pId) groupsById.set(pId, grp);
+        if (pId) {
+          groupsById.set(pId, grp);
+          if (!grp.parentId) grp.parentId = pId;
+        }
         if (pEmail) groupsByEmail.set(pEmail, grp);
         if (!pId && !pEmail && pNameKey) groupsByName.set(pNameKey, grp);
 
@@ -2967,16 +3016,41 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                       Registered Children &amp; Program Plans for {group.parentName}
                                     </h4>
                                   </div>
-                                  <span className="text-[11px] text-slate-400">
-                                    Select a child below to set custom tuition fees, curriculum track, and assign a tutor.
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-[11px] text-slate-400">
+                                      View paid/unpaid status and choose which programme is School vs Parent.
+                                    </span>
+                                    {group.type === 'parent' && group.parentId && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setBillingDrawerTarget({
+                                            accountType: 'PARENT',
+                                            accountId: group.parentId!,
+                                            parentId: group.parentId!,
+                                            accountName: group.parentName,
+                                          })
+                                        }
+                                        className="min-h-8 px-3 rounded-xl bg-[#14284B] hover:bg-slate-800 dark:bg-white dark:text-[#14284B] text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                                      >
+                                        <Sliders size={12} />
+                                        <span>Programmes &amp; Payer</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
 
                                 <div className="space-y-3">
                                   {group.children.map((child) => {
                                     const st = String(child.status || 'pending').toUpperCase();
                                     const isApproved = st === 'APPROVED' || st === 'PAID';
+                                    const paySt = child.isSchoolStudent
+                                      ? 'SCHOOL_BILLED'
+                                      : String(child.paymentStatus || (st === 'PAID' ? 'PAID' : 'UNPAID')).toUpperCase();
+                                    const isPaid = paySt === 'PAID' || paySt === 'COMPLETED';
+                                    const isPartial = paySt === 'PARTIALLY_PAID' || paySt === 'PARTIAL';
                                     const childFee = Number(child.amount || 0);
+                                    const resolvedDrawerParentId = String(group.parentId || child.parentId || child.parentUid || '').trim();
 
                                     return (
                                       <div
@@ -2994,9 +3068,19 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                               {isApproved ? <CheckCircle2 size={10} /> : <AlertCircle size={10} />}
                                               {st}
                                             </span>
-                                            {child.isSchoolStudent && (
+                                            {child.isSchoolStudent ? (
                                               <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60">
                                                 School-Sponsored
+                                              </span>
+                                            ) : (
+                                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                                                isPaid
+                                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                                  : isPartial
+                                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                                    : 'bg-red-100 text-[#B91C1C] dark:bg-red-950/50 dark:text-red-300'
+                                              }`}>
+                                                {isPaid ? 'Paid' : isPartial ? 'Partially Paid' : 'Unpaid'}
                                               </span>
                                             )}
                                           </div>
@@ -3043,19 +3127,41 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                             )}
                                           </div>
                                           <div className="text-[10px] text-slate-400">
+                                            {!child.isSchoolStudent && Number(child.amountPaid || 0) > 0 ? (
+                                              <span>Paid: <strong className="text-emerald-600 dark:text-emerald-400">{formatNaira(Number(child.amountPaid || 0))}</strong> • </span>
+                                            ) : null}
                                             Faculty: <strong className="text-slate-600 dark:text-slate-300">{child.tutorName || 'Unassigned'}</strong>
                                           </div>
                                         </div>
 
-                                        <div className="flex items-center gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200 dark:border-slate-800">
+                                        <div className="flex flex-wrap items-center gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-200 dark:border-slate-800">
                                           {child.isSchoolStudent ? (
-                                            <span
-                                              className="min-h-8 px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1.5"
-                                              title="Core tuition is managed under School Billing so it does not transfer to the parent."
-                                            >
-                                              <Building2 size={12} />
-                                              <span>Managed by School</span>
-                                            </span>
+                                            <>
+                                              <span
+                                                className="min-h-8 px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1.5"
+                                                title="Core tuition is managed under School Billing so it does not transfer to the parent."
+                                              >
+                                                <Building2 size={12} />
+                                                <span>Managed by School</span>
+                                              </span>
+                                              {resolvedDrawerParentId && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setBillingDrawerTarget({
+                                                      accountType: 'PARENT',
+                                                      accountId: resolvedDrawerParentId,
+                                                      parentId: resolvedDrawerParentId,
+                                                      accountName: group.parentName,
+                                                    })
+                                                  }
+                                                  className="min-h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                                >
+                                                  <Sliders size={12} />
+                                                  <span>Programmes &amp; Payer</span>
+                                                </button>
+                                              )}
+                                            </>
                                           ) : (
                                             <>
                                               <button
@@ -3064,7 +3170,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                                   setSelectedParentStudent(child);
                                                   setIsParentModalOpen(true);
                                                 }}
-                                                className="min-h-8 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors"
+                                                className="min-h-8 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                                               >
                                                 <Sliders size={12} />
                                                 <span>Set Plan &amp; Billing</span>
@@ -3075,7 +3181,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                                   setSelectedParentStudent(child);
                                                   setIsParentModalOpen(true);
                                                 }}
-                                                className="min-h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
+                                                className="min-h-8 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
                                               >
                                                 <UserCheck size={12} />
                                                 <span>Allocate Tutor</span>
@@ -3311,6 +3417,15 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           } else {
             throw new Error('Paystack checkout URL was not returned by the payment server.');
           }
+        }}
+      />
+      {/* Account Programmes, Payment Status & School vs Parent Payer Inspector */}
+      <AdminAccountBillingDrawer
+        open={Boolean(billingDrawerTarget)}
+        target={billingDrawerTarget}
+        onClose={() => setBillingDrawerTarget(null)}
+        onRefreshParent={() => {
+          void load();
         }}
       />
     </>

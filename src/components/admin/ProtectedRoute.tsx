@@ -141,7 +141,10 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
     const init = async () => {
       try {
         if (typeof (auth as any).authStateReady === 'function') {
-          await (auth as any).authStateReady();
+          await Promise.race([
+            (auth as any).authStateReady(),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
         }
       } catch {
         // Proceed with onAuthStateChanged

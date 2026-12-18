@@ -2,6 +2,7 @@ import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
 
 const RELOAD_STORAGE_KEY = 'jbs_chunk_reload_ts';
 const RELOAD_COOLDOWN_MS = 15000;
+let reloadTriggeredInWindow = false;
 
 export function isDynamicImportError(error: unknown): boolean {
   const msg = String((error as any)?.message || error || '');
@@ -15,18 +16,21 @@ export function isDynamicImportError(error: unknown): boolean {
 }
 
 export function triggerSingleReloadForChunkError(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined' || reloadTriggeredInWindow) return false;
   try {
     const lastReload = Number(window.sessionStorage.getItem(RELOAD_STORAGE_KEY) || 0);
     if (Date.now() - lastReload > RELOAD_COOLDOWN_MS) {
+      reloadTriggeredInWindow = true;
       window.sessionStorage.setItem(RELOAD_STORAGE_KEY, String(Date.now()));
       window.location.reload();
       return true;
     }
+    return false;
   } catch {
-    // ignore storage errors
+    reloadTriggeredInWindow = true;
+    window.location.reload();
+    return true;
   }
-  return false;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -55,8 +59,9 @@ export function lazyWithRetry<T extends ComponentType<any>>(
     }
 
     if (triggerSingleReloadForChunkError()) {
-      // Keep React Suspense showing the loader while the page reloads cleanly.
-      return new Promise<{ default: T }>(() => {});
+      // Wait briefly for the browser to unload; if reload is blocked in a preview iframe,
+      // reject instead of trapping the app on an infinite loading spinner.
+      await sleep(2500);
     }
     throw lastError;
   });

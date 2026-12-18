@@ -577,3 +577,166 @@ export function isValidHttpUrl(raw: unknown): boolean {
     return false;
   }
 }
+
+/**
+ * Parses a numeric currency value safely (accepts numbers or formatted strings like "₦35,000").
+ */
+export function parseMoneyValue(raw: unknown): number {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw === "string") {
+    const cleaned = raw.replace(/[^0-9.-]/g, "");
+    if (!cleaned) return 0;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
+/**
+ * Returns the first strictly positive finite money value across candidate fields.
+ */
+export function resolvePositiveAmount(...candidates: unknown[]): number {
+  for (const raw of candidates) {
+    const n = parseMoneyValue(raw);
+    if (n > 0) return Number(n.toFixed(2));
+  }
+  return 0;
+}
+
+/**
+ * Extracts the true contract/registered fee from a programme enrollment,
+ * embedded enrolledPrograms item, student record, or subscription doc.
+ * Checks all historical & current field aliases and never lets a stray 0
+ * mask a positive value stored in another alias field.
+ */
+export function resolveProgrammeContractFee(
+  record: Record<string, any> | null | undefined,
+  fallbackRecord?: Record<string, any> | null | undefined
+): number {
+  const r = record && typeof record === "object" ? record : {};
+  const fb = fallbackRecord && typeof fallbackRecord === "object" ? fallbackRecord : {};
+  return resolvePositiveAmount(
+    r.agreedFee,
+    r.approvedFee,
+    r.tuitionFee,
+    r.totalFee,
+    r.contractAmount,
+    r.baseAmount,
+    r.originalFee,
+    r.standardFee,
+    r.tuitionAmount,
+    r.feeAmount,
+    r.fee,
+    r.amount,
+    r.price,
+    r.billing?.baseAmount,
+    r.billing?.amount,
+    fb.agreedFee,
+    fb.approvedFee,
+    fb.tuitionFee,
+    fb.totalFee,
+    fb.contractAmount,
+    fb.baseAmount,
+    fb.feeAmount,
+    fb.fee,
+    fb.amount,
+    fb.price,
+    fb.billing?.baseAmount,
+    fb.billing?.amount
+  );
+}
+
+/**
+ * Safely computes remaining balance without letting a stale `remainingBalance: 0`
+ * hide an unpaid fee. A zero remaining balance is only trusted when the record
+ * is actually paid, covered by amountPaid >= contractFee, complimentary, or school-billed.
+ */
+export function resolveProgrammeRemainingBalance(input: {
+  contractFee: number;
+  amountPaid?: number;
+  rawRemainingBalance?: unknown;
+  isPaid?: boolean;
+  billingSource?: ProgrammeBillingSource;
+}): number {
+  const contractFee = Math.max(0, Number(input.contractFee || 0));
+  const amountPaid = Math.max(0, Number(input.amountPaid || 0));
+
+  if (input.billingSource === "SCHOOL_FUNDED" || input.billingSource === "COMPLIMENTARY") {
+    return 0;
+  }
+  if (input.isPaid) {
+    return 0;
+  }
+
+  const computed = Math.max(0, Number((contractFee - amountPaid).toFixed(2)));
+  const hasRaw =
+    input.rawRemainingBalance !== undefined &&
+    input.rawRemainingBalance !== null &&
+    String(input.rawRemainingBalance).trim() !== "";
+  if (hasRaw) {
+    const rawNum = Math.max(0, parseMoneyValue(input.rawRemainingBalance));
+    if (rawNum > 0) {
+      return Number(rawNum.toFixed(2));
+    }
+    // Only honor explicit 0 if payment actually covers the contract fee (or there is no fee)
+    if (contractFee <= 0 || amountPaid >= contractFee) {
+      return 0;
+    }
+  }
+
+  return computed;
+}
+
+/**
+ * Extracts the published catalog fee from a `programs` collection document.
+ * Respects explicit FREE/complimentary pricing flags.
+ */
+export function resolveCatalogProgramFee(
+  program: Record<string, any> | null | undefined,
+  preferredMode?: string
+): number {
+  if (!program || typeof program !== "object") return 0;
+  const req = String(program.pricingConfig?.paymentRequirement ?? "").trim().toUpperCase();
+  if (program.pricingConfig?.paymentRequired === false || req === "FREE") {
+    return 0;
+  }
+  const pricingLabel = String(program.pricing ?? "").trim().toLowerCase();
+  if (pricingLabel === "free" || pricingLabel === "₦0" || pricingLabel === "0") {
+    return 0;
+  }
+  const modeLower = String(preferredMode ?? "").toLowerCase();
+  const prefersPrivate =
+    modeLower.includes("1-on-1") ||
+    modeLower.includes("one-on-one") ||
+    modeLower.includes("private") ||
+    modeLower.includes("mentorship") ||
+    modeLower.includes("individual");
+
+  if (prefersPrivate) {
+    return resolvePositiveAmount(
+      program.privateMentorshipPricing?.amount,
+      program.publicGroupPricing?.amount,
+      program.pricingConfig?.amount,
+      program.price,
+      program.tuitionFee,
+      program.fee,
+      program.baseAmount,
+      program.amount,
+      program.pricing
+    );
+  }
+  return resolvePositiveAmount(
+    program.publicGroupPricing?.amount,
+    program.pricingConfig?.amount,
+    program.privateMentorshipPricing?.amount,
+    program.price,
+    program.tuitionFee,
+    program.fee,
+    program.baseAmount,
+    program.amount,
+    program.pricing
+  );
+}
+

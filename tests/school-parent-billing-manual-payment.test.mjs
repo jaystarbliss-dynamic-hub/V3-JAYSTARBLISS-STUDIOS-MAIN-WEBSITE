@@ -11,6 +11,9 @@ import {
   isPaymentVisibleInSchoolHistory,
   isSchoolStudentRecord,
   isValidHttpUrl,
+  resolveCatalogProgramFee,
+  resolveProgrammeContractFee,
+  resolveProgrammeRemainingBalance,
 } from '../api/_lib/billing-responsibility.ts';
 import { buildFamilyLinkUpdatePlan } from '../src/lib/familyLinkingPlanner.ts';
 
@@ -208,5 +211,152 @@ test('Regression guards for Guardrails details inspector, Family Accounts school
   assert.doesNotMatch(adminBillingSrc, /g\.parentName\.toLowerCase\(\)/);
   assert.doesNotMatch(linkingPanelSrc, /\bp\.fullName\.toLowerCase\(\)/);
   assert.doesNotMatch(linkingPanelSrc, /\bl\.fullName\.toLowerCase\(\)/);
+});
+
+test('Explicit admin programme payer assignment (School vs Parent vs Complimentary) and payment status badges', () => {
+  const billingAdminSrc = fs.readFileSync(path.resolve('netlify/functions/billing-admin.ts'), 'utf8');
+  const fallbackSrc = fs.readFileSync(path.resolve('src/lib/billingFirestoreFallback.ts'), 'utf8');
+  const drawerSrc = fs.readFileSync(path.resolve('src/components/admin/AdminAccountBillingDrawer.tsx'), 'utf8');
+  const adminBillingSrc = fs.readFileSync(path.resolve('src/pages/admin/AdminBilling.tsx'), 'utf8');
+
+  // Backend action & fallback parity
+  assert.match(billingAdminSrc, /action === "set_programme_billing_source"/);
+  assert.match(billingAdminSrc, /SCHOOL_FUNDED/);
+  assert.match(billingAdminSrc, /PARENT_FUNDED/);
+  assert.match(billingAdminSrc, /COMPLIMENTARY/);
+  assert.match(billingAdminSrc, /billingSourceSetByAdmin:\s*true/);
+  assert.match(billingAdminSrc, /SET_PROGRAMME_BILLING_SOURCE/);
+
+  assert.match(fallbackSrc, /action === 'set_programme_billing_source'/);
+  assert.match(fallbackSrc, /billingSourceSetByAdmin:\s*true/);
+  assert.match(fallbackSrc, /SET_PROGRAMME_BILLING_SOURCE/);
+
+  // Drawer inline payer editor & status summary strip
+  assert.match(drawerSrc, /Change Payer/);
+  assert.match(drawerSrc, /Who pays for this programme\?/);
+  assert.match(drawerSrc, /programmeStatusCounts/);
+  assert.match(drawerSrc, /set_programme_billing_source/);
+
+  // AdminBilling mounts drawer and displays student payment statuses & payer button
+  assert.match(adminBillingSrc, /<AdminAccountBillingDrawer/);
+  assert.match(adminBillingSrc, /Programmes &amp; Payer|Programmes & Payer/);
+  assert.match(adminBillingSrc, /Partially Paid/);
+});
+
+test('Fee resolution helpers prevent stray 0s or stale remainingBalance: 0 from hiding unpaid parent fees', () => {
+  // Stray 0 in fee/amount must not mask positive approvedFee or agreedFee
+  assert.equal(
+    resolveProgrammeContractFee({ fee: 0, amount: 0, approvedFee: 45000 }),
+    45000
+  );
+  assert.equal(
+    resolveProgrammeContractFee({ tuitionFee: 0, billing: { baseAmount: '₦60,000' } }),
+    60000
+  );
+  assert.equal(
+    resolveProgrammeContractFee({ feeAmount: 0 }, { agreedFee: 50000 }),
+    50000
+  );
+
+  // Stale remainingBalance: 0 must NOT hide an unpaid fee
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 45000,
+      amountPaid: 0,
+      rawRemainingBalance: 0,
+      isPaid: false,
+      billingSource: 'PARENT_FUNDED',
+    }),
+    45000
+  );
+  // Partial payment still computes true remaining balance when raw is stale 0
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 45000,
+      amountPaid: 20000,
+      rawRemainingBalance: 0,
+      isPaid: false,
+      billingSource: 'PARENT_FUNDED',
+    }),
+    25000
+  );
+  // Fully covered or explicitly paid returns 0
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 45000,
+      amountPaid: 45000,
+      rawRemainingBalance: 0,
+      isPaid: false,
+      billingSource: 'PARENT_FUNDED',
+    }),
+    0
+  );
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 45000,
+      amountPaid: 0,
+      rawRemainingBalance: 45000,
+      isPaid: true,
+      billingSource: 'PARENT_FUNDED',
+    }),
+    0
+  );
+  // SCHOOL_FUNDED and COMPLIMENTARY always return 0 for parent
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 75000,
+      amountPaid: 0,
+      rawRemainingBalance: 75000,
+      isPaid: false,
+      billingSource: 'SCHOOL_FUNDED',
+    }),
+    0
+  );
+  assert.equal(
+    resolveProgrammeRemainingBalance({
+      contractFee: 30000,
+      amountPaid: 0,
+      rawRemainingBalance: 30000,
+      isPaid: false,
+      billingSource: 'COMPLIMENTARY',
+    }),
+    0
+  );
+
+  // Catalog program pricing respects mode preference and FREE flags
+  assert.equal(
+    resolveCatalogProgramFee(
+      { publicGroupPricing: { amount: 25000 }, privateMentorshipPricing: { amount: 55000 } },
+      'Online 1-on-1'
+    ),
+    55000
+  );
+  assert.equal(
+    resolveCatalogProgramFee(
+      { publicGroupPricing: { amount: 25000 }, privateMentorshipPricing: { amount: 55000 } },
+      'Group Cohort'
+    ),
+    25000
+  );
+  assert.equal(
+    resolveCatalogProgramFee({ pricingConfig: { paymentRequirement: 'FREE', amount: 25000 } }),
+    0
+  );
+  assert.equal(
+    resolveCatalogProgramFee({ pricing: 'Free', price: 25000 }),
+    0
+  );
+
+  // Verify billing-data & client fallback wire up the shared helpers
+  const billingDataSrc = fs.readFileSync(path.resolve('netlify/functions/billing-data.ts'), 'utf8');
+  const clientBillingSrc = fs.readFileSync(path.resolve('src/lib/billing.ts'), 'utf8');
+  const drawerSrc = fs.readFileSync(path.resolve('src/components/admin/AdminAccountBillingDrawer.tsx'), 'utf8');
+  assert.match(billingDataSrc, /resolveProgrammeContractFee/);
+  assert.match(billingDataSrc, /resolveProgrammeRemainingBalance/);
+  assert.match(billingDataSrc, /resolveCatalogProgramFee/);
+  assert.match(clientBillingSrc, /resolveProgrammeContractFee/);
+  assert.match(clientBillingSrc, /resolveProgrammeRemainingBalance/);
+  assert.match(clientBillingSrc, /resolveCatalogProgramFee/);
+  assert.match(drawerSrc, /Activate Fee/);
 });
 

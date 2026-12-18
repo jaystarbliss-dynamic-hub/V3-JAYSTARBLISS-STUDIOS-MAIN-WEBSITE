@@ -6,6 +6,7 @@ import './index.css';
 import './uiux-pro-max.css';
 import { registerPortalServiceWorker } from './utils/pwa';
 import { clearAllPortalCaches } from './lib/portalDataCache';
+import { triggerSingleReloadForChunkError } from './utils/lazyWithRetry';
 
 interface RootErrorBoundaryProps {
   children: ReactNode;
@@ -131,16 +132,7 @@ window.addEventListener('unhandledrejection', (event) => {
 
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault();
-  try {
-    const RELOAD_KEY = 'jbs_chunk_reload_ts';
-    const lastReload = Number(window.sessionStorage.getItem(RELOAD_KEY) || 0);
-    if (Date.now() - lastReload > 15000) {
-      window.sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
-      window.location.reload();
-    }
-  } catch {
-    window.location.reload();
-  }
+  triggerSingleReloadForChunkError();
 });
 
 const rootElement = document.getElementById('root');
