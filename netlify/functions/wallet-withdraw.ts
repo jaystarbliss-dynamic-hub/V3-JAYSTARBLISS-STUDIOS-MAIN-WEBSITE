@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   getPaymentConfig,
   getUserRecord,
@@ -328,6 +328,7 @@ async function attemptPaystackTransfer(params: {
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
   if (!hasAdminAuth() || !hasAdminDb()) {
     return json(503, { error: "Wallet service is temporarily unavailable." });

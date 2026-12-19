@@ -30,7 +30,8 @@ import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
 import { ReleasedOfficialReportsSection } from "../../components/academic-reporting/ReleasedOfficialReportsSection";
 import { IndividualStudentProgressReportsSection } from "../../components/documents/ParentProgressReportsSection";
 import { onAuthStateChanged } from "firebase/auth";
-import { auth, db, getAllClientDatabases } from "../../lib/firebase";
+import { auth, db, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
+import { cachedRead } from "../../lib/firestoreReadCache";
 import {
   collection,
   query,
@@ -636,7 +637,11 @@ export default function StudentExaminations() {
         const compactTarget = normalizeCompact(resolvedSchName || resolvedSchId);
         const allSchoolsSnaps = await Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "schools")).catch(() => ({ docs: [] } as any))
+            cachedRead(
+              "student_exams_schools_catalog_v1",
+              10 * 60 * 1000,
+              () => getDocs(query(collection(dbInst, "schools"), limit(150)))
+            ).catch(() => ({ docs: [] } as any))
           )
         );
         for (const allSchoolsSnap of allSchoolsSnaps) {
@@ -777,15 +782,18 @@ export default function StudentExaminations() {
       const now = Date.now();
 
       // 1. Try server endpoint only when NOT in Admin Impersonation (otherwise the Bearer token belongs to the Admin, not the student)
+      let serverLoadedAuthoritatively = false;
+      let serverQuotaError = false;
       try {
         if (auth.currentUser && !isMasquerading) {
           const token = await auth.currentUser.getIdToken();
           const response = await fetch("/.netlify/functions/student-examinations", {
-            headers: { Authorization: `Bearer ${token}` },
+            headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
           });
           if (response.ok) {
             const data = await response.json().catch(() => ({}));
             if (!data.fallback && Array.isArray(data.exams)) {
+              serverLoadedAuthoritatively = true;
               data.exams.forEach((exam: any) => {
                 const canonicalStatus = resolveCanonicalExamStatus(exam, now);
                 if (canonicalStatus === "draft" || canonicalStatus === "archived") {
@@ -815,13 +823,20 @@ export default function StudentExaminations() {
                 });
               });
             }
+          } else if (response.status === 503) {
+            const errData = await response.json().catch(() => ({}));
+            if (errData?.code === "QUOTA_EXHAUSTED" || /quota|resource-exhausted/i.test(String(errData?.error || ""))) {
+              serverQuotaError = true;
+            }
           }
         }
       } catch (apiErr) {
         console.warn("Server student-examinations notice, engaging direct Firestore fallback:", apiErr);
       }
 
-      // 2. Direct Firestore merge across jdiExams, schoolExams, and legacy exams
+      // 2. Direct Firestore merge ONLY when server endpoint was unavailable or during Admin Impersonation.
+      // Under hardened firestore.rules, jdiExams and jdiExamAttempts are server-only for students, so skipping
+      // redundant client scans after an authoritative server response avoids guaranteed permission-denied errors and cuts reads by >90%.
       const studentClass = ctx.class || (isMasquerading ? "" : sessionStorage.getItem("studentClass") || "");
       const currentSchId = ctx.schoolId || (isMasquerading ? "" : sessionStorage.getItem("schoolId") || "");
       const currentUid = isMasquerading ? ctx.uid : auth.currentUser?.uid || ctx.uid || "";
@@ -831,31 +846,38 @@ export default function StudentExaminations() {
       const allDbs = getAllClientDatabases();
       const rawDocsMap = new Map<string, any>();
       let examReadPermissionDenied = false;
+      let examReadQuotaHit = serverQuotaError;
       const handleExamReadErr = (err: any) => {
         const code = String(err?.code || "").toLowerCase();
+        const msg = String(err?.message || "").toLowerCase();
+        if (code.includes("resource-exhausted") || msg.includes("quota")) {
+          examReadQuotaHit = true;
+        }
         if (code.includes("permission-denied") || code.includes("unauthenticated")) {
           examReadPermissionDenied = true;
         }
         logInternalDiagnostic("StudentExaminations::ReadCollection", err);
         return { docs: [] } as any;
       };
-      const [jdiSnaps, schoolExamsSnaps, legacyExamsSnaps] = await Promise.all([
-        Promise.all(
-          allDbs.map((dbInst) =>
-            getDocs(query(collection(dbInst, "jdiExams"), limit(150))).catch(handleExamReadErr)
-          )
-        ),
-        Promise.all(
-          allDbs.map((dbInst) =>
-            getDocs(query(collection(dbInst, "schoolExams"), limit(150))).catch(handleExamReadErr)
-          )
-        ),
-        Promise.all(
-          allDbs.map((dbInst) =>
-            getDocs(query(collection(dbInst, "exams"), limit(150))).catch(() => ({ docs: [] } as any))
-          )
-        ),
-      ]);
+      const [jdiSnaps, schoolExamsSnaps, legacyExamsSnaps] = serverLoadedAuthoritatively
+        ? [[], [], []]
+        : await Promise.all([
+            Promise.all(
+              allDbs.map((dbInst) =>
+                getDocs(query(collection(dbInst, "jdiExams"), limit(150))).catch(handleExamReadErr)
+              )
+            ),
+            Promise.all(
+              allDbs.map((dbInst) =>
+                getDocs(query(collection(dbInst, "schoolExams"), limit(150))).catch(handleExamReadErr)
+              )
+            ),
+            Promise.all(
+              allDbs.map((dbInst) =>
+                getDocs(query(collection(dbInst, "exams"), limit(150))).catch(() => ({ docs: [] } as any))
+              )
+            ),
+          ]);
 
       legacyExamsSnaps.forEach((s) =>
         s.docs?.forEach((d: any) => {
@@ -908,22 +930,22 @@ export default function StudentExaminations() {
           .filter(Boolean)
       );
 
-      // Collect examIds from in-app assessment notifications sent directly to this student
+      // Collect examIds from in-app assessment notifications sent directly to this student (only needed in direct client fallback)
       const notifiedExamIds = new Set<string>();
-      if (studentIdentitySet.size > 0) {
+      if (!serverLoadedAuthoritatively && studentIdentitySet.size > 0) {
         try {
           const identityList = Array.from(studentIdentitySet).slice(0, 6);
           const notifSnaps = await Promise.all(
             allDbs.flatMap((dbInst) =>
               identityList.flatMap((sid) => [
                 getDocs(
-                  query(collection(dbInst, "notifications"), where("recipientId", "==", sid))
+                  query(collection(dbInst, "notifications"), where("recipientId", "==", sid), limit(40))
                 ).catch(() => ({ docs: [] } as any)),
                 getDocs(
-                  query(collection(dbInst, "notifications"), where("studentId", "==", sid))
+                  query(collection(dbInst, "notifications"), where("studentId", "==", sid), limit(40))
                 ).catch(() => ({ docs: [] } as any)),
                 getDocs(
-                  query(collection(dbInst, "jdiNotifications"), where("recipientUid", "==", sid))
+                  query(collection(dbInst, "jdiNotifications"), where("recipientUid", "==", sid), limit(40))
                 ).catch(() => ({ docs: [] } as any)),
               ])
             )
@@ -988,17 +1010,19 @@ export default function StudentExaminations() {
       });
 
       const attemptKeys = Array.from(new Set([currentUid, currentStudentId].filter(Boolean)));
-      const attemptsSnaps = await Promise.all(
-        allDbs.flatMap((dbInst) =>
-          attemptKeys.length > 0
-            ? [
-                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentUid", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
-                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
-                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("userId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
-              ]
-            : []
-        )
-      );
+      const attemptsSnaps = serverLoadedAuthoritatively
+        ? []
+        : await Promise.all(
+            allDbs.flatMap((dbInst) =>
+              attemptKeys.length > 0
+                ? [
+                    getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentUid", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+                    getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+                    getDocs(query(collection(dbInst, "jdiExamAttempts"), where("userId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+                  ]
+                : []
+            )
+          );
       const attemptsByExam: Record<string, any> = {};
 
       attemptsSnaps.forEach((attemptsSnap) => {
@@ -1402,7 +1426,13 @@ export default function StudentExaminations() {
       const loadedExams = Array.from(examMap.values());
 
       setExams(loadedExams);
-      if (loadedExams.length === 0 && (examReadPermissionDenied || !auth.currentUser)) {
+      if (loadedExams.length === 0 && examReadQuotaHit) {
+        setMessage({
+          id: "list",
+          text: "The database daily read quota has been reached. Please ask your administrator to switch to the standby database in Settings or retry after the Midnight PT (8:00 AM WAT) quota reset.",
+          error: true,
+        });
+      } else if (loadedExams.length === 0 && !serverLoadedAuthoritatively && (examReadPermissionDenied || !auth.currentUser)) {
         setMessage({
           id: "list",
           text: "Your student sign-in session needs to be refreshed before active assessments can load. Please sign out and log back in with your student credentials.",
@@ -1642,7 +1672,7 @@ export default function StudentExaminations() {
           const token = await auth.currentUser.getIdToken();
           const response = await fetch("/.netlify/functions/examination-passcode", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ examId, passcode: inputPasscode, retake: isRetake }),
           });
           if (response.ok) {

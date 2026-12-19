@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import crypto from 'node:crypto';
 import { createPortalNotification } from '../../api/_lib/email';
 import { notifyBuildBudsSchoolLifecycle } from '../../api/_lib/ecosystem/firestore-adapters';
@@ -12,6 +12,7 @@ const temporaryPassword = () => `JdH-${crypto.randomBytes(7).toString('base64url
 const schoolCode = (name: string) => `${name.replace(/[^a-z0-9]/gi, '').slice(0, 8).toUpperCase() || 'SCHOOL'}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
   try {
     const raw = token(event); if (!raw) return json(401, { error: 'Authentication required.' });

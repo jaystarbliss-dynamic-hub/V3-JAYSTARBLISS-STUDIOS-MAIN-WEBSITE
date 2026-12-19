@@ -1,6 +1,7 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, getAllAdminDbs, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader, getAllAdminDbs, getDefaultAdminDb, getLegacyNamedAdminDb, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
 import { getUserRecord, isPrivilegedRole, normaliseRole } from "../../api/_lib/billing";
+import { buildServerStudentAccessIndexEntry } from "../../api/_lib/student-login-compat.mjs";
 
 const json = (statusCode: number, body: Record<string, any>) => ({
   statusCode,
@@ -16,6 +17,7 @@ const tokenFromEvent = (event: any): string => {
 const norm = (v: unknown) => String(v ?? "").trim();
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as any);
   if (event.httpMethod === "OPTIONS") {
     return { statusCode: 204, body: "" };
   }
@@ -57,11 +59,17 @@ export const handler: Handler = async (event) => {
     }
 
     const nowIso = new Date().toISOString();
-    const allDbs = getAllAdminDbs();
+    const allDbs = [
+      ...getAllAdminDbs(),
+      ...[getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(
+        (d): d is FirebaseFirestore.Firestore => Boolean(d) && !getAllAdminDbs().includes(d as FirebaseFirestore.Firestore)
+      ),
+    ];
     const candidateDocIds = new Set<string>([studentId]);
     const firebaseUids = new Set<string>();
     const usernames = new Set<string>();
     let previousName = "";
+    const studentProfilesById = new Map<string, Record<string, any>>();
 
     // Locate student record(s) across primary & standby Firestore instances
     for (const db of allDbs) {
@@ -69,6 +77,7 @@ export const handler: Handler = async (event) => {
         const snap = await db.collection(col).doc(studentId).get().catch(() => null);
         if (snap?.exists) {
           const data = snap.data() || {};
+          studentProfilesById.set(snap.id, { ...(studentProfilesById.get(snap.id) || {}), ...data });
           if (!previousName) {
             previousName = norm(data.fullName || data.name || data.studentName);
           }
@@ -90,6 +99,8 @@ export const handler: Handler = async (event) => {
           const ref = db.collection(col).doc(id);
           const snap = await ref.get().catch(() => null);
           if (snap?.exists) {
+            const existingData = snap.data() || {};
+            studentProfilesById.set(id, { ...(studentProfilesById.get(id) || {}), ...existingData });
             await ref.set(
               {
                 fullName: cleanFullName,
@@ -104,16 +115,24 @@ export const handler: Handler = async (event) => {
           }
         }
 
-        // 2. Sync studentAccessIndex/{id}
-        const idxRef = db.collection("studentAccessIndex").doc(id);
-        const idxSnap = await idxRef.get().catch(() => null);
-        if (idxSnap?.exists) {
-          await idxRef
-            .set(
-              { fullName: cleanFullName, name: cleanFullName, studentName: cleanFullName, updatedAt: nowIso },
-              { merge: true }
+        // 2. Sync zero-PII SHA-256 studentAccessIndex entries keyed by code hash
+        const mergedProfile = {
+          ...(studentProfilesById.get(id) || {}),
+          fullName: cleanFullName,
+          name: cleanFullName,
+          studentName: cleanFullName,
+        };
+        const indexEntry = buildServerStudentAccessIndexEntry(id, mergedProfile);
+        if (indexEntry) {
+          await Promise.all(
+            indexEntry.codeHashes.map((h) =>
+              db
+                .collection("studentAccessIndex")
+                .doc(h)
+                .set(indexEntry.payload, { merge: true })
+                .catch(() => undefined)
             )
-            .catch(() => undefined);
+          );
         }
       }
 
@@ -135,16 +154,14 @@ export const handler: Handler = async (event) => {
         }
       }
 
-      // 4. Sync username registry entries
+      // 4. Sync username registry entries (never write raw username docs into studentAccessIndex)
       for (const uname of Array.from(usernames)) {
-        for (const col of ["usernames", "studentAccessIndex"] as const) {
-          const ref = db.collection(col).doc(uname);
-          const snap = await ref.get().catch(() => null);
-          if (snap?.exists) {
-            await ref
-              .set({ name: cleanFullName, fullName: cleanFullName, updatedAt: nowIso }, { merge: true })
-              .catch(() => undefined);
-          }
+        const ref = db.collection("usernames").doc(uname);
+        const snap = await ref.get().catch(() => null);
+        if (snap?.exists) {
+          await ref
+            .set({ name: cleanFullName, fullName: cleanFullName, updatedAt: nowIso }, { merge: true })
+            .catch(() => undefined);
         }
       }
 

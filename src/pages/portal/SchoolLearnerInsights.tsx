@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertCircle, BookOpenCheck, CalendarCheck, ClipboardList, Download, FileBarChart2, GraduationCap, Loader2, RefreshCw, Search, ShieldCheck, UserRound, Users } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { generateLearnerInsightsPdf } from '../../lib/pdf/learnerInsightsPdfGenerator';
-import { auth, db, getClientDatabases } from '../../lib/firebase';
+import { auth, db, getClientDatabases, getDatabaseHeaders } from '../../lib/firebase';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { computeExamMaxScore, formatScoreSummary, isAttemptResultReleased, normalizeClassName, normalizeWorkType, resolvePartnerSchoolName } from '../../lib/classes';
 import { fetchAssignmentsForLearner, type LinkedLearnerProfile } from '../../lib/academicSyncEngine';
@@ -269,7 +269,7 @@ const api = async (studentId?: string) => {
   try {
     const token = await auth.currentUser.getIdToken();
     const q = studentId ? '?studentId=' + encodeURIComponent(studentId) : '';
-    const response = await fetch('/.netlify/functions/school-learner-insights' + q, { headers: { Authorization: 'Bearer ' + token } });
+    const response = await fetch('/.netlify/functions/school-learner-insights' + q, { headers: { Authorization: 'Bearer ' + token, ...getDatabaseHeaders() } });
     const contentType = response.headers.get('content-type') || '';
     if (response.ok && contentType.includes('application/json')) {
       const data = await response.json();

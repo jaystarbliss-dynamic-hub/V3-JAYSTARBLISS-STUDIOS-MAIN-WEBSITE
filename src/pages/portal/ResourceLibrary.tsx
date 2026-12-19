@@ -7,7 +7,7 @@ import {
   FileText, ExternalLink, HelpCircle, Layers,
   ChevronRight, AlertCircle, Calendar, Mail, Trash2
 } from 'lucide-react';
-import { collection, getDocs, getDoc, doc, setDoc, addDoc, deleteDoc, query, where, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, getDoc, doc, setDoc, addDoc, deleteDoc, limit, query, where, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
@@ -394,8 +394,8 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
 
       if (role === 'school') {
         const [resSnap, schoolResSnap] = await Promise.all([
-          getDocs(collection(db, 'resources')).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] } as any))
+          getDocs(query(collection(db, 'resources'), limit(150))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => ({ docs: [] } as any))
         ]);
 
         const taggedList = [
@@ -472,9 +472,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         }
 
         const [resSnap, staffSnap, schoolResSnap, ...personalSnaps] = await Promise.all([
-          getDocs(collection(db, 'resources')).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, 'staffGeneralResources')).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'resources'), limit(150))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'staffGeneralResources'), limit(150))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => ({ docs: [] } as any)),
           ...personalQueries,
         ]);
 
@@ -615,12 +615,12 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         // 1. General curriculum resources uploaded to `resources`
         // 2. School resources uploaded for their affiliated school AND matching their class/grade
         // 3. Personal resources assigned specifically to this student
-        const generalPromise = getDocs(collection(db, 'resources')).catch(() => ({ docs: [] }));
+        const generalPromise = getDocs(query(collection(db, 'resources'), limit(150))).catch(() => ({ docs: [] }));
         const schoolPromise = effectiveSchoolId
-          ? getDocs(query(collection(db, 'schoolResources'), where('schoolId', '==', effectiveSchoolId))).catch(() =>
-              getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] }))
+          ? getDocs(query(collection(db, 'schoolResources'), where('schoolId', '==', effectiveSchoolId), limit(150))).catch(() =>
+              getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => ({ docs: [] }))
             )
-          : getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] }));
+          : getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => ({ docs: [] }));
 
         const learnerIds = Array.from(new Set([sDocId, currentUid].filter(Boolean)));
         const personalPromises = learnerIds.map((id) =>
@@ -759,9 +759,9 @@ export const ResourceLibrary: React.FC<ResourceLibraryProps> = ({ role = 'all' }
         }
 
         const [resSnap, schoolResSnap, ...personalDocs] = await Promise.all([
-          getDocs(collection(db, 'resources')).catch(() => ({ docs: [] })),
-          getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] })),
-          ...learnerIds.map(id => getDocs(query(collection(db, 'personalResources'), where('studentId', '==', id))).catch(() => ({ docs: [] })))
+          getDocs(query(collection(db, 'resources'), limit(150))).catch(() => ({ docs: [] })),
+          getDocs(query(collection(db, 'schoolResources'), limit(150))).catch(() => ({ docs: [] })),
+          ...learnerIds.map(id => getDocs(query(collection(db, 'personalResources'), where('studentId', '==', id), limit(100))).catch(() => ({ docs: [] })))
         ]);
 
         const taggedCombined = [

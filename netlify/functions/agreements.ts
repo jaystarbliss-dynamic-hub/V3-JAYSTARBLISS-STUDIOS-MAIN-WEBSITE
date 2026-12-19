@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   AGREEMENT_CATEGORIES,
@@ -43,6 +43,7 @@ async function resolveCaller(event: any) {
 }
 
 export const handler: Handler = async event => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     const actor = await resolveCaller(event);
     const method = event.httpMethod || 'GET';

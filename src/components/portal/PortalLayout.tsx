@@ -698,95 +698,102 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
       '';
     const unsubs: Array<() => void> = [];
 
-    // Support replies waiting for user across all portals (bounded)
+    let cancelled = false;
     const supportPath = `/portal/${role}/support`;
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'supportTickets'), where('userId', '==', uid), limit(40)),
-        (snap) => {
-          const unreadReplies = snap.docs.filter((d) => d.data()?.unreadByUser === true).length;
-          setSidebarBadgeCounts((prev) => ({ ...prev, [supportPath]: unreadReplies }));
-        },
-        () => undefined
-      )
-    );
 
-    if (role === 'staff') {
-      // Pending prior-learning / recognition requests for tutors (bounded)
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'priorLearningRecognitions'), where('status', '==', 'PENDING'), limit(50)),
-          (snap) => {
+    void (async () => {
+      try {
+        const { cachedRead } = await import('../../lib/firestoreReadCache');
+        const { getCountFromServer } = await import('firebase/firestore');
+
+        const unreadSupport = await cachedRead(
+          `sidebar_support_${role}_${uid}`,
+          3 * 60 * 1000,
+          async () => {
+            const snap = await getDocs(
+              query(collection(db, 'supportTickets'), where('userId', '==', uid), limit(25))
+            );
+            return snap.docs.filter((d) => d.data()?.unreadByUser === true).length;
+          }
+        ).catch(() => 0);
+
+        if (!cancelled) {
+          setSidebarBadgeCounts((prev) => ({ ...prev, [supportPath]: unreadSupport }));
+        }
+
+        if (role === 'staff') {
+          const [pendingPlr, pendingSub, examAlerts] = await Promise.all([
+            cachedRead(`sidebar_staff_plr_${uid}`, 3 * 60 * 1000, async () => {
+              const agg = await getCountFromServer(
+                query(collection(db, 'priorLearningRecognitions'), where('status', '==', 'PENDING'))
+              );
+              return Number(agg.data().count || 0);
+            }).catch(() => 0),
+            cachedRead(`sidebar_staff_sub_${uid}`, 3 * 60 * 1000, async () => {
+              const agg = await getCountFromServer(
+                query(collection(db, 'assignmentSubmissions'), where('status', '==', 'submitted'))
+              );
+              return Number(agg.data().count || 0);
+            }).catch(() => 0),
+            cachedRead(`sidebar_staff_jdi_${uid}`, 3 * 60 * 1000, async () => {
+              const snap = await getDocs(
+                query(
+                  collection(db, 'jdiNotifications'),
+                  where('recipientUid', '==', uid),
+                  where('isRead', '==', false),
+                  limit(30)
+                )
+              );
+              return snap.docs.filter((d) => {
+                const t = String(d.data()?.type || '').toLowerCase();
+                return t === 'exam_submitted' || t === 'exam_deadline_summary' || t === 'exam_expired';
+              }).length;
+            }).catch(() => 0),
+          ]);
+
+          if (!cancelled) {
             setSidebarBadgeCounts((prev) => ({
               ...prev,
-              '/portal/staff/milestones': snap.size,
+              '/portal/staff/milestones': pendingPlr,
+              '/portal/staff/assignments': pendingSub,
+              '/portal/staff/exam-history': examAlerts,
             }));
-          },
-          () => undefined
-        )
-      );
+          }
 
-      // Pending coursework assignment submissions awaiting tutor grading (bounded)
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'assignmentSubmissions'), where('status', '==', 'submitted'), limit(60)),
-          (snap) => {
-            setSidebarBadgeCounts((prev) => ({
-              ...prev,
-              '/portal/staff/assignments': snap.size,
-            }));
-          },
-          () => undefined
-        )
-      );
-
-      // Unread assessment submission notifications for tutor's exams (bounded)
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'jdiNotifications'),
-            where('recipientUid', '==', uid),
-            where('isRead', '==', false),
-            limit(50)
-          ),
-          (snap) => {
-            const examAlertCount = snap.docs.filter((d) => {
+          void checkAndNotifyExpiredAssessments({ role: 'staff', uid });
+        } else if (role === 'school' && activeSchoolId) {
+          const examAlerts = await cachedRead(`sidebar_school_jdi_${uid}`, 3 * 60 * 1000, async () => {
+            const snap = await getDocs(
+              query(
+                collection(db, 'jdiNotifications'),
+                where('recipientUid', '==', uid),
+                where('isRead', '==', false),
+                limit(30)
+              )
+            );
+            return snap.docs.filter((d) => {
               const t = String(d.data()?.type || '').toLowerCase();
               return t === 'exam_submitted' || t === 'exam_deadline_summary' || t === 'exam_expired';
             }).length;
+          }).catch(() => 0);
+
+          if (!cancelled) {
             setSidebarBadgeCounts((prev) => ({
               ...prev,
-              '/portal/staff/exam-history': examAlertCount,
+              '/portal/school/exam-history': examAlerts,
             }));
-          },
-          () => undefined
-        )
-      );
+          }
+        }
+      } catch {
+        // non-fatal sidebar counters
+      }
+    })();
 
-      void checkAndNotifyExpiredAssessments({ role: 'staff', uid });
-    } else if (role === 'school' && activeSchoolId) {
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'jdiNotifications'),
-            where('recipientUid', '==', uid),
-            where('isRead', '==', false),
-            limit(50)
-          ),
-          (snap) => {
-            const examAlertCount = snap.docs.filter((d) => {
-              const t = String(d.data()?.type || '').toLowerCase();
-              return t === 'exam_submitted' || t === 'exam_deadline_summary' || t === 'exam_expired';
-            }).length;
-            setSidebarBadgeCounts((prev) => ({
-              ...prev,
-              '/portal/school/exam-history': examAlertCount,
-            }));
-          },
-          () => undefined
-        )
-      );
+    unsubs.push(() => {
+      cancelled = true;
+    });
 
+    if (role === 'school' && activeSchoolId) {
       // Cached active school assessments badge count (5-min TTL)
       const cachedSchoolExamsBadge = getPortalCache<number>(
         'school_active_exams_badge',

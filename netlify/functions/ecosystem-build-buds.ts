@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { BUILD_BUDS_APP_ID, ECOSYSTEM_API_VERSION } from "../../api/_lib/ecosystem/types.ts";
 import {
   jsonResponse,
@@ -81,6 +81,7 @@ const productionHandler = createBuildBudsApiHandler({
 });
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     return await productionHandler(event);
   } catch (err: any) {

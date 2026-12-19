@@ -220,6 +220,7 @@ export async function syncStudentAccessIndexEntry(
   try {
     const built = await buildStudentAccessIndexEntry(studentDocId, studentData);
     if (!built) return false;
+    let wroteAny = false;
     await Promise.all(
       built.codeHashes.map((codeHash) =>
         setDoc(
@@ -229,13 +230,35 @@ export async function syncStudentAccessIndexEntry(
             updatedAt: serverTimestamp(),
           },
           { merge: true }
-        ).catch(() => null)
+        )
+          .then(() => {
+            wroteAny = true;
+          })
+          .catch(() => null)
       )
     );
-    return true;
+    return wroteAny;
   } catch {
     return false;
   }
+}
+
+/**
+ * Syncs a single student's zero-PII SHA-256 login hashes across both the active
+ * and standby databases so students can sign in immediately regardless of which
+ * database is active.
+ */
+export async function syncStudentAccessIndexEntryAcrossDbs(
+  primaryDb: Firestore,
+  standbyDb: Firestore | null | undefined,
+  studentDocId: string,
+  studentData: Record<string, any>
+): Promise<boolean> {
+  const targets = standbyDb && standbyDb !== primaryDb ? [primaryDb, standbyDb] : [primaryDb];
+  const results = await Promise.all(
+    targets.map((target) => syncStudentAccessIndexEntry(target, studentDocId, studentData).catch(() => false))
+  );
+  return results.some(Boolean);
 }
 
 const syncedSessionCache = new Set<string>();
@@ -246,8 +269,11 @@ const syncedSessionCache = new Set<string>();
  */
 export async function syncStudentsBatchToAccessIndex(
   targetDb: Firestore,
-  students: Array<{ id: string; data: Record<string, any> }>
+  students: Array<{ id: string; data: Record<string, any> }>,
+  options?: { force?: boolean; standbyDb?: Firestore | null }
 ): Promise<number> {
+  const force = Boolean(options?.force);
+  const standbyDb = options?.standbyDb || null;
   const pending = students.filter((item) => {
     const codeKey = String(
       item.data?.accessCodeHash || item.data?.accessCode || item.data?.passcode || item.data?.code || ''
@@ -255,7 +281,7 @@ export async function syncStudentsBatchToAccessIndex(
     if (!item.id || !codeKey) return false;
     const statusKey = `${item.data?.accountStatus || item.data?.status || 'ACTIVE'}:${item.data?.portalAccessEnabled !== false}`;
     const cacheKey = `${item.id}:${codeKey}:${statusKey}`;
-    if (syncedSessionCache.has(cacheKey)) return false;
+    if (!force && syncedSessionCache.has(cacheKey)) return false;
     syncedSessionCache.add(cacheKey);
     return true;
   });
@@ -267,7 +293,11 @@ export async function syncStudentsBatchToAccessIndex(
   for (let i = 0; i < pending.length; i += BATCH_SIZE) {
     const chunk = pending.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(
-      chunk.map((item) => syncStudentAccessIndexEntry(targetDb, item.id, item.data))
+      chunk.map((item) =>
+        standbyDb && standbyDb !== targetDb
+          ? syncStudentAccessIndexEntryAcrossDbs(targetDb, standbyDb, item.id, item.data)
+          : syncStudentAccessIndexEntry(targetDb, item.id, item.data)
+      )
     );
     syncedCount += results.filter(Boolean).length;
   }

@@ -286,3 +286,27 @@ test('cachedRead scopes entries by database ID and deduplicates concurrent reque
   assert.equal(fetchCount, 2);
   assert.notEqual(d.val, a.val);
 });
+
+test('student login, server database sync, and exam delivery prevent quota blowups and directory sync dead-ends', async () => {
+  const { readFileSync } = await import('node:fs');
+
+  const portalLoginFn = readFileSync(new URL('../netlify/functions/portal-access-login.ts', import.meta.url), 'utf8');
+  assert.ok(portalLoginFn.includes('studentAccessIndex'), 'portal-access-login must do O(1) studentAccessIndex lookup');
+  assert.ok(portalLoginFn.includes('QUOTA_EXHAUSTED'), 'portal-access-login must distinguish Firestore quota exhaustion');
+  assert.ok(!portalLoginFn.includes('Step 5:'), 'portal-access-login must not run unbounded Step 5 full collection scans');
+
+  const secureLoginPage = readFileSync(new URL('../src/pages/SecurePortalLogin.tsx', import.meta.url), 'utf8');
+  assert.ok(secureLoginPage.includes('getDatabaseHeaders'), 'SecurePortalLogin must pass X-Firebase-Database-Id');
+  assert.ok(secureLoginPage.includes('getStandbyFirestore'), 'SecurePortalLogin must fail over to standby DB on index lookup');
+  assert.ok(!secureLoginPage.includes('limit(300)'), 'SecurePortalLogin must not fall back to 300-doc client broad scans');
+
+  const adminSyncFn = readFileSync(new URL('../netlify/functions/admin-database-sync.ts', import.meta.url), 'utf8');
+  assert.ok(adminSyncFn.includes("'mirror'") || adminSyncFn.includes('"mirror"'));
+  assert.ok(adminSyncFn.includes('rebuild_student_access_index'));
+  assert.ok(adminSyncFn.includes("'status'") || adminSyncFn.includes('"status"'));
+
+  const jdiExamsFn = readFileSync(new URL('../netlify/functions/jdi-examinations.ts', import.meta.url), 'utf8');
+  assert.ok(jdiExamsFn.includes('loadCachedExamCatalog'), 'jdi-examinations must cache exam catalogs per DB');
+  assert.ok(jdiExamsFn.includes('QUOTA_EXHAUSTED'), 'jdi-examinations must surface quota exhaustion cleanly');
+});
+

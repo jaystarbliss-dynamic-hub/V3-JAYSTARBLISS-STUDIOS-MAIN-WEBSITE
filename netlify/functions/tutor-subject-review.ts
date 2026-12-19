@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { createPortalNotification, sendDirectClientEmail } from '../../api/_lib/email';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -17,6 +17,7 @@ const clean = (value: unknown, max = 2000) => String(value ?? '').trim().slice(0
 const ADMIN_ROLES = new Set(['ADMIN', 'SUPER_ADMIN', 'EDUCATION_ADMIN', 'CONTENT_ADMIN']);
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
 
   try {

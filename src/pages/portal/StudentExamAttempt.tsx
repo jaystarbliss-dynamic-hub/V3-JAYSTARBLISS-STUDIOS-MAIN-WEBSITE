@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { auth, db, getAllClientDatabases } from "../../lib/firebase";
+import { auth, db, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
 import { doc, getDoc, setDoc, updateDoc, onSnapshot, serverTimestamp } from "firebase/firestore";
 import type { CodingLabAssessmentConfig, CodingLabSubmissionRecord } from "../../types/codingLab";
 import {
@@ -324,7 +324,7 @@ export default function StudentExamAttempt() {
         const url = `/.netlify/functions/examination-attempt?attemptId=${encodeURIComponent(attemptId)}`;
         const res = await fetch(url, {
           method: "GET",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
         });
         if (res.ok) {
           const d = await res.json().catch(() => null);
@@ -894,7 +894,7 @@ export default function StudentExamAttempt() {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/examination-attempt", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ attemptId, action: "pause", answers }),
           });
           if (res.ok) {
@@ -978,7 +978,7 @@ export default function StudentExamAttempt() {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/examination-attempt", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ attemptId, action: "resume" }),
           });
           if (res.ok) {
@@ -1072,7 +1072,7 @@ export default function StudentExamAttempt() {
               const token = await auth.currentUser.getIdToken();
               const res = await fetch("/.netlify/functions/examination-attempt", {
                 method: "POST",
-                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
                 body: JSON.stringify({ attemptId, action: "save", answers: answersToSave }),
               });
               if (res.ok) {
@@ -1360,7 +1360,7 @@ export default function StudentExamAttempt() {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/examination-attempt", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ attemptId, action, answers }),
           });
           if (res.ok) {
@@ -1637,7 +1637,7 @@ export default function StudentExamAttempt() {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/examination-passcode", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ examId: targetExamId, passcode: "", retake: true }),
           });
           if (res.ok) {

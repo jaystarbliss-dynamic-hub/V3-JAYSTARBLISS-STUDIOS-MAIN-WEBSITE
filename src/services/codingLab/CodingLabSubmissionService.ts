@@ -17,7 +17,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, getDatabaseHeaders } from '../../lib/firebase';
 import { calculateScorePercentage } from '../../lib/classes';
 import { notifyOnClientAssessmentSubmit } from '../../lib/assessmentNotificationHelpers';
 import { gradeScratchProject } from '../../../api/_lib/coding-lab-grader.js';
@@ -36,7 +36,10 @@ import { downloadSb3File } from './ScratchProjectAdapter';
 
 async function getAuthHeader(): Promise<Record<string, string>> {
   const token = await auth.currentUser?.getIdToken().catch(() => null);
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  return {
+    ...getDatabaseHeaders(),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
 }
 
 /**

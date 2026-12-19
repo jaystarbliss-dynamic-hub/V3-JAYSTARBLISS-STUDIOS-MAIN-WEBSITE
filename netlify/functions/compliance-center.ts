@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import {
   buildBrandedEmailHtml,
   escapeEmailHtml,
@@ -74,6 +74,7 @@ const resolveAuthenticatedUser = async (
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',

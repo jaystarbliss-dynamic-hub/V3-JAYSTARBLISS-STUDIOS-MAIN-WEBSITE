@@ -1,6 +1,6 @@
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { sendDirectClientEmail } from '../../api/_lib/email';
 import { CANONICAL_CLASSES, normalizeClassName } from '../../api/_lib/school-programme-entitlement';
 
@@ -25,6 +25,7 @@ const getBearerToken = (event: any): string => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   const headers = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',

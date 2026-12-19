@@ -1,6 +1,6 @@
 import type { Handler } from '@netlify/functions';
 import { createHash, randomBytes } from 'node:crypto';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -21,6 +21,7 @@ const makeCode = () => `JBS-${randomBytes(5).toString('hex').toUpperCase()}`;
 const makePassword = () => randomBytes(12).toString('base64url');
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
   let createdUid = '';
   try {

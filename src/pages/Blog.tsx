@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import MainLayout from '../components/layout/MainLayout';
 import SEO from '../components/ui/SEO';
-import { collection, query, where, getDocs, doc, updateDoc, increment } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, updateDoc, increment, limit } from 'firebase/firestore';
 import { db, getAllClientDatabases } from '../lib/firebase';
+import { cachedRead } from '../lib/firestoreReadCache';
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { 
@@ -51,42 +52,50 @@ const Blog: React.FC = () => {
   useEffect(() => {
     const fetchContent = async () => {
       try {
-        const dbs = getAllClientDatabases();
-        const mergedPosts = new Map<string, any>();
-        const mergedNews = new Map<string, any>();
+        const cached = await cachedRead('public_blog_news_v1', 10 * 60 * 1000, async () => {
+          const dbs = getAllClientDatabases();
+          const mergedPosts = new Map<string, any>();
+          const mergedNews = new Map<string, any>();
 
-        await Promise.all(
-          dbs.map(async (clientDb) => {
-            try {
-              const blogQ = query(
-                collection(clientDb, 'blog'),
-                where('status', '==', 'PUBLISHED')
-              );
-              const blogSnap = await getDocs(blogQ);
-              blogSnap.docs.forEach((docSnap) => {
-                if (!mergedPosts.has(docSnap.id)) {
-                  mergedPosts.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-                }
-              });
-            } catch {
-              // ignore secondary db error
-            }
+          await Promise.all(
+            dbs.map(async (clientDb) => {
+              try {
+                const blogQ = query(
+                  collection(clientDb, 'blog'),
+                  where('status', '==', 'PUBLISHED'),
+                  limit(80)
+                );
+                const blogSnap = await getDocs(blogQ);
+                blogSnap.docs.forEach((docSnap) => {
+                  if (!mergedPosts.has(docSnap.id)) {
+                    mergedPosts.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+                  }
+                });
+              } catch {
+                // ignore secondary db error
+              }
 
-            try {
-              const newsSnap = await getDocs(collection(clientDb, 'newsCorner'));
-              newsSnap.docs.forEach((docSnap) => {
-                if (!mergedNews.has(docSnap.id)) {
-                  mergedNews.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-                }
-              });
-            } catch {
-              // ignore secondary db error
-            }
-          })
-        );
+              try {
+                const newsSnap = await getDocs(query(collection(clientDb, 'newsCorner'), limit(80)));
+                newsSnap.docs.forEach((docSnap) => {
+                  if (!mergedNews.has(docSnap.id)) {
+                    mergedNews.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+                  }
+                });
+              } catch {
+                // ignore secondary db error
+              }
+            })
+          );
 
-        setPosts(Array.from(mergedPosts.values()));
-        setNews(Array.from(mergedNews.values()));
+          return {
+            posts: Array.from(mergedPosts.values()),
+            news: Array.from(mergedNews.values()),
+          };
+        });
+
+        setPosts(cached.posts);
+        setNews(cached.news);
       } catch (error) {
         console.error("Error fetching content:", error);
         setPosts([]);

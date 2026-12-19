@@ -7,7 +7,7 @@ import {
   RefreshCw,
   Download,
 } from "lucide-react";
-import { auth, db } from "../../lib/firebase";
+import { auth, db, getDatabaseHeaders } from "../../lib/firebase";
 import { collection, query, where, getDocs, doc, getDoc, limit } from "firebase/firestore";
 import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
 import {
@@ -61,7 +61,7 @@ export default function ParentExaminationResults() {
     try {
       const token = await auth.currentUser.getIdToken();
       const response = await fetch("/.netlify/functions/parent-examination-results", {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
         cache: "no-store",
       });
       if (response.ok) {

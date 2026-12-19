@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { db } from '../../lib/firebase';
+import { db, getStandbyFirestore } from '../../lib/firebase';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 import { collection, doc, setDoc, addDoc, updateDoc, getDocs, limit, serverTimestamp, query, where, onSnapshot } from 'firebase/firestore';
 import { 
   CheckCircle2, XCircle, Clock, ExternalLink, Award, 
@@ -315,13 +316,27 @@ const AdminApprovals: React.FC = () => {
         createdAt: serverTimestamp()
       }, { merge: true });
 
-      await claimGlobalUsername(uniqueUsername, {
-        uid: stdDoc.id,
-        docId: stdDoc.id,
-        role: 'STUDENT',
-        email: (req.email || '').toLowerCase(),
-        name: req.name,
-      });
+      await Promise.all([
+        claimGlobalUsername(uniqueUsername, {
+          uid: stdDoc.id,
+          docId: stdDoc.id,
+          role: 'STUDENT',
+          email: (req.email || '').toLowerCase(),
+          name: req.name,
+        }),
+        syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), stdDoc.id, {
+          username: uniqueUsername,
+          email: (req.email || '').toLowerCase(),
+          fullName: req.name,
+          accessCode,
+          parentId: req.parentId || null,
+          isIndependent: !req.parentId,
+          registrationType: req.parentId ? 'parent' : 'individual',
+          status: 'ACTIVE',
+          accountStatus: 'ACTIVE',
+          portalAccessEnabled: true,
+        }),
+      ]);
 
       await updateDoc(doc(db, 'student_requests', req.id), {
         status: 'approved',
@@ -400,6 +415,7 @@ const AdminApprovals: React.FC = () => {
           email: req.studentEmail || parentEmail,
           name: studentName,
         }),
+        syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), studentRecordId, sharedStudentRecord),
       ]);
 
       await updateDoc(doc(db, 'enrollment_requests', req.id), {

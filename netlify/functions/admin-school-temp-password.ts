@@ -1,6 +1,6 @@
 import type { Handler } from '@netlify/functions';
 import crypto from 'node:crypto';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { createPortalNotification } from '../../api/_lib/email';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -25,6 +25,7 @@ const generateUniqueTemporaryPassword = () =>
  * Never reuses a shared password and never stores plaintext passwords in Firestore.
  */
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
   try {
     const rawToken = tokenFromEvent(event);

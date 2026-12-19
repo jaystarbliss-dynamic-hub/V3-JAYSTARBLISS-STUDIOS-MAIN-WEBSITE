@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { auth, db, getClientDatabases, getAllClientDatabases } from "../../lib/firebase";
+import { auth, db, getClientDatabases, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
 import {
   collection,
   doc,
   getDoc,
   getDocs,
+  limit,
   setDoc,
   addDoc,
   updateDoc,
@@ -16,6 +17,7 @@ import {
   onSnapshot,
   serverTimestamp,
 } from "firebase/firestore";
+import { cachedRead } from "../../lib/firestoreReadCache";
 import { parseExamScript } from "../../modules/examinations/parseExamScript";
 import {
   CANONICAL_CLASSES,
@@ -572,7 +574,9 @@ export default function TutorExaminations() {
 
         const schoolSnaps = await Promise.all(
           getAllClientDatabases().map((dbInstance) =>
-            getDocs(collection(dbInstance, "schools")).catch(() => ({ docs: [] } as any))
+            cachedRead("tutor_exams_schools_v1", 5 * 60 * 1000, () =>
+              getDocs(query(collection(dbInstance, "schools"), limit(200)))
+            ).catch(() => ({ docs: [] } as any))
           )
         );
         const schoolDocsMap = new Map<string, any>();
@@ -671,9 +675,15 @@ export default function TutorExaminations() {
 
         // Also check direct collections for parent accounts, individual students, and school students
         const [indStudentsSnap, stdStudentsSnap, parentsSnap] = await Promise.all([
-          getDocs(collection(db, "individualStudents")).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, "students")).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, "parents")).catch(() => ({ docs: [] } as any)),
+          cachedRead("tutor_exams_ind_students_v1", 3 * 60 * 1000, () =>
+            getDocs(query(collection(db, "individualStudents"), limit(350)))
+          ).catch(() => ({ docs: [] } as any)),
+          cachedRead("tutor_exams_students_v1", 3 * 60 * 1000, () =>
+            getDocs(query(collection(db, "students"), limit(350)))
+          ).catch(() => ({ docs: [] } as any)),
+          cachedRead("tutor_exams_parents_v1", 5 * 60 * 1000, () =>
+            getDocs(query(collection(db, "parents"), limit(300)))
+          ).catch(() => ({ docs: [] } as any)),
         ]);
 
         const knownParentIds = new Set<string>();
@@ -963,12 +973,12 @@ export default function TutorExaminations() {
       const [jdiSnaps, schSnaps] = await Promise.all([
         Promise.all(
           allDbs.map((dbInstance) =>
-            getDocs(collection(dbInstance, "jdiExams")).catch(() => ({ docs: [] } as any))
+            getDocs(query(collection(dbInstance, "jdiExams"), limit(250))).catch(() => ({ docs: [] } as any))
           )
         ),
         Promise.all(
           allDbs.map((dbInstance) =>
-            getDocs(collection(dbInstance, "schoolExams")).catch(() => ({ docs: [] } as any))
+            getDocs(query(collection(dbInstance, "schoolExams"), limit(250))).catch(() => ({ docs: [] } as any))
           )
         ),
       ]);
@@ -1358,7 +1368,9 @@ export default function TutorExaminations() {
         const allowedRosterSchoolIds = new Set(
           assignedSchools.flatMap((s) => [s.id, s.code, s.schoolId].filter(Boolean).map(String))
         );
-        const snap = await getDocs(collection(db, "students"));
+        const snap = schoolId
+          ? await getDocs(query(collection(db, "students"), where("schoolId", "==", schoolId), limit(350)))
+          : await getDocs(query(collection(db, "students"), limit(350)));
         const rosterList: EnrolledStudent[] = [];
         snap.docs.forEach((docSnap) => {
           const s = docSnap.data();
@@ -2071,6 +2083,7 @@ ANSWER KEY
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
           },
           body: JSON.stringify({
             ...examPayload,
@@ -2455,6 +2468,7 @@ ANSWER KEY
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
+          ...getDatabaseHeaders(),
         },
         body: JSON.stringify({
           ...examPayload,
@@ -3091,6 +3105,7 @@ ANSWER KEY
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
           },
           body: JSON.stringify({
             action: "activate",
@@ -3381,6 +3396,7 @@ ANSWER KEY
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
+              ...getDatabaseHeaders(),
             },
             body: JSON.stringify({
               action: "release",
@@ -3482,6 +3498,7 @@ ANSWER KEY
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
+              ...getDatabaseHeaders(),
             },
             body: JSON.stringify({
               action: "release",

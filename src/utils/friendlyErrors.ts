@@ -224,10 +224,26 @@ export function classifyError(error: unknown, fallbackMessage?: string): ErrorCl
     };
   }
 
+  // 5b. Firestore Daily Quota Exhaustion
+  if (
+    rawCode === 'quota_exhausted' ||
+    rawCode === 'resource-exhausted' ||
+    rawMessage.includes('quota exceeded') ||
+    rawMessage.includes('daily database read quota') ||
+    rawMessage.includes('daily read quota')
+  ) {
+    return {
+      category: 'rate_limit',
+      code: rawCode || 'QUOTA_EXHAUSTED',
+      userMessage:
+        'The database daily read quota has been reached. Administrators can switch to the standby database in Settings, or retry after the daily reset at Midnight PT (8:00 AM WAT).',
+      recoverable: true,
+    };
+  }
+
   // 6. Rate Limiting
   if (
     rawCode === 'auth/too-many-requests' ||
-    rawCode === 'resource-exhausted' ||
     rawCode === '429' ||
     rawMessage.includes('too-many-requests') ||
     rawMessage.includes('rate limit')

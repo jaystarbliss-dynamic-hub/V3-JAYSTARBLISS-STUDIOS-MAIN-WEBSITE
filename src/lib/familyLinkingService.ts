@@ -12,7 +12,8 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { db, getStandbyFirestore } from './firebase';
+import { syncStudentAccessIndexEntryAcrossDbs } from './studentAccessIndex';
 import { triggerEntitlementRefresh } from '../contexts/SubscriptionEntitlementContext';
 import { clearAllPortalCaches, invalidatePortalCacheByTag } from './portalDataCache';
 import { clearAcademicSyncMemoryCache } from './academicSyncEngine';
@@ -858,19 +859,16 @@ export async function linkLearnerToParentAccount(params: {
     );
   }
 
-  // Sync studentAccessIndex entry if present (non-fatal)
-  for (const sid of allChildIds) {
-    const idxRef = doc(db, 'studentAccessIndex', sid);
-    const idxSnap = await getDoc(idxRef).catch(() => null);
-    if (idxSnap?.exists()) {
-      bestEffortWrites.push(
-        updateDoc(idxRef, {
-          parentId: cleanParentUid,
-          registrationType: plan.learnerScope === 'PRIVATE' ? 'parent' : 'school',
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined)
-      );
-    }
+  // Sync SHA-256 studentAccessIndex entries across active & standby DBs (non-fatal)
+  for (const existing of existingDocs) {
+    const mergedForIndex = {
+      ...(existing.data || {}),
+      ...plan.learnerPatch,
+      registrationType: plan.learnerScope === 'PRIVATE' ? 'parent' : 'school',
+    };
+    bestEffortWrites.push(
+      syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), existing.docId, mergedForIndex).catch(() => false)
+    );
   }
 
   // Link BOTH open AND already-paid private learner programme enrollments to the parent
@@ -1023,18 +1021,15 @@ export async function unlinkLearnerFromParentAccount(params: {
     }
   }
 
-  for (const sid of allChildIds) {
-    const idxRef = doc(db, 'studentAccessIndex', sid);
-    const idxSnap = await getDoc(idxRef).catch(() => null);
-    if (idxSnap?.exists()) {
-      bestEffortWrites.push(
-        updateDoc(idxRef, {
-          parentId: null,
-          registrationType: plan.learnerScope === 'PRIVATE' ? 'individual' : 'school',
-          updatedAt: serverTimestamp(),
-        }).catch(() => undefined)
-      );
-    }
+  for (const existing of existingDocs) {
+    const mergedForIndex = {
+      ...(existing.data || {}),
+      ...plan.learnerPatch,
+      registrationType: plan.learnerScope === 'PRIVATE' ? 'individual' : 'school',
+    };
+    bestEffortWrites.push(
+      syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), existing.docId, mergedForIndex).catch(() => false)
+    );
   }
 
   if (plan.shouldRestoreEnrollmentsToSelfFunded) {

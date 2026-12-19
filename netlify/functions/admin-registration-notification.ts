@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { sendActionableNotificationEmail } from "../../api/_lib/email";
 
@@ -11,6 +11,7 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
 const normalise = (value: unknown) => String(value || "").trim().toLowerCase();
 
 export const handler: Handler = async event => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method not allowed." });
   try {
     const header = event.headers?.authorization || event.headers?.Authorization || "";

@@ -15,8 +15,10 @@ import {
   getCollectionsForGroups,
   runClientMirrorSync,
   type MirrorSyncDirection,
-  type MirrorSyncSummary
+  type MirrorSyncSummary,
+  type CollectionSyncResult
 } from '../../lib/databaseSync';
+import { syncStudentsBatchToAccessIndex } from '../../lib/studentAccessIndex';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
   Loader2,
@@ -47,7 +49,8 @@ import {
   Moon,
   Download,
   Phone,
-  Globe
+  Globe,
+  Shield
 } from 'lucide-react';
 import { PasswordResetEmailTemplate } from '../../components/email/PasswordResetEmailTemplate';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
@@ -108,6 +111,15 @@ const AdminSettings: React.FC = () => {
   const [lastSyncSummary, setLastSyncSummary] = useState<MirrorSyncSummary | null>(null);
   const [showSyncDetails, setShowSyncDetails] = useState(false);
   const [legacySyncResult, setLegacySyncResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [rebuildingIndex, setRebuildingIndex] = useState(false);
+  const [checkingDbStatus, setCheckingDbStatus] = useState(false);
+  const [dbStatusRows, setDbStatusRows] = useState<Array<{
+    collection: string;
+    defaultCount: number;
+    legacyCount: number;
+    defaultQuotaHit?: boolean;
+    legacyQuotaHit?: boolean;
+  }> | null>(null);
 
   // Channel Edit / Add Modal State
   const [channelModal, setChannelModal] = useState<ChannelEditTarget | null>(null);
@@ -477,22 +489,111 @@ const AdminSettings: React.FC = () => {
         }
       }
 
-      const { getDocsFromCache } = await import('firebase/firestore');
-      const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
-      const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
+      // Prefer server-side Admin SDK mirror sync so server-only collections (jdiExams, jdiExamAttempts,
+      // jdiQuestionBank, studentAccessIndex, schoolPasscodes) mirror 100% faithfully without rules blocks.
+      let summary: MirrorSyncSummary | null = null;
+      let usedServerSync = false;
 
-      const summary = await runClientMirrorSync({
-        defaultDb: defaultFirestore,
-        legacyDb: legacyFirestore,
-        direction,
-        collections,
-        collectionFn: collection,
-        docFn: doc,
-        getDocsFn: getDocs,
-        getDocsFromCacheFn: getDocsFromCache,
-        writeBatchFn: writeBatch,
-        onProgress: (p) => setSyncProgress(p)
-      });
+      if (auth.currentUser) {
+        try {
+          const token = await auth.currentUser.getIdToken();
+          const CHUNK_SIZE = 4;
+          const allResults: CollectionSyncResult[] = [];
+          const allErrors: string[] = [];
+          let totalCopiedDef = 0;
+          let totalCopiedLeg = 0;
+          let totalMerged = 0;
+          let totalSkipped = 0;
+          let totalCheckedDocs = 0;
+          let hitQuota = false;
+          let serverAvailable = true;
+
+          for (let i = 0; i < collections.length; i += CHUNK_SIZE) {
+            const batchCols = collections.slice(i, i + CHUNK_SIZE);
+            setSyncProgress({
+              current: Math.min(i + batchCols.length, collections.length),
+              total: collections.length,
+              collection: `${batchCols[0]}${batchCols.length > 1 ? ` (+${batchCols.length - 1})` : ''}`,
+            });
+
+            const res = await fetch('/.netlify/functions/admin-database-sync', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+                ...getDatabaseHeaders(),
+              },
+              body: JSON.stringify({
+                action: 'mirror',
+                direction,
+                collections: batchCols,
+              }),
+            });
+
+            const payload = await res.json().catch(() => ({}));
+            if (res.status === 404 || res.status === 503 || payload?.fallback) {
+              serverAvailable = false;
+              break;
+            }
+            if (!res.ok) {
+              throw new Error(payload?.error || `Server sync failed (${res.status})`);
+            }
+
+            usedServerSync = true;
+            totalCopiedDef += Number(payload.copiedToDefault || 0);
+            totalCopiedLeg += Number(payload.copiedToLegacy || 0);
+            totalMerged += Number(payload.mergedCount || 0);
+            totalSkipped += Number(payload.skippedIdentical || 0);
+            totalCheckedDocs += Number(payload.checkedDocs || 0);
+            if (Array.isArray(payload.collectionResults)) {
+              allResults.push(...payload.collectionResults);
+            }
+            if (Array.isArray(payload.errors)) {
+              allErrors.push(...payload.errors);
+            }
+            if (payload.quotaHit) {
+              hitQuota = true;
+              break;
+            }
+          }
+
+          if (serverAvailable && usedServerSync) {
+            summary = {
+              copiedToDefault: totalCopiedDef,
+              copiedToLegacy: totalCopiedLeg,
+              mergedCount: totalMerged,
+              skippedIdentical: totalSkipped,
+              checkedDocs: totalCheckedDocs,
+              collectionsChecked: allResults.length,
+              totalCollections: collections.length,
+              collectionResults: allResults,
+              errors: allErrors,
+              quotaHit: hitQuota,
+            };
+          }
+        } catch (serverErr: any) {
+          console.warn('[AdminSettings] Server mirror sync unavailable, falling back to client sync:', serverErr);
+        }
+      }
+
+      if (!summary) {
+        const { getDocsFromCache } = await import('firebase/firestore');
+        const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
+        const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
+
+        summary = await runClientMirrorSync({
+          defaultDb: defaultFirestore,
+          legacyDb: legacyFirestore,
+          direction,
+          collections,
+          collectionFn: collection,
+          docFn: doc,
+          getDocsFn: getDocs,
+          getDocsFromCacheFn: getDocsFromCache,
+          writeBatchFn: writeBatch,
+          onProgress: (p) => setSyncProgress(p)
+        });
+      }
 
       setLastSyncSummary(summary);
       const changedCollections = summary.collectionResults
@@ -500,6 +601,7 @@ const AdminSettings: React.FC = () => {
         .map((r) => `${r.collection}: +${r.copiedToDefault}→def/+${r.copiedToLegacy}→ai`);
 
       const authSuffix = includeAuthRecovery ? ` Verified ${recoveredFromAuth} Auth account(s).` : '';
+      const modeTag = usedServerSync ? 'Server-side full sync' : 'Client-side sync';
       const errorSuffix =
         summary.errors.length > 0
           ? ` ${summary.errors.length} collection warning(s) occurred.`
@@ -508,7 +610,7 @@ const AdminSettings: React.FC = () => {
       if (summary.quotaHit) {
         setLegacySyncResult({
           success: false,
-          message: `Sync paused due to daily Firestore read quota after checking ${summary.collectionsChecked}/${summary.totalCollections} collections. Saved ${summary.copiedToDefault} -> (default) and ${summary.copiedToLegacy} -> AI Shared before stopping.${errorSuffix}`
+          message: `${modeTag} paused due to daily Firestore read quota after checking ${summary.collectionsChecked}/${summary.totalCollections} collections. Saved ${summary.copiedToDefault} -> (default) and ${summary.copiedToLegacy} -> AI Shared before stopping.${errorSuffix}`
         });
       } else if (
         summary.copiedToDefault > 0 ||
@@ -518,12 +620,12 @@ const AdminSettings: React.FC = () => {
       ) {
         setLegacySyncResult({
           success: summary.errors.length === 0,
-          message: `Mirror sync finished across ${summary.collectionsChecked} collections (${summary.checkedDocs} unique docs). Copied ${summary.copiedToDefault} -> (default), ${summary.copiedToLegacy} -> AI Shared Quota, merged ${summary.mergedCount} conflict(s), skipped ${summary.skippedIdentical} identical.${changedCollections.length > 0 ? ` [${changedCollections.slice(0, 6).join(', ')}${changedCollections.length > 6 ? '…' : ''}]` : ''}${authSuffix}${errorSuffix}`
+          message: `${modeTag} finished across ${summary.collectionsChecked} collections (${summary.checkedDocs} unique docs). Copied ${summary.copiedToDefault} -> (default), ${summary.copiedToLegacy} -> AI Shared Quota, merged ${summary.mergedCount} conflict(s), skipped ${summary.skippedIdentical} identical.${changedCollections.length > 0 ? ` [${changedCollections.slice(0, 6).join(', ')}${changedCollections.length > 6 ? '…' : ''}]` : ''}${authSuffix}${errorSuffix}`
         });
       } else {
         setLegacySyncResult({
           success: summary.errors.length === 0,
-          message: `Both databases are identical across all ${summary.skippedIdentical} checked document(s) in ${summary.collectionsChecked} collections.${authSuffix}${errorSuffix}`
+          message: `${modeTag}: both databases are identical across all ${summary.skippedIdentical} checked document(s) in ${summary.collectionsChecked} collections.${authSuffix}${errorSuffix}`
         });
       }
     } catch (err: any) {
@@ -538,6 +640,117 @@ const AdminSettings: React.FC = () => {
     } finally {
       setSyncingLegacyDb(false);
       setSyncProgress(null);
+    }
+  };
+
+  const handleRebuildStudentAccessDirectory = async () => {
+    setRebuildingIndex(true);
+    setLegacySyncResult(null);
+    try {
+      if (auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch('/.netlify/functions/admin-database-sync', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            ...getDatabaseHeaders(),
+          },
+          body: JSON.stringify({ action: 'rebuild_student_access_index' }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (res.ok && !payload.fallback) {
+          setLegacySyncResult({
+            success: Boolean(payload.ok),
+            message: `Student Access Directory synchronized: indexed ${payload.indexedStudents || 0} student(s) (${payload.hashDocsPrepared || 0} login hashes written: ${payload.wroteDefault || 0} -> (default), ${payload.wroteLegacy || 0} -> AI Shared Quota).${payload.quotaHit ? ' One database hit daily quota.' : ''}`,
+          });
+          return;
+        }
+      }
+
+      // Client fallback (syncs active & standby databases directly)
+      const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
+      const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
+      const merged = new Map<string, Record<string, any>>();
+      for (const targetDb of [db, defaultFirestore === db ? legacyFirestore : defaultFirestore]) {
+        for (const colName of ['individualStudents', 'students'] as const) {
+          const snap = await getDocs(collection(targetDb, colName)).catch(() => null);
+          snap?.docs.forEach((d) => {
+            const prev = merged.get(d.id) || {};
+            const next = d.data() || {};
+            merged.set(d.id, {
+              ...prev,
+              ...next,
+              accessCode: next.accessCode || prev.accessCode || next.passcode || prev.passcode || '',
+              accessCodeHash: next.accessCodeHash || prev.accessCodeHash || '',
+              username: next.username || prev.username || '',
+            });
+          });
+        }
+      }
+      const studentList = Array.from(merged.entries()).map(([id, data]) => ({ id, data }));
+      const syncedCount = await syncStudentsBatchToAccessIndex(defaultFirestore, studentList, {
+        force: true,
+        standbyDb: legacyFirestore,
+      });
+      setLegacySyncResult({
+        success: true,
+        message: `Student Access Directory synchronized across both databases for ${syncedCount} student(s).`,
+      });
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to synchronize student access directory.',
+      });
+    } finally {
+      setRebuildingIndex(false);
+    }
+  };
+
+  const handleCheckDbStatus = async () => {
+    setCheckingDbStatus(true);
+    setLegacySyncResult(null);
+    try {
+      if (auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        const res = await fetch('/.netlify/functions/admin-database-sync', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            ...getDatabaseHeaders(),
+          },
+          body: JSON.stringify({ action: 'status' }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (res.ok && Array.isArray(payload.counts)) {
+          setDbStatusRows(payload.counts);
+          if (payload.defaultQuotaHit || payload.legacyQuotaHit) {
+            const which =
+              payload.defaultQuotaHit && payload.legacyQuotaHit
+                ? 'both databases'
+                : payload.defaultQuotaHit
+                ? '(default)'
+                : 'AI Shared Quota';
+            setLegacySyncResult({
+              success: false,
+              message: `Daily Firestore quota alert detected on ${which}. Switch to the healthy database or wait for the Midnight PT (8:00 AM WAT) reset.`,
+            });
+          }
+          return;
+        }
+      }
+      setLegacySyncResult({
+        success: false,
+        message: 'Live server count verification requires the live deployment endpoint.',
+      });
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Could not check database counts.',
+      });
+    } finally {
+      setCheckingDbStatus(false);
     }
   };
 
@@ -1548,11 +1761,31 @@ const AdminSettings: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleMirrorSyncDatabases('both')}
-                      disabled={syncingLegacyDb}
+                      disabled={syncingLegacyDb || rebuildingIndex}
                       className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {syncingLegacyDb ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                       <span>{syncingLegacyDb ? 'Mirroring Databases...' : 'Two-Way Mirror Sync'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRebuildStudentAccessDirectory}
+                      disabled={rebuildingIndex || syncingLegacyDb}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {rebuildingIndex ? <Loader2 size={14} className="animate-spin" /> : <Shield size={14} />}
+                      <span>{rebuildingIndex ? 'Syncing Access Codes...' : 'Sync Student Access Directory'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCheckDbStatus}
+                      disabled={checkingDbStatus || syncingLegacyDb}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {checkingDbStatus ? <Loader2 size={14} className="animate-spin" /> : <Database size={14} />}
+                      <span>{checkingDbStatus ? 'Checking...' : 'Check DB Counts & Quota'}</span>
                     </button>
 
                     <button
@@ -1564,6 +1797,63 @@ const AdminSettings: React.FC = () => {
                       <span>Export Student Credentials CSV</span>
                     </button>
                   </div>
+
+                  {dbStatusRows && (
+                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
+                      <table className="w-full text-[11px] text-left">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                            <th className="py-1.5 pr-3 font-semibold">Collection</th>
+                            <th className="py-1.5 px-3 font-semibold">(default)</th>
+                            <th className="py-1.5 px-3 font-semibold">AI Shared Quota</th>
+                            <th className="py-1.5 pl-3 font-semibold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {dbStatusRows.map((row) => {
+                            const matched =
+                              row.defaultCount >= 0 &&
+                              row.legacyCount >= 0 &&
+                              row.defaultCount === row.legacyCount;
+                            return (
+                              <tr key={row.collection}>
+                                <td className="py-1.5 pr-3 font-mono text-slate-800 dark:text-slate-200">
+                                  {row.collection}
+                                </td>
+                                <td className="py-1.5 px-3 font-mono">
+                                  {row.defaultQuotaHit ? (
+                                    <span className="text-[#B91C1C] font-semibold">Quota Hit</span>
+                                  ) : row.defaultCount >= 0 ? (
+                                    row.defaultCount
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-3 font-mono">
+                                  {row.legacyQuotaHit ? (
+                                    <span className="text-[#B91C1C] font-semibold">Quota Hit</span>
+                                  ) : row.legacyCount >= 0 ? (
+                                    row.legacyCount
+                                  ) : (
+                                    '—'
+                                  )}
+                                </td>
+                                <td className="py-1.5 pl-3 font-semibold">
+                                  {row.defaultQuotaHit || row.legacyQuotaHit ? (
+                                    <span className="text-[#B91C1C]">Quota Reached</span>
+                                  ) : matched ? (
+                                    <span className="text-[#14284B] dark:text-slate-200">In Sync</span>
+                                  ) : (
+                                    <span className="text-[#B91C1C]">Needs Sync</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
 
                   {/* Scope selector so admins can sync all groups or minimize reads by selecting specific groups */}
                   <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-2.5">

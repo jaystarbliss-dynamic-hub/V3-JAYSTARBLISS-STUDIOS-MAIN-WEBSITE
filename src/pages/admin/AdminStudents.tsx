@@ -25,7 +25,7 @@ import {
 } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
 import {
   type ProgramRecord,
@@ -1058,7 +1058,7 @@ const AdminStudents: React.FC = () => {
           email: form.email.trim().toLowerCase(),
           name: form.fullName.trim(),
         }),
-        syncStudentAccessIndexEntry(db, studentDocRef.id, payload),
+        syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, studentDocRef.id, payload),
       ];
       if (form.studentType === 'parent' && form.parentId) {
         const parentArrayPatch = {
@@ -1199,7 +1199,7 @@ const AdminStudents: React.FC = () => {
 
       const indexDocId = targetStdId || targetIndId || student.id;
       writeOps.push(
-        syncStudentAccessIndexEntry(db, indexDocId, {
+        syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), indexDocId, {
           ...updatePayload,
           username: student.username,
           fullName: student.fullName,

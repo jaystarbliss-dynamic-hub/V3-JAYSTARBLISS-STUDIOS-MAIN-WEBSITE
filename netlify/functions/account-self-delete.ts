@@ -1,6 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb, getAllAdminDbs, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, getAllAdminDbs, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { getUserRecord, isPrivilegedRole, normaliseRole } from "../../api/_lib/billing";
 
 const json = (statusCode: number, body: Record<string, any>) => ({
@@ -31,6 +31,7 @@ function hasParentAssociation(record: Record<string, any> | null | undefined): b
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod === "OPTIONS") {
     return { statusCode: 204, body: "" };
   }

@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import type { QuerySnapshot } from 'firebase-admin/firestore';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
 
@@ -10,6 +10,7 @@ const assignmentFields = ['tutorId', 'staffId', 'assignedTutorId', 'assignedStaf
 const assignmentCollections = ['tutorAssignments', 'staffAssignments', 'studentAssignments', 'learnerAssignments'];
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     if (event.httpMethod !== 'GET' && event.httpMethod !== 'POST') {
       return json(405, { error: 'Method Not Allowed' });

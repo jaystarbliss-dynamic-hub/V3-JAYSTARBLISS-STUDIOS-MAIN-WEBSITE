@@ -1,7 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { randomBytes } from 'node:crypto';
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { sendDirectClientEmail, createPortalNotification } from '../../api/_lib/email';
 import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
 import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
@@ -20,6 +20,7 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
 });
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
 
   if (!hasAdminAuth() || !hasAdminDb()) {

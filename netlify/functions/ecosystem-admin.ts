@@ -1,6 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   BUILD_BUDS_APP_ID,
   ECOSYSTEM_API_VERSION,
@@ -148,6 +148,7 @@ async function authenticateAdmin(event: any): Promise<
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod === "OPTIONS") {
     return jsonResponse(event, 204, {});
   }

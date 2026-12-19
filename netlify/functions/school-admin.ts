@@ -1,6 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { getUserRecord, normaliseRole } from "../../api/_lib/billing";
 import { notifyBuildBudsSchoolLifecycle } from "../../api/_lib/ecosystem/firestore-adapters";
 
@@ -72,6 +72,7 @@ async function deleteQueryResults(
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") {
     return response(405, { error: "Method Not Allowed" });
   }

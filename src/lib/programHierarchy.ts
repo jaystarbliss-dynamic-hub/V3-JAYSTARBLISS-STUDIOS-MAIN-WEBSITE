@@ -2,6 +2,8 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
+  query,
   setDoc,
   updateDoc,
   addDoc,
@@ -1854,7 +1856,7 @@ async function fetchProgramsMapFromFirestore(): Promise<Map<string, ProgramRecor
   const dbs = getAllClientDatabases();
   const snaps = await Promise.all(
     dbs.map((database) =>
-      getDocs(collection(database, 'programs')).catch(() => ({ docs: [] } as any))
+      getDocs(query(collection(database, 'programs'), limit(300))).catch(() => ({ docs: [] } as any))
     )
   );
   // Process standby first, primary `db` last so primary wins on conflict
@@ -3641,7 +3643,7 @@ export async function executeAuthorisedHierarchyMigration(
 export async function fetchTutorProgramProposals(
   tutorUid?: string
 ): Promise<TutorProgramProposal[]> {
-  const snap = await getDocs(collection(db, 'programProposals')).catch(() => ({ docs: [] } as any));
+  const snap = await getDocs(query(collection(db, 'programProposals'), limit(200))).catch(() => ({ docs: [] } as any));
   const list: TutorProgramProposal[] = snap.docs.map((d: any) => {
     const raw = d.data() || {};
     return {

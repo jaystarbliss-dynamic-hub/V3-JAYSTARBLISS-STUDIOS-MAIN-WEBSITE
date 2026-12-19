@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -63,6 +63,7 @@ function validateQuestion(value: any) {
 }
 
 export const handler: Handler = async event => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     const c = await caller(event);
     if (!adminRoles.includes(c.role) && !tutorRoles.includes(c.role)) return json(403, { error: "Only tutors and Super Admins can manage the question bank." });

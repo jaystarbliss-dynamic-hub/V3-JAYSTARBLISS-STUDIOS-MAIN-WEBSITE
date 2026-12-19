@@ -13,7 +13,7 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, getDatabaseHeaders } from '../../lib/firebase';
 import {
   ACTIVE_CURRICULUM_VERSION,
   ALL_BUILTIN_CODING_LAB_LEVELS,
@@ -116,6 +116,7 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
+    ...getDatabaseHeaders(),
   };
 }
 

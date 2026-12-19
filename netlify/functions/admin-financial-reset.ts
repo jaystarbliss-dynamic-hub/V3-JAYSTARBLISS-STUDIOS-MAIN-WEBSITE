@@ -2,7 +2,7 @@ import type { Handler } from "@netlify/functions";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { adminAuth, adminDb, getAdminApp, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, getAdminApp, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { getUserRecord, normaliseRole } from "../../api/_lib/billing";
 import { detectPaystackKeyEnvironment } from "../../api/_lib/paystack-policy";
 import {
@@ -472,6 +472,7 @@ async function deleteLegacyFirestoreBackups(
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") {
     return json(405, { error: "Method Not Allowed" });
   }

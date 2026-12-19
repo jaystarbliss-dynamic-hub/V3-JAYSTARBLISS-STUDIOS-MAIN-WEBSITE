@@ -16,8 +16,9 @@ import {
   updateProfile,
   sendEmailVerification,
 } from 'firebase/auth';
-import { collection, doc, getDocs, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { cachedRead } from '../lib/firestoreReadCache';
 import { CANONICAL_CLASSES } from '../lib/classes';
 import { useTheme } from '../contexts/ThemeContext';
 import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
@@ -136,19 +137,22 @@ export const SchoolPartnershipV2: React.FC = () => {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    getDocs(collection(db, 'programs'))
-      .then((snap) => {
-        const list: ProgramOption[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          if (data.status === 'ACTIVE' || !data.status) {
-            list.push({
-              id: d.id,
-              title: data.title || data.name || 'Program',
-              category: data.primaryCategory || data.category || 'Curriculum',
-            });
-          }
-        });
+    cachedRead('public_partnership_programs_v1', 10 * 60 * 1000, async () => {
+      const snap = await getDocs(query(collection(db, 'programs'), limit(200)));
+      const list: ProgramOption[] = [];
+      snap.forEach((d) => {
+        const data = d.data();
+        if (data.status === 'ACTIVE' || !data.status) {
+          list.push({
+            id: d.id,
+            title: data.title || data.name || 'Program',
+            category: data.primaryCategory || data.category || 'Curriculum',
+          });
+        }
+      });
+      return list;
+    })
+      .then((list) => {
         if (list.length > 0) {
           setPrograms(list);
           if (incomingProgramId || incomingProgramSlug) {

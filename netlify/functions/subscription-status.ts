@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth } from "../../api/_lib/firebase-admin";
+import { adminAuth, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { extractBearerToken, resolveEntitlementForUser } from "../../api/_lib/subscription-service";
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -12,6 +12,7 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
 });
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "GET") {
     return json(405, { error: "Method Not Allowed" });
   }

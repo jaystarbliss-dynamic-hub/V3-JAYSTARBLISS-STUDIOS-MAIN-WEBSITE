@@ -1,6 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { randomUUID } from "node:crypto";
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   getUserRecord,
   isActiveRecord,
@@ -155,6 +155,7 @@ async function fetchLivePaystackSnapshot(): Promise<{
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (!["GET", "POST"].includes(event.httpMethod)) {
     return json(405, { error: "Method Not Allowed" });
   }

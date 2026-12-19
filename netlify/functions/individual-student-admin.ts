@@ -1,6 +1,6 @@
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import {
   createAgreementVersionSnapshot,
   isPlatformAdminRole,
@@ -66,6 +66,7 @@ function buildDefaultStudentAgreementHtml(params: {
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     if (event.httpMethod !== 'POST') {
       return json(405, { error: 'Method Not Allowed' });

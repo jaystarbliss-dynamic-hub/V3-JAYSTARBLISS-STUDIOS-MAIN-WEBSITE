@@ -13,7 +13,8 @@ import {
   where,
   type Firestore,
 } from 'firebase/firestore';
-import { db, getAllClientDatabases } from './firebase';
+import { db, getAllClientDatabases, getStandbyFirestore } from './firebase';
+import { syncStudentAccessIndexEntryAcrossDbs } from './studentAccessIndex';
 import {
   type ProgramDeliveryOption,
   type ProgramRecord,
@@ -549,8 +550,8 @@ export async function approveStudentEnrollmentRequest(
 
   // 1. Write active student record across both `students` and `individualStudents`
   const dbs = getAllClientDatabases();
-  await Promise.all(
-    dbs.flatMap((database: Firestore) => [
+  await Promise.all([
+    ...dbs.flatMap((database: Firestore) => [
       setDoc(doc(database, 'students', studentRecordId), sharedStudentPayload, { merge: true }),
       setDoc(
         doc(database, 'individualStudents', studentRecordId),
@@ -560,8 +561,9 @@ export async function approveStudentEnrollmentRequest(
         },
         { merge: true }
       ),
-    ])
-  );
+    ]),
+    syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), studentRecordId, sharedStudentPayload),
+  ]);
 
   // Mirror to `users/{studentFirebaseUid}` only if the student has a real Firebase Auth account
   if (studentFirebaseUid) {

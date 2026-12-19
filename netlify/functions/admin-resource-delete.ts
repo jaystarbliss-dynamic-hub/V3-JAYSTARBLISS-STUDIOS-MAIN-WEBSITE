@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, getAdminDatabases, hasAdminAuth } from "../../api/_lib/firebase-admin";
+import { adminAuth, getAdminDatabases, hasAdminAuth, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 
 const ALLOWED_RESOURCE_COLLECTIONS = new Set([
   "resources",
@@ -48,6 +48,7 @@ const getToken = (event: any) => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
 
   try {

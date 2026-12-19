@@ -1,6 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { randomBytes } from "node:crypto";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 
 const ADMIN_ROLES = new Set(["super_admin", "cms_admin", "academic_admin", "finance_admin", "content_admin", "education_admin", "services_admin"]);
 const ROLE_ALIASES: Record<string, string> = {
@@ -36,6 +36,7 @@ const getTemporaryPassword = () => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
 
   try {

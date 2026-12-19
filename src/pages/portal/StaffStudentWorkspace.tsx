@@ -19,7 +19,7 @@ import {
   School,
   UserRound,
 } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db, getAllClientDatabases } from '../../lib/firebase';
 import { academicApiWithFallback as api } from '../../lib/academicFallback';
 import {
@@ -183,14 +183,21 @@ const StaffStudentWorkspace: React.FC = () => {
         for (const dbInstance of dbs) {
           const [jdiSnap, schoolExamsSnap, assignmentsSnap, attemptsSnap, submissionsSnap] =
             await Promise.all([
-              getDocs(collection(dbInstance, 'jdiExams')).catch(() => ({ docs: [] } as any)),
-              getDocs(collection(dbInstance, 'schoolExams')).catch(() => ({ docs: [] } as any)),
-              getDocs(collection(dbInstance, 'assignments')).catch(() => ({ docs: [] } as any)),
-              getDocs(collection(dbInstance, 'jdiExamAttempts')).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(dbInstance, 'jdiExams'), limit(150))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(dbInstance, 'schoolExams'), limit(150))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(dbInstance, 'assignments'), limit(150))).catch(() => ({ docs: [] } as any)),
+              getDocs(
+                query(
+                  collection(dbInstance, 'jdiExamAttempts'),
+                  where('studentId', '==', student.id),
+                  limit(100)
+                )
+              ).catch(() => ({ docs: [] } as any)),
               getDocs(
                 query(
                   collection(dbInstance, 'assignmentSubmissions'),
-                  where('studentId', '==', student.id)
+                  where('studentId', '==', student.id),
+                  limit(100)
                 )
               ).catch(() => ({ docs: [] } as any)),
             ]);

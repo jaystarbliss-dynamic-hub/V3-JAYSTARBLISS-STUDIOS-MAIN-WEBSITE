@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Download, FileText, Image as ImageIcon, Loader2, UserPlus, Printer, ShieldCheck, Check, Copy } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, getDatabaseHeaders, getStandbyFirestore } from '../../lib/firebase';
 import { collection, getDocs, doc, getDoc, setDoc, addDoc, serverTimestamp, query, limit } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, normalizeClassName } from '../../lib/classes';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 
 const generateAccessCode = (length = 8) => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -113,7 +113,7 @@ const SchoolStudentOnboarding: React.FC = () => {
           const token = await auth.currentUser.getIdToken();
           const response = await fetch('/.netlify/functions/school-student-onboard', {
             method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...getDatabaseHeaders() },
             body: JSON.stringify({ ...form, class: canonicalClass, fullName: trimmedName, username: cleanUsername, programId, programName }),
           });
           const contentType = response.headers.get('content-type') || '';
@@ -194,7 +194,7 @@ const SchoolStudentOnboarding: React.FC = () => {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp()
           }, { merge: true }),
-          syncStudentAccessIndexEntry(db, studentId, studentRecord),
+          syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), studentId, studentRecord),
         ]);
 
         // Write to enrollments

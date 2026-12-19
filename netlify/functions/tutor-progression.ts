@@ -1,5 +1,5 @@
 import { Handler } from "@netlify/functions";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   assertZeroFinancialMutation,
   evaluateAllStudentSeriesProgressions,
@@ -181,6 +181,7 @@ function normalizeStringArray(raw: unknown): string[] {
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") {
     return jsonResponse(405, { error: "Method Not Allowed" });
   }

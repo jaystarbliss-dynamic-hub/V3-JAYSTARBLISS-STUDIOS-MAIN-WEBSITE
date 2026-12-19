@@ -262,16 +262,13 @@ export const SubscriptionEntitlementProvider: React.FC<{
     if (targetUid) {
       subscribeDoc(doc(db, 'users', targetUid));
       if (normalizedRole === 'student') {
-        subscribeQuery(query(collection(db, 'students'), where('firebaseUid', '==', targetUid), limit(5)));
-        subscribeQuery(query(collection(db, 'individualStudents'), where('firebaseUid', '==', targetUid), limit(5)));
-        subscribeQuery(query(collection(db, 'students'), where('userId', '==', targetUid), limit(5)));
-        subscribeQuery(query(collection(db, 'individualStudents'), where('userId', '==', targetUid), limit(5)));
+        const directId = sessionStudentDocId || targetUid;
+        subscribeDoc(doc(db, 'students', directId));
+        subscribeDoc(doc(db, 'individualStudents', directId));
       }
       if (normalizedRole === 'parent') {
-        subscribeQuery(query(collection(db, 'billingSubscriptions'), where('parentId', '==', targetUid), limit(100)));
-        subscribeQuery(query(collection(db, 'students'), where('parentId', '==', targetUid), limit(50)));
-        subscribeQuery(query(collection(db, 'individualStudents'), where('parentId', '==', targetUid), limit(50)));
-        subscribeQuery(query(collection(db, 'programme_enrollments'), where('parentId', '==', targetUid), limit(100)));
+        subscribeQuery(query(collection(db, 'billingSubscriptions'), where('parentId', '==', targetUid), limit(25)));
+        subscribeQuery(query(collection(db, 'programme_enrollments'), where('parentId', '==', targetUid), limit(25)));
       }
     }
     const extraStudentDocId =

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { auth, db, getAllClientDatabases } from "../../lib/firebase";
+import { auth, db, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
 import {
   collection,
   getDocs,
@@ -11,9 +11,11 @@ import {
   arrayUnion,
   serverTimestamp,
   getDoc,
+  limit,
   query,
   where,
 } from "firebase/firestore";
+import { cachedRead } from "../../lib/firestoreReadCache";
 import { createZip } from "../../modules/examinations/zip";
 import { createXlsx } from "../../modules/examinations/xlsx";
 import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
@@ -719,6 +721,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
           },
           body: JSON.stringify({
             action: "activate",
@@ -1093,9 +1096,9 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
 
         const schoolDocMap = new Map<string, any>();
         for (const dbInstance of getAllClientDatabases()) {
-          const snap = await getDocs(collection(dbInstance, "schools")).catch(
-            () => ({ docs: [] } as any)
-          );
+          const snap = await cachedRead("exam_history_schools_v1", 5 * 60 * 1000, () =>
+            getDocs(query(collection(dbInstance, "schools"), limit(200)))
+          ).catch(() => ({ docs: [] } as any));
           snap.docs?.forEach((d: any) => {
             if (!schoolDocMap.has(d.id)) {
               schoolDocMap.set(d.id, d.data());
@@ -1277,7 +1280,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
             const url =
               "/.netlify/functions/jdi-exam-management?schoolId=" +
               encodeURIComponent(schoolId || "");
-            const r = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+            const r = await fetch(url, { headers: { Authorization: "Bearer " + token, ...getDatabaseHeaders() } });
             const d = await r.json().catch(() => ({}));
             if (r.status === 503 || d?.fallback) {
               serverManagementUnavailableRef.current = true;
@@ -1423,12 +1426,12 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
       const [schoolExamSnaps, jdiExamSnaps] = await Promise.all([
         Promise.all(
           dbInstances.map((dbInst) =>
-            getDocs(collection(dbInst, "schoolExams")).catch(() => ({ docs: [] } as any))
+            getDocs(query(collection(dbInst, "schoolExams"), limit(250))).catch(() => ({ docs: [] } as any))
           )
         ),
         Promise.all(
           dbInstances.map((dbInst) =>
-            getDocs(collection(dbInst, "jdiExams")).catch(() => ({ docs: [] } as any))
+            getDocs(query(collection(dbInst, "jdiExams"), limit(250))).catch(() => ({ docs: [] } as any))
           )
         ),
       ]);
@@ -1499,7 +1502,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
 
       const attemptSnaps = await Promise.all(
         dbInstances.map((dbInst) =>
-          getDocs(collection(dbInst, "jdiExamAttempts")).catch(() => ({ docs: [] } as any))
+          getDocs(query(collection(dbInst, "jdiExamAttempts"), limit(300))).catch(() => ({ docs: [] } as any))
         )
       );
 
@@ -1919,7 +1922,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/jdi-exam-management", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...getDatabaseHeaders() },
             body: JSON.stringify({
               examId: reviewModalAttempt.examId,
               attemptId: reviewModalAttempt.id,
@@ -2026,7 +2029,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch("/.netlify/functions/jdi-exam-management", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...getDatabaseHeaders() },
             body: JSON.stringify({
               examId: attempt.examId,
               attemptId: attempt.id,
@@ -2099,7 +2102,7 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
         if (token) {
           fetch("/.netlify/functions/jdi-exam-management", {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token, ...getDatabaseHeaders() },
             body: JSON.stringify({
               examId: attempt.examId,
               attemptId: attempt.id,

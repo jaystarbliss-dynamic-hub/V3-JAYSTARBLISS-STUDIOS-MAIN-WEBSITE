@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth } from "../../api/_lib/firebase-admin";
+import { adminAuth, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import { getPaymentConfig, getUserRecord, normaliseRole } from "../../api/_lib/billing";
 
 const tokenFromEvent = (event: any) => {
@@ -8,6 +8,7 @@ const tokenFromEvent = (event: any) => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "GET") return { statusCode: 405, body: "Method Not Allowed" };
   try {
     const token = tokenFromEvent(event);

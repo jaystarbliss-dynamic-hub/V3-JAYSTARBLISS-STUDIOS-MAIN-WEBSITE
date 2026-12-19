@@ -30,11 +30,12 @@ import {
   generateAccessPassPdf,
   generateBulkCredentialsByGradePdf,
 } from '../../lib/pdf/accessPassPdfGenerator';
-import { auth, db, getClientDatabases, getStandbyFirestore } from '../../lib/firebase';
+import { auth, db, getClientDatabases, getDatabaseHeaders, getStandbyFirestore } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, normalizeClassName, formatNormalizedClassDisplay } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 
 type Student = { 
   id: string; 
@@ -256,7 +257,7 @@ const SchoolRoster: React.FC = () => {
         try {
           const token = await auth.currentUser.getIdToken(true);
           const response = await fetch('/.netlify/functions/school-students' + (targetSchoolId ? `?schoolId=${encodeURIComponent(targetSchoolId)}` : ''), {
-            headers: { Authorization: `Bearer ${token}` }
+            headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() }
           });
           const result = await response.json().catch(() => ({}));
           if (response.ok && Array.isArray(result.students)) {
@@ -489,7 +490,7 @@ const SchoolRoster: React.FC = () => {
       const token = await auth.currentUser.getIdToken(true);
       const response = await fetch('/.netlify/functions/school-student-status', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
         body: JSON.stringify({ studentId: student.id, action })
       });
       const result = await response.json().catch(() => ({}));
@@ -526,7 +527,7 @@ const SchoolRoster: React.FC = () => {
           const token = await auth.currentUser.getIdToken(true);
           const response = await fetch('/.netlify/functions/student-credential-issue', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
             body: JSON.stringify({ studentId: student.id })
           });
           const result = await response.json().catch(() => ({}));
@@ -576,6 +577,10 @@ const SchoolRoster: React.FC = () => {
         }),
         setDoc(doc(standbyDb, 'individualStudents', student.id), payload, { merge: true }).catch(() => null),
         setDoc(doc(standbyDb, 'students', student.id), payload, { merge: true }).catch(() => null),
+        syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, student.id, {
+          ...student,
+          ...payload,
+        }),
       ]);
 
       // If student has a linked firebaseUid, update users collection across both databases

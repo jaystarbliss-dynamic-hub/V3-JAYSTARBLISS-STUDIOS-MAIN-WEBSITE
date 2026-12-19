@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   recordPaymentAttemptVerificationState,
   reconcileReversedCharge,
@@ -28,6 +28,7 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
 });
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
   try {
     const token = getToken(event);

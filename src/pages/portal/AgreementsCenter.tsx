@@ -286,8 +286,8 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
     if (!isAdmin) return;
     try {
       const [schoolsSnap, usersSnap] = await Promise.all([
-        getDocs(collection(db, 'schools')),
-        getDocs(collection(db, 'users')),
+        getDocs(query(collection(db, 'schools'), limit(200))),
+        getDocs(query(collection(db, 'users'), limit(300))),
       ]);
 
       const options: RecipientOption[] = [];

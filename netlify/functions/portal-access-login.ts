@@ -1,9 +1,6 @@
 import type { Handler } from "@netlify/functions";
 import { adminAuth, adminDb, getAdminDatabases, getDefaultAdminDb, getLegacyNamedAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
-  STUDENT_CODE_FIELDS,
-  STUDENT_HASH_FIELDS,
-  STUDENT_USERNAME_FIELDS,
   buildServerStudentAccessIndexEntry,
   buildStudentCodeHashes,
   buildStudentCodeVariants,
@@ -306,9 +303,53 @@ async function findStudent(identifier: string, suppliedCode: string, db: Firebas
 
   const collections = ["individualStudents", "students", "users"];
 
-  // Step 1: Fast primary indexed lookup by username / email
+  // Step 0: O(1) SHA-256 studentAccessIndex lookup (1-2 single-doc reads total!)
+  // Checks both standard (identifier + code) and swapped (code + identifier) pairs.
+  const indexLookupPairs: Array<{ effCode: string; effId: string }> = [
+    { effCode: code, effId: raw },
+  ];
+  if (raw && raw !== code) {
+    indexLookupPairs.push({ effCode: raw, effId: code });
+  }
+  const checkedHashes = new Set<string>();
+  let indexLookupQuotaError: any = null;
+  for (const pair of indexLookupPairs) {
+    const hashes = buildStudentCodeHashes(pair.effCode);
+    for (const codeHash of hashes) {
+      if (!codeHash || checkedHashes.has(codeHash)) continue;
+      checkedHashes.add(codeHash);
+      try {
+        const idxSnap = await db.collection("studentAccessIndex").doc(codeHash).get();
+        if (!idxSnap.exists) continue;
+        const idxData = idxSnap.data() || {};
+        const docId = String(idxData.studentDocId || "").trim();
+        if (!docId) continue;
+        const [stdSnap, indSnap] = await Promise.all([
+          db.collection("students").doc(docId).get().catch(() => null),
+          db.collection("individualStudents").doc(docId).get().catch(() => null),
+        ]);
+        if (stdSnap?.exists) addCandidate(stdSnap);
+        if (indSnap?.exists) addCandidate(indSnap);
+        await enrichCandidates();
+        const fastMatched = chooseMatch();
+        if (fastMatched) return fastMatched;
+      } catch (err: any) {
+        const errText = `${err?.code || ""} ${err?.message || ""}`.toLowerCase();
+        if (errText.includes("resource-exhausted") || errText.includes("quota")) {
+          indexLookupQuotaError = err;
+          break;
+        }
+      }
+    }
+    if (indexLookupQuotaError) break;
+  }
+  if (indexLookupQuotaError) {
+    throw indexLookupQuotaError;
+  }
+
+  // Step 1: Fast primary indexed lookup by username / email (bounded to canonical fields)
   const primarySpecs: Array<{ collectionName: string; field: string; value: string }> = [];
-  for (const collectionName of collections) {
+  for (const collectionName of ["individualStudents", "students"]) {
     primarySpecs.push({ collectionName, field: "username", value: username });
     if (raw && raw !== username) {
       primarySpecs.push({ collectionName, field: "username", value: raw });
@@ -316,7 +357,7 @@ async function findStudent(identifier: string, suppliedCode: string, db: Firebas
   }
   if (email.includes("@")) {
     primarySpecs.push(
-      ...collections.map((collectionName) => ({
+      ...["individualStudents", "students", "users"].map((collectionName) => ({
         collectionName,
         field: "email",
         value: email,
@@ -327,120 +368,62 @@ async function findStudent(identifier: string, suppliedCode: string, db: Firebas
   let matched = await search(primarySpecs);
   if (matched) return matched;
 
-  // Step 2: Fast O(1) indexed lookup by submitted access code and its canonical hashes.
-  // Scales beyond 500+ students and recovers records whose username had unusual casing/punctuation.
-  // chooseMatch() still requires BOTH the access code AND identifier to match the same student.
-  const codeVariants = buildStudentCodeVariants(code);
-  const codeHashes = buildStudentCodeHashes(code);
+  // Step 2: Lean indexed lookup by canonical accessCode / accessCodeHash on student collections
+  const codeVariants = buildStudentCodeVariants(code).slice(0, 3);
+  const codeHashes = buildStudentCodeHashes(code).slice(0, 2);
   const codeSpecs: Array<{ collectionName: string; field: string; value: string }> = [];
-  for (const collectionName of collections) {
-    for (const field of STUDENT_CODE_FIELDS) {
-      for (const value of codeVariants) {
-        codeSpecs.push({ collectionName, field, value });
-      }
+  for (const collectionName of ["individualStudents", "students"]) {
+    for (const value of codeVariants) {
+      codeSpecs.push({ collectionName, field: "accessCode", value });
     }
-    for (const field of STUDENT_HASH_FIELDS) {
-      for (const value of codeHashes) {
-        codeSpecs.push({ collectionName, field, value });
-      }
+    for (const value of codeHashes) {
+      codeSpecs.push({ collectionName, field: "accessCodeHash", value });
     }
   }
 
   matched = await search(codeSpecs);
   if (matched) return matched;
 
-  // Step 3: Extended compatibility lookup (legacy field names, casing/@ variants, full name, swapped inputs)
+  // Step 3: Compact legacy compatibility lookup (alternate casing/@ variants, users username, passcode field)
   const titleName = toTitleCase(raw);
   const identifierForms = [
     ...new Set(
       [
-        raw,
-        raw.toLowerCase(),
-        raw.toUpperCase(),
-        titleName,
-        username,
         username.toUpperCase(),
         username ? `@${username}` : "",
-        username ? `@${username.toUpperCase()}` : "",
+        titleName !== raw ? titleName : "",
       ].filter(Boolean)
     ),
   ];
-  const legacySpecs: Array<{ collectionName: string; field: string; value: string }> = [];
-
+  const legacySpecs: Array<{ collectionName: string; field: string; value: string }> = [
+    { collectionName: "users", field: "username", value: username },
+  ];
   for (const collectionName of ["individualStudents", "students"]) {
-    for (const field of STUDENT_USERNAME_FIELDS) {
-      for (const value of identifierForms) legacySpecs.push({ collectionName, field, value });
+    for (const value of identifierForms) {
+      legacySpecs.push({ collectionName, field: "username", value });
     }
-    if (email.includes("@")) {
-      for (const field of ["email", "studentEmail"]) legacySpecs.push({ collectionName, field, value: email });
-    }
-    for (const field of ["fullName", "studentName", "name"]) {
-      for (const value of [...new Set([raw, raw.toLowerCase(), raw.toUpperCase(), titleName])]) {
-        legacySpecs.push({ collectionName, field, value });
+    if (raw.length >= 3) {
+      legacySpecs.push({ collectionName, field: "fullName", value: raw });
+      if (titleName !== raw) {
+        legacySpecs.push({ collectionName, field: "fullName", value: titleName });
       }
     }
-  }
-  for (const field of STUDENT_USERNAME_FIELDS) {
-    for (const value of identifierForms) legacySpecs.push({ collectionName: "users", field, value });
-  }
-  if (email.includes("@")) legacySpecs.push({ collectionName: "users", field: "email", value: email });
-
-  // Also handle swapped-input lookup (access code pasted into username box) and extra code/hash fields
-  const rawCodeVariants = buildStudentCodeVariants(raw);
-  const rawCodeHashes = buildStudentCodeHashes(raw);
-  for (const collectionName of collections) {
-    for (const field of STUDENT_CODE_FIELDS) {
-      for (const value of rawCodeVariants) {
-        legacySpecs.push({ collectionName, field, value });
-      }
-    }
-    for (const field of STUDENT_HASH_FIELDS) {
-      for (const value of rawCodeHashes) {
-        legacySpecs.push({ collectionName, field, value });
-      }
+    for (const value of codeVariants.slice(0, 2)) {
+      legacySpecs.push({ collectionName, field: "passcode", value });
     }
   }
 
   matched = await search(legacySpecs);
   if (matched) return matched;
 
-  // Step 4: Direct document-ID lookup
+  // Step 4: Direct document-ID lookup (O(1) single-doc reads)
   const directIds = [...new Set([raw, username].filter(Boolean))];
-  for (const collectionName of collections) {
+  for (const collectionName of ["individualStudents", "students"]) {
     for (const docId of directIds) {
       try {
         const snap = await db.collection(collectionName).doc(docId).get();
-        if (collectionName === "users") await addUserProfile(snap);
-        else addCandidate(snap);
+        addCandidate(snap);
       } catch {}
-    }
-  }
-  await enrichCandidates();
-  matched = chooseMatch();
-  if (matched) return matched;
-
-  // Step 5: Filtered last-resort scan for legacy records with unexpected formatting.
-  // Filters in memory BEFORE adding/enriching to avoid N+1 Firestore round-trips or timeouts.
-  const scanResults = await Promise.all(
-    collections.map(async (collectionName) => {
-      try {
-        const scanLimit = collectionName === "users" ? 500 : 1000;
-        return { collectionName, snapshot: await db.collection(collectionName).limit(scanLimit).get() };
-      } catch {
-        return { collectionName, snapshot: null };
-      }
-    })
-  );
-  for (const result of scanResults) {
-    if (!result.snapshot) continue;
-    for (const snap of result.snapshot.docs) {
-      const data = snap.data() || {};
-      const relevant =
-        matchesStudentCredentials([data], code, raw) ||
-        matchesStudentIdentifier([data], raw, snap.id);
-      if (!relevant) continue;
-      if (result.collectionName === "users") await addUserProfile(snap);
-      else addCandidate(snap);
     }
   }
   await enrichCandidates();
@@ -579,13 +562,18 @@ export const handler: Handler = async (event) => {
       }
 
       if (!candidate && successfulDbLookups === 0) {
+        const quotaExhausted = dbErrors.some((e) =>
+          /resource[-_ ]?exhausted|quota/i.test(String(e))
+        );
         console.error("[portal-access-login] All Firestore database lookups failed:", dbErrors);
         return {
           statusCode: 503,
           headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
           body: JSON.stringify({
-            error: "Student sign-in service is temporarily unable to reach the directory. Please try again shortly or notify your administrator.",
-            code: "DIRECTORY_UNAVAILABLE",
+            error: quotaExhausted
+              ? "The database daily read quota has been reached. Please switch to the standby database in Admin Settings or retry after the Midnight PT (8:00 AM WAT) quota reset."
+              : "Student sign-in service is temporarily unable to reach the directory. Please try again shortly or notify your administrator.",
+            code: quotaExhausted ? "QUOTA_EXHAUSTED" : "DIRECTORY_UNAVAILABLE",
           }),
         };
       }
@@ -720,12 +708,14 @@ export const handler: Handler = async (event) => {
       });
       if (accessIndexEntry) {
         await Promise.all(
-          accessIndexEntry.codeHashes.map((h) =>
-            activeDb
-              .collection("studentAccessIndex")
-              .doc(h)
-              .set(accessIndexEntry.payload, { merge: true })
-              .catch(() => undefined)
+          allDbs.flatMap((targetDb) =>
+            accessIndexEntry.codeHashes.map((h) =>
+              targetDb
+                .collection("studentAccessIndex")
+                .doc(h)
+                .set(accessIndexEntry.payload, { merge: true })
+                .catch(() => undefined)
+            )
           )
         );
       }

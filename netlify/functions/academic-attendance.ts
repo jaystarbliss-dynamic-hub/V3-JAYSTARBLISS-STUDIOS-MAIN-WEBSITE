@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
 import { buildAttendanceRecordKey } from '../../api/_lib/jdi-assessment';
 
@@ -78,6 +78,7 @@ const user = async (uid: string) => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   try {
     const raw = token(event);
     if (!raw) return json(401, { error: 'Authentication required.' });

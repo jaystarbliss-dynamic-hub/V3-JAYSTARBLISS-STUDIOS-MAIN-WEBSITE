@@ -1,8 +1,88 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  adminDb,
+  applyRequestDatabaseHeader,
+  getActiveAdminDatabaseId,
+  getDefaultAdminDb,
+  getLegacyNamedAdminDb,
+} from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { enforceEntitlementOrLock } from "../../api/_lib/subscription-service";
+
+// Short-lived per-database exam catalog cache (60s TTL) to avoid reading 500+ exam docs
+// on every single student portal visit while staying immediately fresh after any exam mutation.
+const EXAM_CATALOG_CACHE_TTL_MS = 60 * 1000;
+const examCatalogCache = new Map<
+  string,
+  {
+    fetchedAt: number;
+    jdiDocs: Array<{ id: string; data: Record<string, any> }>;
+    schoolDocs: Array<{ id: string; data: Record<string, any> }>;
+  }
+>();
+
+function invalidateExamCatalogCache() {
+  examCatalogCache.clear();
+}
+
+function isFirestoreQuotaErr(err: any): boolean {
+  const txt = `${err?.code || ""} ${err?.message || err || ""}`.toLowerCase();
+  return txt.includes("resource-exhausted") || txt.includes("quota");
+}
+
+function getStandbyAdminDb(): FirebaseFirestore.Firestore | null {
+  const activeId = getActiveAdminDatabaseId();
+  const def = getDefaultAdminDb();
+  const leg = getLegacyNamedAdminDb();
+  if (activeId === "(default)") return leg && leg !== def ? leg : null;
+  return def && def !== leg ? def : null;
+}
+
+async function loadCachedExamCatalog(
+  dbInst: FirebaseFirestore.Firestore,
+  cacheKey: string
+): Promise<{
+  jdiDocs: Array<{ id: string; data: Record<string, any> }>;
+  schoolDocs: Array<{ id: string; data: Record<string, any> }>;
+  quotaHit: boolean;
+}> {
+  const now = Date.now();
+  const hit = examCatalogCache.get(cacheKey);
+  if (hit && now - hit.fetchedAt < EXAM_CATALOG_CACHE_TTL_MS) {
+    return { jdiDocs: hit.jdiDocs, schoolDocs: hit.schoolDocs, quotaHit: false };
+  }
+
+  let quotaHit = false;
+  const [jdiSnap, schoolSnap] = await Promise.all([
+    dbInst
+      .collection("jdiExams")
+      .limit(250)
+      .get()
+      .catch((err) => {
+        if (isFirestoreQuotaErr(err)) quotaHit = true;
+        return null;
+      }),
+    dbInst
+      .collection("schoolExams")
+      .limit(250)
+      .get()
+      .catch((err) => {
+        if (isFirestoreQuotaErr(err)) quotaHit = true;
+        return null;
+      }),
+  ]);
+
+  if (quotaHit && !jdiSnap && !schoolSnap) {
+    return { jdiDocs: [], schoolDocs: [], quotaHit: true };
+  }
+
+  const jdiDocs = (jdiSnap?.docs || []).map((d) => ({ id: d.id, data: d.data() || {} }));
+  const schoolDocs = (schoolSnap?.docs || []).map((d) => ({ id: d.id, data: d.data() || {} }));
+  examCatalogCache.set(cacheKey, { fetchedAt: now, jdiDocs, schoolDocs });
+  return { jdiDocs, schoolDocs, quotaHit: false };
+}
 import {
   normalizeReferenceCode,
   resolveAttemptReferenceNumber,
@@ -157,6 +237,29 @@ async function caller(event: any) {
           };
           break;
         }
+      }
+    }
+  }
+
+  if (!user) {
+    // If active DB hit quota or user profile hasn't mirrored yet, check standby Admin DB
+    const standby = getStandbyAdminDb();
+    if (standby) {
+      try {
+        const [sbUser, sbStd, sbInd] = await Promise.all([
+          standby.collection("users").doc(decoded.uid).get().catch(() => null),
+          standby.collection("students").doc(decoded.uid).get().catch(() => null),
+          standby.collection("individualStudents").doc(decoded.uid).get().catch(() => null),
+        ]);
+        if (sbUser?.exists) {
+          user = { uid: decoded.uid, email: emailLower, ...(sbUser.data() || {}) };
+        } else if (sbStd?.exists) {
+          user = { uid: decoded.uid, email: emailLower, role: "STUDENT", studentDocId: sbStd.id, status: "ACTIVE", ...(sbStd.data() || {}) };
+        } else if (sbInd?.exists) {
+          user = { uid: decoded.uid, email: emailLower, role: "STUDENT", studentDocId: sbInd.id, status: "ACTIVE", ...(sbInd.data() || {}) };
+        }
+      } catch {
+        // ignore standby failure
       }
     }
   }
@@ -605,6 +708,9 @@ export const handler: Handler = async event => {
     const c = await caller(event);
     const method = event.httpMethod || "GET";
     const path = String(event.path || "");
+    if (method !== "GET") {
+      invalidateExamCatalogCache();
+    }
 
     if (method === "GET" && path.endsWith("/student-examinations")) {
       if (!isAssessmentStudentRole(c.role)) return json(403, { error: "Student access required." });
@@ -778,46 +884,51 @@ export const handler: Handler = async event => {
         // ignore
       }
 
-      const schoolIdQueryKeys = Array.from(
-        new Set([canonicalSchoolId, schoolId].map(v => String(v || "").trim()).filter(Boolean))
-      );
-      const targetedExamQueries: Promise<any>[] = [];
-      schoolIdQueryKeys.forEach(sKey => {
-        targetedExamQueries.push(
-          adminDb.collection("jdiExams").where("schoolId", "==", sKey).limit(200).get().catch(() => null),
-          adminDb.collection("schoolExams").where("schoolId", "==", sKey).limit(200).get().catch(() => null),
-          adminDb.collection("jdiExams").where("targetSchoolIds", "array-contains", sKey).limit(200).get().catch(() => null),
-          adminDb.collection("schoolExams").where("targetSchoolIds", "array-contains", sKey).limit(200).get().catch(() => null)
-        );
-      });
-
-      const [jdiSnap, schoolExamsSnap, ...targetedSnaps] = await Promise.all([
-        adminDb.collection("jdiExams").limit(250).get().catch(() => null),
-        adminDb.collection("schoolExams").limit(250).get().catch(() => null),
-        ...targetedExamQueries,
-      ]);
+      const activeDbKey = getActiveAdminDatabaseId();
+      let catalog = await loadCachedExamCatalog(adminDb, activeDbKey);
+      // Automatic failover: if the active DB hit quota OR has 0 exams (e.g. switched before mirroring jdiExams),
+      // read from the standby DB catalog so learners never lose access to assessments.
+      if (catalog.quotaHit || (catalog.jdiDocs.length === 0 && catalog.schoolDocs.length === 0)) {
+        const standby = getStandbyAdminDb();
+        if (standby) {
+          const standbyKey = activeDbKey === "(default)" ? "legacy" : "(default)";
+          const standbyCatalog = await loadCachedExamCatalog(standby, standbyKey);
+          if (!standbyCatalog.quotaHit && (standbyCatalog.jdiDocs.length > 0 || standbyCatalog.schoolDocs.length > 0)) {
+            catalog = standbyCatalog;
+          } else if (catalog.quotaHit && standbyCatalog.quotaHit) {
+            return json(503, {
+              code: "QUOTA_EXHAUSTED",
+              error: "Daily Firestore read quota has been reached on both databases. Please retry after Midnight PT (8:00 AM WAT).",
+            });
+          }
+        } else if (catalog.quotaHit) {
+          return json(503, {
+            code: "QUOTA_EXHAUSTED",
+            error: "Daily Firestore read quota has been reached. Please switch database in Admin Settings or retry after Midnight PT (8:00 AM WAT).",
+          });
+        }
+      }
 
       const now = Date.now();
       const mergedExamMap = new Map<string, Record<string, any>>();
-      const registerSnap = (snap: any, source: "jdiExams" | "schoolExams") => {
-        snap?.docs?.forEach((d: any) => {
+      const registerEntries = (
+        entries: Array<{ id: string; data: Record<string, any> }>,
+        source: "jdiExams" | "schoolExams"
+      ) => {
+        entries.forEach((d) => {
           mergedExamMap.set(
             d.id,
             mergeExamRecordByPrecedence(
               mergedExamMap.get(d.id) || null,
-              { id: d.id, ...(d.data() || {}) },
+              { id: d.id, ...(d.data || {}) },
               source,
               now
             )
           );
         });
       };
-      registerSnap(schoolExamsSnap, "schoolExams");
-      registerSnap(jdiSnap, "jdiExams");
-      targetedSnaps.forEach((snap, idx) => {
-        const source = idx % 2 === 1 ? "schoolExams" : "jdiExams";
-        registerSnap(snap, source);
-      });
+      registerEntries(catalog.schoolDocs, "schoolExams");
+      registerEntries(catalog.jdiDocs, "jdiExams");
 
       const notifiedExamIds = new Set<string>();
       try {
@@ -1003,12 +1114,28 @@ export const handler: Handler = async event => {
       if (!student) return json(403, { error: "This account is not assigned to a student record." });
 
       let ref = adminDb.collection("jdiExams").doc(examId);
-      let examSnap = await ref.get();
-      if (!examSnap.exists) {
+      let examSnap = await ref.get().catch(() => null);
+      if (!examSnap?.exists) {
         ref = adminDb.collection("schoolExams").doc(examId);
-        examSnap = await ref.get();
+        examSnap = await ref.get().catch(() => null);
       }
-      if (!examSnap.exists) return json(403, { error: "The assessment details could not be found." });
+      if (!examSnap?.exists) {
+        const standby = getStandbyAdminDb();
+        if (standby) {
+          const sbJdi = await standby.collection("jdiExams").doc(examId).get().catch(() => null);
+          if (sbJdi?.exists) {
+            ref = sbJdi.ref;
+            examSnap = sbJdi;
+          } else {
+            const sbSch = await standby.collection("schoolExams").doc(examId).get().catch(() => null);
+            if (sbSch?.exists) {
+              ref = sbSch.ref;
+              examSnap = sbSch;
+            }
+          }
+        }
+      }
+      if (!examSnap?.exists) return json(403, { error: "The assessment details could not be found." });
       const exam = examSnap.data() || {};
 
       const workType = normalizeWorkType(exam.workType, exam);

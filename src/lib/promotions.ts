@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -555,21 +556,38 @@ export function subscribeActivePublicPromotions(
     onUpdate(eligible);
   };
 
-  const unsubActive = onSnapshot(
-    query(collection(db, 'promotions'), where('status', '==', 'ACTIVE')),
-    (snap) => {
-      activeReady = true;
-      activeMeta = {
-        size: snap.size,
-        fromCache: snap.metadata.fromCache,
-        hasPendingWrites: snap.metadata.hasPendingWrites,
-      };
-      activeDocs = snap.docs.map((d) =>
-        normalizePromotionRecord(d.id, d.data() as Record<string, any>)
+  let cancelled = false;
+  void (async () => {
+    try {
+      const { cachedRead } = await import('./firestoreReadCache');
+      const result = await cachedRead(
+        'promotions_active_scheduled_v1',
+        10 * 60 * 1000,
+        async () => {
+          const [activeSnap, scheduledSnap] = await Promise.all([
+            getDocs(query(collection(db, 'promotions'), where('status', '==', 'ACTIVE'), limit(25))).catch(() => null),
+            getDocs(query(collection(db, 'promotions'), where('status', '==', 'SCHEDULED'), limit(25))).catch(() => null),
+          ]);
+          return {
+            active: (activeSnap?.docs || []).map((d) =>
+              normalizePromotionRecord(d.id, d.data() as Record<string, any>)
+            ),
+            scheduled: (scheduledSnap?.docs || []).map((d) =>
+              normalizePromotionRecord(d.id, d.data() as Record<string, any>)
+            ),
+          };
+        }
       );
+      if (cancelled) return;
+      activeReady = true;
+      scheduledReady = true;
+      activeDocs = result.active;
+      scheduledDocs = result.scheduled;
+      activeMeta = { size: activeDocs.length, fromCache: false, hasPendingWrites: false };
+      scheduledMeta = { size: scheduledDocs.length, fromCache: false, hasPendingWrites: false };
       emit('ACTIVE');
-    },
-    (err: any) => {
+    } catch (err: any) {
+      if (cancelled) return;
       logBannerDiagnostic(
         'PromotionsSubscription',
         'snapshot_error',
@@ -582,42 +600,12 @@ export function subscribeActivePublicPromotions(
         'error'
       );
       onError?.(err);
-      if (!activeReady && !scheduledReady) onUpdate([]);
+      onUpdate([]);
     }
-  );
-
-  const unsubScheduled = onSnapshot(
-    query(collection(db, 'promotions'), where('status', '==', 'SCHEDULED')),
-    (snap) => {
-      scheduledReady = true;
-      scheduledMeta = {
-        size: snap.size,
-        fromCache: snap.metadata.fromCache,
-        hasPendingWrites: snap.metadata.hasPendingWrites,
-      };
-      scheduledDocs = snap.docs.map((d) =>
-        normalizePromotionRecord(d.id, d.data() as Record<string, any>)
-      );
-      emit('SCHEDULED');
-    },
-    (err: any) => {
-      logBannerDiagnostic(
-        'PromotionsSubscription',
-        'snapshot_error',
-        {
-          placement,
-          source: 'SCHEDULED',
-          code: err?.code || 'unknown',
-          message: err?.message || String(err),
-        },
-        'warn'
-      );
-    }
-  );
+  })();
 
   return () => {
-    unsubActive();
-    unsubScheduled();
+    cancelled = true;
   };
 }
 

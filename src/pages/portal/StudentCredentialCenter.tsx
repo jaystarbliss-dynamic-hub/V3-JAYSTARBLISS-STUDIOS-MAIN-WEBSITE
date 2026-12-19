@@ -33,7 +33,7 @@ import {
 } from '../../lib/academicFallback';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 
 type Props = { role: 'staff' | 'school' };
 type Student = {
@@ -555,7 +555,7 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             role: 'STUDENT',
             name: String(student.fullName || student.studentName || 'Student'),
           }),
-          syncStudentAccessIndexEntry(db, student.id, {
+          syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, student.id, {
             ...updatePayload,
             fullName: student.fullName || student.studentName,
             schoolId: student.schoolId,

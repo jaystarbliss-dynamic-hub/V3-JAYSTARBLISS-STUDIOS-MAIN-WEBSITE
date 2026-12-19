@@ -3,13 +3,14 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   serverTimestamp,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { auth, db, getDatabaseHeaders } from './firebase';
 import { isStudentClassMatch } from '../utils/classMatching';
 import { CANONICAL_CLASSES, normalizeClassList, normalizeClassName } from './classes';
 import {
@@ -468,6 +469,7 @@ export async function loadSchedulingDirectory(options: {
   const email = norm(options.email);
   const name = String(options.name || '').trim();
 
+  const { cachedRead } = await import('./firestoreReadCache');
   const [
     schoolsSnap,
     indivSnap,
@@ -478,14 +480,39 @@ export async function loadSchedulingDirectory(options: {
     staffSnap,
     tutorSubjectsSnap,
   ] = await Promise.all([
-    getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'users')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'staff')).catch(() => ({ docs: [] } as any)),
-    getDocs(collection(db, 'tutor_subjects')).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_schools_v1', 5 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'schools'), limit(200)))
+    ).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_ind_students_v1', 3 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'individualStudents'), limit(350)))
+    ).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_students_v1', 3 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'students'), limit(350)))
+    ).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_programs_v1', 10 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'programs'), limit(200)))
+    ).catch(() => ({ docs: [] } as any)),
+    (async () => {
+      const userDocs: any[] = [];
+      if (uid) {
+        const direct = await getDoc(doc(db, 'users', uid)).catch(() => null);
+        if (direct?.exists()) userDocs.push(direct);
+      }
+      if (email && userDocs.length === 0) {
+        const byEmail = await getDocs(query(collection(db, 'users'), where('email', '==', email), limit(3))).catch(() => null);
+        if (byEmail?.docs?.length) userDocs.push(...byEmail.docs);
+      }
+      return { docs: userDocs };
+    })(),
+    cachedRead('sched_tutors_v1', 5 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'tutors'), limit(150)))
+    ).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_staff_v1', 5 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'staff'), limit(150)))
+    ).catch(() => ({ docs: [] } as any)),
+    cachedRead('sched_tutor_subjects_v1', 10 * 60 * 1000, () =>
+      getDocs(query(collection(db, 'tutor_subjects'), limit(150)))
+    ).catch(() => ({ docs: [] } as any)),
   ]);
 
   // 1. Collect Studio Programs
@@ -912,6 +939,7 @@ export async function updateScheduleMeetingLinkWithScope(params: {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          ...getDatabaseHeaders(),
         },
         body: JSON.stringify({
           action: 'update_meeting_link',
@@ -1069,6 +1097,7 @@ export async function deleteScheduleWithScope(params: {
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          ...getDatabaseHeaders(),
         },
         body: JSON.stringify({
           scheduleId: params.scheduleId,

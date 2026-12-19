@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
+import { cachedRead } from '../../lib/firestoreReadCache';
 import { useToast } from '../../contexts/ToastContext';
 import { 
   Search, X, UserCheck, Shield, GraduationCap, 
@@ -43,8 +44,8 @@ export const ImpersonateUserModal: React.FC<ImpersonateUserModalProps> = ({
         // 1. Fetch from 'users' & 'parents' collections
         try {
           const [userSnaps, parentSnaps] = await Promise.all([
-            getDocs(collection(db, 'users')),
-            getDocs(collection(db, 'parents')).catch(() => ({ docs: [] } as any))
+            cachedRead('impersonate_users_v1', 2 * 60 * 1000, () => getDocs(query(collection(db, 'users'), limit(250)))),
+            cachedRead('impersonate_parents_v1', 2 * 60 * 1000, () => getDocs(query(collection(db, 'parents'), limit(250)))).catch(() => ({ docs: [] } as any))
           ]);
           const parentIds = new Set<string>();
           const parentEmails = new Set<string>();
@@ -91,8 +92,8 @@ export const ImpersonateUserModal: React.FC<ImpersonateUserModalProps> = ({
         // 2. Fetch from 'students' & 'individualStudents'
         try {
           const [schoolStudents, indivStudents] = await Promise.all([
-            getDocs(collection(db, 'students')).catch(() => ({ docs: [] })),
-            getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] }))
+            cachedRead('impersonate_students_v1', 2 * 60 * 1000, () => getDocs(query(collection(db, 'students'), limit(250)))).catch(() => ({ docs: [] })),
+            cachedRead('impersonate_ind_students_v1', 2 * 60 * 1000, () => getDocs(query(collection(db, 'individualStudents'), limit(250)))).catch(() => ({ docs: [] }))
           ]);
 
           schoolStudents.docs.forEach(docSnap => {
@@ -146,7 +147,7 @@ export const ImpersonateUserModal: React.FC<ImpersonateUserModalProps> = ({
 
         // 3. Fetch from 'schools'
         try {
-          const schoolSnaps = await getDocs(collection(db, 'schools'));
+          const schoolSnaps = await cachedRead('impersonate_schools_v1', 5 * 60 * 1000, () => getDocs(query(collection(db, 'schools'), limit(200))));
           schoolSnaps.forEach(docSnap => {
             const d = docSnap.data();
             const id = docSnap.id;
@@ -174,7 +175,7 @@ export const ImpersonateUserModal: React.FC<ImpersonateUserModalProps> = ({
 
         // 4. Fetch from 'staff'
         try {
-          const staffSnaps = await getDocs(collection(db, 'staff'));
+          const staffSnaps = await cachedRead('impersonate_staff_v1', 5 * 60 * 1000, () => getDocs(query(collection(db, 'staff'), limit(150))));
           staffSnaps.forEach(docSnap => {
             const d = docSnap.data();
             const id = docSnap.id;

@@ -18,7 +18,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
-import { adminAuth, adminDb, hasAdminAuth, hasAdminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { gradeScratchProject } from '../../api/_lib/coding-lab-grader.js';
 import {
   calculateScorePercentage,
@@ -116,6 +116,7 @@ async function resolveCallerProfile(uid: string) {
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod === 'OPTIONS') {
     return { statusCode: 204, headers: HEADERS, body: '' };
   }

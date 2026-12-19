@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { computeExamMaxScore, isAttemptResultReleased, normalizeClassName, normalizeWorkType, resolvePartnerSchoolName } from '../../api/_lib/jdi-assessment.js';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
 
@@ -118,6 +118,7 @@ async function queryBySchoolAliases(collectionName: string, aliases: string[]) {
 }
 
 export const handler: Handler = async event => {
+  applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== 'GET') return json(405, { error: 'Method Not Allowed' });
   const entitlementGuard = await enforceEntitlementOrLock(event);
   if (!entitlementGuard.ok) return entitlementGuard.response;

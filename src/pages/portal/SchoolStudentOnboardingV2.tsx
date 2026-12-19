@@ -27,8 +27,8 @@ import {
   Users,
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
-import { auth, db, getStandbyFirestore } from '../../lib/firebase';
-import { syncStudentAccessIndexEntry } from '../../lib/studentAccessIndex';
+import { auth, db, getDatabaseHeaders, getStandbyFirestore } from '../../lib/firebase';
+import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { getFriendlyErrorMessage, logInternalDiagnostic } from '../../utils/friendlyErrors';
@@ -220,7 +220,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
           const token = await auth.currentUser.getIdToken();
           const response = await fetch('/.netlify/functions/school-student-onboard', {
             method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...getDatabaseHeaders() },
             body: JSON.stringify({
               ...form,
               class: canonicalClass,
@@ -328,7 +328,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
             setDoc(doc(standbyDb, 'students', studentId), studentRecord, { merge: true }).catch(() => undefined)
           );
         }
-        writeOps.push(syncStudentAccessIndexEntry(db, studentId, studentRecord));
+        writeOps.push(syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, studentId, studentRecord));
         await Promise.all(writeOps);
 
         await addDoc(collection(db, 'enrollments'), {
@@ -461,6 +461,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
             headers: {
               Authorization: `Bearer ${token}`,
               'Content-Type': 'application/json',
+              ...getDatabaseHeaders(),
             },
             body: JSON.stringify({
               action: 'bulk',
@@ -548,7 +549,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
                 setDoc(doc(standbyDb, 'students', studentId), studentRecord, { merge: true }).catch(() => undefined)
               );
             }
-            rowWrites.push(syncStudentAccessIndexEntry(db, studentId, studentRecord));
+            rowWrites.push(syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, studentId, studentRecord));
             await Promise.all(rowWrites);
             await claimGlobalUsername(cleanRowU, {
               uid: studentId,

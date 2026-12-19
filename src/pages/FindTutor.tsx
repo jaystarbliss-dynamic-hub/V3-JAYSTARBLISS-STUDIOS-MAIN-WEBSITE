@@ -17,8 +17,9 @@ import {
   AlertCircle,
   RefreshCw,
 } from 'lucide-react';
-import { collection, getDocs, addDoc } from 'firebase/firestore';
+import { collection, getDocs, addDoc, query, limit } from 'firebase/firestore';
 import { db, getAllClientDatabases } from '../lib/firebase';
+import { cachedRead } from '../lib/firestoreReadCache';
 import PageHeader from '../components/ui/PageHeader';
 import SEO from '../components/ui/SEO';
 import {
@@ -52,51 +53,63 @@ export default function FindTutor() {
     setLoadError(null);
     setFailedPhotoIds(new Set());
     try {
-      const dbs = getAllClientDatabases();
-      const rawTutorsById = new Map<string, { id: string } & Record<string, any>>();
-      const approvedSubjectsByTutorId = new Map<string, Set<string>>();
-      let succeededCount = 0;
+      const cached = await cachedRead('public_find_tutor_v1', 10 * 60 * 1000, async () => {
+        const dbs = getAllClientDatabases();
+        const rawList: Array<{ id: string } & Record<string, any>> = [];
+        const seenIds = new Set<string>();
+        const subjPairs: Array<[string, string]> = [];
+        let okCount = 0;
 
-      await Promise.all(
-        dbs.map(async (clientDb) => {
-          try {
-            const [tutorsSnap, tutorSubjectsSnap] = await Promise.all([
-              getDocs(collection(clientDb, 'tutors')),
-              getDocs(collection(clientDb, 'tutorSubjects')).catch(() => null),
-            ]);
-            succeededCount += 1;
+        await Promise.all(
+          dbs.map(async (clientDb) => {
+            try {
+              const [tutorsSnap, tutorSubjectsSnap] = await Promise.all([
+                getDocs(query(collection(clientDb, 'tutors'), limit(150))),
+                getDocs(query(collection(clientDb, 'tutorSubjects'), limit(250))).catch(() => null),
+              ]);
+              okCount += 1;
 
-            if (tutorSubjectsSnap) {
-              tutorSubjectsSnap.docs.forEach((docSnap) => {
-                const data = docSnap.data();
-                const tutorId = String(data.tutorId || '').trim();
-                const subjectName = String(data.subjectName || data.subject || '').trim();
-                if (tutorId && subjectName) {
-                  if (!approvedSubjectsByTutorId.has(tutorId)) {
-                    approvedSubjectsByTutorId.set(tutorId, new Set());
+              if (tutorSubjectsSnap) {
+                tutorSubjectsSnap.docs.forEach((docSnap) => {
+                  const data = docSnap.data();
+                  const tutorId = String(data.tutorId || '').trim();
+                  const subjectName = String(data.subjectName || data.subject || '').trim();
+                  if (tutorId && subjectName) {
+                    subjPairs.push([tutorId, subjectName]);
                   }
-                  approvedSubjectsByTutorId.get(tutorId)!.add(subjectName);
-                }
-              });
-            }
-
-            tutorsSnap.docs.forEach((docSnap) => {
-              if (!rawTutorsById.has(docSnap.id)) {
-                rawTutorsById.set(docSnap.id, {
-                  id: docSnap.id,
-                  ...(docSnap.data() as Record<string, any>),
                 });
               }
-            });
-          } catch {
-            // Secondary database errors tolerated when primary succeeds
-          }
-        })
-      );
 
-      if (succeededCount === 0) {
-        throw new Error('Could not connect to the tutor directory right now.');
-      }
+              tutorsSnap.docs.forEach((docSnap) => {
+                if (!seenIds.has(docSnap.id)) {
+                  seenIds.add(docSnap.id);
+                  rawList.push({
+                    id: docSnap.id,
+                    ...(docSnap.data() as Record<string, any>),
+                  });
+                }
+              });
+            } catch {
+              // Secondary database errors tolerated when primary succeeds
+            }
+          })
+        );
+
+        if (okCount === 0) {
+          throw new Error('Could not connect to the tutor directory right now.');
+        }
+        return { rawList, subjPairs };
+      });
+
+      const rawTutorsById = new Map<string, { id: string } & Record<string, any>>();
+      cached.rawList.forEach((item) => rawTutorsById.set(item.id, item));
+      const approvedSubjectsByTutorId = new Map<string, Set<string>>();
+      cached.subjPairs.forEach(([tutorId, subjectName]) => {
+        if (!approvedSubjectsByTutorId.has(tutorId)) {
+          approvedSubjectsByTutorId.set(tutorId, new Set());
+        }
+        approvedSubjectsByTutorId.get(tutorId)!.add(subjectName);
+      });
 
       // Enrich canonical `tutors` records with approved `tutorSubjects` without importing other collections
       const enrichedRaw = Array.from(rawTutorsById.values()).map((raw) => {

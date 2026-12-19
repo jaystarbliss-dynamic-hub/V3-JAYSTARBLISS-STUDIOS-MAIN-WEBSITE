@@ -13,7 +13,7 @@ import {
   type User
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, deleteDoc, serverTimestamp, collection, query, where, limit, getDocs } from 'firebase/firestore';
-import { auth, db, getStandbyFirestore } from '../lib/firebase';
+import { auth, db, getStandbyFirestore, getDatabaseHeaders } from '../lib/firebase';
 import { useTheme } from '../hooks/useTheme';
 import SEO from '../components/ui/SEO';
 import { useToast } from '../contexts/ToastContext';
@@ -235,7 +235,7 @@ const SecurePortalLogin: React.FC = () => {
     try {
       const response = await fetch('/.netlify/functions/portal-access-login', { 
         method: 'POST', 
-        headers: { 'Content-Type': 'application/json' }, 
+        headers: { 'Content-Type': 'application/json', ...getDatabaseHeaders() }, 
         body: JSON.stringify({
           role: 'student',
           identifier: sanitizeStudentInput(identifier),
@@ -257,6 +257,7 @@ const SecurePortalLogin: React.FC = () => {
         response.status === 403 ||
         response.status === 409 ||
         serverCode === 'EMAIL_PASSWORD_REQUIRED' ||
+        serverCode === 'QUOTA_EXHAUSTED' ||
         (response.status === 401 && /disabled|suspended|banned|email address and password/i.test(serverMsg))
       ) {
         return {
@@ -455,8 +456,28 @@ const SecurePortalLogin: React.FC = () => {
     }
 
     // 1.5 Zero-PII SHA-256 Access-Index lookup (single-doc get by hash, works under hardened firestore.rules
-    // even when Netlify Firebase Admin credentials are not yet configured or in local preview).
-    const indexMatch = await lookupStudentAccessIndex(db, rawInput, inputCode).catch(() => null);
+    // across both active and standby databases even when Netlify Functions are unavailable).
+    let indexQuotaHit = false;
+    let indexMatchDb = db;
+    let indexMatch = await lookupStudentAccessIndex(db, rawInput, inputCode).catch((err: any) => {
+      const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) indexQuotaHit = true;
+      return null;
+    });
+    if (!indexMatch) {
+      const standby = getStandbyFirestore();
+      if (standby && standby !== db) {
+        const standbyMatch = await lookupStudentAccessIndex(standby, rawInput, inputCode).catch((err: any) => {
+          const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
+          if (msg.includes('resource-exhausted') || msg.includes('quota')) indexQuotaHit = true;
+          return null;
+        });
+        if (standbyMatch) {
+          indexMatch = standbyMatch;
+          indexMatchDb = standby;
+        }
+      }
+    }
     if (indexMatch) {
       if (indexMatch.entry.active === false) {
         throw new Error('This student account is currently suspended or disabled. Please contact your instructor.');
@@ -539,11 +560,17 @@ const SecurePortalLogin: React.FC = () => {
         }).catch(() => null);
       }
 
-      // Now authenticated: fetch authoritative student record from students & individualStudents
-      const [stdSnap, indSnap] = await Promise.all([
-        getDoc(doc(db, 'students', matchedDocId)).catch(() => null),
-        getDoc(doc(db, 'individualStudents', matchedDocId)).catch(() => null),
+      // Now authenticated: fetch authoritative student record from active DB (falling back to matched standby DB if needed)
+      let [stdSnap, indSnap] = await Promise.all([
+        getDoc(doc(indexMatchDb, 'students', matchedDocId)).catch(() => null),
+        getDoc(doc(indexMatchDb, 'individualStudents', matchedDocId)).catch(() => null),
       ]);
+      if (!stdSnap?.exists() && !indSnap?.exists() && indexMatchDb !== db) {
+        [stdSnap, indSnap] = await Promise.all([
+          getDoc(doc(db, 'students', matchedDocId)).catch(() => null),
+          getDoc(doc(db, 'individualStudents', matchedDocId)).catch(() => null),
+        ]);
+      }
       const stdFields = stdSnap?.exists() ? (stdSnap.data() as Record<string, any>) : {};
       const indFields = indSnap?.exists() ? (indSnap.data() as Record<string, any>) : {};
       const mergedProfile: Record<string, any> = { ...indFields, ...stdFields };
@@ -626,6 +653,30 @@ const SecurePortalLogin: React.FC = () => {
     }
 
     // 2. Direct client Firestore lookup & authentication fallback
+    // Avoid firing 29 guaranteed permission-denied queries when unauthenticated under hardened firestore.rules.
+    if (!auth.currentUser) {
+      if (indexQuotaHit || serverResult.code === 'QUOTA_EXHAUSTED') {
+        const quotaErr = new Error(
+          'Daily database read quota has been reached. Please contact an administrator to switch to the standby database or retry after the Midnight PT (8:00 AM WAT) reset.'
+        );
+        (quotaErr as any).code = 'resource-exhausted';
+        throw quotaErr;
+      }
+      if (serverResult.status === 401) {
+        throw new Error(
+          serverResult.error || 'Invalid student username or access code. Please check your details and try again.'
+        );
+      }
+      const syncErr = new Error(
+        'Student access-code sign-in requires directory sync or server authentication. Please ask your administrator to run "Sync Student Access Directory" in Settings.'
+      );
+      (syncErr as any).code =
+        serverResult.code === 'DIRECTORY_UNAVAILABLE' || serverResult.status === 503
+          ? 'DIRECTORY_UNAVAILABLE'
+          : 'ACCESS_INDEX_SYNC_REQUIRED';
+      throw syncErr;
+    }
+
     const cleanUsername = rawInput.toLowerCase().replace(/^@/, '').replace(/\s+/g, '');
     const cleanEmail = rawInput.toLowerCase();
     const cleanCode = rawInput.toUpperCase().trim();
@@ -878,13 +929,8 @@ const SecurePortalLogin: React.FC = () => {
         }
       }
 
-      // Broad scan fallback (in case username had unusual formatting, case differences, or duplicate name records)
-      const [indSnap, stdSnap] = await Promise.all([
-        getDocs(query(collection(targetDb, 'individualStudents'), limit(300))).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(targetDb, 'students'), limit(300))).catch(() => ({ docs: [] } as any))
-      ]);
-
-      const allDocs = [...indSnap.docs, ...stdSnap.docs];
+      // Skip full-collection broad scans to protect daily Firestore read quota.
+      const allDocs: any[] = [];
       for (const d of allDocs) {
         const sd = d.data();
         const u = String(sd.username || sd.studentUsername || sd.loginUsername || '').toLowerCase().replace(/^@/, '').replace(/\s+/g, '');
