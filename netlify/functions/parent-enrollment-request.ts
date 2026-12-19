@@ -1,5 +1,5 @@
 import type { Handler } from '@netlify/functions';
-import { adminAuth, adminDb } from '../../api/_lib/firebase-admin';
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { sendActionableNotificationEmail } from '../../api/_lib/email';
 import {
@@ -22,6 +22,7 @@ const clean = (value: unknown, max = 160) => String(value ?? '').trim().slice(0,
 const blocked = (value: unknown) => ['SUSPENDED', 'BANNED', 'DISABLED'].includes(String(value || 'ACTIVE').toUpperCase());
 
 export const handler: Handler = async event => {
+  applyRequestDatabaseHeader(event.headers as any);
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
   try {
     const token = bearer(event);
@@ -37,8 +38,12 @@ export const handler: Handler = async event => {
     try { body = JSON.parse(event.body || '{}'); } catch { return json(400, { error: 'Invalid request payload.' }); }
     const notifyGlobalAdmins = async (requestId: string, record: any) => {
       try {
-        const users = await adminDb.collection('users').limit(1000).get();
-        const admins = users.docs.filter(d => ['admin','super_admin','superadmin'].includes(String(d.data().role || '').trim().toLowerCase()));
+        const users = await adminDb
+          .collection('users')
+          .where('role', 'in', ['admin', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'superadmin', 'SUPERADMIN'])
+          .limit(30)
+          .get();
+        const admins = users.docs;
         const actionPath = '/admin/approvals?tab=enrollments';
         const message = String(record.parentName || 'A parent') + ' requested course enrollment for ' + String(record.studentName || 'a student') + (record.plan ? ' (' + String(record.plan) + ')' : '') + '.';
         const batch = adminDb.batch();

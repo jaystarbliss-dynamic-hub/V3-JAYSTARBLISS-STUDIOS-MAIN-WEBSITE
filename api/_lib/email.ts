@@ -365,15 +365,48 @@ const ALERT_SCHOOL_ADMIN_ROLES = new Set([
   "INSTITUTION",
 ]);
 
+const ADMIN_ALERT_EMAILS_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedAdminAlertEmails: { ts: number; emails: string[] } | null = null;
+const ALERT_ADMIN_ROLE_QUERY_VALUES = [
+  "ADMIN",
+  "admin",
+  "SUPER_ADMIN",
+  "super_admin",
+  "SUPERADMIN",
+  "superadmin",
+  "EDUCATION_ADMIN",
+  "education_admin",
+  "FINANCE_ADMIN",
+  "finance_admin",
+  "SUPPORT_ADMIN",
+  "support_admin",
+  "CONTENT_ADMIN",
+  "content_admin",
+  "SERVICES_ADMIN",
+  "services_admin",
+  "MARKETING_ADMIN",
+  "marketing_admin",
+  "DIRECTOR",
+  "director",
+];
+
 export async function resolveAdminAlertEmails(): Promise<string[]> {
+  if (cachedAdminAlertEmails && Date.now() - cachedAdminAlertEmails.ts < ADMIN_ALERT_EMAILS_CACHE_TTL_MS) {
+    return cachedAdminAlertEmails.emails;
+  }
   const emails = new Set<string>();
   if (isDeliverableEmail(RESEND_CONFIG.supportEmail)) {
     emails.add(RESEND_CONFIG.supportEmail.toLowerCase());
   }
   try {
     const [usersSnap, adminsSnap] = await Promise.all([
-      adminDb.collection("users").limit(1000).get().catch(() => null),
-      adminDb.collection("admins").limit(200).get().catch(() => null),
+      adminDb
+        .collection("users")
+        .where("role", "in", ALERT_ADMIN_ROLE_QUERY_VALUES)
+        .limit(40)
+        .get()
+        .catch(() => null),
+      adminDb.collection("admins").limit(40).get().catch(() => null),
     ]);
     usersSnap?.docs.forEach((d) => {
       const data = d.data() || {};
@@ -393,7 +426,9 @@ export async function resolveAdminAlertEmails(): Promise<string[]> {
   } catch (err) {
     console.warn("[Email] Could not resolve admin alert emails:", err);
   }
-  return Array.from(emails);
+  const list = Array.from(emails);
+  cachedAdminAlertEmails = { ts: Date.now(), emails: list };
+  return list;
 }
 
 export async function resolveSchoolAdminAlertEmails(schoolId?: string | null): Promise<string[]> {

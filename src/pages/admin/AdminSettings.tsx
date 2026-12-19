@@ -1,14 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc, setDoc, collection, getDocs, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, query, limit, writeBatch, serverTimestamp } from 'firebase/firestore';
 import {
   db,
   auth,
   DEFAULT_DATABASE_ID,
   LEGACY_NAMED_DATABASE_ID,
-  ACTIVE_DATABASE_ID,
+  getActiveDatabaseId,
   setActiveDatabaseId,
-  getFirestoreById
+  getFirestoreById,
+  getDatabaseHeaders
 } from '../../lib/firebase';
+import {
+  SYNC_COLLECTION_GROUPS,
+  getCollectionsForGroups,
+  runClientMirrorSync,
+  type MirrorSyncDirection,
+  type MirrorSyncSummary
+} from '../../lib/databaseSync';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
   Loader2,
@@ -90,7 +98,15 @@ const AdminSettings: React.FC = () => {
   const [showEmailPreview, setShowEmailPreview] = useState(false);
 
   // Database Sync State
+  const activeDbId = getActiveDatabaseId();
   const [syncingLegacyDb, setSyncingLegacyDb] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{ current: number; total: number; collection: string } | null>(null);
+  const [selectedSyncGroups, setSelectedSyncGroups] = useState<string[]>(
+    SYNC_COLLECTION_GROUPS.map((g) => g.id)
+  );
+  const [includeAuthRecovery, setIncludeAuthRecovery] = useState(false);
+  const [lastSyncSummary, setLastSyncSummary] = useState<MirrorSyncSummary | null>(null);
+  const [showSyncDetails, setShowSyncDetails] = useState(false);
   const [legacySyncResult, setLegacySyncResult] = useState<{ success: boolean; message: string } | null>(null);
 
   // Channel Edit / Add Modal State
@@ -354,8 +370,8 @@ const AdminSettings: React.FC = () => {
   const handleDownloadStudentCredentialsCsv = async () => {
     try {
       const [indSnap, stdSnap] = await Promise.all([
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any))
+        getDocs(query(collection(db, 'individualStudents'), limit(1000))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'students'), limit(1000))).catch(() => ({ docs: [] } as any))
       ]);
       const studentMap = new Map<string, any>();
       const aliasMap = new Map<string, string>();
@@ -407,7 +423,7 @@ const AdminSettings: React.FC = () => {
       URL.revokeObjectURL(url);
       setLegacySyncResult({
         success: true,
-        message: `Downloaded CSV with ${list.length} student credential record(s) from (default).`
+        message: `Downloaded CSV with ${list.length} student credential record(s) from ${activeDbId === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}.`
       });
     } catch (err: any) {
       setLegacySyncResult({
@@ -417,34 +433,40 @@ const AdminSettings: React.FC = () => {
     }
   };
 
-  const extractDocMillis = (data: Record<string, any> | undefined): number => {
-    if (!data) return 0;
-    const fields = ['updatedAt', 'submittedAt', 'releasedAt', 'gradedAt', 'startedAt', 'createdAt'];
-    for (const key of fields) {
-      const val = data[key];
-      if (!val) continue;
-      if (typeof val?.toMillis === 'function') return val.toMillis();
-      if (typeof val?.seconds === 'number') return val.seconds * 1000;
-      if (typeof val === 'number') return val;
-      if (typeof val === 'string') {
-        const parsed = Date.parse(val);
-        if (!Number.isNaN(parsed)) return parsed;
-      }
-    }
-    return 0;
+
+  const toggleSyncGroup = (groupId: string) => {
+    setSelectedSyncGroups((prev) =>
+      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
+    );
   };
 
-  const handleMirrorSyncDatabases = async (direction: 'both' | 'legacy-to-default' | 'default-to-legacy' = 'both') => {
+  const handleMirrorSyncDatabases = async (direction: MirrorSyncDirection = 'both') => {
+    const collections = getCollectionsForGroups(selectedSyncGroups);
+    if (selectedSyncGroups.length === 0 || collections.length === 0) {
+      setLegacySyncResult({
+        success: false,
+        message: 'Select at least one data group to mirror before running sync.'
+      });
+      return;
+    }
+
     setSyncingLegacyDb(true);
     setLegacySyncResult(null);
+    setLastSyncSummary(null);
+    setSyncProgress({ current: 0, total: collections.length, collection: 'Preparing...' });
+
     try {
       let recoveredFromAuth = 0;
-      if (auth.currentUser) {
+      if (includeAuthRecovery && auth.currentUser) {
         try {
           const token = await auth.currentUser.getIdToken();
           const res = await fetch('/.netlify/functions/admin-students-directory', {
             method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              ...getDatabaseHeaders()
+            }
           });
           if (res.ok) {
             const payload = await res.json().catch(() => ({}));
@@ -459,109 +481,63 @@ const AdminSettings: React.FC = () => {
       const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
       const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
 
-      const collectionsToSync = [
-        'jdiExams',
-        'schoolExams',
-        'jdiExamAttempts',
-        'jdiQuestionBank',
-        'users',
-        'schools',
-        'students',
-        'individualStudents',
-        'settings',
-        'classSchedules',
-        'notifications',
-        'jdiNotifications'
-      ];
-
-      let copiedToDefault = 0;
-      let copiedToLegacy = 0;
-      let skippedIdentical = 0;
-      const summaryParts: string[] = [];
-
-      const readCollectionSafe = async (targetDb: any, colName: string, isCritical: boolean) => {
-        try {
-          return await getDocs(collection(targetDb, colName));
-        } catch (err) {
-          try {
-            const cached = await getDocsFromCache(collection(targetDb, colName));
-            if (cached && !cached.empty) return cached;
-          } catch {
-            // ignore cache fallback error
-          }
-          if (isCritical) throw err;
-          return null;
-        }
-      };
-
-      for (const colName of collectionsToSync) {
-        const isCritical = colName === 'students' || colName === 'individualStudents';
-        const [defaultSnap, legacySnap] = await Promise.all([
-          readCollectionSafe(defaultFirestore, colName, isCritical),
-          readCollectionSafe(legacyFirestore, colName, isCritical)
-        ]);
-
-        const defaultMap = new Map<string, Record<string, any>>();
-        defaultSnap?.docs.forEach((d: any) => defaultMap.set(d.id, d.data() || {}));
-
-        const legacyMap = new Map<string, Record<string, any>>();
-        legacySnap?.docs.forEach((d: any) => legacyMap.set(d.id, d.data() || {}));
-
-        const allIds = new Set<string>([...defaultMap.keys(), ...legacyMap.keys()]);
-        let colUpdates = 0;
-
-        for (const docId of allIds) {
-          const defData = defaultMap.get(docId);
-          const legData = legacyMap.get(docId);
-
-          if (legData && !defData && (direction === 'both' || direction === 'legacy-to-default')) {
-            await setDoc(doc(defaultFirestore, colName, docId), legData, { merge: true });
-            copiedToDefault++;
-            colUpdates++;
-          } else if (defData && !legData && (direction === 'both' || direction === 'default-to-legacy')) {
-            await setDoc(doc(legacyFirestore, colName, docId), defData, { merge: true });
-            copiedToLegacy++;
-            colUpdates++;
-          } else if (defData && legData) {
-            const defTime = extractDocMillis(defData);
-            const legTime = extractDocMillis(legData);
-            if (legTime > defTime && (direction === 'both' || direction === 'legacy-to-default')) {
-              await setDoc(doc(defaultFirestore, colName, docId), legData, { merge: true });
-              copiedToDefault++;
-              colUpdates++;
-            } else if (defTime > legTime && (direction === 'both' || direction === 'default-to-legacy')) {
-              await setDoc(doc(legacyFirestore, colName, docId), defData, { merge: true });
-              copiedToLegacy++;
-              colUpdates++;
-            } else {
-              skippedIdentical++;
-            }
-          }
-        }
-
-        if (colUpdates > 0) {
-          summaryParts.push(`${colName}: ${colUpdates}`);
-        }
-      }
-
-      setLegacySyncResult({
-        success: true,
-        message:
-          copiedToDefault > 0 || copiedToLegacy > 0 || recoveredFromAuth > 0
-            ? `Two-Way Mirror Complete! Copied ${copiedToDefault} doc(s) -> (default), ${copiedToLegacy} doc(s) -> AI Shared Quota [${summaryParts.join(', ')}], skipped ${skippedIdentical} identical doc(s), and verified ${recoveredFromAuth} Auth account(s).`
-            : `Both databases are 100% identical across all ${skippedIdentical} checked documents.`
+      const summary = await runClientMirrorSync({
+        defaultDb: defaultFirestore,
+        legacyDb: legacyFirestore,
+        direction,
+        collections,
+        collectionFn: collection,
+        docFn: doc,
+        getDocsFn: getDocs,
+        getDocsFromCacheFn: getDocsFromCache,
+        writeBatchFn: writeBatch,
+        onProgress: (p) => setSyncProgress(p)
       });
+
+      setLastSyncSummary(summary);
+      const changedCollections = summary.collectionResults
+        .filter((r) => r.copiedToDefault > 0 || r.copiedToLegacy > 0 || r.mergedCount > 0)
+        .map((r) => `${r.collection}: +${r.copiedToDefault}→def/+${r.copiedToLegacy}→ai`);
+
+      const authSuffix = includeAuthRecovery ? ` Verified ${recoveredFromAuth} Auth account(s).` : '';
+      const errorSuffix =
+        summary.errors.length > 0
+          ? ` ${summary.errors.length} collection warning(s) occurred.`
+          : '';
+
+      if (summary.quotaHit) {
+        setLegacySyncResult({
+          success: false,
+          message: `Sync paused due to daily Firestore read quota after checking ${summary.collectionsChecked}/${summary.totalCollections} collections. Saved ${summary.copiedToDefault} -> (default) and ${summary.copiedToLegacy} -> AI Shared before stopping.${errorSuffix}`
+        });
+      } else if (
+        summary.copiedToDefault > 0 ||
+        summary.copiedToLegacy > 0 ||
+        summary.mergedCount > 0 ||
+        recoveredFromAuth > 0
+      ) {
+        setLegacySyncResult({
+          success: summary.errors.length === 0,
+          message: `Mirror sync finished across ${summary.collectionsChecked} collections (${summary.checkedDocs} unique docs). Copied ${summary.copiedToDefault} -> (default), ${summary.copiedToLegacy} -> AI Shared Quota, merged ${summary.mergedCount} conflict(s), skipped ${summary.skippedIdentical} identical.${changedCollections.length > 0 ? ` [${changedCollections.slice(0, 6).join(', ')}${changedCollections.length > 6 ? '…' : ''}]` : ''}${authSuffix}${errorSuffix}`
+        });
+      } else {
+        setLegacySyncResult({
+          success: summary.errors.length === 0,
+          message: `Both databases are identical across all ${summary.skippedIdentical} checked document(s) in ${summary.collectionsChecked} collections.${authSuffix}${errorSuffix}`
+        });
+      }
     } catch (err: any) {
       const msg = String(err?.message || err || '');
       const isQuota = msg.toLowerCase().includes('quota') || err?.code === 'resource-exhausted';
       setLegacySyncResult({
         success: false,
         message: isQuota
-          ? 'The AI Shared Quota database is currently in daily 50,000-read cooldown until midnight Pacific Time (00:00 PT / 8:00 AM WAT). Retry once the timer resets.'
+          ? 'Daily Firestore quota is temporarily exhausted. Switch to the standby database or retry after the Midnight PT (8:00 AM WAT) reset.'
           : `Database sync warning: ${msg}`
       });
     } finally {
       setSyncingLegacyDb(false);
+      setSyncProgress(null);
     }
   };
 
@@ -1547,7 +1523,7 @@ const AdminSettings: React.FC = () => {
               <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
                 {/* Left Column */}
                 <div className="lg:w-72 shrink-0 flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-9 h-9 rounded-lg bg-[#14284B]/10 dark:bg-[#14284B]/40 text-[#14284B] dark:text-slate-100 flex items-center justify-center shrink-0 mt-0.5">
                     <Database size={18} />
                   </div>
                   <div>
@@ -1555,12 +1531,12 @@ const AdminSettings: React.FC = () => {
                       Database Failover &amp; Sync
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Switch primary Firestore target, mirror records between databases, or export student credentials.
+                      Switch your active Firestore database immediately, run non-destructive two-way mirror sync across all app data groups, or export student credentials.
                     </p>
                     <div className="mt-2.5 text-xs text-slate-600 dark:text-slate-300">
                       Active:{' '}
-                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                        {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
+                      <span className="font-mono font-semibold text-[#14284B] dark:text-white">
+                        {activeDbId === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
                       </span>
                     </div>
                   </div>
@@ -1573,7 +1549,7 @@ const AdminSettings: React.FC = () => {
                       type="button"
                       onClick={() => handleMirrorSyncDatabases('both')}
                       disabled={syncingLegacyDb}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {syncingLegacyDb ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                       <span>{syncingLegacyDb ? 'Mirroring Databases...' : 'Two-Way Mirror Sync'}</span>
@@ -1589,11 +1565,102 @@ const AdminSettings: React.FC = () => {
                     </button>
                   </div>
 
+                  {/* Scope selector so admins can sync all groups or minimize reads by selecting specific groups */}
+                  <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        Sync Scope ({selectedSyncGroups.length}/{SYNC_COLLECTION_GROUPS.length} groups · {getCollectionsForGroups(selectedSyncGroups).length} collections)
+                      </span>
+                      <div className="flex items-center gap-3 text-[11px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSyncGroups(SYNC_COLLECTION_GROUPS.map((g) => g.id))}
+                          className="text-[#14284B] dark:text-slate-200 hover:underline cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSyncGroups(['identity', 'billing', 'academic'])}
+                          className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                        >
+                          Core Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSyncGroups([])}
+                          className="text-[#B91C1C] hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      {SYNC_COLLECTION_GROUPS.map((group) => {
+                        const checked = selectedSyncGroups.includes(group.id);
+                        return (
+                          <label
+                            key={group.id}
+                            className={`flex items-start gap-2 p-2 rounded-md border text-[11px] cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-[#14284B] bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                                : 'border-slate-200 dark:border-slate-800 bg-transparent text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSyncGroup(group.id)}
+                              className="mt-0.5 accent-[#14284B] cursor-pointer"
+                            />
+                            <span className="leading-snug">
+                              <span className="font-semibold block">{group.label}</span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {group.collections.length} collections
+                              </span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 pt-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeAuthRecovery}
+                        onChange={(e) => setIncludeAuthRecovery(e.target.checked)}
+                        className="accent-[#14284B] cursor-pointer"
+                      />
+                      <span>Also scan Firebase Auth accounts for unlinked student profiles (uses extra reads)</span>
+                    </label>
+                  </div>
+
+                  {syncProgress && (
+                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-200 font-medium">
+                        <span className="flex items-center gap-2">
+                          <Loader2 size={13} className="animate-spin text-[#14284B] dark:text-white" />
+                          <span>Checking <span className="font-mono">{syncProgress.collection}</span></span>
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">
+                          {syncProgress.current}/{syncProgress.total}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-sm overflow-hidden">
+                        <div
+                          className="h-full bg-[#14284B] transition-all duration-200"
+                          style={{
+                            width: `${syncProgress.total > 0 ? Math.min(100, Math.round((syncProgress.current / syncProgress.total) * 100)) : 0}%`
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div
                       className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
-                        ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
-                          ? 'border-emerald-500/70 bg-emerald-50/30 dark:bg-emerald-950/15'
+                        activeDbId === DEFAULT_DATABASE_ID
+                          ? 'border-[#14284B] bg-[#14284B]/5 dark:bg-[#14284B]/20'
                           : 'border-slate-200 dark:border-slate-800'
                       }`}
                     >
@@ -1603,13 +1670,13 @@ const AdminSettings: React.FC = () => {
                             (default) — Standard Edition
                           </span>
                           <span
-                            className={`text-xs font-semibold ${
-                              ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                            className={`text-[11px] font-bold uppercase tracking-wider ${
+                              activeDbId === DEFAULT_DATABASE_ID
+                                ? 'text-[#14284B] dark:text-white'
                                 : 'text-slate-400'
                             }`}
                           >
-                            {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Active' : 'Standby'}
+                            {activeDbId === DEFAULT_DATABASE_ID ? 'Active' : 'Standby'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1619,11 +1686,11 @@ const AdminSettings: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID}
+                          disabled={activeDbId === DEFAULT_DATABASE_ID}
                           onClick={() => setActiveDatabaseId(DEFAULT_DATABASE_ID, true)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                         >
-                          {ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Currently Active' : 'Switch to (default)'}
+                          {activeDbId === DEFAULT_DATABASE_ID ? 'Currently Active' : 'Switch to (default)'}
                         </button>
                         <button
                           type="button"
@@ -1638,8 +1705,8 @@ const AdminSettings: React.FC = () => {
 
                     <div
                       className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
-                        ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
-                          ? 'border-emerald-500/70 bg-emerald-50/30 dark:bg-emerald-950/15'
+                        activeDbId === LEGACY_NAMED_DATABASE_ID
+                          ? 'border-[#14284B] bg-[#14284B]/5 dark:bg-[#14284B]/20'
                           : 'border-slate-200 dark:border-slate-800'
                       }`}
                     >
@@ -1649,13 +1716,13 @@ const AdminSettings: React.FC = () => {
                             AI Shared Quota (us-west1)
                           </span>
                           <span
-                            className={`text-xs font-semibold ${
-                              ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                            className={`text-[11px] font-bold uppercase tracking-wider ${
+                              activeDbId === LEGACY_NAMED_DATABASE_ID
+                                ? 'text-[#14284B] dark:text-white'
                                 : 'text-slate-400'
                             }`}
                           >
-                            {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'Active' : 'Standby'}
+                            {activeDbId === LEGACY_NAMED_DATABASE_ID ? 'Active' : 'Standby'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1665,11 +1732,11 @@ const AdminSettings: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID}
+                          disabled={activeDbId === LEGACY_NAMED_DATABASE_ID}
                           onClick={() => setActiveDatabaseId(LEGACY_NAMED_DATABASE_ID, true)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 dark:hover:bg-slate-600 disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                         >
-                          {ACTIVE_DATABASE_ID === LEGACY_NAMED_DATABASE_ID
+                          {activeDbId === LEGACY_NAMED_DATABASE_ID
                             ? 'Currently Active'
                             : 'Switch to AI Shared'}
                         </button>
@@ -1687,18 +1754,47 @@ const AdminSettings: React.FC = () => {
 
                   {legacySyncResult && (
                     <div
-                      className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                      className={`p-3 rounded-lg border text-xs space-y-2 ${
                         legacySyncResult.success
-                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                          : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                          ? 'bg-slate-50 dark:bg-slate-800/60 border-[#14284B]/40 text-slate-900 dark:text-slate-100'
+                          : 'bg-[#B91C1C]/5 dark:bg-[#B91C1C]/15 border-[#B91C1C]/40 text-[#B91C1C] dark:text-red-300'
                       }`}
                     >
-                      {legacySyncResult.success ? (
-                        <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
-                      ) : (
-                        <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                      <div className="flex items-start gap-2">
+                        {legacySyncResult.success ? (
+                          <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-[#14284B] dark:text-white" />
+                        ) : (
+                          <AlertCircle size={15} className="shrink-0 mt-0.5 text-[#B91C1C]" />
+                        )}
+                        <span className="leading-relaxed flex-1">{legacySyncResult.message}</span>
+                      </div>
+                      {lastSyncSummary && lastSyncSummary.collectionResults.length > 0 && (
+                        <div className="pt-1 border-t border-slate-200 dark:border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => setShowSyncDetails((prev) => !prev)}
+                            className="text-[11px] font-semibold text-[#14284B] dark:text-slate-200 hover:underline cursor-pointer"
+                          >
+                            {showSyncDetails ? 'Hide per-collection report' : 'View per-collection report'}
+                          </button>
+                          {showSyncDetails && (
+                            <div className="mt-2 max-h-56 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+                              {lastSyncSummary.collectionResults
+                                .filter((r) => r.defaultCount > 0 || r.legacyCount > 0 || r.error)
+                                .map((row) => (
+                                  <div key={row.collection} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+                                    <span className="font-mono font-medium truncate">{row.collection}</span>
+                                    <span className="shrink-0 font-mono text-[10px]">
+                                      {row.error
+                                        ? `WARN: ${row.error.slice(0, 48)}`
+                                        : `def:${row.defaultCount} ai:${row.legacyCount} +def:${row.copiedToDefault} +ai:${row.copiedToLegacy} skip:${row.skippedIdentical}`}
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                        </div>
                       )}
-                      <span className="leading-relaxed">{legacySyncResult.message}</span>
                     </div>
                   )}
                 </div>

@@ -44,14 +44,18 @@ import {
 import {
   classifyProgrammeBillingSource,
   computeParentPayableSummary,
+  doesChildSubCoverProgramme,
   doesStudentDocBelongToParentStrict,
+  extractRecordPeriodEndIso,
   isPaymentVisibleInParentHistory,
   isPaymentVisibleInSchoolHistory,
   isSchoolStudentRecord,
+  isSubscriptionRecordCurrentlyCovered,
   isValidHttpUrl,
   resolveCatalogProgramFee,
   resolveProgrammeContractFee,
   resolveProgrammeRemainingBalance,
+  selectPreferredStudentSubscription,
 } from '../../api/_lib/billing-responsibility';
 import { SUPER_ADMIN_EMAILS, resolveCanonicalAdminScope } from '../utils/adminRbac';
 
@@ -981,18 +985,34 @@ export async function handleBillingAdminFirestoreFallback<T>(
         fallbackWeeks: 8,
       });
 
+      const indRef = studentDocId ? doc(db, 'individualStudents', studentDocId) : null;
+      const stdRef = studentDocId ? doc(db, 'students', studentDocId) : null;
+      const [indSnap, stdSnap] = await Promise.all([
+        indRef ? getDoc(indRef).catch(() => null) : Promise.resolve(null),
+        stdRef ? getDoc(stdRef).catch(() => null) : Promise.resolve(null),
+      ]);
+      const indData = indSnap?.exists() ? indSnap.data() || {} : null;
+      const stdData = stdSnap?.exists() ? stdSnap.data() || {} : null;
+      const resolvedParentId =
+        String(eData.parentId || indData?.parentId || stdData?.parentId || '').trim() || null;
+      const resolvedBillingResponsibility =
+        resolvedParentId || String(eData.billingResponsibility || '').toUpperCase() === 'PARENT'
+          ? 'PARENT'
+          : 'STUDENT_SELF_FUNDED';
+
       const computed = computeManualPaymentRecordAndTransition({
         targetType: 'PROGRAMME_ENROLLMENT',
         targetId: studentUid || targetId,
         accountName: studentName,
         recipientEmail: String(eData.studentEmail || body.email || ''),
+        parentId: resolvedParentId,
         studentId: studentDocId,
         studentName,
         programmeEnrollmentId: targetId,
         programmeId: programId || null,
         programmeName: programTitle,
         subscriptionId: subId,
-        billingResponsibility: 'STUDENT_SELF_FUNDED',
+        billingResponsibility: resolvedBillingResponsibility,
         accountType: 'STUDENT_SELF_FUNDED_PROGRAMME',
         planId: `prog_enr_${programId || targetId}`,
         planName: programTitle,
@@ -1019,6 +1039,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
       await setDoc(
         enrollRef,
         {
+          ...(resolvedParentId ? { parentId: resolvedParentId } : {}),
           amountPaid: computed.cumulativePaid,
           remainingBalance: computed.remainingBalance,
           paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
@@ -1046,13 +1067,14 @@ export async function handleBillingAdminFirestoreFallback<T>(
         buildCanonicalSubPayload({
           id: subId,
           accountType: 'STUDENT_SELF_FUNDED_PROGRAMME',
-          accountId: studentUid || targetId,
+          accountId: studentUid || studentDocId || targetId,
           accountName: studentName,
           recipientEmail: String(eData.studentEmail || '') || null,
+          parentId: resolvedParentId,
           studentId: studentDocId,
           studentName,
           programmeEnrollmentId: targetId,
-          billingResponsibility: 'STUDENT_SELF_FUNDED',
+          billingResponsibility: resolvedBillingResponsibility,
           status: computed.subscriptionPatch.status,
           planId: `prog_enr_${programId || targetId}`,
           planName: programTitle,
@@ -1076,18 +1098,49 @@ export async function handleBillingAdminFirestoreFallback<T>(
         { merge: true }
       );
 
-      if (computed.accessUnlocked && programId && studentUid) {
-        const activationFields = {
+      if (computed.accessUnlocked && programId) {
+        const activationFields: Record<string, any> = {
           selectedProgramIds: arrayUnion(programId),
           assignedProgramIds: arrayUnion(programId),
           selfFundedProgramIds: arrayUnion(programId),
           enrolledPrograms: arrayUnion(programTitle),
           updatedAt: serverTimestamp(),
         };
-        await setDoc(doc(db, 'users', studentUid), activationFields, { merge: true }).catch(() => undefined);
-        if (studentDocId) {
-          await setDoc(doc(db, 'individualStudents', studentDocId), activationFields, { merge: true }).catch(() => undefined);
-          await setDoc(doc(db, 'students', studentDocId), activationFields, { merge: true }).catch(() => undefined);
+        const paidSyncFields = {
+          paymentStatus: computed.isPartial ? 'PARTIALLY_PAID' : 'PAID',
+          status: 'ACTIVE',
+          portalAccessEnabled: true,
+          portalAccessStatus: 'active',
+          durationWeeks,
+          paidThrough: computed.subscriptionPatch.currentPeriodEndAt,
+          nextDueDate: computed.subscriptionPatch.nextDueAt,
+          lastPaidAt: paymentDateIso,
+          lastPaymentReference: reference,
+        };
+        if (studentUid) {
+          await setDoc(doc(db, 'users', studentUid), activationFields, { merge: true }).catch(() => undefined);
+        }
+        if (indSnap?.exists()) {
+          await setDoc(
+            doc(db, 'individualStudents', studentDocId),
+            {
+              ...activationFields,
+              ...paidSyncFields,
+              ...(indData?.programId ? {} : { programId, programTitle }),
+            },
+            { merge: true }
+          ).catch(() => undefined);
+        }
+        if (stdSnap?.exists()) {
+          await setDoc(
+            doc(db, 'students', studentDocId),
+            {
+              ...activationFields,
+              ...paidSyncFields,
+              ...(stdData?.programId ? {} : { programId, programTitle }),
+            },
+            { merge: true }
+          ).catch(() => undefined);
         }
       }
 
@@ -1352,6 +1405,10 @@ export async function handleBillingAdminFirestoreFallback<T>(
             childPatch.portalAccessEnabled = true;
             childPatch.portalAccessStatus = 'active';
             if (resolvedProgId) {
+              if (!childData.programId) {
+                childPatch.programId = resolvedProgId;
+                childPatch.programTitle = planName;
+              }
               childPatch.selectedProgramIds = arrayUnion(resolvedProgId);
               childPatch.assignedProgramIds = arrayUnion(resolvedProgId);
             }
@@ -2616,12 +2673,18 @@ export async function handleBillingAdminFirestoreFallback<T>(
       }
       const verifiedChildren = Array.from(childMap.values());
       const verifiedChildIds = verifiedChildren.map((c) => c.id);
-      const verifiedChildIdSet = new Set(verifiedChildIds);
+      const verifiedChildLookupIds = Array.from(
+        new Set(
+          verifiedChildren
+            .flatMap((c) => [c.id, String(c.firebaseUid || '').trim()])
+            .filter(Boolean)
+        )
+      );
+      const verifiedChildIdSet = new Set(verifiedChildLookupIds);
       const allTargetIds = Array.from(
         new Set([
           parentUid,
-          ...verifiedChildIds,
-          ...verifiedChildren.map((c) => String(c.firebaseUid || '').trim()).filter(Boolean),
+          ...verifiedChildLookupIds,
         ])
       );
 
@@ -2629,11 +2692,12 @@ export async function handleBillingAdminFirestoreFallback<T>(
       const enrQueries: Promise<any>[] = [
         getDocs(query(collection(db, 'programme_enrollments'), where('parentId', '==', parentUid), limit(100))).catch(() => ({ docs: [] as any[] })),
       ];
-      for (let i = 0; i < verifiedChildIds.length; i += 10) {
-        const chunk = verifiedChildIds.slice(i, i + 10);
+      for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
+        const chunk = verifiedChildLookupIds.slice(i, i + 10);
         enrQueries.push(
           getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] })),
-          getDocs(query(collection(db, 'programme_enrollments'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] }))
+          getDocs(query(collection(db, 'programme_enrollments'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] })),
+          getDocs(query(collection(db, 'programme_enrollments'), where('studentUid', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] }))
         );
       }
       const enrSnaps = await Promise.all(enrQueries);
@@ -2644,11 +2708,67 @@ export async function handleBillingAdminFirestoreFallback<T>(
       }
       const allEnrollments = Array.from(enrMap.values());
 
+      const childSubQueries: Promise<any>[] = [];
+      for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
+        const chunk = verifiedChildLookupIds.slice(i, i + 10);
+        childSubQueries.push(
+          getDocs(query(collection(db, 'billingSubscriptions'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] })),
+          getDocs(query(collection(db, 'billingSubscriptions'), where('accountId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] }))
+        );
+      }
+      const directSubIds = Array.from(
+        new Set([
+          ...verifiedChildren.flatMap((c) => [
+            `parent_${parentUid}_child_${c.id}`,
+            `student_${c.id}`,
+            ...(c.firebaseUid ? [`parent_${parentUid}_child_${c.firebaseUid}`, `student_${c.firebaseUid}`] : []),
+          ]),
+          ...allEnrollments.map((e) => `prog_enr_${e.id}`),
+        ])
+      );
+      const childFirebaseUids = Array.from(
+        new Set(verifiedChildren.map((c) => String(c.firebaseUid || '').trim()).filter(Boolean))
+      );
+      const [childSubSnaps, directSubSnaps, childUserSnaps] = await Promise.all([
+        Promise.all(childSubQueries),
+        Promise.all(directSubIds.map((sid) => getDoc(doc(db, 'billingSubscriptions', sid)).catch(() => null))),
+        Promise.all(childFirebaseUids.map((uid) => getDoc(doc(db, 'users', uid)).catch(() => null))),
+      ]);
+
       const subMap = new Map<string, any>();
-      for (const snap of [subByParentSnap, subDirectSnap]) {
-        for (const d of snap?.docs || []) {
-          if (!subMap.has(d.id)) subMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+      const subsByChildAlias = new Map<string, any[]>();
+      const childUserBillingMap = new Map<string, any>();
+
+      for (const snap of childUserSnaps) {
+        if (snap && snap.exists && snap.exists()) {
+          const uData = snap.data() || {};
+          if (uData?.billing && typeof uData.billing === 'object') {
+            childUserBillingMap.set(snap.id, uData.billing);
+          }
         }
+      }
+
+      const registerSub = (d: any) => {
+        if (!d || subMap.has(d.id)) return;
+        const sData = { id: d.id, ...(typeof d.data === 'function' ? d.data() || {} : d) };
+        subMap.set(d.id, sData);
+        const aliases = [sData.studentId, sData.studentUid, sData.accountId]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean);
+        for (const alias of aliases) {
+          const list = subsByChildAlias.get(alias) || [];
+          list.push(sData);
+          subsByChildAlias.set(alias, list);
+        }
+      };
+
+      for (const snap of [subByParentSnap, subDirectSnap, ...childSubSnaps]) {
+        for (const d of snap?.docs || []) {
+          registerSub(d);
+        }
+      }
+      for (const snap of directSubSnaps) {
+        if (snap && snap.exists && snap.exists()) registerSub(snap);
       }
 
       const restrictionMap = new Map<string, any>();
@@ -3338,6 +3458,10 @@ export async function handleBillingAdminFirestoreFallback<T>(
           childPatch.portalAccessEnabled = true;
           childPatch.portalAccessStatus = 'active';
           if (resolvedAllocProgId) {
+            if (!childData.programId) {
+              childPatch.programId = resolvedAllocProgId;
+              childPatch.programTitle = alloc.programName;
+            }
             childPatch.selectedProgramIds = arrayUnion(resolvedAllocProgId);
             childPatch.assignedProgramIds = arrayUnion(resolvedAllocProgId);
           }

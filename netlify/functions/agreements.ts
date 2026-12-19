@@ -242,12 +242,15 @@ export const handler: Handler = async event => {
           }
 
           // Notify platform admins of completed student signature
-          const adminsSnap = await adminDb.collection('users').limit(500).get().catch(() => null);
+          const adminsSnap = await adminDb
+            .collection('users')
+            .where('role', 'in', ['SUPER_ADMIN', 'super_admin', 'SUPERADMIN', 'superadmin', 'ADMIN', 'admin'])
+            .limit(30)
+            .get()
+            .catch(() => null);
           if (adminsSnap) {
-            const adminRoles = new Set(['SUPER_ADMIN', 'SUPERADMIN', 'ADMIN']);
             await Promise.all(
               adminsSnap.docs
-                .filter(d => adminRoles.has(String(d.data()?.role || '').trim().toUpperCase()))
                 .map(d =>
                   adminDb.collection('notifications').add({
                     recipientId: d.id,

@@ -172,21 +172,21 @@ const AdminApprovals: React.FC = () => {
       console.warn('student_requests listener warning:', err);
     });
 
-    const qTutors = query(collection(db, 'tutor_applications'), where('status', '==', 'pending'));
+    const qTutors = query(collection(db, 'tutor_applications'), where('status', '==', 'pending'), limit(150));
     const unsubTutors = onSnapshot(qTutors, (snap) => {
       setTutorReqs(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     }, (err) => {
       console.warn('tutor_applications listener warning:', err);
     });
 
-    const qSubjects = query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending'));
+    const qSubjects = query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending'), limit(150));
     const unsubSubjects = onSnapshot(qSubjects, (snap) => {
       setSubjectReqs(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     }, (err) => {
       console.warn('tutor_subject_applications listener warning:', err);
     });
 
-    const qEnrollments = query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'));
+    const qEnrollments = query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'), limit(150));
     const unsubEnrollments = onSnapshot(qEnrollments, (snap) => {
       setEnrollmentReqs(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     }, (err) => {
@@ -194,7 +194,7 @@ const AdminApprovals: React.FC = () => {
     });
 
     const unsubProgApps = onSnapshot(
-      collection(db, 'programme_enrollments'),
+      query(collection(db, 'programme_enrollments'), limit(250)),
       (snap) => {
         const list = snap.docs
           .map((d) => normalizeProgrammeEnrollmentDoc(d.id, d.data() as Record<string, any>))

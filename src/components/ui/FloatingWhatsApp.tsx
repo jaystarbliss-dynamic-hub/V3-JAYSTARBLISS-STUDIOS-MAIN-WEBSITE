@@ -129,12 +129,12 @@ export const FloatingWhatsApp: React.FC = () => {
     >
       {/* Subtle ambient pulse ring effect. Keep it tied to the compact/expanded button size. */}
       <span
-        className={`absolute rounded-full bg-[#25D366]/30 pointer-events-none transition-all duration-300 ${
+        className={`absolute rounded-full bg-[#B91C1C]/25 pointer-events-none transition-all duration-300 ${
           compact ? '-inset-0.5 opacity-30' : '-inset-1 opacity-60 animate-ping'
         }`}
       />
       <span
-        className={`absolute rounded-full bg-[#25D366]/15 pointer-events-none transition-all duration-300 ${
+        className={`absolute rounded-full bg-[#14284B]/20 pointer-events-none transition-all duration-300 ${
           compact ? '-inset-1 opacity-20' : '-inset-2.5 opacity-100 animate-pulse'
         }`}
       />
@@ -145,7 +145,7 @@ export const FloatingWhatsApp: React.FC = () => {
         rel="noopener noreferrer"
         aria-label="Chat with us on WhatsApp"
         title="Chat with us on WhatsApp"
-        className={`relative rounded-full bg-[#25D366] hover:bg-[#20bd5a] text-white shadow-lg shadow-emerald-900/30 flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-emerald-400/40 transition-all duration-300 ease-out ${
+        className={`relative rounded-xl bg-[#14284B] hover:bg-[#B91C1C] text-white shadow-lg shadow-slate-900/30 flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-red-500/40 transition-all duration-300 ease-out ${
           compact
             ? 'w-10 h-10 sm:w-11 sm:h-11 shadow-md'
             : 'w-13 h-13 sm:w-14 sm:h-14 hover:scale-110 active:scale-95'

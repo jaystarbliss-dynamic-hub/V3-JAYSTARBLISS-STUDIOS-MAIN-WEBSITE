@@ -3,7 +3,9 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
+  query,
   serverTimestamp,
   updateDoc,
   arrayUnion,
@@ -173,7 +175,7 @@ const AdminSupportCenter: React.FC = () => {
 
   useEffect(() => {
     const unsub = onSnapshot(
-      collection(db, 'supportTickets'),
+      query(collection(db, 'supportTickets'), limit(250)),
       (snap) => {
         const list: SupportTicket[] = snap.docs
           .map((d) => {

@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   collection,
+  limit,
   onSnapshot,
+  query,
   doc,
   setDoc,
   writeBatch,
@@ -132,7 +134,7 @@ export const AdminPrograms: React.FC = () => {
     setProposalsError(null);
 
     const unsubPrograms = onSnapshot(
-      collection(db, 'programs'),
+      query(collection(db, 'programs'), limit(250)),
       (snap) => {
         const docs = snap.docs.map((d) =>
           toPreviewProgramRecord(d.id, d.data() as Record<string, any>)
@@ -152,7 +154,7 @@ export const AdminPrograms: React.FC = () => {
     );
 
     const unsubProposals = onSnapshot(
-      collection(db, 'programProposals'),
+      query(collection(db, 'programProposals'), limit(200)),
       (snap) => {
         const docs = snap.docs.map((d) =>
           toPreviewProposalRecord(d.id, d.data() as Record<string, any>)

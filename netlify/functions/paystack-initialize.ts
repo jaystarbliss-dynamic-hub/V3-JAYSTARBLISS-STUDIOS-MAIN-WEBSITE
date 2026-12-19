@@ -1,5 +1,5 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
 import {
   calculateCustomerCharge,
   computeStudentProgrammePayableAmount,
@@ -32,7 +32,10 @@ import {
 } from "../../api/_lib/school-programme-entitlement";
 import {
   classifyProgrammeBillingSource,
+  doesChildSubCoverProgramme,
   doesStudentDocBelongToParentStrict,
+  isSubscriptionRecordCurrentlyCovered,
+  selectPreferredStudentSubscription,
 } from "../../api/_lib/billing-responsibility";
 
 const tokenFromEvent = (event: any) => {
@@ -99,6 +102,94 @@ async function verifyParentOwnsStudent(
   }
 
   return null;
+}
+
+async function isStudentTargetAlreadyCoveredForCheckout(params: {
+  studentDoc: Record<string, any>;
+  parentUid?: string;
+  matchedEnrData?: Record<string, any> | null;
+  matchedProgEntry?: Record<string, any> | null;
+  programId?: string;
+  now?: Date;
+}): Promise<boolean> {
+  const now = params.now || new Date();
+  const sDoc = params.studentDoc || {};
+  const sId = String(sDoc.id || "").trim();
+  const sFbUid = String(sDoc.firebaseUid || "").trim();
+  const parentUid = String(params.parentUid || sDoc.parentId || sDoc.parentUid || "").trim();
+  const matchedEnr = params.matchedEnrData || null;
+  const matchedProg = params.matchedProgEntry || null;
+
+  if (matchedEnr && isSubscriptionRecordCurrentlyCovered(matchedEnr, now)) {
+    return true;
+  }
+
+  const candidateSubIds = Array.from(
+    new Set(
+      [
+        matchedEnr ? `prog_enr_${matchedEnr.id}` : "",
+        parentUid && sId ? `parent_${parentUid}_child_${sId}` : "",
+        parentUid && sFbUid ? `parent_${parentUid}_child_${sFbUid}` : "",
+        sId ? `student_${sId}` : "",
+        sFbUid ? `student_${sFbUid}` : "",
+      ].filter(Boolean)
+    )
+  );
+
+  const [subSnaps, userSnap] = await Promise.all([
+    Promise.all(
+      candidateSubIds.map((sid) => adminDb.collection("billingSubscriptions").doc(sid).get().catch(() => null))
+    ),
+    sFbUid
+      ? adminDb.collection("users").doc(sFbUid).get().catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const subsMap = new Map<string, any>();
+  for (const snap of subSnaps) {
+    if (snap?.exists) {
+      subsMap.set(snap.id, { id: snap.id, ...(snap.data() || {}) });
+    }
+  }
+
+  if (matchedEnr) {
+    const enrSub = subsMap.get(`prog_enr_${matchedEnr.id}`);
+    if (enrSub) {
+      return isSubscriptionRecordCurrentlyCovered(enrSub, now);
+    }
+  }
+
+  const childLevelSubs = Array.from(subsMap.values()).filter(
+    (s) => !String(s.id || "").startsWith("prog_enr_")
+  );
+  const preferredChildSub = selectPreferredStudentSubscription(childLevelSubs, now);
+  const childUserBilling = userSnap?.exists ? userSnap.data()?.billing || null : null;
+
+  const targetProgramme =
+    matchedEnr ||
+    matchedProg ||
+    (params.programId ? { programId: params.programId } : null);
+
+  if (preferredChildSub) {
+    if (matchedEnr) {
+      return doesChildSubCoverProgramme(preferredChildSub, matchedEnr, now);
+    }
+    return doesChildSubCoverProgramme(preferredChildSub, targetProgramme, now);
+  }
+
+  if (matchedProg && isSubscriptionRecordCurrentlyCovered(matchedProg, now)) {
+    return true;
+  }
+
+  if (
+    !matchedEnr &&
+    (isSubscriptionRecordCurrentlyCovered(sDoc, now) ||
+      isSubscriptionRecordCurrentlyCovered(childUserBilling, now))
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -200,6 +291,7 @@ async function reservePaystackAttemptAtomically(
 }
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as any);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
   try {
     const secretKey = String(process.env.PAYSTACK_SECRET_KEY || "").trim();
@@ -761,6 +853,21 @@ export const handler: Handler = async (event) => {
             error: "Complimentary programmes do not require payment.",
           });
         }
+        const itemAlreadyCovered = await isStudentTargetAlreadyCoveredForCheckout({
+          studentDoc,
+          parentUid: decoded.uid,
+          matchedEnrData,
+          matchedProgEntry: matchedProgEntry || null,
+          programId: String(rawItem?.programId || ""),
+        });
+        if (itemAlreadyCovered) {
+          return json(409, {
+            code: "ALREADY_ACTIVE_SUBSCRIPTION",
+            error: `${
+              studentDoc.fullName || studentDoc.name || "This student"
+            } already has an active paid subscription for the current billing period.`,
+          });
+        }
 
         const resolved = matchedEnrData
           ? {
@@ -878,6 +985,19 @@ export const handler: Handler = async (event) => {
               error: "School-sponsored programmes are billed to the affiliated school and cannot be charged to a parent account.",
             });
           }
+        }
+        const alreadyCoveredSingle = await isStudentTargetAlreadyCoveredForCheckout({
+          studentDoc,
+          parentUid: actualRole === "parent" ? decoded.uid : String(studentDoc.parentId || ""),
+          programId: planId,
+        });
+        if (alreadyCoveredSingle) {
+          return json(409, {
+            code: "ALREADY_ACTIVE_SUBSCRIPTION",
+            error: `${
+              studentDoc.fullName || studentDoc.name || "This account"
+            } already has an active paid subscription for the current billing period.`,
+          });
         }
         resolvedStudentName = String(
           studentDoc.fullName || studentDoc.studentName || studentDoc.name || ""

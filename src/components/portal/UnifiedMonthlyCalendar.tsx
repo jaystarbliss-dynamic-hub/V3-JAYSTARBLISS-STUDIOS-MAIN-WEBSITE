@@ -360,7 +360,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
               ) : (
                 <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-300">
                   <Video className="h-3 w-3" />{' '}
-                  {resolvedLink.platform || session.platform || 'Online Live'}
+                  {resolvedLink.platform || session.platform || 'Live Class'}
                 </span>
               )}
 

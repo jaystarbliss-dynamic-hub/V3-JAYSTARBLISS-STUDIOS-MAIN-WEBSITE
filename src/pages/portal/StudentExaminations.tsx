@@ -40,6 +40,7 @@ import {
   getDoc,
   setDoc,
   serverTimestamp,
+  limit,
 } from "firebase/firestore";
 import {
   classesMatch,
@@ -560,12 +561,23 @@ export default function StudentExaminations() {
         .trim()
         .toLowerCase();
       if ((!resolvedClass || !resolvedSchId || studentIdSet.size <= 1) && (targetNameNorm || targetEmailLower)) {
-        const fallbackSnaps = await Promise.all(
-          allDbs.flatMap((dbInst) => [
-            getDocs(collection(dbInst, "students")).catch(() => ({ docs: [] } as any)),
-            getDocs(collection(dbInst, "individualStudents")).catch(() => ({ docs: [] } as any)),
-          ])
-        );
+        const fallbackQueries: Promise<any>[] = [];
+        for (const dbInst of allDbs) {
+          if (targetEmailLower) {
+            fallbackQueries.push(
+              getDocs(query(collection(dbInst, "students"), where("email", "==", targetEmailLower), limit(10))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(dbInst, "individualStudents"), where("email", "==", targetEmailLower), limit(10))).catch(() => ({ docs: [] } as any))
+            );
+          }
+          const exactName = String(resolvedName || impTarget?.name || "").trim();
+          if (exactName) {
+            fallbackQueries.push(
+              getDocs(query(collection(dbInst, "students"), where("fullName", "==", exactName), limit(10))).catch(() => ({ docs: [] } as any)),
+              getDocs(query(collection(dbInst, "individualStudents"), where("fullName", "==", exactName), limit(10))).catch(() => ({ docs: [] } as any))
+            );
+          }
+        }
+        const fallbackSnaps = await Promise.all(fallbackQueries);
         for (const snap of fallbackSnaps) {
           for (const d of snap.docs || []) {
             const sd = d.data() || {};
@@ -830,17 +842,17 @@ export default function StudentExaminations() {
       const [jdiSnaps, schoolExamsSnaps, legacyExamsSnaps] = await Promise.all([
         Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "jdiExams")).catch(handleExamReadErr)
+            getDocs(query(collection(dbInst, "jdiExams"), limit(150))).catch(handleExamReadErr)
           )
         ),
         Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "schoolExams")).catch(handleExamReadErr)
+            getDocs(query(collection(dbInst, "schoolExams"), limit(150))).catch(handleExamReadErr)
           )
         ),
         Promise.all(
           allDbs.map((dbInst) =>
-            getDocs(collection(dbInst, "exams")).catch(() => ({ docs: [] } as any))
+            getDocs(query(collection(dbInst, "exams"), limit(150))).catch(() => ({ docs: [] } as any))
           )
         ),
       ]);
@@ -975,9 +987,16 @@ export default function StudentExaminations() {
         }
       });
 
+      const attemptKeys = Array.from(new Set([currentUid, currentStudentId].filter(Boolean)));
       const attemptsSnaps = await Promise.all(
-        allDbs.map((dbInst) =>
-          getDocs(collection(dbInst, "jdiExamAttempts")).catch(() => ({ docs: [] } as any))
+        allDbs.flatMap((dbInst) =>
+          attemptKeys.length > 0
+            ? [
+                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentUid", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("studentId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+                getDocs(query(collection(dbInst, "jdiExamAttempts"), where("userId", "in", attemptKeys.slice(0, 10)), limit(100))).catch(() => ({ docs: [] } as any)),
+              ]
+            : []
         )
       );
       const attemptsByExam: Record<string, any> = {};

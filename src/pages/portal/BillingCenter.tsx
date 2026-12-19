@@ -34,6 +34,7 @@ import {
   type BillingFeeLineSummary,
 } from '../../components/portal/BillingEditorialShell';
 import { auth, db } from '../../lib/firebase';
+import { cachedRead } from '../../lib/firestoreReadCache';
 import { collection, getDocs, getDoc, doc, query, where, limit } from 'firebase/firestore';
 import { Link, useSearchParams } from 'react-router-dom';
 import { getEffectiveAuth, isMasqueradingActive } from '../../utils/impersonation';
@@ -56,6 +57,7 @@ import {
   classifyProgrammeBillingSource,
   isPaymentVisibleInParentHistory,
   isSchoolStudentRecord,
+  isSubscriptionRecordCurrentlyCovered,
   resolveCatalogProgramFee,
   resolveProgrammeContractFee,
   resolveProgrammeRemainingBalance,
@@ -218,10 +220,17 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       const result = await billingGet<any>(endpoint);
       const currentUser = auth.currentUser;
 
-      // Always fetch live academy programs from Firestore
+      // Always fetch live academy programs from Firestore (cached 5m per active database)
       try {
-        const progsSnap = await getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any));
-        const liveProgs = (progsSnap.docs || []).map((d: any) => ({ id: d.id, ...d.data() }));
+        const liveProgs = await cachedRead(
+          'catalog_programs_v1',
+          5 * 60 * 1000,
+          async () => {
+            const progsSnap = await getDocs(query(collection(db, 'programs'), limit(250))).catch(() => ({ docs: [] } as any));
+            return (progsSnap.docs || []).map((d: any) => ({ id: d.id, ...d.data() }));
+          },
+          { shouldCache: (rows) => Array.isArray(rows) && rows.length > 0 }
+        );
         if (liveProgs.length > 0) {
           result.programs = liveProgs;
         }
@@ -987,16 +996,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       'DELETED',
       'SUPERSEDED',
     ]);
-    const isRecordValidThrough = (rec: any): boolean => {
-      if (!rec || typeof rec !== 'object') return false;
-      const st = String(rec.paymentStatus || rec.billingStatus || rec.status || '').toUpperCase();
-      if (rec.reversed === true || st === 'REVERSED' || st === 'PARTIALLY_PAID' || st === 'UNPAID' || st === 'OVERDUE') return false;
-      if (Number(rec.remainingBalance || 0) > 0.001) return false;
-      const until = rec.currentPeriodEndAt || rec.paidThrough || rec.nextDueAt || rec.nextDueDate;
-      if (!until) return false;
-      const ms = new Date(until).getTime();
-      return Number.isFinite(ms) && ms > nowMs;
-    };
+    const isRecordValidThrough = (rec: any): boolean =>
+      isSubscriptionRecordCurrentlyCovered(rec, new Date(nowMs));
     const isHistoricalEntry = (ep: any, activeIds: Set<string>, activeNames: Set<string>): boolean => {
       if (!ep || typeof ep !== 'object') return true;
       if (
@@ -1179,7 +1180,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             programName: subj,
             billingSource: 'PARENT_FUNDED',
             billedTo: 'PARENT',
-            amount: Math.max(0, perSubj),
+            amount: itemStatus === 'PAID' ? 0 : Math.max(0, perSubj),
             contractAmount: Math.max(0, perSubj),
             status: itemStatus,
             cycle: child.cycle || 'monthly',
@@ -1314,39 +1315,46 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     return feeFromBase(selectedBaseTotal, feePolicy);
   }, [selectedBaseTotal, feePolicy]);
 
+  const isPayableFeeItem = (item: any) =>
+    Boolean(item) && Number(item.amount || 0) > 0 && item.status !== 'PAID';
+
   const toggleProgram = (progId: string) => {
+    const target = parentFeeItems.find(i => i.id === progId);
+    if (target && !isPayableFeeItem(target)) return;
     setSelectedFeeItemIds(prev => 
       prev.includes(progId) ? prev.filter(id => id !== progId) : [...prev, progId]
     );
   };
 
   const toggleTutor = (programs: any[]) => {
-    const progIds = programs.map(p => p.id);
-    const allSelected = progIds.every(id => selectedFeeItemIds.includes(id));
+    const payableIds = programs.filter(isPayableFeeItem).map(p => p.id);
+    if (payableIds.length === 0) return;
+    const allSelected = payableIds.every(id => selectedFeeItemIds.includes(id));
     if (allSelected) {
-      setSelectedFeeItemIds(prev => prev.filter(id => !progIds.includes(id)));
+      setSelectedFeeItemIds(prev => prev.filter(id => !payableIds.includes(id)));
     } else {
-      setSelectedFeeItemIds(prev => Array.from(new Set([...prev, ...progIds])));
+      setSelectedFeeItemIds(prev => Array.from(new Set([...prev, ...payableIds])));
     }
   };
 
   const toggleChild = (programs: any[]) => {
-    const progIds = programs.map(p => p.id);
-    const allSelected = progIds.every(id => selectedFeeItemIds.includes(id));
+    const payableIds = programs.filter(isPayableFeeItem).map(p => p.id);
+    if (payableIds.length === 0) return;
+    const allSelected = payableIds.every(id => selectedFeeItemIds.includes(id));
     if (allSelected) {
-      setSelectedFeeItemIds(prev => prev.filter(id => !progIds.includes(id)));
+      setSelectedFeeItemIds(prev => prev.filter(id => !payableIds.includes(id)));
     } else {
-      setSelectedFeeItemIds(prev => Array.from(new Set([...prev, ...progIds])));
+      setSelectedFeeItemIds(prev => Array.from(new Set([...prev, ...payableIds])));
     }
   };
 
   const selectAllDue = () => {
-    const dueIds = parentFeeItems.filter(i => i.status === 'DUE' || i.status === 'PARTIALLY_PAID').map(i => i.id);
+    const dueIds = parentFeeItems.filter(isPayableFeeItem).map(i => i.id);
     setSelectedFeeItemIds(dueIds);
   };
 
   const selectAllPrograms = () => {
-    setSelectedFeeItemIds(parentFeeItems.map(i => i.id));
+    setSelectedFeeItemIds(parentFeeItems.filter(isPayableFeeItem).map(i => i.id));
   };
 
   const clearSelection = () => {

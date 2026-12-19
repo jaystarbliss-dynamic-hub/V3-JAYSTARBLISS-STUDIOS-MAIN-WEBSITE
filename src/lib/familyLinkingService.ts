@@ -32,8 +32,11 @@ import {
   type FamilyUnlinkUpdatePlan,
 } from './familyLinkingPlanner';
 import {
+  buildCarryoverSubscriptionAndBillingPatch,
   isRealPartnerSchoolId,
   isRealPartnerSchoolName,
+  isSchoolBilledPayment,
+  isSubscriptionRecordCurrentlyCovered,
   normalizeBillingSourceToken,
 } from '../../api/_lib/billing-responsibility';
 
@@ -573,6 +576,132 @@ export async function linkLearnerToParentAccount(params: {
 
   const requiredWrites: Promise<any>[] = [];
   const bestEffortWrites: Promise<any>[] = [];
+  const candidateStudentIds = Array.from(new Set([...allChildIds, ...allChildUids])).filter(
+    (id) => isValidIdentityToken(id) && id !== cleanParentUid
+  );
+  const primaryChildId =
+    enrichedLearner.individualStudentDocId ||
+    enrichedLearner.studentsDocId ||
+    allChildIds[0] ||
+    learner.id;
+
+  // Inspect student's own `users/{studentUid}` doc(s), `billingSubscriptions`, `programme_enrollments`,
+  // and `payments` BEFORE writing updates so active paid periods carry over cleanly to the parent.
+  const userUidCandidates = Array.from(
+    new Set([enrichedLearner.firebaseUid, ...discoveredIds].map((v) => String(v || '').trim()).filter(Boolean))
+  );
+  const matchedStudentUserDocs: Array<{ uid: string; data: Record<string, any> }> = [];
+  for (const uId of userUidCandidates) {
+    if (uId === cleanParentUid) continue;
+    const uSnap = await getDoc(doc(db, 'users', uId)).catch(() => null);
+    if (!uSnap?.exists()) continue;
+    const uData = uSnap.data() || {};
+    const uRole = String(uData.role || '').toUpperCase();
+    if (['PARENT', 'GUARDIAN', 'ADMIN', 'SUPER_ADMIN', 'STAFF', 'TUTOR', 'SCHOOL'].includes(uRole)) continue;
+    if (!namesAreCompatible(learner, uData)) continue;
+    matchedStudentUserDocs.push({ uid: uId, data: uData });
+  }
+
+  // Load candidate billingSubscriptions & programme_enrollments belonging to this learner
+  const subDocMap = new Map<string, Record<string, any>>();
+  const enrDocMap = new Map<string, Record<string, any>>();
+  const payDocMap = new Map<string, Record<string, any>>();
+
+  const directSubSnaps = await Promise.all(
+    candidateStudentIds.map((sid) => getDoc(doc(db, 'billingSubscriptions', `student_${sid}`)).catch(() => null))
+  );
+  directSubSnaps.forEach((snap) => {
+    if (snap?.exists()) subDocMap.set(snap.id, { id: snap.id, ...(snap.data() || {}) });
+  });
+
+  for (let i = 0; i < candidateStudentIds.length; i += 10) {
+    const chunk = candidateStudentIds.slice(i, i + 10);
+    const [subByStuSnap, subByAccSnap, enrByUid, enrByDoc, enrByStd, payByStu, payByUid] = await Promise.all([
+      getDocs(query(collection(db, 'billingSubscriptions'), where('studentId', 'in', chunk), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'billingSubscriptions'), where('accountId', 'in', chunk), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'programme_enrollments'), where('studentUid', 'in', chunk), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', 'in', chunk), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'programme_enrollments'), where('studentId', 'in', chunk), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'payments'), where('studentId', 'in', chunk), limit(50))).catch(() => null),
+      getDocs(query(collection(db, 'payments'), where('userId', 'in', chunk), limit(50))).catch(() => null),
+    ]);
+    [subByStuSnap, subByAccSnap].forEach((snap) => {
+      snap?.docs.forEach((d) => {
+        if (!subDocMap.has(d.id)) subDocMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+      });
+    });
+    [enrByUid, enrByDoc, enrByStd].forEach((snap) => {
+      snap?.docs.forEach((d) => {
+        if (!enrDocMap.has(d.id)) enrDocMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+      });
+    });
+    [payByStu, payByUid].forEach((snap) => {
+      snap?.docs.forEach((d) => {
+        if (!payDocMap.has(d.id)) payDocMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+      });
+    });
+  }
+
+  // Filter out any school-sponsored subscriptions before computing private subscription carryover
+  const nonSchoolSubs = Array.from(subDocMap.values()).filter((sub) => {
+    const resp = normalizeBillingSourceToken(sub.billingResponsibility || sub.billingSource);
+    if (resp === 'SCHOOL_FUNDED') return false;
+    if (isRealPartnerSchoolId(sub.schoolId)) return false;
+    if (String(sub.accountType || '').toUpperCase().startsWith('SCHOOL')) return false;
+    return true;
+  });
+
+  const nonSchoolEnrollments = Array.from(enrDocMap.values()).filter((enr) => {
+    const status = String(enr.enrollmentStatus || '').toUpperCase();
+    if (status === 'CANCELLED' || status === 'REJECTED') return false;
+    const explicitSource =
+      normalizeBillingSourceToken(enr.billingResponsibility) ||
+      normalizeBillingSourceToken(enr.fundingResponsibility) ||
+      normalizeBillingSourceToken(enr.billingSource);
+    if (
+      explicitSource === 'SCHOOL_FUNDED' ||
+      enr.isSchoolSponsored === true ||
+      isRealPartnerSchoolId(enr.schoolId) ||
+      isRealPartnerSchoolName(enr.schoolName)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const paidPrivateEnrollments = nonSchoolEnrollments.filter((enr) => {
+    const payStatus = String(enr.paymentStatus || '').toUpperCase();
+    return (
+      payStatus === 'PAID' ||
+      payStatus === 'COMPLETED' ||
+      payStatus === 'SUCCESS' ||
+      payStatus === 'SUCCESSFUL' ||
+      isSubscriptionRecordCurrentlyCovered(enr)
+    );
+  });
+
+  const primaryStudentUserBilling =
+    matchedStudentUserDocs.find((u) => u.data.billing && typeof u.data.billing === 'object')?.data.billing || null;
+  const primaryUserBillingTopLevel = matchedStudentUserDocs[0]?.data || null;
+
+  const carryover =
+    plan.learnerScope === 'PRIVATE'
+      ? buildCarryoverSubscriptionAndBillingPatch({
+          childId: primaryChildId,
+          childFirebaseUid: enrichedLearner.firebaseUid,
+          childName: learner.fullName || 'Student',
+          parentUid: cleanParentUid,
+          parentName: parent.fullName,
+          parentEmail: parent.email,
+          studentDocs: [
+            ...existingDocs.map((d) => d.data),
+            ...(primaryUserBillingTopLevel ? [primaryUserBillingTopLevel] : []),
+          ],
+          userBilling: primaryStudentUserBilling,
+          existingSubs: nonSchoolSubs,
+          paidEnrollments: paidPrivateEnrollments,
+        })
+      : null;
 
   // Clean up previous parent arrays if moving this student to a different parent
   if (previousParentUid && previousParentUid !== cleanParentUid) {
@@ -599,13 +728,14 @@ export async function linkLearnerToParentAccount(params: {
     }
   }
 
-  // Update ALL verified existing student documents in place
+  // Update ALL verified existing student documents in place (preserving & carrying over active billing)
   if (existingDocs.length > 0) {
     for (const existing of existingDocs) {
       const statusNorm = String(existing.data.status || '').trim().toLowerCase();
       const accountStatusNorm = String(existing.data.accountStatus || '').trim().toLowerCase();
       const patch: Record<string, any> = {
         ...plan.learnerPatch,
+        ...(carryover?.hasCarryover && carryover.studentBillingPatch ? carryover.studentBillingPatch : {}),
         ...(statusNorm === 'unlinked' ? { status: 'ACTIVE' } : {}),
         ...(accountStatusNorm === 'unlinked' ? { accountStatus: 'ACTIVE' } : {}),
         updatedAt: serverTimestamp(),
@@ -619,6 +749,7 @@ export async function linkLearnerToParentAccount(params: {
         doc(db, fallbackCol, learner.id),
         {
           ...plan.learnerPatch,
+          ...(carryover?.hasCarryover && carryover.studentBillingPatch ? carryover.studentBillingPatch : {}),
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -626,21 +757,71 @@ export async function linkLearnerToParentAccount(params: {
     );
   }
 
-  // Sync student's own `users/{studentUid}` doc ONLY if it exists, is a student role, and matches the learner's name
-  const userUidCandidates = Array.from(
-    new Set([enrichedLearner.firebaseUid, ...discoveredIds].map((v) => String(v || '').trim()).filter(Boolean))
-  );
-  for (const uId of userUidCandidates) {
-    if (uId === cleanParentUid) continue;
-    const uSnap = await getDoc(doc(db, 'users', uId)).catch(() => null);
-    if (!uSnap?.exists()) continue;
-    const uData = uSnap.data() || {};
-    const uRole = String(uData.role || '').toUpperCase();
-    if (['PARENT', 'GUARDIAN', 'ADMIN', 'SUPER_ADMIN', 'STAFF', 'TUTOR', 'SCHOOL'].includes(uRole)) continue;
-    if (!namesAreCompatible(learner, uData)) continue;
+  // Sync student's own `users/{studentUid}` doc
+  for (const matchedUser of matchedStudentUserDocs) {
+    const uPatch: Record<string, any> = {
+      ...plan.userDocPatch,
+      ...(carryover?.hasCarryover && carryover.studentBillingPatch
+        ? {
+            paymentStatus: carryover.studentBillingPatch.paymentStatus,
+            paidThrough: carryover.studentBillingPatch.paidThrough ?? null,
+            nextDueDate: carryover.studentBillingPatch.nextDueDate ?? null,
+            amountPaid: carryover.studentBillingPatch.amountPaid,
+            remainingBalance: carryover.studentBillingPatch.remainingBalance,
+            billing: {
+              ...(typeof matchedUser.data.billing === 'object' && matchedUser.data.billing ? matchedUser.data.billing : {}),
+              ...carryover.studentBillingPatch,
+              status: carryover.isCurrentlyCovered ? 'PAID' : 'PARTIALLY_PAID',
+            },
+          }
+        : {}),
+      updatedAt: serverTimestamp(),
+    };
     bestEffortWrites.push(
-      updateDoc(doc(db, 'users', uId), {
-        ...plan.userDocPatch,
+      updateDoc(doc(db, 'users', matchedUser.uid), uPatch).catch(() => undefined)
+    );
+  }
+
+  // Persist carried-over active subscription to billingSubscriptions/parent_{uid}_child_{primaryChildId}
+  // and link existing student_*/prog_enr_* subscriptions to parentId without resetting active periods
+  if (carryover?.hasCarryover && carryover.parentChildSubscriptionPatch) {
+    bestEffortWrites.push(
+      setDoc(
+        doc(db, 'billingSubscriptions', carryover.parentChildSubscriptionPatch.id),
+        carryover.parentChildSubscriptionPatch,
+        { merge: true }
+      ).catch(() => undefined)
+    );
+  }
+  for (const sub of nonSchoolSubs) {
+    if (!sub.id) continue;
+    // Skip stale parent_oldParent_child_* subscription docs from a previous parent
+    if (String(sub.id).startsWith('parent_') && !String(sub.id).startsWith(`parent_${cleanParentUid}_`)) {
+      continue;
+    }
+    bestEffortWrites.push(
+      updateDoc(doc(db, 'billingSubscriptions', sub.id), {
+        parentId: cleanParentUid,
+        parentUid: cleanParentUid,
+        parentName: parent.fullName,
+        parentEmail: parent.email,
+        carriedOverToParentAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }).catch(() => undefined)
+    );
+  }
+
+  // Attach parentId onto non-school verified prior payments so parent billing history & recent payment checks match cleanly
+  for (const pay of payDocMap.values()) {
+    if (!pay.id || isSchoolBilledPayment(pay)) continue;
+    if (pay.parentId && pay.parentId !== cleanParentUid) continue;
+    bestEffortWrites.push(
+      updateDoc(doc(db, 'payments', pay.id), {
+        parentId: cleanParentUid,
+        parentUid: cleanParentUid,
+        parentName: parent.fullName,
+        parentEmail: parent.email,
+        carriedOverOnFamilyLink: true,
         updatedAt: serverTimestamp(),
       }).catch(() => undefined)
     );
@@ -692,54 +873,51 @@ export async function linkLearnerToParentAccount(params: {
     }
   }
 
-  // Transfer open private learner programme enrollments to PARENT_FUNDED
+  // Link BOTH open AND already-paid private learner programme enrollments to the parent
+  // while preserving PAID status, paidThrough dates, and active access!
   let transferredEnrollmentsCount = 0;
   if (plan.shouldTransferOpenEnrollmentsToParent) {
-    const candidateStudentIds = Array.from(new Set([...allChildIds, ...allChildUids])).filter(Boolean);
-    const seenEnrollmentIds = new Set<string>();
-    for (const sid of candidateStudentIds) {
-      const [byUidSnap, byDocSnap, byStdSnap] = await Promise.all([
-        getDocs(query(collection(db, 'programme_enrollments'), where('studentUid', '==', sid), limit(30))).catch(() => null),
-        getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', '==', sid), limit(30))).catch(() => null),
-        getDocs(query(collection(db, 'programme_enrollments'), where('studentId', '==', sid), limit(30))).catch(() => null),
-      ]);
-      for (const enrDoc of [...(byUidSnap?.docs || []), ...(byDocSnap?.docs || []), ...(byStdSnap?.docs || [])]) {
-        if (seenEnrollmentIds.has(enrDoc.id)) continue;
-        seenEnrollmentIds.add(enrDoc.id);
-        const enrData = enrDoc.data() || {};
-        const status = String(enrData.enrollmentStatus || '').toUpperCase();
-        if (status === 'CANCELLED' || status === 'REJECTED') continue;
+    for (const enrData of nonSchoolEnrollments) {
+      const explicitSource =
+        normalizeBillingSourceToken(enrData.billingResponsibility) ||
+        normalizeBillingSourceToken(enrData.fundingResponsibility) ||
+        normalizeBillingSourceToken(enrData.billingSource);
+      if (explicitSource === 'COMPLIMENTARY' || enrData.isComplimentary === true || enrData.isFree === true) {
+        continue;
+      }
 
-        // Strictly NEVER convert school-sponsored, complimentary, free, or already-paid enrollments to PARENT_FUNDED
-        const explicitSource =
-          normalizeBillingSourceToken(enrData.billingResponsibility) ||
-          normalizeBillingSourceToken(enrData.fundingResponsibility) ||
-          normalizeBillingSourceToken(enrData.billingSource);
-        if (
-          explicitSource === 'SCHOOL_FUNDED' ||
-          explicitSource === 'COMPLIMENTARY' ||
-          enrData.isComplimentary === true ||
-          enrData.isFree === true ||
-          enrData.isSchoolSponsored === true ||
-          isRealPartnerSchoolId(enrData.schoolId) ||
-          isRealPartnerSchoolName(enrData.schoolName)
-        ) {
-          continue;
-        }
-        const payStatus = String(enrData.paymentStatus || '').toUpperCase();
-        if (payStatus === 'PAID' || payStatus === 'COMPLETED' || payStatus === 'SUCCESS' || payStatus === 'SUCCESSFUL') {
-          continue;
-        }
+      const payStatus = String(enrData.paymentStatus || '').toUpperCase();
+      const isAlreadySettled =
+        payStatus === 'PAID' ||
+        payStatus === 'COMPLETED' ||
+        payStatus === 'SUCCESS' ||
+        payStatus === 'SUCCESSFUL' ||
+        isSubscriptionRecordCurrentlyCovered(enrData);
 
-        transferredEnrollmentsCount += 1;
+      transferredEnrollmentsCount += 1;
+      bestEffortWrites.push(
+        updateDoc(doc(db, 'programme_enrollments', enrData.id), {
+          billingResponsibility: 'PARENT_FUNDED',
+          parentId: cleanParentUid,
+          parentUid: cleanParentUid,
+          parentName: parent.fullName,
+          parentEmail: parent.email,
+          ...(isAlreadySettled ? { carriedOverFromStudentBilling: true } : {}),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined)
+      );
+
+      // Ensure matching prog_enr_* subscription also links to this parent without wiping paid state
+      const progSubRef = doc(db, 'billingSubscriptions', `prog_enr_${enrData.id}`);
+      const progSubSnap = await getDoc(progSubRef).catch(() => null);
+      if (progSubSnap?.exists()) {
         bestEffortWrites.push(
-          updateDoc(doc(db, 'programme_enrollments', enrDoc.id), {
-            billingResponsibility: 'PARENT_FUNDED',
+          updateDoc(progSubRef, {
             parentId: cleanParentUid,
             parentUid: cleanParentUid,
             parentName: parent.fullName,
             parentEmail: parent.email,
-            updatedAt: serverTimestamp(),
+            updatedAt: new Date().toISOString(),
           }).catch(() => undefined)
         );
       }
@@ -863,10 +1041,12 @@ export async function unlinkLearnerFromParentAccount(params: {
     const candidateStudentIds = Array.from(new Set([...allChildIds, ...allChildUids])).filter(Boolean);
     const seenIds = new Set<string>();
     for (const sid of candidateStudentIds) {
-      const [byUid, byDoc, byStd] = await Promise.all([
+      const [byUid, byDoc, byStd, subByStu, payByStu] = await Promise.all([
         getDocs(query(collection(db, 'programme_enrollments'), where('studentUid', '==', sid), limit(30))).catch(() => null),
         getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', '==', sid), limit(30))).catch(() => null),
         getDocs(query(collection(db, 'programme_enrollments'), where('studentId', '==', sid), limit(30))).catch(() => null),
+        getDocs(query(collection(db, 'billingSubscriptions'), where('studentId', '==', sid), limit(30))).catch(() => null),
+        getDocs(query(collection(db, 'payments'), where('studentId', '==', sid), limit(30))).catch(() => null),
       ]);
       for (const enrDoc of [...(byUid?.docs || []), ...(byDoc?.docs || []), ...(byStd?.docs || [])]) {
         if (seenIds.has(enrDoc.id)) continue;
@@ -891,6 +1071,44 @@ export async function unlinkLearnerFromParentAccount(params: {
               parentUid: null,
               parentName: null,
               parentEmail: null,
+              updatedAt: serverTimestamp(),
+            }).catch(() => undefined)
+          );
+        }
+      }
+      for (const subDoc of subByStu?.docs || []) {
+        const subData = subDoc.data() || {};
+        if (isRealPartnerSchoolId(subData.schoolId)) continue;
+        if (oldParentUid && subDoc.id === `parent_${oldParentUid}_child_${sid}`) {
+          bestEffortWrites.push(
+            updateDoc(doc(db, 'billingSubscriptions', subDoc.id), {
+              status: 'CANCELLED',
+              unlinkedFromParent: true,
+              updatedAt: new Date().toISOString(),
+            }).catch(() => undefined)
+          );
+        } else if (subData.parentId === oldParentUid || !oldParentUid) {
+          bestEffortWrites.push(
+            updateDoc(doc(db, 'billingSubscriptions', subDoc.id), {
+              parentId: null,
+              parentUid: null,
+              parentName: null,
+              parentEmail: null,
+              updatedAt: new Date().toISOString(),
+            }).catch(() => undefined)
+          );
+        }
+      }
+      for (const pDoc of payByStu?.docs || []) {
+        const pData = pDoc.data() || {};
+        if (pData.carriedOverOnFamilyLink === true && (!oldParentUid || pData.parentId === oldParentUid)) {
+          bestEffortWrites.push(
+            updateDoc(doc(db, 'payments', pDoc.id), {
+              parentId: null,
+              parentUid: null,
+              parentName: null,
+              parentEmail: null,
+              carriedOverOnFamilyLink: false,
               updatedAt: serverTimestamp(),
             }).catch(() => undefined)
           );

@@ -9,7 +9,6 @@ const json = (statusCode: number, body: Record<string, unknown>) => ({
   body: JSON.stringify(body)
 });
 const normalise = (value: unknown) => String(value || "").trim().toLowerCase();
-const adminRoles = new Set(["super_admin", "superadmin", "admin"]);
 
 export const handler: Handler = async event => {
   if (event.httpMethod !== "POST") return json(405, { error: "Method not allowed." });
@@ -23,8 +22,12 @@ export const handler: Handler = async event => {
     const role = normalise(user.role);
     if (!["parent", "student"].includes(role)) return json(403, { error: "This registration type is not eligible for this notification." });
 
-    const adminSnap = await adminDb.collection("users").limit(1000).get();
-    const recipients = adminSnap.docs.filter(d => adminRoles.has(normalise(d.data().role)));
+    const adminSnap = await adminDb
+      .collection("users")
+      .where("role", "in", ["super_admin", "SUPER_ADMIN", "superadmin", "SUPERADMIN", "admin", "ADMIN"])
+      .limit(30)
+      .get();
+    const recipients = adminSnap.docs;
     const registrantName = String(user.name || user.fullName || user.email || "A new user");
     const registrantEmail = String(user.email || decoded.email || "");
     const title = role === "parent" ? "New parent registration" : "New student registration";

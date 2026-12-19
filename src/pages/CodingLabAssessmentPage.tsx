@@ -323,7 +323,7 @@ const CodingLabAssessmentPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('/portal/student/exams')}
-            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-[#14284B] hover:bg-[#0f1f3a] text-white text-sm font-semibold cursor-pointer"
           >
             Back to Assessments
           </button>
@@ -336,15 +336,15 @@ const CodingLabAssessmentPage: React.FC = () => {
     return (
       <div
         className={`h-[100dvh] w-full flex flex-col items-center justify-center gap-3 p-6 ${
-          isDark ? 'bg-[#070D19] text-slate-200' : 'bg-[#EEF7FF] text-slate-700'
+          isDark ? 'bg-[#070D19] text-slate-200' : 'bg-[#F8FAFC] text-slate-700'
         }`}
       >
         <div
           className={`w-14 h-14 rounded-3xl border-2 shadow-lg flex items-center justify-center ${
-            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+            isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
           }`}
         >
-          <Loader2 size={28} className="animate-spin text-sky-500" />
+          <Loader2 size={28} className="animate-spin text-[#B91C1C]" />
         </div>
         <div className={`text-sm font-extrabold ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
           Preparing Coding Lab Assessment Workspace...
@@ -357,19 +357,19 @@ const CodingLabAssessmentPage: React.FC = () => {
     return (
       <div
         className={`h-[100dvh] w-full flex items-center justify-center p-6 ${
-          isDark ? 'bg-[#070D19]' : 'bg-[#EEF7FF]'
+          isDark ? 'bg-[#070D19]' : 'bg-[#F8FAFC]'
         }`}
       >
         <div
           className={`max-w-md w-full rounded-3xl border-2 p-7 shadow-2xl space-y-4 text-center ${
             isDark
               ? 'bg-slate-900 border-slate-800 text-slate-100'
-              : 'bg-white border-sky-100 text-slate-900'
+              : 'bg-white border-slate-200 text-slate-900'
           }`}
         >
           <div
-            className={`mx-auto w-14 h-14 rounded-3xl border text-rose-500 flex items-center justify-center ${
-              isDark ? 'bg-rose-950/60 border-rose-800' : 'bg-rose-50 border-rose-200'
+            className={`mx-auto w-14 h-14 rounded-3xl border text-red-500 flex items-center justify-center ${
+              isDark ? 'bg-red-950/60 border-red-800' : 'bg-red-50 border-red-200'
             }`}
           >
             <AlertCircle size={26} />
@@ -383,7 +383,7 @@ const CodingLabAssessmentPage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('/portal/student/exams')}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-sky-600 text-white text-xs sm:text-sm font-extrabold hover:bg-sky-500 shadow-md shadow-sky-600/20 cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#14284B] text-white text-xs sm:text-sm font-extrabold hover:bg-[#0f1f3a] shadow-md cursor-pointer"
           >
             <ArrowLeft size={15} />
             Return to Assessments

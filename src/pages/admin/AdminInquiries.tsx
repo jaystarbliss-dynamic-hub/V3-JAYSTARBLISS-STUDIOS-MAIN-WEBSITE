@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { collection, doc, onSnapshot, updateDoc, setDoc, serverTimestamp, addDoc } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, updateDoc, setDoc, serverTimestamp, addDoc } from 'firebase/firestore';
 import { 
   Download, X, Search, Filter, Save, Database, 
   Copy, CheckCircle2, Building2, Loader2,
@@ -98,7 +98,7 @@ const AdminInquiries: React.FC = () => {
   const [sendingEmail, setSendingEmail] = useState(false);
 
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'inquiries'), snap => { 
+    const unsub = onSnapshot(query(collection(db, 'inquiries'), limit(250)), snap => { 
       setInquiries(snap.docs.map(item => ({ id: item.id, ...item.data() }))); 
       setLoading(false); 
     }, error => { 

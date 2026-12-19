@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
   collection, getDocs, addDoc, deleteDoc, doc, updateDoc,
-  query, orderBy, serverTimestamp 
+  limit, query, orderBy, serverTimestamp 
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -119,16 +119,16 @@ const AdminResources: React.FC = () => {
         schoolsSnap,
         progsSnap,
       ] = await Promise.all([
-        getDocs(query(collection(db, 'resources'), orderBy('timestamp', 'desc'))).catch(() => getDocs(collection(db, 'resources')).catch(() => ({ docs: [] } as any))),
-        getDocs(collection(db, 'schoolResources')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'staffGeneralResources')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'personalResources')).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'links'), orderBy('timestamp', 'desc'))).catch(() => getDocs(collection(db, 'links')).catch(() => ({ docs: [] } as any))),
-        getDocs(collection(db, 'schoolLinks')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'personalLinks')).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'exams'), orderBy('timestamp', 'desc'))).catch(() => getDocs(collection(db, 'exams')).catch(() => ({ docs: [] } as any))),
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'resources'), orderBy('timestamp', 'desc'), limit(250))).catch(() => getDocs(query(collection(db, 'resources'), limit(250))).catch(() => ({ docs: [] } as any))),
+        getDocs(query(collection(db, 'schoolResources'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staffGeneralResources'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'personalResources'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'links'), orderBy('timestamp', 'desc'), limit(250))).catch(() => getDocs(query(collection(db, 'links'), limit(250))).catch(() => ({ docs: [] } as any))),
+        getDocs(query(collection(db, 'schoolLinks'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'personalLinks'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'exams'), orderBy('timestamp', 'desc'), limit(250))).catch(() => getDocs(query(collection(db, 'exams'), limit(250))).catch(() => ({ docs: [] } as any))),
+        getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'programs'), limit(250))).catch(() => ({ docs: [] } as any)),
       ]);
 
       const toMillis = (item: any): number => {

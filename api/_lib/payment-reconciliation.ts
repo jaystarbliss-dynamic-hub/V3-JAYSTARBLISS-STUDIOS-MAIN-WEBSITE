@@ -1692,11 +1692,13 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     resolvedByUid: verifiedUserId || "paystack_webhook",
   }).catch(() => undefined);
 
-  const adminUsers = await adminDb.collection("users").limit(1000).get();
-  const adminRoles = new Set(["super_admin", "superadmin", "admin"]);
+  const adminUsers = await adminDb
+    .collection("users")
+    .where("role", "in", ["super_admin", "SUPER_ADMIN", "superadmin", "SUPERADMIN", "admin", "ADMIN"])
+    .limit(30)
+    .get();
   const paymentSummary = String(role === "school" ? "School" : role === "parent" ? "Parent" : "Student") + " payment received: " + String(paymentData.plan) + " — ₦" + Number(paymentData.customerTotal).toLocaleString() + " (reference " + reference + ").";
   await Promise.all(adminUsers.docs
-    .filter(d => adminRoles.has(String(d.data().role || "").trim().toLowerCase()))
     .map(d => createPortalNotification({
       recipientId: d.id,
       title: "Payment received",

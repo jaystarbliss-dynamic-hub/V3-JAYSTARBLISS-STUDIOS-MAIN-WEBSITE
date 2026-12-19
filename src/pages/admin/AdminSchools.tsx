@@ -341,9 +341,15 @@ const AdminSchools: React.FC = () => {
     setLoading(true);
     try {
       const [snap, usersSnap, progsSnap] = await Promise.all([
-        getDocs(collection(db, 'schools')),
-        getDocs(collection(db, 'users')).catch(() => null),
-        getDocs(collection(db, 'programs')).catch(() => null)
+        getDocs(query(collection(db, 'schools'), limit(300))),
+        getDocs(
+          query(
+            collection(db, 'users'),
+            where('role', 'in', ['tutor', 'TUTOR', 'staff', 'STAFF', 'instructor', 'INSTRUCTOR', 'faculty', 'FACULTY']),
+            limit(200)
+          )
+        ).catch(() => null),
+        getDocs(query(collection(db, 'programs'), limit(250))).catch(() => null)
       ]);
 
       if (usersSnap && !usersSnap.empty) {

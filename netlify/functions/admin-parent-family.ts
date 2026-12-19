@@ -1,6 +1,15 @@
 import type { Handler } from "@netlify/functions";
 import { randomBytes } from "node:crypto";
-import { adminAuth, adminDb } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  buildCarryoverSubscriptionAndBillingPatch,
+  isRealPartnerSchoolId,
+  isRealPartnerSchoolName,
+  isSchoolBilledPayment,
+  isSchoolStudentRecord,
+  isSubscriptionRecordCurrentlyCovered,
+  normalizeBillingSourceToken,
+} from "../../api/_lib/billing-responsibility";
 
 const ADMIN_ROLES = new Set([
   "super_admin",
@@ -59,6 +68,7 @@ const findStudent = async (child: any) => {
 };
 
 export const handler: Handler = async (event) => {
+  applyRequestDatabaseHeader(event.headers as any);
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
 
   let createdAuthUserUid = "";
@@ -144,12 +154,196 @@ export const handler: Handler = async (event) => {
 
     for (const child of resolvedChildren) {
       const childData = child.data || {};
-      const linked = {
+      const isSchoolChild = isSchoolStudentRecord(childData);
+      const childUid = String(childData.firebaseUid || childData.studentUid || "").trim();
+      const childAliases = Array.from(
+        new Set([child.id, childUid, childData.studentDocId, childData.linkedStudentId].map((v) => String(v || "").trim()).filter(Boolean))
+      );
+
+      let carryoverPatch: Record<string, any> | null = null;
+      if (!isSchoolChild) {
+        const [indSnap, stdSnap, stuUserSnap, directSubSnaps, ...rest] = await Promise.all([
+          adminDb.collection("individualStudents").doc(child.id).get().catch(() => null),
+          adminDb.collection("students").doc(child.id).get().catch(() => null),
+          childUid && childUid !== authUser.uid
+            ? adminDb.collection("users").doc(childUid).get().catch(() => null)
+            : Promise.resolve(null),
+          Promise.all(
+            childAliases.map((sid) => adminDb.collection("billingSubscriptions").doc(`student_${sid}`).get().catch(() => null))
+          ),
+          adminDb.collection("billingSubscriptions").where("studentId", "in", childAliases.slice(0, 10)).limit(30).get().catch(() => null),
+          adminDb.collection("programme_enrollments").where("studentDocId", "in", childAliases.slice(0, 10)).limit(30).get().catch(() => null),
+          adminDb.collection("programme_enrollments").where("studentId", "in", childAliases.slice(0, 10)).limit(30).get().catch(() => null),
+          ...(childUid
+            ? [
+                adminDb.collection("programme_enrollments").where("studentUid", "==", childUid).limit(30).get().catch(() => null),
+                adminDb.collection("payments").where("userId", "==", childUid).limit(40).get().catch(() => null),
+              ]
+            : []),
+          adminDb.collection("payments").where("studentId", "in", childAliases.slice(0, 10)).limit(40).get().catch(() => null),
+        ]);
+
+        const [subByStuSnap, enrByDocSnap, enrByStdSnap, ...tail] = rest;
+        const enrByUidSnap = childUid ? tail[0] : null;
+        const payByUidSnap = childUid ? tail[1] : null;
+        const payByStuSnap = childUid ? tail[2] : tail[0];
+
+        const subMap = new Map<string, Record<string, any>>();
+        for (const s of directSubSnaps || []) {
+          if (s?.exists) subMap.set(s.id, { id: s.id, ...(s.data() || {}) });
+        }
+        for (const d of subByStuSnap?.docs || []) {
+          if (!subMap.has(d.id)) subMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+        }
+        const nonSchoolSubs = Array.from(subMap.values()).filter((sub) => {
+          const resp = normalizeBillingSourceToken(sub.billingResponsibility || sub.billingSource);
+          return resp !== "SCHOOL_FUNDED" && !isRealPartnerSchoolId(sub.schoolId) && !String(sub.accountType || "").toUpperCase().startsWith("SCHOOL");
+        });
+
+        const enrMap = new Map<string, Record<string, any>>();
+        for (const s of [enrByDocSnap, enrByStdSnap, enrByUidSnap]) {
+          for (const d of s?.docs || []) {
+            if (!enrMap.has(d.id)) enrMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+          }
+        }
+        const nonSchoolEnrs = Array.from(enrMap.values()).filter((enr) => {
+          const st = String(enr.enrollmentStatus || "").toUpperCase();
+          if (st === "CANCELLED" || st === "REJECTED") return false;
+          const resp = normalizeBillingSourceToken(enr.billingResponsibility || enr.fundingResponsibility || enr.billingSource);
+          return (
+            resp !== "SCHOOL_FUNDED" &&
+            enr.isSchoolSponsored !== true &&
+            !isRealPartnerSchoolId(enr.schoolId) &&
+            !isRealPartnerSchoolName(enr.schoolName)
+          );
+        });
+        const paidEnrs = nonSchoolEnrs.filter((enr) => {
+          const pst = String(enr.paymentStatus || "").toUpperCase();
+          return pst === "PAID" || pst === "COMPLETED" || pst === "SUCCESS" || pst === "SUCCESSFUL" || isSubscriptionRecordCurrentlyCovered(enr, now);
+        });
+
+        const userData = stuUserSnap?.exists ? (stuUserSnap.data() || {}) : null;
+        const carryover = buildCarryoverSubscriptionAndBillingPatch({
+          childId: child.id,
+          childFirebaseUid: childUid || undefined,
+          childName: String(childData.fullName || childData.studentName || childData.name || "Student"),
+          parentUid: authUser.uid,
+          parentName,
+          parentEmail,
+          studentDocs: [
+            ...(indSnap?.exists ? [indSnap.data() || {}] : []),
+            ...(stdSnap?.exists ? [stdSnap.data() || {}] : []),
+            childData,
+            ...(userData ? [userData] : []),
+          ],
+          userBilling: userData?.billing || null,
+          existingSubs: nonSchoolSubs,
+          paidEnrollments: paidEnrs,
+          now,
+        });
+
+        if (carryover.hasCarryover && carryover.studentBillingPatch) {
+          carryoverPatch = carryover.studentBillingPatch;
+          if (carryover.parentChildSubscriptionPatch) {
+            batch.set(
+              adminDb.collection("billingSubscriptions").doc(carryover.parentChildSubscriptionPatch.id),
+              carryover.parentChildSubscriptionPatch,
+              { merge: true }
+            );
+          }
+          if (childUid && stuUserSnap?.exists) {
+            batch.set(
+              adminDb.collection("users").doc(childUid),
+              {
+                parentId: authUser.uid,
+                parentUid: authUser.uid,
+                parentEmail,
+                parentName,
+                paymentStatus: carryover.studentBillingPatch.paymentStatus,
+                paidThrough: carryover.studentBillingPatch.paidThrough ?? null,
+                nextDueDate: carryover.studentBillingPatch.nextDueDate ?? null,
+                amountPaid: carryover.studentBillingPatch.amountPaid,
+                remainingBalance: carryover.studentBillingPatch.remainingBalance,
+                billing: {
+                  ...(typeof userData?.billing === "object" && userData?.billing ? userData.billing : {}),
+                  ...carryover.studentBillingPatch,
+                  status: carryover.isCurrentlyCovered ? "PAID" : "PARTIALLY_PAID",
+                },
+                updatedAt: now,
+              },
+              { merge: true }
+            );
+          }
+        }
+
+        for (const sub of nonSchoolSubs) {
+          if (!sub.id || (String(sub.id).startsWith("parent_") && !String(sub.id).startsWith(`parent_${authUser.uid}_`))) {
+            continue;
+          }
+          batch.set(
+            adminDb.collection("billingSubscriptions").doc(sub.id),
+            {
+              parentId: authUser.uid,
+              parentUid: authUser.uid,
+              parentName,
+              parentEmail,
+              carriedOverToParentAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+            },
+            { merge: true }
+          );
+        }
+
+        for (const enr of nonSchoolEnrs) {
+          const pst = String(enr.paymentStatus || "").toUpperCase();
+          const settled = pst === "PAID" || pst === "COMPLETED" || pst === "SUCCESS" || isSubscriptionRecordCurrentlyCovered(enr, now);
+          batch.set(
+            adminDb.collection("programme_enrollments").doc(enr.id),
+            {
+              billingResponsibility: "PARENT_FUNDED",
+              parentId: authUser.uid,
+              parentUid: authUser.uid,
+              parentName,
+              parentEmail,
+              ...(settled ? { carriedOverFromStudentBilling: true } : {}),
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+
+        const payMap = new Map<string, Record<string, any>>();
+        for (const s of [payByUidSnap, payByStuSnap]) {
+          for (const d of s?.docs || []) {
+            if (!payMap.has(d.id)) payMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+          }
+        }
+        for (const p of payMap.values()) {
+          if (isSchoolBilledPayment(p)) continue;
+          if (p.parentId && p.parentId !== authUser.uid) continue;
+          batch.set(
+            adminDb.collection("payments").doc(p.id),
+            {
+              parentId: authUser.uid,
+              parentUid: authUser.uid,
+              parentName,
+              parentEmail,
+              carriedOverOnFamilyLink: true,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+      }
+
+      const linked: Record<string, any> = {
         parentId: authUser.uid,
+        parentUid: authUser.uid,
         parentEmail,
         parentName,
         parentPhone,
-        studentType: childData.studentType === "school" ? childData.studentType : "parent",
+        studentType: isSchoolChild ? childData.studentType || "school" : "parent",
+        ...(carryoverPatch || {}),
         updatedAt: now
       };
 

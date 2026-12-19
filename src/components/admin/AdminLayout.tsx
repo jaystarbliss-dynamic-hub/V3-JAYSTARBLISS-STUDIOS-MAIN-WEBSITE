@@ -14,8 +14,9 @@ import {
   Globe, Compass, Code2
 } from 'lucide-react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getCountFromServer, getDoc, query, where } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
+import { cachedRead } from '../../lib/firestoreReadCache';
 import { useToast } from '../../contexts/ToastContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useNotifications } from '../../contexts/NotificationContext';
@@ -188,77 +189,62 @@ const AdminLayout: React.FC = () => {
   });
 
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
+    let active = true;
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'tutor_applications'), where('status', '==', 'pending')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, tutorApps: snap.size })),
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'student_requests'), where('status', '==', 'pending')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, studentReqs: snap.size })),
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'enrollment_requests'), where('status', '==', 'pending')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, enrollReqs: snap.size })),
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'programme_enrollments'), where('enrollmentStatus', '==', 'PENDING_ADMIN_REVIEW')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, progApps: snap.size })),
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, tutorSubjects: snap.size })),
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'inquiries'),
-        (snap) => {
-          const count = snap.docs.filter((d) => {
-            const st = String(d.data()?.status || 'NEW').toUpperCase();
-            return st === 'NEW' || st === 'PENDING' || st === 'UNREAD';
-          }).length;
-          setPendingCounts((prev) => ({ ...prev, inquiries: count }));
-        },
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'supportTickets'),
-        (snap) => {
-          const count = snap.docs.filter((d) => {
-            const data = d.data() || {};
-            const st = String(data.status || 'OPEN').toUpperCase();
-            return data.unreadByAdmin === true || st === 'OPEN';
-          }).length;
-          setPendingCounts((prev) => ({ ...prev, supportTickets: count }));
-        },
-        () => undefined
-      )
-    );
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'ecosystemShowcaseSubmissions'), where('status', '==', 'pending_review')),
-        (snap) => setPendingCounts((prev) => ({ ...prev, showcaseSubmissions: snap.size })),
-        () => undefined
-      )
-    );
+    const loadPendingCounts = async () => {
+      try {
+        const counts = await cachedRead(
+          'admin_sidebar_pending_counts_v1',
+          2 * 60 * 1000,
+          async () => {
+            const safeCount = async (qRef: any): Promise<number> => {
+              try {
+                const snap = await getCountFromServer(qRef);
+                return Number(snap.data().count || 0);
+              } catch {
+                return 0;
+              }
+            };
+            const [
+              tutorApps,
+              studentReqs,
+              enrollReqs,
+              progApps,
+              tutorSubjects,
+              inquiries,
+              supportTickets,
+              showcaseSubmissions,
+            ] = await Promise.all([
+              safeCount(query(collection(db, 'tutor_applications'), where('status', '==', 'pending'))),
+              safeCount(query(collection(db, 'student_requests'), where('status', '==', 'pending'))),
+              safeCount(query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'))),
+              safeCount(query(collection(db, 'programme_enrollments'), where('enrollmentStatus', '==', 'PENDING_ADMIN_REVIEW'))),
+              safeCount(query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending'))),
+              safeCount(query(collection(db, 'inquiries'), where('status', 'in', ['NEW', 'PENDING', 'UNREAD', 'new', 'pending', 'unread']))),
+              safeCount(query(collection(db, 'supportTickets'), where('status', 'in', ['OPEN', 'open']))),
+              safeCount(query(collection(db, 'ecosystemShowcaseSubmissions'), where('status', '==', 'pending_review'))),
+            ]);
+            return {
+              tutorApps,
+              studentReqs,
+              enrollReqs,
+              progApps,
+              inquiries,
+              tutorSubjects,
+              supportTickets,
+              showcaseSubmissions,
+            };
+          }
+        );
+        if (active && counts) {
+          setPendingCounts(counts);
+        }
+      } catch {
+        // Keep safe defaults
+      }
+    };
+
+    void loadPendingCounts();
 
     if (auth.currentUser?.uid) {
       void checkAndNotifyExpiredAssessments({
@@ -268,7 +254,7 @@ const AdminLayout: React.FC = () => {
     }
 
     return () => {
-      unsubs.forEach((fn) => fn());
+      active = false;
     };
   }, []);
 
@@ -921,7 +907,7 @@ const AdminLayout: React.FC = () => {
                               />
                             )}
                             {!isSidebarExpanded && count > 0 && (
-                              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
+                              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-md bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
                                 {count > 99 ? '99+' : count}
                               </span>
                             )}

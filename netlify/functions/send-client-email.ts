@@ -72,9 +72,12 @@ export const handler: Handler = async (event) => {
 
       // In-app lead alerts are targeted to administrator UIDs, never broadcast.
       try {
-        const userSnap = await adminDb.collection('users').limit(1000).get();
-        const adminSet = new Set(['admin', 'super_admin', 'superadmin']);
-        const admins = userSnap.docs.filter(d => adminSet.has(String(d.data().role || '').trim().toLowerCase()));
+        const userSnap = await adminDb
+          .collection('users')
+          .where('role', 'in', ['admin', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'superadmin', 'SUPERADMIN'])
+          .limit(30)
+          .get();
+        const admins = userSnap.docs;
         const batch = adminDb.batch();
         for (const admin of admins) {
           const ref = adminDb.collection('notifications').doc();

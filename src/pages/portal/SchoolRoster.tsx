@@ -24,7 +24,7 @@ import {
   Edit3,
   BookOpen
 } from 'lucide-react';
-import { collection, doc, getDoc, getDocs, updateDoc, setDoc, query as fsQuery, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, updateDoc, setDoc, query as fsQuery, where, limit } from 'firebase/firestore';
 import SEO from '../../components/ui/SEO';
 import {
   generateAccessPassPdf,
@@ -148,7 +148,7 @@ const SchoolRoster: React.FC = () => {
       // 3. Scan schools collection for matching ID, schoolCode, email, contactEmail, adminUid, firebaseUid, userId, or email prefix
       if (!matchedSchoolDoc) {
         try {
-          const schoolsSnap = await getDocs(collection(db, 'schools'));
+          const schoolsSnap = await getDocs(fsQuery(collection(db, 'schools'), limit(200)));
           const emailLower = String(effective.effectiveEmail || auth.currentUser?.email || '').toLowerCase().trim();
           const emailPrefix = emailLower.split('@')[0].replace(/student(s)?|explorer|lily/g, '').trim();
 

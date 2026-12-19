@@ -1616,18 +1616,15 @@ const ParentDashboard: React.FC = () => {
 
                             {/* Dedicated Live Class / Microsoft Teams Link Box */}
                             {meetingInfo.meetingUrl && (
-                              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/70 dark:bg-indigo-950/30 p-3 space-y-2">
+                              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-900/60 p-3 space-y-2">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-800 dark:text-indigo-200">
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#14284B] dark:text-slate-100">
                                     <Video size={13} aria-hidden="true" />
                                     {meetingInfo.providerLabel || 'Live Class Link'}
                                   </span>
-                                  <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                                    Online Live
-                                  </span>
                                 </div>
                                 <p
-                                  className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate bg-white/80 dark:bg-slate-950/60 px-2.5 py-1.5 rounded-lg border border-indigo-100 dark:border-indigo-900/40"
+                                  className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate bg-white/80 dark:bg-slate-950/60 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-800"
                                   title={meetingInfo.meetingUrl}
                                 >
                                   {meetingInfo.meetingUrl}
@@ -1643,7 +1640,7 @@ const ParentDashboard: React.FC = () => {
                                         setCopiedLinkChildId((curr) => (curr === child.id ? null : curr));
                                       }, 2000);
                                     }}
-                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 cursor-pointer transition-colors"
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
                                   >
                                     {isCopiedLink ? (
                                       <>
@@ -1659,7 +1656,7 @@ const ParentDashboard: React.FC = () => {
                                     href={meetingInfo.meetingUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors"
+                                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#14284B] hover:bg-[#0f1f3a] px-2.5 py-1.5 text-[11px] font-bold text-white transition-colors"
                                   >
                                     <ExternalLink size={12} aria-hidden="true" />
                                     Go to Class

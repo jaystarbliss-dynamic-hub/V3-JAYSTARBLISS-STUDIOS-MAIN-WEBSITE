@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { 
   collection, getDocs, addDoc, deleteDoc, doc, setDoc,
-  query, where, orderBy, serverTimestamp 
+  limit, query, where, orderBy, serverTimestamp 
 } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -146,17 +146,17 @@ const AdminStaff: React.FC = () => {
         indStudentsSnap,
         resSnap
       ] = await Promise.all([
-        getDocs(query(collection(db, 'users'), where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'faculty', 'teacher']))).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'parents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'staff')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'tutor_applications')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'tutorSubjects')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'staffSchoolAccess')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'staffGeneralResources'), orderBy('timestamp', 'desc'))).catch(() => getDocs(collection(db, 'staffGeneralResources')).catch(() => ({ docs: [] } as any)))
+        getDocs(query(collection(db, 'users'), where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'faculty', 'teacher']), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'parents'), limit(300))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'tutors'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staff'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'tutor_applications'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'tutorSubjects'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staffSchoolAccess'), limit(300))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staffGeneralResources'), orderBy('timestamp', 'desc'), limit(200))).catch(() => getDocs(query(collection(db, 'staffGeneralResources'), limit(200))).catch(() => ({ docs: [] } as any)))
       ]);
 
       // Build strict parent exclusion sets so parents never leak into Staff/Faculty

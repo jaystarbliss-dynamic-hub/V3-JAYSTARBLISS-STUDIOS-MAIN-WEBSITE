@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
   collection, getDocs, addDoc, deleteDoc, doc, 
-  query, where, orderBy, serverTimestamp 
+  limit, query, where, orderBy, serverTimestamp 
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
@@ -41,13 +41,13 @@ const AdminNotifications: React.FC = () => {
     setLoading(true);
     try {
       // 1. Fetch staff
-      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'INSTRUCTOR']))).catch(() => ({ docs: [] }));
+      const staffSnap = await getDocs(query(collection(db, 'users'), where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'INSTRUCTOR']), limit(200))).catch(() => ({ docs: [] }));
       setStaffList(staffSnap.docs.map(d => ({ id: d.id, ...d.data() })));
 
       // 2. Fetch students
       const [studSnap, indivSnap] = await Promise.all([
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] })),
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] }))
+        getDocs(query(collection(db, 'students'), limit(400))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'individualStudents'), limit(400))).catch(() => ({ docs: [] }))
       ]);
       const combinedStudents = new Map<string, any>();
       studSnap.docs.forEach(d => combinedStudents.set(d.id, { id: d.id, ...d.data() }));
@@ -56,8 +56,8 @@ const AdminNotifications: React.FC = () => {
 
       // 3. Fetch parents
       const [parentSnap, parentUsersSnap] = await Promise.all([
-        getDocs(collection(db, 'parents')).catch(() => ({ docs: [] })),
-        getDocs(query(collection(db, 'users'), where('role', 'in', ['parent', 'PARENT']))).catch(() => ({ docs: [] }))
+        getDocs(query(collection(db, 'parents'), limit(300))).catch(() => ({ docs: [] })),
+        getDocs(query(collection(db, 'users'), where('role', 'in', ['parent', 'PARENT']), limit(300))).catch(() => ({ docs: [] }))
       ]);
       const combinedParents = new Map<string, any>();
       parentSnap.docs.forEach(d => combinedParents.set(d.id, { id: d.id, ...d.data() }));
@@ -65,11 +65,11 @@ const AdminNotifications: React.FC = () => {
       setParentList(Array.from(combinedParents.values()));
 
       // 4. Fetch schools
-      const schoolSnap = await getDocs(collection(db, 'schools')).catch(() => ({ docs: [] }));
+      const schoolSnap = await getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] }));
       setSchoolList(schoolSnap.docs.map(d => ({ id: d.id, ...d.data() })));
 
       // 5. Fetch notifications history
-      const notifSnap = await getDocs(query(collection(db, 'notifications'), orderBy('timestamp', 'desc'))).catch(() => getDocs(collection(db, 'notifications')));
+      const notifSnap = await getDocs(query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(150))).catch(() => getDocs(query(collection(db, 'notifications'), limit(150))));
       const list = notifSnap.docs.map(d => ({ id: d.id, ...d.data() } as AppNotification)).filter(n => Boolean((n as any).senderEmail) || String((n as any).senderRole || "").toLowerCase() === "super admin office" || String((n as any).senderName || "") === "Jaystar Administration");
       // Sort newest first
       list.sort((a, b) => {

@@ -30,46 +30,114 @@ const envDbId = typeof import.meta !== "undefined" ? (import.meta as any).env?.V
 export const DEFAULT_DATABASE_ID = "(default)";
 export const LEGACY_NAMED_DATABASE_ID = "ai-studio-jaystarblissdyna-085e16ac-52ee-43ae-9c0c-52f6db7f8f7c";
 export const ACTIVE_DB_STORAGE_KEY = "jaystar_active_database_id";
+export const READ_CACHE_PREFIX = "jaystar_fs_cache_";
+
+export function normalizeClientDatabaseId(raw?: string | null): string {
+  const cleaned = String(raw || "").trim();
+  if (cleaned === LEGACY_NAMED_DATABASE_ID) return LEGACY_NAMED_DATABASE_ID;
+  return DEFAULT_DATABASE_ID;
+}
+
+export function isValidDatabaseId(raw?: string | null): boolean {
+  const cleaned = String(raw || "").trim();
+  return cleaned === DEFAULT_DATABASE_ID || cleaned === LEGACY_NAMED_DATABASE_ID;
+}
 
 function resolveInitialDatabaseId(): string {
   try {
     const win = (globalThis as any).window;
     if (win && win.localStorage) {
       const saved = win.localStorage.getItem(ACTIVE_DB_STORAGE_KEY)?.trim();
-      if (saved === LEGACY_NAMED_DATABASE_ID) {
-        win.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, DEFAULT_DATABASE_ID);
+      if (isValidDatabaseId(saved)) {
+        return saved as string;
       }
     }
   } catch {
     // ignore storage access errors
   }
+  if (isValidDatabaseId(envDbId)) {
+    return String(envDbId).trim();
+  }
   return DEFAULT_DATABASE_ID;
 }
 
-export const ACTIVE_DATABASE_ID = resolveInitialDatabaseId();
-export const STANDBY_DATABASE_ID = DEFAULT_DATABASE_ID;
+let activeDatabaseId = resolveInitialDatabaseId();
+export const ACTIVE_DATABASE_ID = activeDatabaseId;
+export const STANDBY_DATABASE_ID =
+  ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? LEGACY_NAMED_DATABASE_ID : DEFAULT_DATABASE_ID;
 const PRIMARY_DATABASE_ID = ACTIVE_DATABASE_ID;
 
 export function getActiveDatabaseId(): string {
-  return ACTIVE_DATABASE_ID;
+  return activeDatabaseId;
 }
 
-export function setActiveDatabaseId(_nextDbId: string, reload = true): void {
-  const normalized = DEFAULT_DATABASE_ID;
+export function getStandbyDatabaseId(): string {
+  return activeDatabaseId === DEFAULT_DATABASE_ID
+    ? LEGACY_NAMED_DATABASE_ID
+    : DEFAULT_DATABASE_ID;
+}
+
+export function getDatabaseHeaders(): Record<string, string> {
+  return { "X-Firebase-Database-Id": getActiveDatabaseId() };
+}
+
+export function withDatabaseHeaders(
+  headers?:
+    | Record<string, string>
+    | Array<[string, string]>
+    | { forEach: (cb: (value: string, key: string) => void) => void }
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (headers) {
+    if (typeof (headers as { forEach?: unknown }).forEach === "function" && !Array.isArray(headers)) {
+      (headers as { forEach: (cb: (value: string, key: string) => void) => void }).forEach((v, k) => {
+        out[k] = v;
+      });
+    } else if (Array.isArray(headers)) {
+      headers.forEach(([k, v]) => {
+        out[k] = v;
+      });
+    } else {
+      Object.assign(out, headers);
+    }
+  }
+  out["X-Firebase-Database-Id"] = getActiveDatabaseId();
+  return out;
+}
+
+export function clearDatabaseSessionCaches(): void {
   const win = (globalThis as any).window;
   try {
-    if (win && win.localStorage) {
-      win.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, normalized);
-      // Clear cached banner/CMS session keys so the switched database loads fresh state
-      if (win.sessionStorage) {
-        win.sessionStorage.removeItem("jaystar_banner_cache_v1");
-        win.sessionStorage.removeItem("jaystar_marquee_banner_v1");
+    if (win && win.sessionStorage) {
+      win.sessionStorage.removeItem("jaystar_banner_cache_v1");
+      win.sessionStorage.removeItem("jaystar_marquee_banner_v1");
+      const toRemove: string[] = [];
+      for (let i = 0; i < win.sessionStorage.length; i++) {
+        const key = win.sessionStorage.key(i);
+        if (key && key.startsWith(READ_CACHE_PREFIX)) {
+          toRemove.push(key);
+        }
       }
+      toRemove.forEach((key) => win.sessionStorage.removeItem(key));
     }
   } catch {
     // ignore storage errors
   }
-  if (reload && win && win.location) {
+}
+
+export function setActiveDatabaseId(nextDbId: string, reload = true): void {
+  const normalized = normalizeClientDatabaseId(nextDbId);
+  activeDatabaseId = normalized;
+  const win = (globalThis as any).window;
+  try {
+    if (win && win.localStorage) {
+      win.localStorage.setItem(ACTIVE_DB_STORAGE_KEY, normalized);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  clearDatabaseSessionCaches();
+  if (reload && win && win.location && typeof win.location.reload === "function") {
     win.location.reload();
   }
 }
@@ -104,48 +172,62 @@ const firebaseConfig = {
 // Initialize Firebase App
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-function createFirestoreInstance(databaseId: string): ReturnType<typeof getFirestore> {
+function createFirestoreInstance(
+  databaseId: string,
+  preferMemoryCache = false
+): ReturnType<typeof getFirestore> {
   const targetId = databaseId === DEFAULT_DATABASE_ID ? undefined : databaseId;
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalAutoDetectLongPolling: true,
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-      },
-      targetId
-    );
-  } catch {
+  if (!preferMemoryCache) {
     try {
       return initializeFirestore(
         app,
         {
           experimentalAutoDetectLongPolling: true,
-          localCache: memoryLocalCache(),
+          localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
         },
         targetId
       );
     } catch {
-      return targetId ? getFirestore(app, targetId) : getFirestore(app);
+      // Fall through to memory cache
     }
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        localCache: memoryLocalCache(),
+      },
+      targetId
+    );
+  } catch {
+    return targetId ? getFirestore(app, targetId) : getFirestore(app);
   }
 }
 
 // Initialize primary Firestore with persistent IndexedDB cache (fallback to memory cache in restricted contexts)
-const db: ReturnType<typeof getFirestore> = createFirestoreInstance(PRIMARY_DATABASE_ID);
+const firestoreInstances = new Map<string, ReturnType<typeof getFirestore>>();
+const db: ReturnType<typeof getFirestore> = createFirestoreInstance(PRIMARY_DATABASE_ID, false);
+firestoreInstances.set(PRIMARY_DATABASE_ID, db);
 
-// Keep defaultDb aliased to the active primary database so all reads/writes target the selected database
+// Keep defaultDb aliased to the active primary database so existing imports target the selected database
 const defaultDb = db;
 
-let standbyDbInstance: ReturnType<typeof getFirestore> | null = null;
+export function getFirestoreById(databaseId: string): ReturnType<typeof getFirestore> {
+  const normalized = normalizeClientDatabaseId(databaseId);
+  const existing = firestoreInstances.get(normalized);
+  if (existing) return existing;
+  // Secondary/standby handle uses memoryLocalCache so IndexedDB persistent stores never collide
+  const created = createFirestoreInstance(normalized, true);
+  firestoreInstances.set(normalized, created);
+  return created;
+}
+
 export function getStandbyFirestore(): ReturnType<typeof getFirestore> {
-  return db;
+  return getFirestoreById(getStandbyDatabaseId());
 }
 
-export function getFirestoreById(_databaseId: string): ReturnType<typeof getFirestore> {
-  return db;
-}
-
+// Keep normal multi-read helpers scoped to the single active database to preserve daily quota
 export const getClientDatabases = () => [db];
 
 export const getAllClientDatabases = () => [db];

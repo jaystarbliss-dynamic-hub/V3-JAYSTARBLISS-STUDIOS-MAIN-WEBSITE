@@ -267,6 +267,12 @@ export const SubscriptionEntitlementProvider: React.FC<{
         subscribeQuery(query(collection(db, 'students'), where('userId', '==', targetUid), limit(5)));
         subscribeQuery(query(collection(db, 'individualStudents'), where('userId', '==', targetUid), limit(5)));
       }
+      if (normalizedRole === 'parent') {
+        subscribeQuery(query(collection(db, 'billingSubscriptions'), where('parentId', '==', targetUid), limit(100)));
+        subscribeQuery(query(collection(db, 'students'), where('parentId', '==', targetUid), limit(50)));
+        subscribeQuery(query(collection(db, 'individualStudents'), where('parentId', '==', targetUid), limit(50)));
+        subscribeQuery(query(collection(db, 'programme_enrollments'), where('parentId', '==', targetUid), limit(100)));
+      }
     }
     const extraStudentDocId =
       normalizedRole === 'student'

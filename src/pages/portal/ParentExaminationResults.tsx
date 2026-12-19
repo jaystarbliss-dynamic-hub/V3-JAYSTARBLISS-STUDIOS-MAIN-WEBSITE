@@ -8,7 +8,7 @@ import {
   Download,
 } from "lucide-react";
 import { auth, db } from "../../lib/firebase";
-import { collection, query, where, getDocs, doc, getDoc } from "firebase/firestore";
+import { collection, query, where, getDocs, doc, getDoc, limit } from "firebase/firestore";
 import { generateExamReportPdf } from "../../lib/examReportPdfGenerator";
 import {
   computeExamMaxScore,
@@ -104,18 +104,58 @@ export default function ParentExaminationResults() {
       loadedChildren = Array.from(childMap.values());
 
       if (loadedChildren.length > 0) {
-        const attemptsSnap = await getDocs(collection(db, "jdiExamAttempts")).catch(
-          () => ({ docs: [] } as any)
+        const allChildIds = Array.from(
+          new Set(
+            loadedChildren.flatMap((c) => [c.id, ...(c.allIds || [])]).filter(Boolean)
+          )
         );
-        const examDocsMap = new Map<string, any>();
+        const idChunks: string[][] = [];
+        for (let i = 0; i < allChildIds.length; i += 30) {
+          idChunks.push(allChildIds.slice(i, i + 30));
+        }
 
-        const [jdiSnap, schExamSnap, legacyExamsSnap] = await Promise.all([
-          getDocs(collection(db, "jdiExams")).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, "schoolExams")).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, "exams")).catch(() => ({ docs: [] } as any)),
-        ]);
-        [...legacyExamsSnap.docs, ...schExamSnap.docs, ...jdiSnap.docs].forEach((d: any) =>
-          examDocsMap.set(d.id, d.data())
+        const attemptDocsMap = new Map<string, any>();
+        await Promise.all(
+          idChunks.flatMap((chunk) => [
+            getDocs(query(collection(db, "jdiExamAttempts"), where("studentId", "in", chunk), limit(150)))
+              .then((snap) => snap.docs.forEach((d) => attemptDocsMap.set(d.id, d)))
+              .catch(() => undefined),
+            getDocs(query(collection(db, "jdiExamAttempts"), where("studentUid", "in", chunk), limit(150)))
+              .then((snap) => snap.docs.forEach((d) => attemptDocsMap.set(d.id, d)))
+              .catch(() => undefined),
+            getDocs(query(collection(db, "jdiExamAttempts"), where("userId", "in", chunk), limit(150)))
+              .then((snap) => snap.docs.forEach((d) => attemptDocsMap.set(d.id, d)))
+              .catch(() => undefined),
+          ])
+        );
+        const attemptsSnap = { docs: Array.from(attemptDocsMap.values()) };
+
+        const referencedExamIds = Array.from(
+          new Set(
+            attemptsSnap.docs
+              .map((d: any) => String(d.data()?.examId || "").trim())
+              .filter(Boolean)
+          )
+        ).slice(0, 80);
+
+        const examDocsMap = new Map<string, any>();
+        await Promise.all(
+          referencedExamIds.map(async (examId) => {
+            const jdiDoc = await getDoc(doc(db, "jdiExams", examId)).catch(() => null);
+            if (jdiDoc?.exists()) {
+              examDocsMap.set(examId, jdiDoc.data());
+              return;
+            }
+            const schDoc = await getDoc(doc(db, "schoolExams", examId)).catch(() => null);
+            if (schDoc?.exists()) {
+              examDocsMap.set(examId, schDoc.data());
+              return;
+            }
+            const legDoc = await getDoc(doc(db, "exams", examId)).catch(() => null);
+            if (legDoc?.exists()) {
+              examDocsMap.set(examId, legDoc.data());
+            }
+          })
         );
 
         const schoolNameCache = new Map<string, string>();

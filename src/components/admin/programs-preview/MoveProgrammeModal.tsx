@@ -497,11 +497,20 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
       setBehaviour('STANDARD_ENROLLABLE');
       setIsLearningSeriesContainer(false);
       setValidationError('');
+      const initialParent =
+        initialParentId && programsMap.has(initialParentId) ? programsMap.get(initialParentId) : null;
+      const initialCat = initialParent?.categoryId || 'DIGITAL_AND_TECHNOLOGY';
+      const initialTitleLower = String(initialParent?.title || '').toLowerCase();
+      const shouldDefaultCodingLab =
+        initialCat === 'DIGITAL_AND_TECHNOLOGY' &&
+        !initialTitleLower.includes('typing') &&
+        !initialTitleLower.includes('digital literacy');
       setParentProgramId(
         initialParentId && programsMap.has(initialParentId) ? initialParentId : ''
       );
-      setHasCodingLab(false);
-      setHasEdclub(false);
+      setCategoryId(initialCat);
+      setHasCodingLab(initialParent?.hasCodingLab !== undefined ? Boolean(initialParent.hasCodingLab) : shouldDefaultCodingLab);
+      setHasEdclub(Boolean(initialParent?.hasEdclub));
       setHasLiveClasses(true);
       setHasAssessments(true);
       setHasResources(true);

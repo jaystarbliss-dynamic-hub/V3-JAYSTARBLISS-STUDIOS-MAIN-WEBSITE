@@ -97,9 +97,14 @@ export const handler: Handler = async event => {
     }
 
     const [individualSnap, studentsSnap, usersSnap] = await Promise.all([
-      adminDb.collection('individualStudents').limit(5000).get(),
-      adminDb.collection('students').limit(5000).get(),
-      adminDb.collection('users').limit(5000).get()
+      adminDb.collection('individualStudents').limit(1000).get(),
+      adminDb.collection('students').limit(1000).get(),
+      adminDb
+        .collection('users')
+        .where('role', 'in', ['STUDENT', 'student', 'SCHOLAR', 'scholar', 'CADET', 'cadet', 'INDIVIDUAL_STUDENT', 'individual_student'])
+        .limit(1000)
+        .get()
+        .catch(() => adminDb.collection('users').limit(1000).get())
     ]);
 
     const records = new Map<string, any>();

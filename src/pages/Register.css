@@ -5,19 +5,19 @@
   --madder:        #ab1a0d;
   --madder-hover:  #8a1509;
   --madder-glow:   rgba(171,26,13,0.35);
-  --gold:          #FFD700;
-  --gold-dim:      rgba(255,215,0,0.15);
+  --gold:          #B91C1C;
+  --gold-dim:      rgba(185,28,28,0.25);
   --obsidian:      #f0eeec;
   --surface:       #ffffff;
   --surface-2:     #f7f5f3;
   --border:        rgba(0,0,0,0.09);
-  --border-focus:  var(--gold);
+  --border-focus:  var(--madder);
   --text:          #100806;
   --text-muted:    #6b7280;
   --text-soft:     #9ca3af;
   --input-bg:      #faf9f8;
-  --green:         #22c55e;
-  --orange:        #f97316;
+  --green:         #14284B;
+  --orange:        #B91C1C;
   --font-display:  'DM Serif Display', Georgia, serif;
   --font-body:     'DM Sans', sans-serif;
   --radius-sm:     8px;
@@ -106,11 +106,11 @@ html.dark .reg-nav {
   color: var(--text-soft); text-decoration: none;
   padding: .4rem .85rem;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   transition: all .2s;
   white-space: nowrap;
 }
-.reg-nav-login:hover { color: var(--gold); border-color: var(--gold-dim); }
+.reg-nav-login:hover { color: var(--madder); border-color: var(--madder); }
 
 .reg-theme-btn {
   width: 34px; height: 34px; border-radius: 50%;
@@ -170,7 +170,7 @@ html.dark .reg-icon-moon { display: block; }
   background:
     linear-gradient(to bottom, rgba(10,10,10,.82), rgba(10,10,10,.5)),
     radial-gradient(circle at top right, rgba(171,26,13,.45), transparent 60%),
-    radial-gradient(circle at bottom left, rgba(255,215,0,.1), transparent 55%);
+    radial-gradient(circle at bottom left, rgba(20,40,75,.28), transparent 55%);
 }
 .reg-hero-panel::after {
   content: '';
@@ -212,9 +212,9 @@ html.dark .reg-icon-moon { display: block; }
   color: #ff6b5e;
 }
 .reg-hero-feature-icon.gold {
-  background: rgba(255,215,0,.15);
-  border: 1px solid rgba(255,215,0,.25);
-  color: var(--gold);
+  background: rgba(20,40,75,.28);
+  border: 1px solid rgba(148,163,184,.28);
+  color: #f8fafc;
 }
 .reg-hero-feature-icon svg { width: 18px; height: 18px; }
 .reg-hero-feature-title {
@@ -287,7 +287,7 @@ html.dark .reg-icon-moon { display: block; }
 }
 .reg-alert svg { width: 16px; height: 16px; flex-shrink: 0; margin-top: 1px; }
 .reg-alert.error  { background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.25); color: #f87171; }
-.reg-alert.success{ background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.25); color: #4ade80; }
+.reg-alert.success{ background: rgba(20,40,75,.12); border: 1px solid rgba(148,163,184,.3); color: #f8fafc; }
 
 /* ══════════════════════════════════════
    FORM ELEMENTS
@@ -321,8 +321,8 @@ html.dark .reg-icon-moon { display: block; }
 .reg-input-wrap input:focus,
 .reg-input-wrap select:focus,
 .reg-input-bare:focus {
-  border-color: var(--gold);
-  box-shadow: 0 0 0 3px rgba(255,215,0,.1);
+  border-color: var(--madder);
+  box-shadow: 0 0 0 3px rgba(185,28,28,.14);
 }
 .reg-input-bare {
   width: 100%; padding: .7rem 1rem;
@@ -363,7 +363,7 @@ html.dark .reg-pw-seg { background: rgba(255,255,255,.08); }
   color: var(--text-soft); cursor: pointer;
   transition: all .15s; user-select: none;
 }
-.reg-subject-chip label:hover { border-color: rgba(255,215,0,.35); color: var(--gold); }
+.reg-subject-chip label:hover { border-color: rgba(185,28,28,.35); color: var(--madder); }
 .reg-subject-chip input:checked + label {
   background: var(--madder); border-color: var(--madder);
   color: #fff; box-shadow: 0 0 12px var(--madder-glow);
@@ -372,14 +372,14 @@ html.dark .reg-pw-seg { background: rgba(255,255,255,.08); }
 /* ── Info Box ── */
 .reg-info-box {
   padding: .65rem .9rem;
-  background: rgba(154,103,0,.06);
-  border-left: 2px solid rgba(255,215,0,.35);
+  background: rgba(20,40,75,.06);
+  border-left: 2px solid rgba(185,28,28,.5);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   font-size: .78rem; line-height: 1.6; color: var(--text-muted);
 }
-.reg-info-box strong { color: #8a6000; }
-html.dark .reg-info-box { background: rgba(255,215,0,.05); }
-html.dark .reg-info-box strong { color: var(--gold); }
+.reg-info-box strong { color: #14284B; }
+html.dark .reg-info-box { background: rgba(30,41,59,.35); }
+html.dark .reg-info-box strong { color: #f8fafc; }
 
 /* ── Submit Button ── */
 .reg-btn-submit {

@@ -291,12 +291,12 @@ export const handler: Handler = async (event) => {
       }
     } else if (['ADMIN', 'SUPER_ADMIN', 'CONTENT_ADMIN', 'EDUCATION_ADMIN', 'SERVICES_ADMIN', 'MARKETING_ADMIN', 'SUPPORT_ADMIN'].includes(role)) {
       const [indSnap, stuSnap, userStudents] = await Promise.all([
-        adminDb.collection('individualStudents').limit(2000).get().catch(() => ({ forEach: () => {} } as any)),
-        adminDb.collection('students').limit(2000).get().catch(() => ({ forEach: () => {} } as any)),
+        adminDb.collection('individualStudents').limit(1000).get().catch(() => ({ forEach: () => {} } as any)),
+        adminDb.collection('students').limit(1000).get().catch(() => ({ forEach: () => {} } as any)),
         adminDb
           .collection('users')
           .where('role', 'in', ['STUDENT', 'student', 'SCHOLAR', 'scholar', 'CADET', 'cadet', 'INDIVIDUAL_STUDENT'])
-          .limit(2000)
+          .limit(1000)
           .get()
           .catch(() => ({ forEach: () => {} } as any)),
       ]);

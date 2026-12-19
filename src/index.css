@@ -854,12 +854,12 @@ img, video, canvas, svg { max-width: 100%; }
 .jb-loader-ring {
   background: conic-gradient(
     from 0deg,
-    #ff2442 0deg,
-    #df4627 65deg,
-    #2563eb 155deg,
-    #38bdf8 225deg,
-    #b91c1c 305deg,
-    #ff2442 360deg
+    #b91c1c 0deg,
+    #dc2626 70deg,
+    #14284b 160deg,
+    #334155 230deg,
+    #991b1b 305deg,
+    #b91c1c 360deg
   );
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
   mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 1.5px));
@@ -870,11 +870,11 @@ img, video, canvas, svg { max-width: 100%; }
 .jb-loader-halo {
   background: conic-gradient(
     from 0deg,
-    rgba(255, 36, 66, 0.36),
-    rgba(37, 99, 235, 0.36),
-    rgba(56, 189, 248, 0.28),
-    rgba(223, 70, 39, 0.36),
-    rgba(255, 36, 66, 0.36)
+    rgba(185, 28, 28, 0.38),
+    rgba(20, 40, 75, 0.38),
+    rgba(51, 65, 85, 0.28),
+    rgba(153, 27, 27, 0.36),
+    rgba(185, 28, 28, 0.38)
   );
   filter: blur(10px);
   opacity: 0.55;

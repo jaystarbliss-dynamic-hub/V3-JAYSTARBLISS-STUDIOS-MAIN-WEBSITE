@@ -23,7 +23,7 @@ import {
 import SEO from '../../components/ui/SEO';
 import { useToast } from '../../contexts/ToastContext';
 import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
-import { collection, getDocs, getDoc, doc, setDoc, updateDoc, increment, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, getDoc, doc, limit, query, setDoc, updateDoc, increment, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { FintechTransactionHistory } from '../../components/portal/FintechTransactionHistory';
 import { FintechWithdrawalModal } from '../../components/portal/FintechWithdrawalModal';
@@ -170,17 +170,17 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
 
       // 2. Fetch directly from Firestore collections to ensure 100% test transfers and direct payments appear
       const [schoolSnap, paymentsSnap, withdrawalsSnap, usersSnap, parentsSnap, enrollSnap, indivSnap, studSnap, progEarningsSnap, programsSnap, staffWalletsSnap] = await Promise.all([
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'payments')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'walletWithdrawals')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'users')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'parents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'enrollment_requests')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'programmeTutorEarnings')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'programs')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'staffWallets')).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'payments'), limit(400))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'walletWithdrawals'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'users'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'parents'), limit(300))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'enrollment_requests'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'programmeTutorEarnings'), limit(400))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'programs'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staffWallets'), limit(200))).catch(() => ({ docs: [] } as any)),
       ]);
 
       const loadedSchools = schoolSnap.docs.map((d: any) => {

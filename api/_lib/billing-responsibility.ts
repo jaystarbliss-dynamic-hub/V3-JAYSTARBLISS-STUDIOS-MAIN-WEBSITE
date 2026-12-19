@@ -766,3 +766,506 @@ export function resolveCatalogProgramFee(
   );
 }
 
+function parseTimestampMs(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : raw.getTime();
+  }
+  if (typeof (raw as any)?.toDate === "function") {
+    try {
+      const d = (raw as any).toDate();
+      return d instanceof Date && !Number.isNaN(d.getTime()) ? d.getTime() : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof (raw as any)?.seconds === "number") {
+    const ms = Number((raw as any).seconds) * 1000;
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const ms = Date.parse(`${trimmed}T23:59:59+01:00`);
+      return Number.isFinite(ms) ? ms : null;
+    }
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+const DISQUALIFYING_COVERAGE_STATUSES = new Set([
+  "REVERSED",
+  "PARTIALLY_PAID",
+  "PARTIAL",
+  "UNPAID",
+  "OVERDUE",
+  "LOCKED",
+  "CANCELLED",
+  "CANCELED",
+  "FAILED",
+  "REJECTED",
+  "INACTIVE",
+  "DISABLED",
+  "EXPIRED",
+  "PENDING",
+  "PENDING_PAYMENT",
+  "APPROVED_AWAITING_PAYMENT",
+  "APPROVED_PENDING_PAYMENT",
+  "PENDING_ADMIN_REVIEW",
+  "RENEWAL_DUE",
+  "DUE",
+  "SUSPENDED",
+]);
+
+const EXPLICIT_SETTLED_STATUSES = new Set([
+  "PAID",
+  "COMPLETED",
+  "SUCCESS",
+  "SUCCESSFUL",
+  "SETTLED",
+  "CONFIRMED",
+  "VERIFIED",
+  "EXEMPT",
+  "COMPLIMENTARY",
+]);
+
+/**
+ * Determines whether a student record, user.billing object, programme_enrollment,
+ * or billingSubscriptions doc currently represents an active paid/covered subscription.
+ * Prevents duplicate billing when an individually registered student already has an
+ * active subscription or paid period upon linking to a parent.
+ */
+export function isSubscriptionRecordCurrentlyCovered(
+  record: Record<string, any> | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!record || typeof record !== "object") return false;
+  if (record.reversed === true) return false;
+
+  const statuses = [
+    record.paymentStatus,
+    record.billingStatus,
+    record.status,
+    record.enrollmentStatus,
+  ]
+    .map((s) => String(s ?? "").trim().toUpperCase())
+    .filter(Boolean);
+
+  if (statuses.some((s) => DISQUALIFYING_COVERAGE_STATUSES.has(s))) {
+    return false;
+  }
+
+  const isExempt = Boolean(
+    record.isComplimentary === true ||
+      record.exemption?.exempt === true ||
+      statuses.includes("EXEMPT") ||
+      statuses.includes("COMPLIMENTARY")
+  );
+  if (isExempt) return true;
+
+  const hasRemainingField =
+    record.remainingBalance !== undefined &&
+    record.remainingBalance !== null &&
+    String(record.remainingBalance).trim() !== "";
+  const remainingBalance = hasRemainingField ? parseMoneyValue(record.remainingBalance) : 0;
+  if (hasRemainingField && remainingBalance > 0.001) {
+    return false;
+  }
+
+  const hasExplicitPaidStatus = statuses.some((s) => EXPLICIT_SETTLED_STATUSES.has(s));
+  const hasActiveStatus = statuses.includes("ACTIVE") || statuses.includes("DUE_SOON");
+  const amountPaid = Math.max(0, parseMoneyValue(record.amountPaid ?? record.lastPaymentAmount ?? 0));
+  const configuredAmount = resolvePositiveAmount(
+    record.amount,
+    record.agreedFee,
+    record.approvedFee,
+    record.tuitionFee,
+    record.baseAmount,
+    record.fee,
+    record.price
+  );
+  const hasPaymentEvidence = Boolean(
+    amountPaid > 0 ||
+      record.lastSuccessfulPaymentAt ||
+      record.lastPaymentReference ||
+      record.lastPaidAt ||
+      record.lastPaymentDate ||
+      (hasRemainingField && remainingBalance === 0 && (hasExplicitPaidStatus || hasActiveStatus))
+  );
+
+  // If only status === "ACTIVE" is present on an unconfigured/unpaid skeleton with >0 balance owed
+  if (!hasExplicitPaidStatus && configuredAmount > 0 && amountPaid <= 0 && !hasPaymentEvidence) {
+    return false;
+  }
+  if (!hasExplicitPaidStatus && !hasActiveStatus && !hasPaymentEvidence) {
+    return false;
+  }
+
+  const validUntilMs =
+    parseTimestampMs(record.currentPeriodEndAt) ??
+    parseTimestampMs(record.paidThrough) ??
+    parseTimestampMs(record.nextDueAt) ??
+    parseTimestampMs(record.nextDueDate) ??
+    parseTimestampMs(record.billing?.currentPeriodEndAt) ??
+    parseTimestampMs(record.billing?.paidThrough) ??
+    parseTimestampMs(record.billing?.nextDueAt) ??
+    parseTimestampMs(record.billing?.nextDueDate);
+
+  if (validUntilMs !== null) {
+    return validUntilMs > now.getTime();
+  }
+
+  // No period end timestamp on record: trust ONLY if explicitly PAID/settled or ONE_TIME settlement
+  const isOneTime =
+    String(record.billingCycle || record.billingType || record.cycle || "").toUpperCase() === "ONE_TIME";
+  return hasExplicitPaidStatus || (isOneTime && hasPaymentEvidence);
+}
+
+/**
+ * Resolves the best validity ISO date string from a billing/subscription record.
+ */
+export function extractRecordPeriodEndIso(record: Record<string, any> | null | undefined): string | null {
+  if (!record || typeof record !== "object") return null;
+  for (const candidate of [
+    record.currentPeriodEndAt,
+    record.paidThrough,
+    record.nextDueAt,
+    record.nextDueDate,
+    record.billing?.currentPeriodEndAt,
+    record.billing?.paidThrough,
+    record.billing?.nextDueAt,
+    record.billing?.nextDueDate,
+  ]) {
+    const ms = parseTimestampMs(candidate);
+    if (ms !== null) return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+/**
+ * Selects the strongest subscription doc among candidate child subscriptions
+ * (e.g., `parent_{p}_child_{c}`, `student_{c}`, `student_{firebaseUid}`).
+ * Guarantees an unpaid/default `parent_*_child_*` skeleton NEVER masks an active
+ * paid `student_*` subscription carried over from individual registration.
+ */
+export function selectPreferredStudentSubscription(
+  candidates: Array<Record<string, any> | null | undefined>,
+  now: Date = new Date()
+): Record<string, any> | null {
+  const valid = candidates.filter((c): c is Record<string, any> => Boolean(c && typeof c === "object"));
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return valid[0];
+
+  const scoreCandidate = (sub: Record<string, any>): number => {
+    const covered = isSubscriptionRecordCurrentlyCovered(sub, now);
+    const amountPaid = Math.max(0, parseMoneyValue(sub.amountPaid ?? 0));
+    const hasPaymentEvidence = Boolean(
+      amountPaid > 0 || sub.lastSuccessfulPaymentAt || sub.lastPaymentReference || sub.carriedOverFromSubscriptionId
+    );
+    const endMs = parseTimestampMs(sub.currentPeriodEndAt || sub.paidThrough || sub.nextDueAt || sub.nextDueDate) || 0;
+    const isParentScoped = String(sub.id || "").startsWith("parent_") ? 1 : 0;
+
+    if (covered) {
+      return 1_000_000_000_000 + endMs + (isParentScoped ? 10 : 0);
+    }
+    if (hasPaymentEvidence) {
+      return 500_000_000_000 + endMs + Math.min(amountPaid, 10_000_000) + (isParentScoped ? 10 : 0);
+    }
+    return isParentScoped ? 100 : 10;
+  };
+
+  return [...valid].sort((a, b) => scoreCandidate(b) - scoreCandidate(a))[0] || null;
+}
+
+/**
+ * Checks whether a child-level active subscription (`childSub`) legitimately covers
+ * a specific `programme_enrollments` or `enrolledPrograms` item.
+ * Prevents billing twice for the student's existing active programme, while NOT
+ * accidentally waiving a brand-new unpaid add-on programme requested later by a parent.
+ */
+export function doesChildSubCoverProgramme(
+  childSub: Record<string, any> | null | undefined,
+  programme: Record<string, any> | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!isSubscriptionRecordCurrentlyCovered(childSub, now)) return false;
+  if (!programme || typeof programme !== "object") return true;
+
+  const subProgId = String(childSub?.programmeId || childSub?.programId || "").trim();
+  const progId = String(programme.programId || programme.id || "").trim();
+  if (subProgId && progId && subProgId !== progId) {
+    return false;
+  }
+
+  const payStatus = String(programme.paymentStatus || "").trim().toUpperCase();
+  const isUnpaidExplicitParentAddon =
+    payStatus !== "PAID" &&
+    payStatus !== "COMPLETED" &&
+    (programme.parentSelected === true ||
+      programme.enrolledByParent === true ||
+      String(programme.source || "").toLowerCase() === "parent_enrollment" ||
+      String(programme.initiatedByRole || "").toUpperCase() === "PARENT");
+
+  if (isUnpaidExplicitParentAddon) {
+    const subPaidMs =
+      parseTimestampMs(childSub?.lastSuccessfulPaymentAt) ??
+      parseTimestampMs(childSub?.currentPeriodStartAt) ??
+      parseTimestampMs(childSub?.updatedAt);
+    const progCreatedMs = parseTimestampMs(programme.createdAt);
+    // If parent requested/enrolled this new programme AFTER the student's prior payment, do not mark it paid
+    if (subPaidMs !== null && progCreatedMs !== null && progCreatedMs > subPaidMs + 60_000) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export interface CarryoverBuildResult {
+  hasCarryover: boolean;
+  isCurrentlyCovered: boolean;
+  amount: number;
+  amountPaid: number;
+  remainingBalance: number;
+  paidThroughIso: string | null;
+  nextDueDateIso: string | null;
+  cycle: string;
+  durationWeeks: number;
+  lastPaymentReference: string | null;
+  lastSuccessfulPaymentAtIso: string | null;
+  programId: string | null;
+  programName: string | null;
+  sourceSubscriptionId: string | null;
+  studentBillingPatch: Record<string, any> | null;
+  parentChildSubscriptionPatch: Record<string, any> | null;
+}
+
+/**
+ * Inspects an individual learner's existing documents, `users/{uid}.billing`,
+ * `billingSubscriptions` (`student_*`, `prog_enr_*`), and paid `programme_enrollments`
+ * to construct deterministic billing carryover patches when linking the learner to a parent.
+ */
+export function buildCarryoverSubscriptionAndBillingPatch(params: {
+  childId: string;
+  childFirebaseUid?: string;
+  childName: string;
+  parentUid: string;
+  parentName: string;
+  parentEmail: string;
+  studentDocs: Array<Record<string, any>>;
+  userBilling?: Record<string, any> | null;
+  existingSubs: Array<Record<string, any>>;
+  paidEnrollments?: Array<Record<string, any>>;
+  now?: Date;
+}): CarryoverBuildResult {
+  const now = params.now || new Date();
+  const nowIso = now.toISOString();
+
+  const candidateRecords: Array<Record<string, any>> = [
+    ...params.existingSubs,
+    ...(params.paidEnrollments || []),
+    ...params.studentDocs,
+    ...(params.userBilling && typeof params.userBilling === "object" ? [params.userBilling] : []),
+  ];
+
+  const preferredSub = selectPreferredStudentSubscription(params.existingSubs, now);
+  const coveredRecord =
+    candidateRecords.find((r) => isSubscriptionRecordCurrentlyCovered(r, now)) ||
+    (preferredSub && Number(parseMoneyValue(preferredSub.amountPaid)) > 0 ? preferredSub : null) ||
+    candidateRecords.find(
+      (r) =>
+        isSubscriptionRecordCurrentlyCovered(r, now) ||
+        String(r.paymentStatus || r.status || "").toUpperCase() === "PARTIALLY_PAID"
+    ) ||
+    null;
+
+  if (!coveredRecord) {
+    return {
+      hasCarryover: false,
+      isCurrentlyCovered: false,
+      amount: 0,
+      amountPaid: 0,
+      remainingBalance: 0,
+      paidThroughIso: null,
+      nextDueDateIso: null,
+      cycle: "monthly",
+      durationWeeks: 4,
+      lastPaymentReference: null,
+      lastSuccessfulPaymentAtIso: null,
+      programId: null,
+      programName: null,
+      sourceSubscriptionId: null,
+      studentBillingPatch: null,
+      parentChildSubscriptionPatch: null,
+    };
+  }
+
+  const isCovered = candidateRecords.some((r) => isSubscriptionRecordCurrentlyCovered(r, now));
+  const bestSubOrRecord = preferredSub && isSubscriptionRecordCurrentlyCovered(preferredSub, now) ? preferredSub : coveredRecord;
+
+  const amount = resolveProgrammeContractFee(bestSubOrRecord, params.studentDocs[0] || params.userBilling);
+  const rawPaid = Math.max(
+    0,
+    ...candidateRecords.map((r) => parseMoneyValue(r.amountPaid ?? r.lastPaymentAmount ?? 0))
+  );
+  const amountPaid = rawPaid > 0 ? rawPaid : isCovered ? amount : 0;
+  const remainingBalance = isCovered
+    ? 0
+    : Math.max(0, Number((amount - amountPaid).toFixed(2)));
+
+  let paidThroughIso: string | null = null;
+  let maxEndMs = 0;
+  for (const r of candidateRecords) {
+    const iso = extractRecordPeriodEndIso(r);
+    if (iso) {
+      const ms = Date.parse(iso);
+      if (Number.isFinite(ms) && ms > maxEndMs) {
+        maxEndMs = ms;
+        paidThroughIso = iso;
+      }
+    }
+  }
+
+  const cycle = String(
+    bestSubOrRecord.billingCycle ||
+      bestSubOrRecord.cycle ||
+      params.studentDocs[0]?.cycle ||
+      params.userBilling?.cycle ||
+      "monthly"
+  );
+  const durationWeeks = Math.max(
+    1,
+    Number(
+      bestSubOrRecord.durationWeeks ||
+        params.studentDocs[0]?.durationWeeks ||
+        params.userBilling?.durationWeeks ||
+        (cycle.toLowerCase().includes("term") ? 12 : 4)
+    )
+  );
+  const lastPaymentReference =
+    String(
+      bestSubOrRecord.lastPaymentReference ||
+        params.studentDocs[0]?.lastPaymentReference ||
+        params.userBilling?.lastPaymentReference ||
+        ""
+    ).trim() || null;
+  const lastPaidMs =
+    parseTimestampMs(bestSubOrRecord.lastSuccessfulPaymentAt) ??
+    parseTimestampMs(bestSubOrRecord.lastPaidAt) ??
+    parseTimestampMs(bestSubOrRecord.lastPaymentDate) ??
+    parseTimestampMs(params.userBilling?.lastPaidAt);
+  const lastSuccessfulPaymentAtIso = lastPaidMs !== null ? new Date(lastPaidMs).toISOString() : null;
+
+  const programId =
+    String(
+      bestSubOrRecord.programmeId ||
+        bestSubOrRecord.programId ||
+        params.studentDocs[0]?.programId ||
+        params.studentDocs[0]?.currentProgramId ||
+        ""
+    ).trim() || null;
+  const programName =
+    String(
+      bestSubOrRecord.programmeName ||
+        bestSubOrRecord.planName ||
+        bestSubOrRecord.programTitle ||
+        params.studentDocs[0]?.programTitle ||
+        params.studentDocs[0]?.programName ||
+        params.studentDocs[0]?.plan ||
+        "Academy Track"
+    ).trim() || null;
+
+  const statusToken = isCovered ? "PAID" : remainingBalance > 0 ? "PARTIALLY_PAID" : "PAID";
+  const subStatusToken = isCovered ? "ACTIVE" : "PARTIALLY_PAID";
+
+  const studentBillingPatch: Record<string, any> = {
+    status: "ACTIVE",
+    accountStatus: "ACTIVE",
+    portalAccessStatus: "active",
+    paymentStatus: statusToken,
+    billingStatus: statusToken,
+    amountPaid,
+    remainingBalance,
+    ...(amount > 0 ? { tuitionFee: amount, agreedFee: amount, amount } : {}),
+    ...(paidThroughIso ? { paidThrough: paidThroughIso, nextDueDate: paidThroughIso, currentPeriodEndAt: paidThroughIso } : {}),
+    cycle,
+    durationWeeks,
+    ...(lastPaymentReference ? { lastPaymentReference } : {}),
+    ...(lastSuccessfulPaymentAtIso ? { lastPaidAt: lastSuccessfulPaymentAtIso, lastPaymentDate: lastSuccessfulPaymentAtIso } : {}),
+    carriedOverBillingFromStudent: true,
+    carriedOverAt: nowIso,
+  };
+
+  const parentChildSubscriptionId = `parent_${params.parentUid}_child_${params.childId}`;
+  const startIso =
+    extractRecordPeriodEndIso({ currentPeriodEndAt: bestSubOrRecord.currentPeriodStartAt }) ||
+    lastSuccessfulPaymentAtIso ||
+    nowIso;
+  const graceEndsIso = paidThroughIso
+    ? new Date(Date.parse(paidThroughIso) + 7 * 24 * 60 * 60 * 1000).toISOString()
+    : null;
+
+  const parentChildSubscriptionPatch: Record<string, any> = {
+    id: parentChildSubscriptionId,
+    accountType: "PARENT_CHILD",
+    accountId: params.childId,
+    accountName: params.childName,
+    parentId: params.parentUid,
+    parentUid: params.parentUid,
+    parentName: params.parentName,
+    parentEmail: params.parentEmail,
+    studentId: params.childId,
+    ...(params.childFirebaseUid ? { studentUid: params.childFirebaseUid } : {}),
+    studentName: params.childName,
+    recipientEmail: params.parentEmail,
+    billingResponsibility: "PARENT",
+    status: subStatusToken,
+    planId: bestSubOrRecord.planId || programId || "parent_tuition",
+    planName: programName || "Academy Track",
+    ...(programId ? { programmeId: programId } : {}),
+    ...(programName ? { programmeName: programName } : {}),
+    amount,
+    amountPaid,
+    remainingBalance,
+    currency: "NGN",
+    billingCycle: cycle,
+    durationWeeks,
+    currentPeriodStartAt: startIso,
+    currentPeriodEndAt: paidThroughIso,
+    nextDueAt: paidThroughIso,
+    gracePeriodDays: 7,
+    graceEndsAt: graceEndsIso,
+    lastSuccessfulPaymentAt: lastSuccessfulPaymentAtIso,
+    lastPaymentReference,
+    carriedOverFromSubscriptionId: bestSubOrRecord.id || null,
+    carriedOverAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  return {
+    hasCarryover: true,
+    isCurrentlyCovered: isCovered,
+    amount,
+    amountPaid,
+    remainingBalance,
+    paidThroughIso,
+    nextDueDateIso: paidThroughIso,
+    cycle,
+    durationWeeks,
+    lastPaymentReference,
+    lastSuccessfulPaymentAtIso,
+    programId,
+    programName,
+    sourceSubscriptionId: bestSubOrRecord.id ? String(bestSubOrRecord.id) : null,
+    studentBillingPatch,
+    parentChildSubscriptionPatch,
+  };
+}
+
+

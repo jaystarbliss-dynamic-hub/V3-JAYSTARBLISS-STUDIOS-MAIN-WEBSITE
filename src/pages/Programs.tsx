@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { getAllClientDatabases } from '../lib/firebase';
+import { cachedRead } from '../lib/firestoreReadCache';
 import MainLayout from '../components/layout/MainLayout';
 import SEO from '../components/ui/SEO';
 import { motion, AnimatePresence } from 'motion/react';
@@ -185,28 +186,37 @@ const Programs: React.FC = () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const dbs = getAllClientDatabases();
-      const merged = new Map<string, ProgramRecord>();
-      let succeededCount = 0;
-
-      await Promise.all(
-        dbs.map(async (clientDb) => {
-          try {
-            const snapshot = await getDocs(collection(clientDb, 'programs'));
-            succeededCount += 1;
-            snapshot.docs.forEach((docSnap) => {
-              if (!merged.has(docSnap.id)) {
-                merged.set(
-                  docSnap.id,
-                  normalizeProgramRecord(docSnap.id, docSnap.data() as Record<string, any>)
-                );
+      const cachedPrograms = await cachedRead(
+        'public_programs_catalog_v1',
+        10 * 60 * 1000,
+        async () => {
+          const dbs = getAllClientDatabases();
+          const map = new Map<string, ProgramRecord>();
+          let ok = 0;
+          await Promise.all(
+            dbs.map(async (clientDb) => {
+              try {
+                const snapshot = await getDocs(query(collection(clientDb, 'programs'), limit(250)));
+                ok += 1;
+                snapshot.docs.forEach((docSnap) => {
+                  if (!map.has(docSnap.id)) {
+                    map.set(
+                      docSnap.id,
+                      normalizeProgramRecord(docSnap.id, docSnap.data() as Record<string, any>)
+                    );
+                  }
+                });
+              } catch {
+                // ignore secondary db error; tracked by ok
               }
-            });
-          } catch {
-            // ignore secondary db error; tracked by succeededCount
-          }
-        })
+            })
+          );
+          return { items: Array.from(map.values()), ok };
+        },
+        { shouldCache: (res) => res.ok > 0 && res.items.length > 0 }
       );
+      const succeededCount = cachedPrograms.ok;
+      const merged = new Map<string, ProgramRecord>(cachedPrograms.items.map((item) => [item.id, item]));
 
       if (succeededCount === 0) {
         throw new Error('Could not reach the programme catalogue right now.');

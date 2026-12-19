@@ -54,7 +54,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         </div>
         <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed space-y-2">
           <span className="block">
-            1. Tap the <Share size={13} className="inline-block mx-0.5 text-blue-600" />{' '}
+            1. Tap the <Share size={13} className="inline-block mx-0.5 text-[#14284B] dark:text-slate-200" />{' '}
             <strong>Share</strong> button in your Safari toolbar.
           </span>
           <span className="block">
@@ -64,7 +64,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => setShowIOSGuide(false)}
-          className="mt-5 w-full rounded-xl bg-blue-600 hover:bg-blue-700 py-2.5 text-xs font-bold text-white transition-colors cursor-pointer"
+          className="mt-5 w-full rounded-xl bg-[#14284B] hover:bg-[#0f1f3a] py-2.5 text-xs font-bold text-white transition-colors cursor-pointer"
         >
           Got it
         </button>
@@ -79,7 +79,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <button
             type="button"
             onClick={handleClick}
-            className={`w-full flex items-center h-10 shrink-0 px-3 rounded-xl hover:bg-[#E8F0FF] dark:hover:bg-white/10 text-[#2563EB] dark:text-blue-400 text-xs font-semibold overflow-hidden transition-colors cursor-pointer ${
+            className={`w-full flex items-center h-10 shrink-0 px-3 rounded-xl hover:bg-slate-100 dark:hover:bg-white/10 text-[#14284B] dark:text-slate-200 text-xs font-semibold overflow-hidden transition-colors cursor-pointer ${
               !expanded ? 'justify-center px-0' : ''
             }`}
           >
@@ -101,7 +101,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         onClick={handleClick}
         className="w-full mt-2.5 inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition-all cursor-pointer"
       >
-        <Download size={14} className="shrink-0 text-sky-300" />
+        <Download size={14} className="shrink-0 text-slate-200" />
         <span>Install Portal App</span>
       </button>
       {iosModal}

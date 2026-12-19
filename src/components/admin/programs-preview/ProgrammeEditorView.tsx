@@ -231,9 +231,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         : [];
       setTitle('');
       setSlug('');
-      setCategoryId(
-        parentRoot?.rootDefinition?.categoryId || parent?.categoryId || 'DIGITAL_AND_TECHNOLOGY'
-      );
+      const resolvedCatId =
+        parentRoot?.rootDefinition?.categoryId || parent?.categoryId || 'DIGITAL_AND_TECHNOLOGY';
+      const parentTitleLower = String(parent?.title || '').toLowerCase();
+      const shouldDefaultCodingLab =
+        resolvedCatId === 'DIGITAL_AND_TECHNOLOGY' &&
+        !parentTitleLower.includes('typing') &&
+        !parentTitleLower.includes('digital literacy');
+      setCategoryId(resolvedCatId);
       setShortDescription('');
       setFullDescription('');
       setFeaturedImage('');
@@ -265,8 +270,8 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
       setCurriculumSummary('');
       setCurriculumModules([]);
       setLearningObjectives([]);
-      setHasCodingLab(false);
-      setHasEdclub(false);
+      setHasCodingLab(parent?.hasCodingLab !== undefined ? Boolean(parent.hasCodingLab) : shouldDefaultCodingLab);
+      setHasEdclub(Boolean(parent?.hasEdclub));
       setIsGeneralProgram(false);
       setHasResources(true);
       setHasAssessments(true);

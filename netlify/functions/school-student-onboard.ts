@@ -435,11 +435,12 @@ export const handler: Handler = async (event) => {
       },
     });
     try {
-      const adminUsers = await adminDb.collection('users').limit(1000).get();
-      const globalAdminRoles = new Set(['admin', 'super_admin', 'superadmin']);
-      const recipients = adminUsers.docs.filter((d) =>
-        globalAdminRoles.has(String(d.data().role || '').trim().toLowerCase())
-      );
+      const adminUsers = await adminDb
+        .collection('users')
+        .where('role', 'in', ['admin', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'superadmin', 'SUPERADMIN'])
+        .limit(30)
+        .get();
+      const recipients = adminUsers.docs;
       const batch = adminDb.batch();
       for (const admin of recipients) {
         const notification = adminDb

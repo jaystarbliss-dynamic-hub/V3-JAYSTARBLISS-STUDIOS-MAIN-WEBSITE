@@ -1,11 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, getDocs } from 'firebase/firestore';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { 
   BarChart3, Download, RefreshCw, Users, School, 
   CreditCard, ClipboardList, Activity, FileSpreadsheet,
   ChevronDown, TrendingUp
 } from 'lucide-react';
 import { db, auth } from '../../lib/firebase';
+import { cachedRead, invalidateReadCache } from '../../lib/firestoreReadCache';
 import { isSuccessfulPaymentRecord, extractPaymentBaseAmountNaira } from '../../lib/billing';
 import SEO from '../../components/ui/SEO';
 
@@ -23,53 +24,67 @@ const AdminReports: React.FC = () => {
   const [loading, setLoading] = useState(true); 
   const [range, setRange] = useState('all');
 
-  useEffect(() => {
+  const loadReports = useCallback(async (forceRefresh = false) => {
     setLoading(true);
-    const unsubs = [
-      ['users', setUsers], 
-      ['schools', setSchools], 
-      ['payments', setPayments], 
-      ['inquiries', setInquiries], 
-      ['activityLogs', setActivity]
-    ].map(([name, setter]) => onSnapshot(
-      collection(db, name as string), 
-      snap => (setter as React.Dispatch<React.SetStateAction<any[]>>)(snap.docs.map(d => ({ id: d.id, ...d.data() }))), 
-      error => console.error(`Reports ${name}`, error)
-    ));
-
-    const loadStudents = async () => {
-      try {
-        const [studentsSnap, indStudentsSnap, usersSnap] = await Promise.all([
-          getDocs(collection(db, 'students')).catch(() => ({ docs: [] })),
-          getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] })),
-          getDocs(collection(db, 'users')).catch(() => ({ docs: [] }))
-        ]);
-
-        const map = new Map<string, any>();
-        studentsSnap.docs.forEach((d: any) => map.set(d.id, { id: d.id, ...d.data() }));
-        indStudentsSnap.docs.forEach((d: any) => {
-          if (!map.has(d.id)) map.set(d.id, { id: d.id, ...d.data() });
-        });
-        usersSnap.docs.forEach((d: any) => {
-          const data = d.data();
-          const role = String(data.role || '').toUpperCase();
-          if (role === 'STUDENT' || role === 'CADET' || data.isStudent) {
-            if (!map.has(d.id)) map.set(d.id, { id: d.id, ...data });
-          }
-        });
-        setStudents(Array.from(map.values()));
-      } catch (error) { 
-        console.error('Reports students load error', error); 
+    try {
+      if (forceRefresh) {
+        invalidateReadCache('admin_reports_bundle_v1');
       }
-    };
+      const bundle = await cachedRead(
+        'admin_reports_bundle_v1',
+        2 * 60 * 1000,
+        async () => {
+          const [usersSnap, schoolsSnap, paymentsSnap, inquiriesSnap, activitySnap, studentsSnap, indStudentsSnap] = await Promise.all([
+            getDocs(query(collection(db, 'users'), limit(500))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'payments'), limit(500))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'inquiries'), limit(300))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'activityLogs'), limit(250))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] })),
+            getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => ({ docs: [] })),
+          ]);
 
-    void loadStudents();
-    const timer = window.setTimeout(() => setLoading(false), 900);
-    return () => { 
-      unsubs.forEach(unsub => unsub()); 
-      window.clearTimeout(timer); 
-    };
+          const usersList = usersSnap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
+          const map = new Map<string, any>();
+          studentsSnap.docs.forEach((d: any) => map.set(d.id, { id: d.id, ...d.data() }));
+          indStudentsSnap.docs.forEach((d: any) => {
+            if (!map.has(d.id)) map.set(d.id, { id: d.id, ...d.data() });
+          });
+          usersList.forEach((data: any) => {
+            const role = String(data.role || '').toUpperCase();
+            if (role === 'STUDENT' || role === 'CADET' || data.isStudent) {
+              if (!map.has(data.id)) map.set(data.id, data);
+            }
+          });
+
+          return {
+            users: usersList,
+            schools: schoolsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })),
+            payments: paymentsSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })),
+            inquiries: inquiriesSnap.docs.map((d: any) => ({ id: d.id, ...d.data() })),
+            activity: activitySnap.docs.map((d: any) => ({ id: d.id, ...d.data() })),
+            students: Array.from(map.values()),
+          };
+        },
+        { forceRefresh, persistSession: false }
+      );
+
+      setUsers(bundle.users);
+      setSchools(bundle.schools);
+      setPayments(bundle.payments);
+      setInquiries(bundle.inquiries);
+      setActivity(bundle.activity);
+      setStudents(bundle.students);
+    } catch (error) {
+      console.error('Reports load error', error);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadReports(false);
+  }, [loadReports]);
 
   const cutoff = useMemo(() => { 
     if (range === 'all') return null; 
@@ -154,10 +169,19 @@ const AdminReports: React.FC = () => {
               <ChevronDown size={13} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             </div>
 
+            <button
+              type="button"
+              onClick={() => void loadReports(true)}
+              disabled={loading}
+              className="min-h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+            </button>
+
             <button 
               type="button" 
               onClick={exportAll} 
-              className="min-h-9 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-all"
+              className="min-h-9 px-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
             >
               <Download size={13} /> Export Summary
             </button>

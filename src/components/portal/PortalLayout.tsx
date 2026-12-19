@@ -1218,7 +1218,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               )}
             </span>
             {count > 0 && (
-              <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
+              <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 rounded-md bg-[#B91C1C] text-white text-[9px] font-black tabular-nums flex items-center justify-center leading-none shadow-sm">
                 {count > 99 ? '99+' : count}
               </span>
             )}

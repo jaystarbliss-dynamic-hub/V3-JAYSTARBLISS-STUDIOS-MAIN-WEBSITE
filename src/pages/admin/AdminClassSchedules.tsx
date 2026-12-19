@@ -7,7 +7,7 @@ import {
   Video, ExternalLink, Link2
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
-import { db, auth } from '../../lib/firebase';
+import { db, auth, getDatabaseHeaders } from '../../lib/firebase';
 import { 
   collection, getDocs, doc, updateDoc, 
   query, where, writeBatch, serverTimestamp, orderBy, limit 
@@ -357,11 +357,11 @@ const AdminClassSchedules: React.FC = () => {
         staffSnap,
         appsSnap
       ] = await Promise.all([
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'users')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'enrollment_requests')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'individualStudents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'students')).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'users'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'enrollment_requests'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'individualStudents'), limit(500))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] } as any)),
         (async () => {
           if (token) {
             try {
@@ -369,10 +369,10 @@ const AdminClassSchedules: React.FC = () => {
               let cursor: string | null = null;
               let pageGuard = 0;
               do {
-                const qs = new URLSearchParams({ limit: '500' });
+                const qs = new URLSearchParams({ limit: '300' });
                 if (cursor) qs.set('cursor', cursor);
                 const res = await fetch(`/.netlify/functions/class-schedules?${qs.toString()}`, {
-                  headers: { Authorization: `Bearer ${token}` },
+                  headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
                 });
                 if (!res.ok) break;
                 const payload = await res.json();
@@ -384,7 +384,7 @@ const AdminClassSchedules: React.FC = () => {
                 if (!payload?.pagination?.hasMore && pageGuard === 1) {
                   return { fromApi: true, rows: allApiRows };
                 }
-              } while (cursor && pageGuard < 10);
+              } while (cursor && pageGuard < 3);
               if (allApiRows.length > 0) {
                 return { fromApi: true, rows: allApiRows };
               }
@@ -393,16 +393,16 @@ const AdminClassSchedules: React.FC = () => {
             }
           }
           const fallbackSnap = await getDocs(
-            query(collection(db, 'classSchedules'), orderBy('date', 'desc'), limit(500))
+            query(collection(db, 'classSchedules'), orderBy('date', 'desc'), limit(350))
           ).catch(() => ({ docs: [] } as any));
           return {
             fromApi: false,
             rows: fallbackSnap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
           };
         })(),
-        getDocs(collection(db, 'tutors')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'staff')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'tutor_applications')).catch(() => ({ docs: [] } as any))
+        getDocs(query(collection(db, 'tutors'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'staff'), limit(200))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'tutor_applications'), limit(200))).catch(() => ({ docs: [] } as any))
       ]);
 
       // 0. Process Registered Tutors & Instructors with Real Names

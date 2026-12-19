@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { AlertTriangle, X, Radio, ArrowRight, ShieldAlert, Info, CheckCircle2 } from 'lucide-react';
@@ -37,12 +37,14 @@ export const MarqueeBanner: React.FC = () => {
   useEffect(() => {
     const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
+    let hasFreshCache = false;
     try {
       const raw = sessionStorage.getItem(MARQUEE_BANNER_CACHE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         const ageMs = Date.now() - Number(parsed?.ts || 0);
         if (parsed && parsed.data && ageMs < CACHE_TTL_MS) {
+          hasFreshCache = true;
           setConfig(prev => ({ ...prev, ...parsed.data }));
           logBannerDiagnostic('MarqueeBanner', 'cache_seeded', {
             cacheKey: MARQUEE_BANNER_CACHE_KEY,
@@ -66,10 +68,15 @@ export const MarqueeBanner: React.FC = () => {
       // Ignore storage parse issues
     }
 
+    if (hasFreshCache) {
+      return;
+    }
+
+    let active = true;
     const bannerRef = doc(db, 'settings', 'banner');
-    const unsubscribe = onSnapshot(
-      bannerRef,
-      (snap) => {
+    getDoc(bannerRef)
+      .then((snap) => {
+        if (!active) return;
         if (snap.exists()) {
           const data = snap.data() as BannerConfig;
           setConfig(prev => ({ ...prev, ...data }));
@@ -110,8 +117,9 @@ export const MarqueeBanner: React.FC = () => {
             'warn'
           );
         }
-      },
-      (err: any) => {
+      })
+      .catch((err: any) => {
+        if (!active) return;
         logBannerDiagnostic(
           'MarqueeBanner',
           'snapshot_error',
@@ -123,10 +131,11 @@ export const MarqueeBanner: React.FC = () => {
           },
           'error'
         );
-      }
-    );
+      });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {

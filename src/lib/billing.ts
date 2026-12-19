@@ -1,4 +1,4 @@
-import { auth, db } from './firebase';
+import { auth, db, getDatabaseHeaders } from './firebase';
 import { runSuperadminBrowserFinancialReset } from './financialResetClient';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { 
@@ -12,11 +12,15 @@ import {
 import { computeSchoolProgrammeCheckoutSelection } from './schoolProgrammeEntitlement';
 import {
   classifyProgrammeBillingSource,
+  doesChildSubCoverProgramme,
+  extractRecordPeriodEndIso,
   isPaymentVisibleInParentHistory,
   isSchoolStudentRecord,
+  isSubscriptionRecordCurrentlyCovered,
   resolveCatalogProgramFee,
   resolveProgrammeContractFee,
   resolveProgrammeRemainingBalance,
+  selectPreferredStudentSubscription,
 } from '../../api/_lib/billing-responsibility';
 
 export interface FeePolicy { percentage: number; flat: number; cap: number; waiveFlatBelow: number; enabled: boolean; }
@@ -121,7 +125,7 @@ export const billingGet = async <T>(path: string): Promise<T> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     const response = await fetch(`/.netlify/functions/${path}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
       signal: controller.signal
     }).catch(() => null);
     clearTimeout(timeoutId);
@@ -1015,7 +1019,7 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     const response = await fetch(`/.netlify/functions/${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
       body: JSON.stringify(body),
       signal: controller.signal
     }).catch(() => null);

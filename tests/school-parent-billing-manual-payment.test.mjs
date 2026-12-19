@@ -448,4 +448,34 @@ test('Server and client entitlement resolvers share full Coding Lab & manual-pay
   }
 });
 
+test('Manual payment confirmation propagates parentId and unlocks parent Coding Lab Progress across resolvers and realtime listeners', () => {
+  const serverEntSrc = fs.readFileSync(path.resolve('api/_lib/subscription-service.ts'), 'utf8');
+  const clientEntSrc = fs.readFileSync(path.resolve('src/lib/subscriptionEntitlementFallback.ts'), 'utf8');
+  const ctxSrc = fs.readFileSync(path.resolve('src/contexts/SubscriptionEntitlementContext.tsx'), 'utf8');
+  const billingAdminSrc = fs.readFileSync(path.resolve('netlify/functions/billing-admin.ts'), 'utf8');
+  const fallbackBillingSrc = fs.readFileSync(path.resolve('src/lib/billingFirestoreFallback.ts'), 'utf8');
+  const editorViewSrc = fs.readFileSync(path.resolve('src/components/admin/programs-preview/ProgrammeEditorView.tsx'), 'utf8');
+  const createModalSrc = fs.readFileSync(path.resolve('src/components/admin/programs-preview/MoveProgrammeModal.tsx'), 'utf8');
+
+  for (const src of [serverEntSrc, clientEntSrc]) {
+    assert.match(src, /parentBillingSubsMap/);
+    assert.match(src, /childUserDocsMap/);
+    assert.match(src, /childIsSettledAndActive/);
+    assert.match(src, /mergeChildCapEntry/);
+    assert.match(src, /enrSettledActive/);
+    assert.match(src, /where\(['"]parentUid['"]/);
+  }
+
+  assert.match(ctxSrc, /normalizedRole === 'parent'/);
+  assert.match(ctxSrc, /collection\(db, 'billingSubscriptions'\), where\('parentId', '==', targetUid\)/);
+  assert.match(ctxSrc, /collection\(db, 'programme_enrollments'\), where\('parentId', '==', targetUid\)/);
+
+  for (const bSrc of [billingAdminSrc, fallbackBillingSrc]) {
+    assert.match(bSrc, /resolvedParentId/);
+    assert.match(bSrc, /if \(computed\.accessUnlocked && programId\)/);
+  }
+
+  assert.match(editorViewSrc, /shouldDefaultCodingLab/);
+  assert.match(createModalSrc, /shouldDefaultCodingLab/);
+});
 

@@ -2832,7 +2832,7 @@ export const AssessmentEditor: React.FC<AssessmentEditorProps> = ({
                   {proctorMetrics.onlineActiveCount}
                 </p>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Online &amp; Active
+                  Active Now
                 </p>
               </div>
 

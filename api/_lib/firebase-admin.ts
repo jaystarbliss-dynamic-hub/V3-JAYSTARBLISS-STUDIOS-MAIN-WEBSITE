@@ -129,13 +129,30 @@ export const LEGACY_NAMED_DATABASE_ID = "ai-studio-jaystarblissdyna-085e16ac-52e
 
 let activeRequestDatabaseId: string | null = null;
 
-export function normalizeDatabaseId(_raw?: string | null): string {
+export function normalizeDatabaseId(raw?: string | null): string {
+  const cleaned = String(raw || "").trim();
+  if (cleaned === LEGACY_NAMED_DATABASE_ID) return LEGACY_NAMED_DATABASE_ID;
   return DEFAULT_DATABASE_ID;
 }
 
-export function applyRequestDatabaseHeader(_headers?: Record<string, string | undefined> | null): string {
-  activeRequestDatabaseId = DEFAULT_DATABASE_ID;
-  return DEFAULT_DATABASE_ID;
+export function getActiveAdminDatabaseId(): string {
+  return normalizeDatabaseId(activeRequestDatabaseId || process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
+}
+
+export function applyRequestDatabaseHeader(headers?: Record<string, string | undefined> | null): string {
+  if (!headers) {
+    activeRequestDatabaseId = normalizeDatabaseId(process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
+    return activeRequestDatabaseId;
+  }
+  let raw = "";
+  for (const [key, val] of Object.entries(headers)) {
+    if (key.toLowerCase() === "x-firebase-database-id" && typeof val === "string" && val.trim()) {
+      raw = val.trim();
+      break;
+    }
+  }
+  activeRequestDatabaseId = normalizeDatabaseId(raw || process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
+  return activeRequestDatabaseId;
 }
 
 export function getDefaultAdminDb(): Firestore | null {
@@ -170,14 +187,19 @@ export function getLegacyNamedAdminDb(): Firestore | null {
   }
 }
 
-export function getAdminDb(_preferredDbId?: string | null): Firestore | null {
-  if (cachedDb) return cachedDb;
-  cachedDb = getDefaultAdminDb();
-  return cachedDb;
+export function getAdminDb(preferredDbId?: string | null): Firestore | null {
+  const targetDbId = normalizeDatabaseId(
+    preferredDbId ?? activeRequestDatabaseId ?? process.env.FIREBASE_DATABASE_ID ?? DEFAULT_DATABASE_ID
+  );
+  if (targetDbId === LEGACY_NAMED_DATABASE_ID) {
+    const legacy = getLegacyNamedAdminDb();
+    if (legacy) return legacy;
+  }
+  return getDefaultAdminDb();
 }
 
 export function getAdminDatabases(): Firestore[] {
-  const primary = getDefaultAdminDb();
+  const primary = getAdminDb();
   return primary ? [primary] : [];
 }
 

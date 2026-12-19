@@ -537,7 +537,7 @@ const PortalSupport: React.FC = () => {
             onClick={() => handleCopy(channels.supportEmail, 'email')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-zinc-400 hover:text-[#14284B] dark:hover:text-white transition-colors w-fit pt-2 border-t border-slate-100 dark:border-zinc-800/80 cursor-pointer"
           >
-            {copiedKey === 'email' ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
+            {copiedKey === 'email' ? <Check size={12} className="text-[#14284B] dark:text-white" /> : <Copy size={12} />}
             <span>{copiedKey === 'email' ? 'Email copied' : 'Copy support email'}</span>
           </button>
         </div>
@@ -545,7 +545,7 @@ const PortalSupport: React.FC = () => {
         {/* WhatsApp Desk */}
         <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] p-5 flex flex-col justify-between gap-4 shadow-2xs">
           <div className="flex items-start gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-[#168A41] dark:text-[#25D366] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-zinc-800 text-[#14284B] dark:text-white flex items-center justify-center shrink-0">
               <WhatsAppGlyph className="w-5 h-5" />
             </div>
             <div className="min-w-0 space-y-1">
@@ -558,11 +558,7 @@ const PortalSupport: React.FC = () => {
               </p>
             </div>
           </div>
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-zinc-800/80">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              Online
-            </span>
+          <div className="flex items-center justify-end pt-2 border-t border-slate-100 dark:border-zinc-800/80">
             <a
               href={quickWhatsappHref}
               target="_blank"
@@ -618,10 +614,6 @@ const PortalSupport: React.FC = () => {
                 </p>
               </div>
             </div>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold shrink-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              Online
-            </span>
           </div>
 
           <div className="p-6 space-y-5">
@@ -638,7 +630,7 @@ const PortalSupport: React.FC = () => {
                       key={label}
                       type="button"
                       onClick={() => setSelectedTopic(label)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-all duration-200 cursor-pointer ${
                         active
                           ? 'bg-[#14284B] text-white border-[#14284B] dark:bg-[#B91C1C] dark:border-[#B91C1C] shadow-sm'
                           : 'bg-slate-50/80 dark:bg-[#1C1D22] text-slate-700 dark:text-zinc-200 border-slate-200/90 dark:border-zinc-700/80 hover:border-[#14284B]/40 dark:hover:border-zinc-500 hover:bg-white dark:hover:bg-[#23252C]'
@@ -677,9 +669,9 @@ const PortalSupport: React.FC = () => {
                     href={composedWhatsappHref}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] text-white text-xs sm:text-sm font-semibold transition-all duration-200 shadow-sm shrink-0"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] text-white text-xs sm:text-sm font-semibold transition-all duration-200 shadow-sm shrink-0"
                   >
-                    <WhatsAppGlyph className="w-4 h-4 shrink-0 text-[#25D366] dark:text-white" />
+                    <WhatsAppGlyph className="w-4 h-4 shrink-0 text-white" />
                     <span>Send Message on WhatsApp</span>
                     <ArrowUpRight size={14} />
                   </a>
@@ -705,11 +697,11 @@ const PortalSupport: React.FC = () => {
 
           <div className="p-6 space-y-5">
             {ticketSubmittedId && (
-              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 flex items-start gap-2.5">
-                <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-emerald-900 dark:text-emerald-200 space-y-0.5">
+              <div className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 p-3.5 flex items-start gap-2.5">
+                <CheckCircle2 size={16} className="text-[#14284B] dark:text-white shrink-0 mt-0.5" />
+                <div className="text-xs text-slate-900 dark:text-zinc-100 space-y-0.5">
                   <p className="font-semibold">Ticket #{ticketSubmittedId} received</p>
-                  <p className="text-emerald-700 dark:text-emerald-300/80">
+                  <p className="text-slate-600 dark:text-zinc-400">
                     Our admin team has received your ticket. Replies appear live below.
                   </p>
                 </div>

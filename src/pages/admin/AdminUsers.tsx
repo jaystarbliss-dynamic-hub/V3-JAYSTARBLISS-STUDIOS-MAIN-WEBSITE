@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { collection, doc, getDocs, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { 
   Shield, User, Download, Plus, X, KeyRound, Copy, Check, Search, Filter, 
   ChevronDown, UserCheck, Trash2, AlertTriangle, Loader2 
@@ -106,9 +106,9 @@ const AdminUsers: React.FC = () => {
     setLoading(true);
     try {
       const [usersSnap, parentsSnap, schoolsSnap] = await Promise.all([
-        getDocs(collection(db, 'users')),
-        getDocs(collection(db, 'parents')).catch(() => ({ docs: [] } as any)),
-        getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'parents'), limit(300))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schools'), limit(300))).catch(() => ({ docs: [] } as any)),
       ]);
 
       const parentIds = new Set<string>();
