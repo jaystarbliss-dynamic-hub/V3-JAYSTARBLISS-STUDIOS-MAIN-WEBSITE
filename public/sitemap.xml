@@ -92,20 +92,6 @@
     <priority>0.85</priority>
   </url>
 
-  <!-- Magic Particles Interactive Kids Zone -->
-  <url>
-    <loc>https://jaystarblissstudios.com/magic-particles</loc>
-    <lastmod>2026-08-19</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-  <url>
-    <loc>https://jaystarblissstudios.com/kids-zone/magic</loc>
-    <lastmod>2026-08-19</lastmod>
-    <changefreq>monthly</changefreq>
-    <priority>0.8</priority>
-  </url>
-
   <!-- Frequently Asked Questions -->
   <url>
     <loc>https://jaystarblissstudios.com/faq</loc>

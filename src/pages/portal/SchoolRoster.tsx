@@ -35,7 +35,12 @@ import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { CANONICAL_CLASSES, normalizeClassName, formatNormalizedClassDisplay } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
-import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
+import {
+  buildStudentAccessIndexEntry,
+  invalidateStudentAccessIndexHashes,
+  syncStudentAccessIndexEntryAcrossDbs,
+  syncStudentsBatchToAccessIndexDetailed,
+} from '../../lib/studentAccessIndex';
 
 type Student = { 
   id: string; 
@@ -403,6 +408,21 @@ const SchoolRoster: React.FC = () => {
       }
 
       setStudents(list);
+
+      // Automatically activate school students' access codes in the zero-PII SHA-256 login directory
+      if (list.length > 0 && auth.currentUser) {
+        const indexBatch = list.map((st) => ({
+          id: st.id,
+          data: {
+            ...st,
+            schoolId: st.schoolId || targetSchoolId || '',
+          },
+        }));
+        void syncStudentsBatchToAccessIndexDetailed(db, indexBatch, {
+          force: silent,
+          standbyDb: getStandbyFirestore(),
+        });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Unable to load roster.');
     } finally {
@@ -567,6 +587,13 @@ const SchoolRoster: React.FC = () => {
       };
 
       const standbyDb = getStandbyFirestore();
+      const nextIndexData = {
+        ...student,
+        ...payload,
+      };
+      const builtNext = await buildStudentAccessIndexEntry(student.id, nextIndexData);
+      const keepHashes = builtNext?.codeHashes || [];
+
       // Write to both individualStudents and students across active and standby databases
       await Promise.all([
         updateDoc(doc(db, 'individualStudents', student.id), payload).catch(async () => {
@@ -577,10 +604,9 @@ const SchoolRoster: React.FC = () => {
         }),
         setDoc(doc(standbyDb, 'individualStudents', student.id), payload, { merge: true }).catch(() => null),
         setDoc(doc(standbyDb, 'students', student.id), payload, { merge: true }).catch(() => null),
-        syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, student.id, {
-          ...student,
-          ...payload,
-        }),
+        invalidateStudentAccessIndexHashes(db, student, keepHashes).catch(() => 0),
+        invalidateStudentAccessIndexHashes(standbyDb, student, keepHashes).catch(() => 0),
+        syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, student.id, nextIndexData),
       ]);
 
       // If student has a linked firebaseUid, update users collection across both databases

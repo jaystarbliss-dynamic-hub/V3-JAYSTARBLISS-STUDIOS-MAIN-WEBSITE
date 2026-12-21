@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   DEFAULT_DATABASE_ID,
   LEGACY_NAMED_DATABASE_ID,
+  AUTHORITATIVE_PRIMARY_DATABASE_ID,
+  SECONDARY_REPLICA_DATABASE_ID,
   ACTIVE_DB_STORAGE_KEY,
   READ_CACHE_PREFIX,
   isValidDatabaseId,
@@ -12,16 +14,21 @@ import {
   getStandbyDatabaseId,
   setActiveDatabaseId,
   getDatabaseHeaders,
+  isUsingFailoverStandbyDatabase,
 } from '../src/lib/firebase.ts';
 
 import {
   normalizeDatabaseId as normalizeAdminDatabaseId,
   applyRequestDatabaseHeader,
   getActiveAdminDatabaseId,
+  resolveRequestDatabaseId,
+  InvalidDatabaseIdError,
+  runWithRequestDatabase,
 } from '../api/_lib/firebase-admin.ts';
 
 import {
   ALL_SYNC_COLLECTIONS,
+  ClientMirrorSyncBlockedError,
   deepEqualDocs,
   extractDocTimestampMillis,
   getCollectionsForGroups,
@@ -64,13 +71,15 @@ function installMockWindow() {
   return { localMap, sessionMap, getReloads: () => reloads };
 }
 
-test('client database ID validation and switching persists and clears scoped caches', () => {
+test('client database ID validation and switching persists, clears caches, and never alters primary authority', () => {
   const mock = installMockWindow();
   assert.equal(isValidDatabaseId(DEFAULT_DATABASE_ID), true);
   assert.equal(isValidDatabaseId(LEGACY_NAMED_DATABASE_ID), true);
   assert.equal(isValidDatabaseId('unknown-db'), false);
   assert.equal(normalizeClientDatabaseId('unknown-db'), DEFAULT_DATABASE_ID);
   assert.equal(normalizeClientDatabaseId(LEGACY_NAMED_DATABASE_ID), LEGACY_NAMED_DATABASE_ID);
+  assert.equal(AUTHORITATIVE_PRIMARY_DATABASE_ID, DEFAULT_DATABASE_ID);
+  assert.equal(SECONDARY_REPLICA_DATABASE_ID, LEGACY_NAMED_DATABASE_ID);
 
   mock.sessionMap.set('jaystar_banner_cache_v1', 'stale');
   mock.sessionMap.set(`${READ_CACHE_PREFIX}(default)::catalog_programs_v1`, 'stale-prog');
@@ -80,6 +89,8 @@ test('client database ID validation and switching persists and clears scoped cac
   assert.equal(mock.localMap.get(ACTIVE_DB_STORAGE_KEY), LEGACY_NAMED_DATABASE_ID);
   assert.equal(getActiveDatabaseId(), LEGACY_NAMED_DATABASE_ID);
   assert.equal(getStandbyDatabaseId(), DEFAULT_DATABASE_ID);
+  assert.equal(isUsingFailoverStandbyDatabase(), true);
+  assert.equal(AUTHORITATIVE_PRIMARY_DATABASE_ID, DEFAULT_DATABASE_ID);
   assert.equal(getDatabaseHeaders()['X-Firebase-Database-Id'], LEGACY_NAMED_DATABASE_ID);
   assert.equal(mock.getReloads(), 1);
   assert.equal(mock.sessionMap.has('jaystar_banner_cache_v1'), false);
@@ -89,26 +100,38 @@ test('client database ID validation and switching persists and clears scoped cac
   setActiveDatabaseId(DEFAULT_DATABASE_ID, false);
   assert.equal(getActiveDatabaseId(), DEFAULT_DATABASE_ID);
   assert.equal(getStandbyDatabaseId(), LEGACY_NAMED_DATABASE_ID);
+  assert.equal(isUsingFailoverStandbyDatabase(), false);
   assert.equal(mock.getReloads(), 1);
 });
 
-test('admin database header routing accepts both databases and ignores unknown overrides', () => {
+test('admin database header routing isolates concurrent requests and rejects invalid IDs in strict mode', async () => {
   assert.equal(normalizeAdminDatabaseId(LEGACY_NAMED_DATABASE_ID), LEGACY_NAMED_DATABASE_ID);
   assert.equal(normalizeAdminDatabaseId('bogus-db'), DEFAULT_DATABASE_ID);
 
-  assert.equal(
-    applyRequestDatabaseHeader({ 'x-firebase-database-id': LEGACY_NAMED_DATABASE_ID }),
-    LEGACY_NAMED_DATABASE_ID
+  assert.throws(
+    () => resolveRequestDatabaseId({ 'X-Firebase-Database-Id': 'bogus-db' }, { strict: true }),
+    InvalidDatabaseIdError
   );
-  assert.equal(getActiveAdminDatabaseId(), LEGACY_NAMED_DATABASE_ID);
+
+  // Concurrent async requests targeting different DBs must never leak across await boundaries
+  const [resDefault, resLegacy] = await Promise.all([
+    runWithRequestDatabase({ 'X-Firebase-Database-Id': DEFAULT_DATABASE_ID }, async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      return getActiveAdminDatabaseId();
+    }),
+    runWithRequestDatabase({ 'x-firebase-database-id': LEGACY_NAMED_DATABASE_ID }, async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return getActiveAdminDatabaseId();
+    }),
+  ]);
+  assert.equal(resDefault, DEFAULT_DATABASE_ID);
+  assert.equal(resLegacy, LEGACY_NAMED_DATABASE_ID);
 
   assert.equal(
     applyRequestDatabaseHeader({ 'X-Firebase-Database-Id': DEFAULT_DATABASE_ID }),
     DEFAULT_DATABASE_ID
   );
   assert.equal(getActiveAdminDatabaseId(), DEFAULT_DATABASE_ID);
-
-  assert.equal(applyRequestDatabaseHeader({ 'X-Firebase-Database-Id': 'bad' }), DEFAULT_DATABASE_ID);
 });
 
 test('sync collection registry covers core billing, identity, exam, and coding lab collections', () => {
@@ -178,13 +201,13 @@ test('planCollectionSync handles missing, identical, newer, equal-timestamp merg
   assert.ok(pushOnly.toLegacy.length > 0);
 });
 
-test('runClientMirrorSync enforces self-sync guard, batches writes, protects failed reads, and stops on quota', async () => {
-  const sameDb = { name: 'same' };
+test('runClientMirrorSync is permanently blocked with ClientMirrorSyncBlockedError to protect quota', async () => {
+  assert.equal(isQuotaError({ code: 'resource-exhausted' }), true);
   await assert.rejects(
     () =>
       runClientMirrorSync({
-        defaultDb: sameDb,
-        legacyDb: sameDb,
+        defaultDb: { id: 'A' },
+        legacyDb: { id: 'B' },
         direction: 'both',
         collections: ['users'],
         collectionFn: () => ({}),
@@ -192,72 +215,11 @@ test('runClientMirrorSync enforces self-sync guard, batches writes, protects fai
         getDocsFn: async () => ({ docs: [] }),
         writeBatchFn: () => ({ set: () => {}, commit: async () => {} }),
       }),
-    /same Firestore instance/
+    (err) => err instanceof ClientMirrorSyncBlockedError && err.code === 'CLIENT_MIRROR_SYNC_DISABLED'
   );
-
-  // Simulate two distinct DBs with 400 docs only in default (must commit in 2 batches: 350 + 50)
-  const storeA = {
-    big: new Map(Array.from({ length: 400 }, (_, i) => [`doc_${i}`, { i }])),
-    permErr: new Map([['d1', { ok: true }]]),
-    afterQuota: new Map([['d2', { ok: true }]]),
-  };
-  const storeB = {
-    big: new Map(),
-    permErr: new Map(),
-    afterQuota: new Map(),
-  };
-  const batchSizes = [];
-  const dbA = { id: 'A', store: storeA };
-  const dbB = { id: 'B', store: storeB };
-
-  const summary = await runClientMirrorSync({
-    defaultDb: dbA,
-    legacyDb: dbB,
-    direction: 'both',
-    collections: ['big', 'permErr', 'afterQuota'],
-    collectionFn: (db, name) => ({ db, name }),
-    docFn: (db, col, id) => ({ db, col, id }),
-    getDocsFn: async ({ db, name }) => {
-      if (name === 'permErr' && db.id === 'B') {
-        const err = new Error('Missing or insufficient permissions');
-        err.code = 'permission-denied';
-        throw err;
-      }
-      if (name === 'afterQuota' && db.id === 'B') {
-        const err = new Error('Quota exceeded');
-        err.code = 'resource-exhausted';
-        throw err;
-      }
-      const m = db.store[name];
-      return {
-        docs: Array.from(m.entries()).map(([id, data]) => ({ id, data: () => data })),
-      };
-    },
-    writeBatchFn: () => {
-      const ops = [];
-      return {
-        set: (ref, data) => ops.push({ ref, data }),
-        commit: async () => {
-          batchSizes.push(ops.length);
-          for (const op of ops) {
-            op.ref.db.store[op.ref.col].set(op.ref.id, op.data);
-          }
-        },
-      };
-    },
-  });
-
-  assert.deepEqual(batchSizes, [350, 50]);
-  assert.equal(storeB.big.size, 400);
-  assert.equal(summary.copiedToLegacy, 400);
-  assert.equal(summary.quotaHit, true);
-  assert.equal(isQuotaError({ code: 'resource-exhausted' }), true);
-  // permErr did not clobber storeA.permErr
-  assert.equal(storeA.permErr.size, 1);
-  assert.equal(storeB.permErr.size, 0);
 });
 
-test('cachedRead scopes entries by database ID and deduplicates concurrent requests', async () => {
+test('cachedRead scopes entries by database ID, deduplicates concurrent requests, and clears on DB switch', async () => {
   installMockWindow();
   clearAllReadCaches();
 
@@ -285,9 +247,15 @@ test('cachedRead scopes entries by database ID and deduplicates concurrent reque
   const d = await cachedRead('programs_test', 60_000, fetcher, { dbId: LEGACY_NAMED_DATABASE_ID });
   assert.equal(fetchCount, 2);
   assert.notEqual(d.val, a.val);
+
+  // Switching DB clears in-memory cache automatically
+  setActiveDatabaseId(LEGACY_NAMED_DATABASE_ID, false);
+  const e = await cachedRead('programs_test', 60_000, fetcher);
+  assert.equal(fetchCount, 3);
+  assert.notEqual(e.val, d.val);
 });
 
-test('student login, server database sync, and exam delivery prevent quota blowups and directory sync dead-ends', async () => {
+test('student login, server database sync, admin UI, and exam delivery prevent quota blowups', async () => {
   const { readFileSync } = await import('node:fs');
 
   const portalLoginFn = readFileSync(new URL('../netlify/functions/portal-access-login.ts', import.meta.url), 'utf8');
@@ -301,12 +269,19 @@ test('student login, server database sync, and exam delivery prevent quota blowu
   assert.ok(!secureLoginPage.includes('limit(300)'), 'SecurePortalLogin must not fall back to 300-doc client broad scans');
 
   const adminSyncFn = readFileSync(new URL('../netlify/functions/admin-database-sync.ts', import.meta.url), 'utf8');
-  assert.ok(adminSyncFn.includes("'mirror'") || adminSyncFn.includes('"mirror"'));
+  assert.ok(adminSyncFn.includes('FULL_MIRROR_DISABLED'), 'admin-database-sync must block legacy full mirror action');
+  assert.ok(adminSyncFn.includes('process_outbox'));
+  assert.ok(adminSyncFn.includes('reconcile_page'));
   assert.ok(adminSyncFn.includes('rebuild_student_access_index'));
-  assert.ok(adminSyncFn.includes("'status'") || adminSyncFn.includes('"status"'));
+  assert.ok(adminSyncFn.includes('"status"') || adminSyncFn.includes("'status'"));
+
+  const adminSettingsPage = readFileSync(new URL('../src/pages/admin/AdminSettings.tsx', import.meta.url), 'utf8');
+  assert.ok(!adminSettingsPage.includes('runClientMirrorSync'), 'AdminSettings must never invoke browser full-collection mirror sync');
+  assert.ok(!adminSettingsPage.includes('Two-Way Mirror Sync'), 'AdminSettings must not expose legacy Two-Way Mirror Sync button');
 
   const jdiExamsFn = readFileSync(new URL('../netlify/functions/jdi-examinations.ts', import.meta.url), 'utf8');
   assert.ok(jdiExamsFn.includes('loadCachedExamCatalog'), 'jdi-examinations must cache exam catalogs per DB');
   assert.ok(jdiExamsFn.includes('QUOTA_EXHAUSTED'), 'jdi-examinations must surface quota exhaustion cleanly');
 });
+
 

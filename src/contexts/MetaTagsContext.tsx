@@ -57,18 +57,6 @@ const ROUTE_META_MAP: Record<string, MetaData> = {
     keywords: 'student coding projects, kids games portfolio, web apps showcase, software case studies',
     type: 'website'
   },
-  '/magic-particles': {
-    title: `${BRAND_NAME} | Interactive 3D Particles & Gesture Lab`,
-    description: 'Experience cutting-edge 3D interactive graphics, particle systems, and AI hand gesture tracking built with Three.js and MediaPipe.',
-    keywords: 'Three.js particles, WebGL interactive lab, hand tracking demo, AI gesture controls',
-    type: 'website'
-  },
-  '/kids-zone/magic': {
-    title: `${BRAND_NAME} | Interactive 3D Particles & Gesture Lab`,
-    description: 'Experience cutting-edge 3D interactive graphics, particle systems, and AI hand gesture tracking built with Three.js and MediaPipe.',
-    keywords: 'Three.js particles, WebGL interactive lab, hand tracking demo, AI gesture controls',
-    type: 'website'
-  },
   '/resources': {
     title: `${BRAND_NAME} | Curriculum & Resource Library`,
     description: 'Access curated termly syllabi, lesson notes, code cheatsheets, CBT practice exams, and hands-on worksheets for students and educators.',

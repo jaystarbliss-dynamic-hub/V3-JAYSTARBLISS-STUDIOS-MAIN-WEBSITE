@@ -461,9 +461,109 @@ export function isQuotaError(err: unknown): boolean {
   );
 }
 
-const WRITE_BATCH_SIZE = 350;
+export interface ReplicationHealthResponse {
+  ok: boolean;
+  action: 'status' | 'health';
+  activeDatabaseId: string;
+  authoritativePrimaryDbId: string;
+  secondaryReplicaDbId: string;
+  defaultDbAvailable: boolean;
+  legacyDbAvailable: boolean;
+  health: {
+    authoritativePrimaryDbId: string;
+    secondaryReplicaDbId: string;
+    primary: { available: boolean; error: string | null; errorCategory: string | null };
+    secondary: { available: boolean; error: string | null; errorCategory: string | null };
+    paused: boolean;
+    pausedReason: string | null;
+    quotaCooldownUntil: number;
+    inQuotaCooldown: boolean;
+    lastQuotaError: string | null;
+    lastQuotaErrorCategory: string | null;
+    lastQuotaErrorAt: string | null;
+    lastEnqueuedAt: string | null;
+    lastRunAt: string | null;
+    lastSuccessfulReplicationAt: string | null;
+    lastReconciliationAt: string | null;
+    lastReconciliationSummary: Record<string, unknown> | null;
+    counts: {
+      pending: number;
+      processing: number;
+      failed: number;
+      conflict: number;
+      deadLetter: number;
+      unresolvedConflicts: number;
+    };
+    oldestPendingCreatedAt: string | null;
+    replicationLagMs: number;
+    activeLease: {
+      active: boolean;
+      ownerId: string | null;
+      leaseUntil: number;
+    };
+    checkedAt: string;
+  };
+}
 
-export async function runClientMirrorSync(params: {
+export interface ReconciliationCostEstimate {
+  collections: Array<{
+    collection: string;
+    primaryCount: number;
+    secondaryCount: number;
+    estimatedDocReads: number;
+  }>;
+  totalEstimatedDocReads: number;
+}
+
+export interface ReconciliationPageResponse {
+  jobId: string;
+  collection: string;
+  dryRun: boolean;
+  pageSize: number;
+  processedOnPage: number;
+  identicalCount: number;
+  missingOnSecondary: string[];
+  driftedDocIds: string[];
+  repairedCount: number;
+  queuedCount: number;
+  nextCursor: string | null;
+  completed: boolean;
+  haltedByQuota: boolean;
+  error: string | null;
+}
+
+export interface AccessIndexRebuildPageResponse {
+  jobId: string;
+  sourceCollection: 'individualStudents' | 'students';
+  pageSize: number;
+  scannedDocs: number;
+  indexedPrimary: number;
+  replicatedToSecondary: number;
+  queuedForSecondary: number;
+  skippedNoCode: number;
+  nextCursor: string | null;
+  completed: boolean;
+  haltedByQuota: boolean;
+  error: string | null;
+}
+
+export class ClientMirrorSyncBlockedError extends Error {
+  readonly code = 'CLIENT_MIRROR_SYNC_DISABLED';
+  constructor() {
+    super(
+      'Unrestricted client-side full-collection mirroring is disabled to protect Firestore quota. ' +
+        'Use server-side incremental outbox replication (process_outbox) or single-collection paginated reconciliation (reconcile_page).'
+    );
+    this.name = 'ClientMirrorSyncBlockedError';
+  }
+}
+
+/**
+ * Legacy client-side full-collection mirror sync has been permanently blocked
+ * because scanning full collections across two Firestore databases from the browser
+ * exhausts daily quota and bypasses transactional replication tracking.
+ */
+export async function runClientMirrorSync(_params: {
   defaultDb: any;
   legacyDb: any;
   direction: MirrorSyncDirection;
@@ -475,192 +575,6 @@ export async function runClientMirrorSync(params: {
   writeBatchFn: (db: any) => { set: (ref: any, data: any, opts?: any) => void; commit: () => Promise<void> };
   onProgress?: (progress: { current: number; total: number; collection: string }) => void;
 }): Promise<MirrorSyncSummary> {
-  const {
-    defaultDb,
-    legacyDb,
-    direction,
-    collections,
-    collectionFn,
-    docFn,
-    getDocsFn,
-    getDocsFromCacheFn,
-    writeBatchFn,
-    onProgress,
-  } = params;
-
-  if (!defaultDb || !legacyDb) {
-    throw new Error('Both database connections must be initialized before mirroring.');
-  }
-  if (defaultDb === legacyDb) {
-    throw new Error(
-      'Database switching is not isolated: both handles pointed to the same Firestore instance.'
-    );
-  }
-
-  const readSafe = async (targetDb: any, colName: string): Promise<{ docs: any[]; error?: string; quota?: boolean }> => {
-    try {
-      const snap = await getDocsFn(collectionFn(targetDb, colName));
-      return { docs: snap?.docs || [] };
-    } catch (err: any) {
-      if (isQuotaError(err)) {
-        return { docs: [], error: err?.message || 'Quota exhausted', quota: true };
-      }
-      if (getDocsFromCacheFn) {
-        try {
-          const cached = await getDocsFromCacheFn(collectionFn(targetDb, colName));
-          if (cached && !cached.empty) {
-            return { docs: cached.docs };
-          }
-        } catch {
-          // ignore cache fallback errors
-        }
-      }
-      return { docs: [], error: err?.message || String(err) };
-    }
-  };
-
-  const commitWritesInBatches = async (
-    targetDb: any,
-    colName: string,
-    writes: PlannedWrite[]
-  ): Promise<number> => {
-    let committed = 0;
-    for (let i = 0; i < writes.length; i += WRITE_BATCH_SIZE) {
-      const chunk = writes.slice(i, i + WRITE_BATCH_SIZE);
-      const batch = writeBatchFn(targetDb);
-      for (const item of chunk) {
-        batch.set(docFn(targetDb, colName, item.id), item.data, { merge: true });
-      }
-      await batch.commit();
-      committed += chunk.length;
-    }
-    return committed;
-  };
-
-  let copiedToDefault = 0;
-  let copiedToLegacy = 0;
-  let mergedCount = 0;
-  let skippedIdentical = 0;
-  let checkedDocs = 0;
-  let quotaHit = false;
-  const errors: string[] = [];
-  const collectionResults: CollectionSyncResult[] = [];
-
-  for (let idx = 0; idx < collections.length; idx++) {
-    const colName = collections[idx];
-    onProgress?.({ current: idx + 1, total: collections.length, collection: colName });
-
-    const [defRes, legRes] = await Promise.all([
-      readSafe(defaultDb, colName),
-      readSafe(legacyDb, colName),
-    ]);
-
-    if (defRes.quota || legRes.quota) {
-      quotaHit = true;
-      const which = defRes.quota && legRes.quota ? 'both databases' : defRes.quota ? '(default)' : 'AI Shared Quota';
-      errors.push(`${colName}: daily quota reached on ${which}`);
-      collectionResults.push({
-        collection: colName,
-        defaultCount: defRes.docs.length,
-        legacyCount: legRes.docs.length,
-        copiedToDefault: 0,
-        copiedToLegacy: 0,
-        mergedCount: 0,
-        skippedIdentical: 0,
-        error: `Quota reached on ${which}`,
-      });
-      break;
-    }
-
-    if (defRes.error && legRes.error) {
-      errors.push(`${colName}: ${defRes.error}`);
-      collectionResults.push({
-        collection: colName,
-        defaultCount: 0,
-        legacyCount: 0,
-        copiedToDefault: 0,
-        copiedToLegacy: 0,
-        mergedCount: 0,
-        skippedIdentical: 0,
-        error: defRes.error,
-      });
-      continue;
-    }
-
-    // Safety: if one side threw a non-quota error (e.g. permission denied), do NOT push empty side
-    const defaultMap = new Map<string, Record<string, any>>();
-    defRes.docs.forEach((d: any) => defaultMap.set(d.id, d.data() || {}));
-
-    const legacyMap = new Map<string, Record<string, any>>();
-    legRes.docs.forEach((d: any) => legacyMap.set(d.id, d.data() || {}));
-
-    if (defRes.error || legRes.error) {
-      const readErr = defRes.error ? `(default) ${defRes.error}` : `AI Shared ${legRes.error}`;
-      errors.push(`${colName}: skipped write due to read issue (${readErr})`);
-      collectionResults.push({
-        collection: colName,
-        defaultCount: defaultMap.size,
-        legacyCount: legacyMap.size,
-        copiedToDefault: 0,
-        copiedToLegacy: 0,
-        mergedCount: 0,
-        skippedIdentical: 0,
-        error: readErr,
-      });
-      continue;
-    }
-
-    const plan = planCollectionSync(defaultMap, legacyMap, direction);
-    checkedDocs += new Set([...defaultMap.keys(), ...legacyMap.keys()]).size;
-
-    let colCopiedDef = 0;
-    let colCopiedLeg = 0;
-    let colError: string | undefined;
-
-    try {
-      if (plan.toDefault.length > 0) {
-        colCopiedDef = await commitWritesInBatches(defaultDb, colName, plan.toDefault);
-      }
-      if (plan.toLegacy.length > 0) {
-        colCopiedLeg = await commitWritesInBatches(legacyDb, colName, plan.toLegacy);
-      }
-    } catch (writeErr: any) {
-      colError = writeErr?.message || String(writeErr);
-      errors.push(`${colName} write: ${colError}`);
-      if (isQuotaError(writeErr)) {
-        quotaHit = true;
-      }
-    }
-
-    copiedToDefault += colCopiedDef;
-    copiedToLegacy += colCopiedLeg;
-    mergedCount += plan.mergedCount;
-    skippedIdentical += plan.identicalCount;
-
-    collectionResults.push({
-      collection: colName,
-      defaultCount: defaultMap.size,
-      legacyCount: legacyMap.size,
-      copiedToDefault: colCopiedDef,
-      copiedToLegacy: colCopiedLeg,
-      mergedCount: plan.mergedCount,
-      skippedIdentical: plan.identicalCount,
-      ...(colError ? { error: colError } : {}),
-    });
-
-    if (quotaHit) break;
-  }
-
-  return {
-    copiedToDefault,
-    copiedToLegacy,
-    mergedCount,
-    skippedIdentical,
-    checkedDocs,
-    collectionsChecked: collectionResults.length,
-    totalCollections: collections.length,
-    collectionResults,
-    errors,
-    quotaHit,
-  };
+  throw new ClientMirrorSyncBlockedError();
 }
+

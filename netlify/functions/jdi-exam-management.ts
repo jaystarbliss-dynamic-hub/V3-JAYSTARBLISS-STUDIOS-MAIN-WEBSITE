@@ -3,7 +3,7 @@ import {
   adminAuth,
   adminDb,
   applyRequestDatabaseHeader,
-  getDefaultAdminDb,
+  getAdminDb,
   hasAdminAuth,
   hasAdminDb,
 } from "../../api/_lib/firebase-admin";
@@ -16,8 +16,8 @@ import {
 } from "../../api/_lib/document-reference";
 
 function getAllAdminDbs() {
-  const defaultDb = getDefaultAdminDb();
-  return defaultDb ? [defaultDb] : [adminDb];
+  const activeDb = getAdminDb();
+  return activeDb ? [activeDb] : [adminDb];
 }
 import { createHash, randomBytes } from "node:crypto";
 import {

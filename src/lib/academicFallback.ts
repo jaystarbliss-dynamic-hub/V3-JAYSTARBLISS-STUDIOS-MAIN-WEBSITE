@@ -90,6 +90,7 @@ export interface AcademicStudentRecord {
   tutorName: string;
   firebaseUid: string;
   accessCode?: string;
+  accessCodeHash?: string;
   portalAccessEnabled?: boolean;
   accountStatus?: string;
   assignmentCategory: 'school' | 'private';
@@ -264,20 +265,59 @@ export async function resolveTutorAssignedContext(): Promise<TutorAssignedContex
   if (Array.isArray(userData.assignedSchools)) userData.assignedSchools.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
   if (Array.isArray(userData.assignedSchoolIds)) userData.assignedSchoolIds.forEach((v: any) => addSchoolIdTo(profileSchoolIds, v));
 
-  // Discover alias tutor IDs and school bindings from `tutors`, `staff`, and `staffSchoolAccess` (bounded & skipped for admins)
-  const [tutorsSnap, staffSnap, accessSnap, schoolsSnap] = isAdmin
+  // Discover alias tutor IDs and school bindings via targeted direct-doc & email queries
+  // (avoids scanning 150+ docs across tutors/staff/staffSchoolAccess on every tutor mount)
+  const [tutorsDocs, staffDocs, accessDocs, schoolsSnap] = isAdmin
     ? [
-        { docs: [] } as any,
-        { docs: [] } as any,
-        { docs: [] } as any,
+        [] as any[],
+        [] as any[],
+        [] as any[],
         await getDocs(query(collection(db, 'schools'), limit(300))).catch(() => ({ docs: [] } as any)),
       ]
-    : await Promise.all([
-        getDocs(query(collection(db, 'tutors'), limit(150))).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'staff'), limit(150))).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'staffSchoolAccess'), limit(150))).catch(() => ({ docs: [] } as any)),
-        getDocs(query(collection(db, 'schools'), limit(250))).catch(() => ({ docs: [] } as any)),
-      ]);
+    : await (async () => {
+        const [
+          tutorDirect,
+          staffDirect,
+          accessDirect,
+          tutorByEmail,
+          staffByEmail,
+          accessByStaffId,
+          schoolsRes,
+        ] = await Promise.all([
+          getDoc(doc(db, 'tutors', uid)).catch(() => null),
+          getDoc(doc(db, 'staff', uid)).catch(() => null),
+          getDoc(doc(db, 'staffSchoolAccess', uid)).catch(() => null),
+          email
+            ? getDocs(query(collection(db, 'tutors'), where('email', '==', email), limit(5))).catch(() => ({ docs: [] } as any))
+            : Promise.resolve({ docs: [] } as any),
+          email
+            ? getDocs(query(collection(db, 'staff'), where('email', '==', email), limit(5))).catch(() => ({ docs: [] } as any))
+            : Promise.resolve({ docs: [] } as any),
+          getDocs(query(collection(db, 'staffSchoolAccess'), where('staffId', '==', uid), limit(5))).catch(() => ({ docs: [] } as any)),
+          getDocs(query(collection(db, 'schools'), limit(250))).catch(() => ({ docs: [] } as any)),
+        ]);
+
+        const dedupeDocs = (list: any[]) => {
+          const map = new Map<string, any>();
+          for (const item of list) {
+            if (item && item.exists?.() !== false && item.id) {
+              map.set(item.id, item);
+            }
+          }
+          return Array.from(map.values());
+        };
+
+        return [
+          dedupeDocs([tutorDirect?.exists() ? tutorDirect : null, ...(tutorByEmail.docs || [])]),
+          dedupeDocs([staffDirect?.exists() ? staffDirect : null, ...(staffByEmail.docs || [])]),
+          dedupeDocs([accessDirect?.exists() ? accessDirect : null, ...(accessByStaffId.docs || [])]),
+          schoolsRes,
+        ];
+      })();
+
+  const tutorsSnap = { docs: tutorsDocs };
+  const staffSnap = { docs: staffDocs };
+  const accessSnap = { docs: accessDocs };
 
   const checkAndAddTutorDoc = (d: any) => {
     const data = d.data() || {};
@@ -939,6 +979,7 @@ export async function fetchAcademicStudentsFallback(options?: {
       tutorName: String(s.tutorName || s.assignedTutorName || '').trim(),
       firebaseUid: String(s.firebaseUid || s.userId || '').trim(),
       accessCode: existingCode || undefined,
+      accessCodeHash: String(s.accessCodeHash || s.passcodeHash || s.codeHash || '').trim() || undefined,
       portalAccessEnabled: s.portalAccessEnabled !== false,
       accountStatus: String(s.accountStatus || s.status || 'ACTIVE').toUpperCase(),
       assignmentCategory: isSchoolStudent ? 'school' : 'private',

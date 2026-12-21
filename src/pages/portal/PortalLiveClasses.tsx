@@ -78,7 +78,7 @@ const PortalLiveClasses: React.FC = () => {
               return snapshots;
             })
           ),
-          getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any))
+          getDocs(query(collection(db, 'schools'), limit(250))).catch(() => ({ docs: [] } as any))
         ]);
 
         if (cancelled) return;

@@ -751,6 +751,73 @@
         "expiresAt": { "type": "string" }
       },
       "required": ["nonceHash", "expiresAt"]
+    },
+    "ReplicationOutboxEvent": {
+      "title": "ReplicationOutboxEvent",
+      "description": "Server-only incremental document replication queue entry targeting the secondary standby Firestore database.",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string" },
+        "dedupeKey": { "type": "string" },
+        "sourceDatabaseId": { "type": "string" },
+        "targetDatabaseId": { "type": "string" },
+        "collection": { "type": "string" },
+        "documentId": { "type": "string" },
+        "operation": { "type": "string", "enum": ["create", "update", "delete"] },
+        "status": { "type": "string", "enum": ["pending", "processing", "completed", "failed", "dead_letter", "conflict"] },
+        "attemptCount": { "type": "number" },
+        "nextAttemptAt": { "type": "number" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["eventId", "sourceDatabaseId", "targetDatabaseId", "collection", "documentId", "operation", "status"]
+    },
+    "ReplicationState": {
+      "title": "ReplicationState",
+      "description": "Server-only global replication control state (pause switch, quota circuit-breaker cooldown, last run metrics).",
+      "type": "object",
+      "properties": {
+        "authoritativePrimaryDbId": { "type": "string" },
+        "secondaryReplicaDbId": { "type": "string" },
+        "paused": { "type": "boolean" },
+        "quotaCooldownUntil": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["authoritativePrimaryDbId", "secondaryReplicaDbId", "paused"]
+    },
+    "ReplicationCheckpoint": {
+      "title": "ReplicationCheckpoint",
+      "description": "Server-only pagination cursor checkpoint for controlled single-collection reconciliation or student access index rebuilds.",
+      "type": "object",
+      "properties": {
+        "collection": { "type": "string" },
+        "lastDocId": { "type": "string" },
+        "done": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["collection", "done"]
+    },
+    "ReplicationConflict": {
+      "title": "ReplicationConflict",
+      "description": "Server-only audit record capturing protected-field divergence detected during incremental replication.",
+      "type": "object",
+      "properties": {
+        "collection": { "type": "string" },
+        "documentId": { "type": "string" },
+        "fields": { "type": "array", "items": { "type": "string" } },
+        "resolved": { "type": "boolean" },
+        "detectedAt": { "type": "string" }
+      },
+      "required": ["collection", "documentId", "resolved"]
+    },
+    "ReplicationLock": {
+      "title": "ReplicationLock",
+      "description": "Server-only transactional lease lock preventing concurrent outbox processor overlap.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "leaseUntil": { "type": "number" }
+      },
+      "required": ["ownerId", "leaseUntil"]
     }
   },
   "firestore": {
@@ -1013,6 +1080,30 @@
     "ecosystemNonces/{nonceHash}": {
       "schema": { "$ref": "#/entities/EcosystemNonce" },
       "description": "Server-only replay protection nonces for signed ecosystem API requests."
+    },
+    "replicationOutbox/{eventId}": {
+      "schema": { "$ref": "#/entities/ReplicationOutboxEvent" },
+      "description": "Server-only incremental outbox queue for cross-database document replication."
+    },
+    "replicationDeadLetter/{eventId}": {
+      "schema": { "$ref": "#/entities/ReplicationOutboxEvent" },
+      "description": "Server-only dead-letter archive for replication events that exhausted retries or failed validation."
+    },
+    "replicationState/{stateId}": {
+      "schema": { "$ref": "#/entities/ReplicationState" },
+      "description": "Server-only global replication control plane, pause flag, and quota circuit-breaker state."
+    },
+    "replicationCheckpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/ReplicationCheckpoint" },
+      "description": "Server-only resumable pagination checkpoints for single-collection reconciliation and index rebuilds."
+    },
+    "replicationConflicts/{conflictId}": {
+      "schema": { "$ref": "#/entities/ReplicationConflict" },
+      "description": "Server-only audit log for protected-field conflicts encountered during replication."
+    },
+    "replicationLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/ReplicationLock" },
+      "description": "Server-only transactional lease lock preventing overlapping replication processor runs."
     }
   }
 }

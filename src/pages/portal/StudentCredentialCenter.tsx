@@ -33,7 +33,11 @@ import {
 } from '../../lib/academicFallback';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import { claimGlobalUsername, ensureUniqueGeneratedUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
+import {
+  syncStudentAccessIndexEntryAcrossDbs,
+  syncStudentAccessIndexEntryDetailed,
+  syncStudentsBatchToAccessIndexDetailed,
+} from '../../lib/studentAccessIndex';
 
 type Props = { role: 'staff' | 'school' };
 type Student = {
@@ -42,6 +46,7 @@ type Student = {
   studentName?: string;
   name?: string;
   username?: string;
+  email?: string;
   class?: string;
   classLevel?: string;
   grade?: string;
@@ -56,6 +61,7 @@ type Student = {
   track?: string;
   programName?: string;
   accessCode?: string;
+  accessCodeHash?: string;
   portalAccessEnabled?: boolean;
   accountStatus?: string;
   updatedAt?: string;
@@ -101,7 +107,7 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const load = async () => {
+  const load = async (forceIndexSync = false) => {
     setLoading(true);
     const combinedMap = new Map<string, Student>();
 
@@ -147,6 +153,7 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             fullName: s.fullName,
             studentName: s.fullName,
             username: s.username || s.id,
+            email: s.email || '',
             class: formatNormalizedClassDisplay(s.class || s.grade, 'Grade 1'),
             schoolName: s.schoolName || (s.schoolId ? schoolMap.get(s.schoolId)?.name || '' : ''),
             schoolId: s.schoolId || '',
@@ -158,6 +165,7 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
             studentType: s.studentType,
             track: s.track || s.plan || 'Digital Literacy Junior',
             accessCode: s.accessCode,
+            accessCodeHash: s.accessCodeHash,
             portalAccessEnabled: s.portalAccessEnabled !== false,
             accountStatus: s.accountStatus || 'ACTIVE',
           });
@@ -186,12 +194,14 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
                   fullName: s.fullName || s.studentName || s.name || 'Student',
                   studentName: s.fullName || s.studentName || s.name || 'Student',
                   username: s.username || s.id,
+                  email: s.email || '',
                   class: formatNormalizedClassDisplay(s.class || s.classLevel || s.grade, 'Grade 1'),
                   schoolName: s.schoolName || '',
                   schoolId: s.schoolId || targetSchoolId,
                   assignmentCategory: 'school',
                   track: s.track || s.programName || s.plan || 'Digital Literacy Junior',
                   accessCode: existingCode || undefined,
+                  accessCodeHash: String(s.accessCodeHash || s.passcodeHash || s.codeHash || '').trim() || undefined,
                   portalAccessEnabled: s.portalAccessEnabled !== false,
                   accountStatus: s.accountStatus || 'ACTIVE',
                 });
@@ -259,12 +269,14 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
                   fullName: data.fullName || data.studentName || data.name || 'Student',
                   studentName: data.fullName || data.studentName || data.name || 'Student',
                   username: data.username || key,
+                  email: data.email || data.studentEmail || '',
                   class: formatNormalizedClassDisplay(data.class || data.classLevel || data.grade, 'Grade 1'),
                   schoolName: data.schoolName || '',
                   schoolId: targetSchoolId,
                   assignmentCategory: 'school',
                   track: data.track || data.programName || data.plan || 'Digital Literacy Junior',
                   accessCode: existingCode || undefined,
+                  accessCodeHash: String(data.accessCodeHash || data.passcodeHash || data.codeHash || '').trim() || undefined,
                   portalAccessEnabled: data.portalAccessEnabled !== false,
                   accountStatus: data.accountStatus || 'ACTIVE',
                 });
@@ -291,6 +303,38 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
         });
         return next;
       });
+
+      // Automatically activate loaded students in the zero-PII SHA-256 access index (once per session,
+      // or forced when the user clicks "Refresh records") so student access-code sign-in works immediately.
+      if (loadedList.length > 0 && auth.currentUser) {
+        const batchItems = loadedList.map((st) => ({
+          id: st.id,
+          data: {
+            username: st.username,
+            fullName: st.fullName || st.studentName || st.name,
+            email: st.email || '',
+            schoolId: st.schoolId || '',
+            parentId: st.parentId || '',
+            isIndependent: st.studentType === 'personal',
+            accessCode: st.accessCode || '',
+            accessCodeHash: st.accessCodeHash || '',
+            portalAccessEnabled: st.portalAccessEnabled !== false,
+            accountStatus: st.accountStatus || 'ACTIVE',
+          },
+        }));
+        void syncStudentsBatchToAccessIndexDetailed(db, batchItems, {
+          force: forceIndexSync,
+          standbyDb: getStandbyFirestore(),
+        }).then((syncRes) => {
+          if (forceIndexSync) {
+            if (syncRes.permissionDenied) {
+              toast.error('Student access directory sync was blocked by Firestore rules. Please deploy the latest firestore.rules.');
+            } else if (syncRes.synced > 0) {
+              toast.success(`Synced ${syncRes.synced} student access code${syncRes.synced === 1 ? '' : 's'} to the login directory.`);
+            }
+          }
+        });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Unable to load students.');
     } finally {
@@ -488,10 +532,12 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
     setBusyId(student.id);
     try {
       let credentials: { username: string; accessCode: string; portal: string } | null = null;
+      let indexAlreadySynced = false;
       try {
         const result = await billingPost<any>('student-credential-issue', { studentId: student.id });
         if (result && result.credentials?.accessCode) {
           credentials = result.credentials;
+          indexAlreadySynced = result.accessIndexSynced === true;
         }
       } catch {
         // Fallback to direct Firestore
@@ -542,13 +588,13 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
 
         const { setDoc, doc, addDoc, collection: fsCollection } = await import('firebase/firestore');
         const standbyDb = getStandbyFirestore();
-        await Promise.all([
+        const [, , , , , , , indexSynced] = await Promise.all([
           setDoc(doc(db, 'individualStudents', student.id), updatePayload, { merge: true }),
           setDoc(doc(db, 'students', student.id), updatePayload, { merge: true }),
-          ...(linkedUid ? [setDoc(doc(db, 'users', linkedUid), updatePayload, { merge: true }).catch(() => null)] : []),
+          ...(linkedUid ? [setDoc(doc(db, 'users', linkedUid), updatePayload, { merge: true }).catch(() => null)] : [Promise.resolve(null)]),
           setDoc(doc(standbyDb, 'individualStudents', student.id), updatePayload, { merge: true }).catch(() => null),
           setDoc(doc(standbyDb, 'students', student.id), updatePayload, { merge: true }).catch(() => null),
-          ...(linkedUid ? [setDoc(doc(standbyDb, 'users', linkedUid), updatePayload, { merge: true }).catch(() => null)] : []),
+          ...(linkedUid ? [setDoc(doc(standbyDb, 'users', linkedUid), updatePayload, { merge: true }).catch(() => null)] : [Promise.resolve(null)]),
           claimGlobalUsername(username, {
             uid: linkedUid || student.id,
             docId: student.id,
@@ -558,9 +604,13 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
           syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, student.id, {
             ...updatePayload,
             fullName: student.fullName || student.studentName,
+            email: student.email || '',
             schoolId: student.schoolId,
+            parentId: student.parentId || '',
+            isIndependent: student.studentType === 'personal',
           }),
         ]);
+        indexAlreadySynced = Boolean(indexSynced);
 
         await addDoc(fsCollection(db, 'activityLogs'), {
           actorId: auth.currentUser?.uid || 'school_admin',
@@ -577,6 +627,24 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
           accessCode: generatedCode,
           portal: `${window.location.origin}/portal`,
         };
+      }
+
+      // Guarantee the zero-PII SHA-256 access index contains the newly issued code across active & standby DBs
+      if (!indexAlreadySynced && credentials?.accessCode) {
+        const indexSyncRes = await syncStudentAccessIndexEntryDetailed(db, getStandbyFirestore(), student.id, {
+          username: credentials.username || student.username,
+          fullName: student.fullName || student.studentName,
+          email: student.email || '',
+          schoolId: student.schoolId || '',
+          parentId: student.parentId || '',
+          isIndependent: student.studentType === 'personal',
+          accessCode: credentials.accessCode,
+          portalAccessEnabled: true,
+          accountStatus: 'ACTIVE',
+        });
+        if (!indexSyncRes.primarySynced) {
+          console.warn('Student access index sync warning after credential issue:', indexSyncRes.primaryError);
+        }
       }
 
       setIssued((prev) => ({ ...prev, [student.id]: credentials! }));
@@ -879,11 +947,11 @@ const StudentCredentialCenter: React.FC<Props> = ({ role }) => {
 
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void load(true)}
             className="h-10 px-4 rounded-xl bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-[#B91C1C] dark:hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-2xs transition-colors cursor-pointer"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            <span>Refresh records</span>
+            <span>Refresh &amp; Sync Codes</span>
           </button>
         </div>
       </div>

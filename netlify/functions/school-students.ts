@@ -37,6 +37,7 @@ const serialise = (id: string, d: any, source: string) => {
     tutorId: d.tutorId || d.assignedTutorId || d.instructorId || null,
     staffId: d.staffId || d.assignedStaffId || null,
     accessCode: d.accessCode || d.passcode || d.code || null,
+    accessCodeHash: d.accessCodeHash || d.passcodeHash || d.codeHash || null,
     portalAccessEnabled: d.portalAccessEnabled !== false,
     accountStatus: d.accountStatus || d.status || 'ACTIVE'
   };

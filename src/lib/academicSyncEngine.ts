@@ -11,7 +11,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, getAllClientDatabases } from './firebase';
+import { auth, db, getAllClientDatabases, subscribeDatabaseChanges } from './firebase';
 import {
   CANONICAL_CLASSES,
   calculateGradeLetter,
@@ -212,6 +212,10 @@ export function clearAcademicSyncMemoryCache(): void {
   cachedSchoolDirectoryMap = null;
   cachedSchoolDirectoryAt = 0;
 }
+
+subscribeDatabaseChanges(() => {
+  clearAcademicSyncMemoryCache();
+});
 
 if (typeof window !== 'undefined') {
   window.addEventListener('jaystar:session-scope-changed', () => {

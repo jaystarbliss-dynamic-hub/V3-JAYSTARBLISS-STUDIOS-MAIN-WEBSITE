@@ -1,6 +1,16 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb, getAllAdminDbs, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  adminDb,
+  applyRequestDatabaseHeader,
+  getAdminDbPair,
+  getAllAdminDbs,
+  hasAdminAuth,
+  hasAdminDb,
+} from "../../api/_lib/firebase-admin";
+import { replicateAlreadyCommittedPrimaryItems } from "../../api/_lib/database-replication";
+import { buildStudentCodeHashes } from "../../api/_lib/student-login-compat.mjs";
 import { getUserRecord, isPrivilegedRole, normaliseRole } from "../../api/_lib/billing";
 
 const json = (statusCode: number, body: Record<string, any>) => ({
@@ -342,23 +352,65 @@ export const handler: Handler = async (event) => {
       }
 
       if (isStudent) {
-        // Delete individual student profile docs & access index entries
+        // Delete individual student profile docs & revoke real SHA-256 studentAccessIndex entries
+        const revokedCodeHashes = new Set<string>();
+        const deletedItems: Array<{ collection: string; documentId: string; operation: "delete"; reason: string }> = [];
+
         for (const id of Array.from(studentDocIds)) {
-          for (const col of ["individualStudents", "students", "studentAccessIndex"] as const) {
+          for (const col of ["individualStudents", "students"] as const) {
             const ref = db.collection(col).doc(id);
             const snap = await ref.get().catch(() => null);
             if (snap?.exists) {
+              const sData = snap.data() || {};
+              for (const rawField of [sData.accessCode, sData.passcode, sData.code, sData.studentCode, sData.loginCode, sData.customPassword]) {
+                const val = String(rawField || "").trim();
+                if (val) {
+                  for (const h of buildStudentCodeHashes(val)) revokedCodeHashes.add(h);
+                }
+              }
+              for (const hField of [sData.accessCodeHash, sData.passcodeHash, sData.codeHash]) {
+                const cleaned = String(hField || "").trim().toLowerCase();
+                if (/^[a-f0-9]{64}$/.test(cleaned)) revokedCodeHashes.add(cleaned);
+              }
               await ref.delete().catch(() => undefined);
+              deletedItems.push({ collection: col, documentId: id, operation: "delete", reason: "account_self_delete" });
               summary.deletedProfileDocs += 1;
             }
           }
+        }
+
+        for (const h of revokedCodeHashes) {
+          await db.collection("studentAccessIndex").doc(h).delete().catch(() => undefined);
+          deletedItems.push({
+            collection: "studentAccessIndex",
+            documentId: h,
+            operation: "delete",
+            reason: "account_self_delete_index",
+          });
         }
 
         // Release reserved usernames
         for (const uname of Array.from(studentUsernames)) {
           if (!uname) continue;
           await db.collection("usernames").doc(uname).delete().catch(() => undefined);
-          await db.collection("studentAccessIndex").doc(uname).delete().catch(() => undefined);
+          deletedItems.push({
+            collection: "usernames",
+            documentId: uname,
+            operation: "delete",
+            reason: "account_self_delete_username",
+          });
+        }
+
+        const { primaryDb, secondaryDb, primaryDbId, secondaryDbId } = getAdminDbPair();
+        if (primaryDb && db === primaryDb && deletedItems.length > 0) {
+          await replicateAlreadyCommittedPrimaryItems({
+            primaryDb,
+            secondaryDb,
+            primaryDbId,
+            secondaryDbId,
+            items: deletedItems,
+            actorUid: uid,
+          }).catch(() => undefined);
         }
 
         // Cancel self-funded programme enrollments (preserve historical payment receipts)

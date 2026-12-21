@@ -1,4 +1,4 @@
-import { getActiveDatabaseId, READ_CACHE_PREFIX } from './firebase';
+import { getActiveDatabaseId, READ_CACHE_PREFIX, subscribeDatabaseChanges } from './firebase.ts';
 
 interface CacheEntry<T> {
   ts: number;
@@ -7,6 +7,11 @@ interface CacheEntry<T> {
 
 const memoryCache = new Map<string, CacheEntry<any>>();
 const inFlightRequests = new Map<string, Promise<any>>();
+
+subscribeDatabaseChanges(() => {
+  memoryCache.clear();
+  inFlightRequests.clear();
+});
 
 function buildScopedKey(key: string, dbId?: string): string {
   const active = dbId || getActiveDatabaseId();

@@ -1,0 +1,825 @@
+# MASTER ENGINEERING DIRECTIVE: JAYSTARBLISS STUDIOS
+## Complete Firestore Database Mirroring, Synchronisation, Quota Optimisation, and Reliability Overhaul
+
+You are acting as a **Principal Software Architect, Senior Firebase/Firestore Engineer, Backend Reliability Engineer, and Security-Focused Full-Stack Developer**.
+
+Your assignment is to perform a deep technical audit and implement a permanent, production-grade correction to the database architecture of the Jaystarbliss Studios platform.
+
+This is not a request for a superficial performance improvement. The existing database mirroring and synchronisation architecture has demonstrated a serious operational problem: mirroring can consume a substantial portion, potentially all, of the available daily Firestore read allowance shortly after execution.
+
+You must investigate the entire codebase, identify every related source of unnecessary database reads and writes, redesign the problematic mechanisms, implement the fixes, and verify that the existing platform continues to work correctly.
+
+**Do not solve only the immediately visible mirroring problem while leaving related architectural weaknesses untouched.**
+
+---
+
+# 1. NON-NEGOTIABLE OPERATING RULES
+
+Before editing any code:
+
+1. Inspect the complete existing repository and understand its architecture.
+2. Inspect the existing Firebase configuration, database selection logic, Cloud Functions or Netlify Functions, Firestore rules, indexes, frontend data-access helpers, authentication flows, synchronisation mechanisms and tests.
+3. Identify the authoritative database, the secondary database, and how the application currently switches between them.
+4. Build a dependency map of every affected function and component.
+5. Identify existing features and contracts that must remain compatible.
+
+Do not assume that an old audit report or README accurately describes the current implementation. The actual source code is authoritative.
+
+### Preserve existing functionality
+
+The platform has multiple portals and workflows, including:
+
+- Main Admin Portal.
+- Staff Portal.
+- Tutor Portal.
+- School Admin Portal.
+- School Student Portal.
+- Parent Portal.
+- Individual Student Portal.
+- Student authentication and access-code verification.
+- Student registration and onboarding.
+- Student access-directory indexing.
+- Academic assessments and examinations.
+- Examination attempts and results.
+- School enrolments and programme assignments.
+- Attendance, daily notes, class schedules and learning resources.
+- Payments, billing and programme subscriptions.
+- Parent-child account linking.
+- Administrative reporting and database monitoring.
+
+Do not remove, simplify away, or disable existing functionality merely to make database operations easier.
+
+Do not change unrelated UI designs or business rules.
+
+Do not introduce a breaking change to existing Firestore document structures unless it is necessary and you provide a safe migration strategy.
+
+**Do not deploy, publish, commit, push, or change production configuration without explicit authorisation.**
+
+Make the changes in the available project workspace and report exactly what has been modified.
+
+---
+
+# 2. FIRST PRIORITY: ELIMINATE FULL-COLLECTION MIRRORING
+
+Investigate these areas carefully, including but not limited to:
+
+- `src/lib/databaseSync.ts`
+- `src/lib/studentAccessIndex.ts`
+- `AdminSettings.tsx`
+- `admin-database-sync.ts`
+- `portal-access-login.ts`
+- `school-student-onboard.ts`
+- `api/_lib/firebase-admin.ts`
+- All database selection and failover helpers.
+- All student registration, access-index, profile-update and deletion handlers.
+- All scheduled jobs, triggers and background synchronisation functions.
+
+The existing implementation appears to retrieve entire collections from both databases using operations equivalent to:
+
+`collection(...).get()`
+
+or:
+
+`getDocs(collection(...))`
+
+It then compares every document, even when there are no differences.
+
+This is unacceptable as the normal mirroring mechanism.
+
+For example, a collection containing 10,000 documents in each database can generate approximately 20,000 document reads during a single comparison, even if no document needs updating. Repeating the operation repeats the reads.
+
+The new architecture must eliminate this behaviour.
+
+### Required changes
+
+- No routine mirror operation should download entire collections from both databases.
+- No routine synchronisation should scan every document merely to discover changes.
+- No routine synchronisation should repeatedly read identical records simply to establish that nothing changed.
+- No synchronisation action should silently fall back to a full collection scan when a server endpoint is unavailable.
+- No automatic retry mechanism should repeat an expensive full scan.
+- The administrative interface must no longer default to synchronising every collection through an unrestricted full scan.
+
+If a full audit or reconciliation scan is still needed, make it a separate, explicitly authorised maintenance operation with clear warnings, progress reporting, estimated read impact, collection-level selection, pagination, checkpoints and strict limits.
+
+It must never happen automatically as part of routine synchronisation.
+
+---
+
+# 3. REDESIGN MIRRORING AS INCREMENTAL REPLICATION
+
+The preferred architecture is an event-driven, incremental replication system.
+
+The primary database should act as the authoritative source of truth. The secondary database should be a synchronised replica or standby.
+
+First establish the safest implementation compatible with the existing Firebase and Netlify architecture.
+
+### Target architecture
+
+PRIMARY FIRESTORE DATABASE
+→ CHANGE TRACKING / REPLICATION OUTBOX
+→ RELIABLE REPLICATION PROCESSOR
+→ SECONDARY FIRESTORE DATABASE
+
+### Requirements
+
+Whenever an application operation creates, updates or deletes a document that should be mirrored:
+
+1. The source operation must record the change reliably.
+2. A replication event must identify the source database, collection, document ID, operation type, version, timestamp and relevant metadata.
+3. The replication processor should process only the affected document.
+4. It must not scan unrelated documents.
+5. It must apply the change to the secondary database.
+6. It must record the replication result.
+7. Failed operations must be retried safely.
+8. Repeated events must not cause duplicate or destructive operations.
+
+Consider using a Firestore outbox collection and a reliable server-side processor, or another architecture supported by the existing hosting environment.
+
+Do not blindly introduce an external queue or paid service if the existing infrastructure can support a safe solution. Evaluate the available options and explain any new operational costs before implementation.
+
+### Replication event requirements
+
+Each event should contain sufficient information for reliable processing, such as:
+
+- Unique event ID.
+- Source database identifier.
+- Collection name.
+- Document ID.
+- Operation type: create, update or delete.
+- Document version or source update timestamp.
+- Creation timestamp.
+- Processing status.
+- Attempt count.
+- Last error, when applicable.
+- Completion timestamp.
+
+Design this according to the existing data model rather than blindly adding unnecessary fields.
+
+### Reliability requirements
+
+Implement:
+
+- Idempotent replication.
+- Safe retry handling.
+- Duplicate-event protection.
+- Checkpointing.
+- Bounded batches.
+- Exponential backoff where appropriate.
+- Dead-letter or permanently-failed event handling.
+- Concurrent processing protection.
+- Conflict detection.
+- Replication status monitoring.
+- Recoverability after interrupted execution.
+
+A failed replication must remain visible and recoverable.
+
+Never silently ignore a failed mirror operation.
+
+### Deletions
+
+A deletion on the primary database must also be reflected on the secondary database.
+
+Implement reliable deletion propagation, preferably through explicit deletion events or tombstones where required.
+
+Do not rely solely on comparing documents that currently exist, because that cannot reliably detect documents deleted from the source.
+
+### Conflict handling
+
+Define what happens if the same document has been independently modified in both databases.
+
+Do not blindly overwrite newer or authoritative information.
+
+The primary database should normally win, but the system must identify conflicting updates and handle them according to a documented policy.
+
+Avoid last-write-wins behaviour where it could destroy important academic, financial or student records.
+
+---
+
+# 4. DATABASE AUTHORITY, SWITCHING AND FAILOVER
+
+Investigate the existing database-selection implementation and ensure that database switching is reliable.
+
+The platform currently supports switching between configured databases and has server-side database-selection logic.
+
+Preserve this functionality while correcting unsafe behaviour.
+
+### Required behaviour
+
+- The system must know which database is authoritative.
+- Database switching must not accidentally change the authority of the system.
+- Switching the active application database must not automatically trigger mass replication.
+- A standby database must not become authoritative merely because it is available.
+- A failover must have an explicit and well-defined policy.
+- Returning from failover to the primary database must not create conflicting records.
+- Database identifiers must be validated against configured databases.
+- Requests must never access an unintended database.
+
+### Critical investigation: request-scoped database selection
+
+Inspect `api/_lib/firebase-admin.ts` and all related database-routing helpers.
+
+Investigate whether mutable module-level variables such as `activeRequestDatabaseId` are used to select a database.
+
+A shared mutable global database selector can create cross-request interference in warm serverless environments when requests for different databases execute concurrently.
+
+If this risk exists, eliminate it.
+
+Database selection must be request-scoped and deterministic.
+
+Do not allow one request's database header to influence another request.
+
+Use explicit database references passed through the relevant request handlers and services, or an equally safe request-isolated architecture.
+
+### No silent fallback to the wrong database
+
+Investigate cases where a requested named database is unavailable.
+
+The system must not silently redirect a request to the default database if that could cause records to be read or written in the wrong environment.
+
+Provide explicit, controlled error handling and only permit a fallback when an authorised failover policy allows it.
+
+---
+
+# 5. FIRESTORE QUOTA AND COST OPTIMISATION
+
+Treat Firestore reads and writes as a limited operational resource.
+
+The platform must be designed to avoid unnecessary operations, particularly repeated reads and full-dataset retrieval.
+
+### Mandatory optimisation rules
+
+- Prefer document reads using known document IDs.
+- Use selective queries with appropriate filters.
+- Apply sensible limits to list queries.
+- Use cursor-based pagination for larger datasets.
+- Avoid downloading records merely to determine whether they exist.
+- Avoid querying both databases during normal operations unless genuinely required.
+- Avoid duplicate reads of the same document within one request.
+- Reuse data already retrieved during a request.
+- Use caching where appropriate.
+- Deduplicate concurrent identical requests.
+- Avoid unnecessary listener subscriptions.
+- Ensure listeners are unsubscribed when no longer needed.
+- Avoid fetching entire collections to populate dashboards.
+- Avoid unnecessary reads in React effects caused by repeated renders or unstable dependencies.
+
+Review all expensive queries and identify opportunities to use:
+
+- `getDoc()` instead of broad collection retrieval.
+- Filtered queries.
+- Pagination.
+- Aggregation queries.
+- Batched document retrieval where supported.
+- Appropriate caching.
+- Incremental counters or summary documents where they genuinely improve efficiency.
+
+Do not introduce stale or misleading cached financial or security-sensitive information.
+
+### Quota-aware synchronisation
+
+The new synchronisation system must be aware of Firestore quota and resource failures.
+
+When Firestore reports quota exhaustion or resource exhaustion:
+
+- Stop processing affected operations.
+- Do not enter an aggressive automatic retry loop.
+- Retain outstanding replication events.
+- Report the issue accurately.
+- Resume only according to a controlled retry policy.
+- Avoid creating a second quota problem while recovering from the first.
+
+Distinguish between:
+- Daily free-tier allowances.
+- Billing-related restrictions.
+- Per-database usage.
+- Document read/write limits.
+- Request failures caused by network or configuration problems.
+
+Do not assume every Firestore quota error means the same thing.
+
+### Important billing consideration
+
+Firebase projects may have different pricing treatment for the default database and named non-default databases.
+
+Verify the actual configured databases and current pricing implications. Do not assume that both databases share one free daily read allowance.
+
+Never claim that an implementation is free or within quota without supporting evidence.
+
+---
+
+# 6. REPAIR STUDENT ACCESS DIRECTORY AND LOGIN SYNCHRONISATION
+
+The student access directory is critical to student authentication.
+
+Inspect the entire flow involving:
+
+- `studentAccessIndex`
+- `studentAccessIndex.ts`
+- `portal-access-login.ts`
+- `school-student-onboard.ts`
+- `individualStudents`
+- `students`
+- Student access codes.
+- Access-code hashing.
+- Parent-linked students.
+- School-linked students.
+- Individual student registration.
+
+### Required behaviour
+
+When a new student is registered:
+
+- Create the appropriate student profile.
+- Create the appropriate access directory entry.
+- Synchronise the relevant records to the secondary database reliably.
+- Ensure the student can sign in immediately after successful registration.
+- Avoid unnecessary duplicate reads and writes.
+
+When a student changes their access code:
+
+- Update the appropriate access-index records.
+- Ensure the old code is invalidated.
+- Ensure the new code works.
+- Synchronise the change reliably.
+
+When a student is deleted or deactivated:
+
+- Apply the appropriate access-index invalidation.
+- Ensure the secondary database receives the corresponding changes.
+- Preserve any records required for financial, academic or administrative history.
+
+### Login optimisation
+
+Student login must remain efficient.
+
+Use a targeted lookup by the appropriate access-code hash or directory key.
+
+Do not retrieve all student documents to authenticate one student.
+
+Avoid unnecessary sequential lookups across multiple databases.
+
+The normal login path should use the authoritative active database according to the defined authentication and failover policy.
+
+If a fallback lookup is necessary, make it controlled and bounded.
+
+### Security
+
+Preserve secure hash-based access-code indexing.
+
+Never expose raw access codes in:
+
+- Firestore document IDs.
+- Browser logs.
+- API response bodies.
+- Error messages.
+- Replication event logs.
+- Administrative debug output.
+
+Do not weaken Firestore rules simply to make synchronisation work.
+
+Review the existing `studentAccessIndex` security rules and preserve the principle that students should only be able to perform the permitted lookup operation.
+
+---
+
+# 7. FIX HIDDEN WRITE FAILURES AND PARTIAL SUCCESS
+
+Investigate all operations that write to multiple databases using patterns such as:
+
+`Promise.allSettled()`
+
+or:
+
+`.catch(() => undefined)`
+
+Pay particular attention to student onboarding and all operations that mirror student profiles, users, access-index records and other related documents.
+
+An operation must not report complete success merely because one database accepted its write while the other failed.
+
+### Required behaviour
+
+The platform must distinguish between:
+
+- Primary operation successful and replica synchronised.
+- Primary operation successful but replication pending.
+- Primary operation failed.
+- Replication permanently failed.
+- Replication retrying.
+
+The primary database operation should be authoritative.
+
+A successful primary write should not necessarily be rolled back merely because the replica is temporarily unavailable. Instead, the replication event must be persisted reliably and processed later.
+
+The UI must not falsely report full synchronisation.
+
+Display meaningful status where relevant.
+
+For example:
+
+- Saved successfully.
+- Saved; secondary database synchronisation pending.
+- Synchronisation failed; administrator attention required.
+
+Do not expose complicated technical errors to ordinary students or parents.
+
+---
+
+# 8. REBUILD AND RECONCILIATION OPERATIONS
+
+The existing access-directory rebuild and database mirror tools require particular attention.
+
+Inspect:
+
+- `handleMirrorSyncDatabases`
+- `handleRebuildStudentAccessDirectory`
+- `handleCheckDbStatus`
+- Related server endpoints and client fallback implementations.
+
+### Rebuild access directory
+
+Do not automatically rebuild the complete student access directory during normal application use.
+
+A rebuild should be an administrative maintenance operation.
+
+If it is necessary:
+
+- Require deliberate administrative initiation.
+- Clearly explain its scope.
+- Process records in bounded pages.
+- Maintain progress checkpoints.
+- Avoid duplicate processing.
+- Provide read/write estimates where possible.
+- Support safe interruption and resumption.
+- Report records successfully processed and failed.
+- Never silently switch to an unrestricted client-side rebuild.
+
+Do not allow a failed server request to trigger an expensive browser-based scan as a fallback.
+
+### Database reconciliation
+
+Implement a separate controlled reconciliation mechanism for finding missing or inconsistent records between databases.
+
+It should support:
+
+- Collection selection.
+- Pagination.
+- Resume checkpoints.
+- Limited concurrency.
+- Read-cost estimates.
+- Difference summaries.
+- Safe repair of identified differences.
+- Explicit confirmation before destructive changes.
+
+Where feasible, use document version metadata, replication checkpoints, checksums, or other efficient verification methods.
+
+A reconciliation process must not become another routine full-scan mechanism.
+
+---
+
+# 9. ADMINISTRATIVE DATABASE MONITORING
+
+Review and improve the Admin Settings database monitoring section.
+
+The administrator should be able to understand what is happening without triggering expensive operations just to check the system.
+
+Create or refine a lightweight database health dashboard showing:
+
+- Primary database status.
+- Secondary database status.
+- Current authoritative database.
+- Last successful replication.
+- Outstanding replication events.
+- Failed replication events.
+- Oldest pending replication event.
+- Replication delay.
+- Recent synchronisation failures.
+- Database availability.
+- Recent quota-related errors.
+- Last successful reconciliation.
+
+Where accurate usage data is available, display read/write usage and the source of that information.
+
+Do not fabricate exact Firestore usage figures.
+
+Do not use unrestricted collection reads to calculate document counts.
+
+Use appropriately priced aggregation queries or maintained counters where suitable.
+
+The dashboard must be read-efficient and must not trigger a full database scan on every page load.
+
+### Administrative controls
+
+Provide safe controls for:
+
+- Pause replication.
+- Resume replication.
+- Retry failed events.
+- View replication errors.
+- Inspect pending operations.
+- Initiate controlled reconciliation.
+- Initiate access-directory rebuilding.
+
+Restrict these operations to authorised administrators.
+
+Destructive or high-cost maintenance actions must require explicit confirmation.
+
+---
+
+# 10. REVIEW THE REST OF THE PLATFORM FOR READ HOTSPOTS
+
+Do not stop after correcting the synchronisation code.
+
+Inspect the portal query architecture and identify inefficient data-fetching patterns.
+
+Pay particular attention to:
+
+- Admin dashboards.
+- School dashboards.
+- Parent dashboards.
+- Student dashboards.
+- Tutor dashboards.
+- Student directory searches.
+- Academic assessment views.
+- Exam retrieval and submission.
+- Attendance reports.
+- Class schedules.
+- Payment history.
+- Enrolment records.
+- Notifications and messaging.
+- Any operation that loads multiple large collections at once.
+
+Investigate existing files such as:
+
+- `academicSyncEngine.ts`
+- `academicFallback.ts`
+- Other caching and database access helpers.
+
+Review whether cache invalidation is correct after data changes.
+
+Prevent the same dashboard from repeatedly retrieving the same information.
+
+Do not weaken access controls or return more data than a particular portal needs.
+
+Preserve school, parent, tutor and student data isolation.
+
+Use server-side filtering and pagination when necessary.
+
+---
+
+# 11. SECURITY AND DATA INTEGRITY
+
+Review the changes against the existing Firestore security model.
+
+Inspect:
+
+- `firestore.rules`
+- `firestore.indexes.json`
+- Firebase Admin SDK usage.
+- API authentication and authorisation.
+- Database-selection headers.
+- Request validation.
+- Replication-event access.
+- Administrative permissions.
+
+Requirements:
+
+1. No public user should be able to create or manipulate replication jobs directly.
+2. Replication processing must be performed by trusted server-side code.
+3. Only authorised administrators may manage synchronisation operations.
+4. Clients must not be able to modify server-protected examinations or access directories beyond existing permitted operations.
+5. Replication must not bypass existing tenant, school, parent or student isolation policies.
+6. Sensitive access information must not be exposed through logs or replication metadata.
+7. No new API endpoint should trust a database identifier supplied by an unauthorised client.
+8. Do not grant broad Firestore permissions as a shortcut.
+9. Validate every incoming event and request.
+10. Ensure that retries and concurrency cannot corrupt student, academic or financial records.
+
+Preserve the existing default-deny security posture.
+
+---
+
+# 12. TESTING REQUIREMENTS
+
+Do not consider this task complete merely because the project compiles.
+
+Review and extend the existing test suite.
+
+Pay particular attention to existing tests such as:
+
+- `tests/database-failover-and-sync.test.mjs`
+- `tests/firestore-rules-static.test.mjs`
+
+Add tests covering the new replication architecture and all important failure scenarios.
+
+### Required tests
+
+**A. Incremental replication**
+- Creating one record replicates only that record.
+- Updating one record replicates only that record.
+- Deleting one record is propagated correctly.
+- Unchanged collections are never downloaded.
+- Unchanged records do not generate unnecessary writes.
+
+**B. Idempotency**
+- Reprocessing the same event does not duplicate or corrupt data.
+- Retrying after a temporary failure is safe.
+- Duplicate events are handled correctly.
+
+**C. Failures**
+- Secondary database unavailable.
+- Primary database unavailable.
+- Firestore quota exhaustion.
+- Network interruption.
+- Invalid database identifier.
+- Malformed replication event.
+- Partial batch failure.
+- Function timeout.
+- Interrupted replication process.
+
+**D. Database routing**
+- Concurrent requests targeting different configured databases remain isolated.
+- Request-scoped database selection works correctly.
+- No unintended default-database fallback occurs.
+- Database switching does not change primary authority.
+
+**E. Student authentication**
+- Existing students can still sign in.
+- Newly registered students can sign in immediately.
+- Changed access codes work.
+- Old access codes no longer work.
+- School-linked students are handled correctly.
+- Parent-linked students are handled correctly.
+- Individual students are handled correctly.
+- Temporary secondary database failures do not break a successful primary registration.
+
+**F. Quota protection**
+- Routine synchronisation does not perform full collection reads.
+- Reconciliation has bounded pagination.
+- Quota-related errors stop uncontrolled retries.
+- Cached dashboard queries do not cause repeated unnecessary reads.
+
+**G. Security**
+- Unauthorised clients cannot create replication jobs.
+- Existing role permissions remain intact.
+- Student access-index restrictions remain intact.
+- Tenant isolation is preserved.
+
+Use mocks, emulators or isolated test databases where appropriate.
+
+Never run destructive tests against production data.
+
+---
+
+# 13. PERFORMANCE ACCEPTANCE CRITERIA
+
+The completed implementation must satisfy the following conditions:
+
+| Operation | Required behaviour |
+|---|---|
+| Normal student login | Targeted lookup, not collection scan |
+| Student registration | Bounded writes and reliable replication |
+| Student profile update | Replicate only affected documents |
+| Student access-code change | Update only affected access-index records |
+| Routine mirroring | Incremental; no complete collection scans |
+| Database health check | Lightweight and bounded |
+| Dashboard loading | Selective queries, limits and appropriate caching |
+| Replication retry | Reprocess pending events without duplicating writes |
+| Access-directory rebuild | Explicit, paginated and resumable |
+| Database reconciliation | Controlled, paginated and resumable |
+| Secondary database unavailable | Queue changes and report pending replication |
+| Firestore quota exhausted | Stop safely; do not create retry storms |
+
+### Specific performance rule
+
+A normal update to one student record must not cause the application to read thousands of student documents simply to mirror that update.
+
+The normal replication workload should be proportional to the documents changed, not the size of the database.
+
+Where multiple documents must be updated as part of one logical operation, define their relationship and process them safely.
+
+---
+
+# 14. IMPLEMENTATION STRATEGY
+
+Work in stages.
+
+### Stage 1: Full audit
+
+Inspect the code and document:
+
+- Existing architecture.
+- All full-collection reads.
+- All repeated cross-database reads.
+- All unnecessary writes.
+- All dangerous automatic retries.
+- All silent error suppression.
+- All unsafe database-routing logic.
+- All related authentication and onboarding risks.
+
+Identify every affected file.
+
+### Stage 2: Architecture design
+
+Design the corrected architecture before making major changes.
+
+Explain:
+
+- Which database is authoritative.
+- How changes are captured.
+- How replication events are created.
+- How events are processed.
+- How failures are recovered.
+- How deletions are propagated.
+- How conflict resolution works.
+- How administrators monitor the system.
+- How reconciliation works without routine full scans.
+
+### Stage 3: Implementation
+
+Implement the architecture across the necessary frontend and backend files.
+
+Avoid leaving the new architecture alongside old code that continues to run expensive full-collection synchronisation.
+
+Remove or disable obsolete automatic mirroring paths only after confirming that the replacement works.
+
+Do not leave a dangerous client-side fallback that can recreate the original quota problem.
+
+### Stage 4: Migration and compatibility
+
+Plan any required changes to existing records, event collections, indexes or database configuration.
+
+The migration must:
+
+- Preserve existing student records.
+- Preserve access-code functionality.
+- Preserve payment and academic history.
+- Support existing records without requiring every student to register again.
+- Be safe to resume.
+- Avoid an uncontrolled one-time full-database migration.
+
+Where an initial reconciliation is unavoidable, make it an explicitly controlled maintenance process with pagination, progress tracking and cost visibility.
+
+### Stage 5: Verification
+
+Run the available tests, linting and production build.
+
+Add any missing tests.
+
+Review the final code for:
+
+- Remaining full-collection scans.
+- Unbounded queries.
+- Hidden replication failures.
+- Unsafe database fallback.
+- Race conditions.
+- Uncontrolled retry loops.
+- Unnecessary cross-database reads.
+- Security regressions.
+
+### Stage 6: Final engineering report
+
+Provide a detailed report containing:
+
+1. The original problems discovered.
+2. The files modified.
+3. The old architecture versus the new architecture.
+4. The new replication workflow.
+5. How Firestore reads and writes have been reduced.
+6. How database failures are handled.
+7. How student authentication and access indexing are protected.
+8. How administrators monitor replication.
+9. Tests executed and their actual results.
+10. Remaining risks or limitations.
+11. Any Firebase Console configuration, indexes, environment variables or manual steps still required.
+12. Any potential additional billing costs introduced by the solution.
+
+Clearly distinguish between:
+- Implemented and tested.
+- Implemented but not tested against a live Firebase environment.
+- Requires manual configuration.
+- Not implemented.
+
+Do not claim to have verified live database behaviour if you have only run local tests.
+
+---
+
+# 15. FINAL DIRECTIVE
+
+I do not want a temporary workaround that merely reduces the number of documents synchronised.
+
+I want the underlying architecture corrected.
+
+The goal is to make Jaystarbliss Studios reliable as its student population, schools, tutors, parents, academic records and transactions grow.
+
+**The secondary database must not consume large quantities of Firestore reads simply because the application wants to keep two databases identical.**
+
+Routine replication must be incremental, targeted, reliable, idempotent and recoverable.
+
+The primary database must remain authoritative. The secondary database must be maintained efficiently without creating unnecessary workload or inconsistent records.
+
+Do not compromise security, academic integrity, financial records, student access or existing portal functionality in the name of performance.
+
+Do not deploy or publish the changes.
+
+Begin with the complete repository audit, then proceed through the design, implementation, testing and final report. If an essential architectural decision cannot safely be made from the available source code, explain the uncertainty and choose the safest reversible implementation rather than inventing assumptions.
+
+**Treat this as a production-critical database reliability project, not a routine code cleanup.**

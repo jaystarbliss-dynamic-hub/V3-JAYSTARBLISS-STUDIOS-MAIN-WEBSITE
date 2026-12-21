@@ -1,4 +1,4 @@
-import { auth, db, getDatabaseHeaders } from './firebase';
+import { auth, db, getDatabaseHeaders, getStandbyFirestore } from './firebase';
 import { runSuperadminBrowserFinancialReset } from './financialResetClient';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { 
@@ -9,6 +9,12 @@ import { SUPER_ADMIN_EMAILS, resolveCanonicalAdminScope } from '../utils/adminRb
 import {
   handleBillingAdminFirestoreFallback,
 } from './billingFirestoreFallback';
+import {
+  buildStudentAccessIndexEntry,
+  invalidateStudentAccessIndexHashes,
+  syncStudentAccessIndexEntryDetailed,
+} from './studentAccessIndex';
+import { claimGlobalUsername } from './usernameRegistry';
 import { computeSchoolProgrammeCheckoutSelection } from './schoolProgrammeEntitlement';
 import {
   classifyProgrammeBillingSource,
@@ -1163,17 +1169,31 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
       updatedAt: serverTimestamp()
     };
 
-    await setDoc(targetDocRef, updatePayload, { merge: true });
+    const standbyDb = getStandbyFirestore();
+    const mergedForIndex = {
+      ...studentData,
+      ...updatePayload,
+    };
+    const nextBuiltIndex = await buildStudentAccessIndexEntry(studentId, mergedForIndex);
+    const keepHashes = nextBuiltIndex?.codeHashes || [];
 
-    if (collectionName === 'individualStudents') {
-      await setDoc(doc(db, 'students', studentId), updatePayload, { merge: true }).catch(() => null);
-    } else {
-      await setDoc(doc(db, 'individualStudents', studentId), updatePayload, { merge: true }).catch(() => null);
+    const writePromises: Promise<unknown>[] = [
+      setDoc(targetDocRef, updatePayload, { merge: true }),
+      collectionName === 'individualStudents'
+        ? setDoc(doc(db, 'students', studentId), updatePayload, { merge: true }).catch(() => null)
+        : setDoc(doc(db, 'individualStudents', studentId), updatePayload, { merge: true }).catch(() => null),
+    ];
+
+    if (standbyDb && standbyDb !== db) {
+      writePromises.push(
+        setDoc(doc(standbyDb, 'individualStudents', studentId), updatePayload, { merge: true }).catch(() => null),
+        setDoc(doc(standbyDb, 'students', studentId), updatePayload, { merge: true }).catch(() => null)
+      );
     }
 
     const linkedUid = String(studentData.firebaseUid || studentData.userId || '');
     if (linkedUid) {
-      await setDoc(doc(db, 'users', linkedUid), {
+      const userUpdatePayload = {
         username,
         accessCode,
         passcode: accessCode,
@@ -1183,8 +1203,36 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
         accountStatus: 'ACTIVE',
         status: 'ACTIVE',
         updatedAt: serverTimestamp()
-      }, { merge: true }).catch(() => null);
+      };
+      writePromises.push(
+        setDoc(doc(db, 'users', linkedUid), userUpdatePayload, { merge: true }).catch(() => null)
+      );
+      if (standbyDb && standbyDb !== db) {
+        writePromises.push(
+          setDoc(doc(standbyDb, 'users', linkedUid), userUpdatePayload, { merge: true }).catch(() => null)
+        );
+      }
     }
+
+    writePromises.push(
+      claimGlobalUsername(username, {
+        uid: linkedUid || studentId,
+        docId: studentId,
+        role: 'STUDENT',
+        name: String(studentData.fullName || studentData.studentName || 'Student'),
+      }).catch(() => null),
+      invalidateStudentAccessIndexHashes(db, { ...studentData, id: studentId }, keepHashes).catch(() => 0)
+    );
+    if (standbyDb && standbyDb !== db) {
+      writePromises.push(
+        invalidateStudentAccessIndexHashes(standbyDb, { ...studentData, id: studentId }, keepHashes).catch(() => 0)
+      );
+    }
+
+    const [, indexSyncResult] = await Promise.all([
+      Promise.all(writePromises),
+      syncStudentAccessIndexEntryDetailed(db, standbyDb, studentId, mergedForIndex),
+    ]);
 
     await addDoc(collection(db, 'activityLogs'), {
       actorId: user.uid,
@@ -1193,13 +1241,20 @@ export const billingPost = async <T>(path: string, body: Record<string, unknown>
       targetType: 'student',
       schoolId: studentData.schoolId || null,
       timestamp: serverTimestamp(),
-      metadata: { username, accessCode, issuedRole: 'school_admin' }
+      metadata: {
+        username,
+        accessCode,
+        issuedRole: 'school_admin',
+        accessIndexSynced: indexSyncResult.primarySynced,
+      }
     }).catch(() => null);
 
     return {
       success: true,
       student: { id: studentId, fullName: studentData.fullName || studentData.studentName || 'Student', username, portal: '/portal' },
-      credentials: { username, accessCode, portal: `${window.location.origin}/portal` }
+      credentials: { username, accessCode, portal: `${window.location.origin}/portal` },
+      accessIndexSynced: indexSyncResult.primarySynced,
+      accessIndexError: indexSyncResult.primaryError || null,
     } as unknown as T;
   }
 

@@ -156,7 +156,7 @@ const KidsGallery: React.FC<KidsGalleryProps> = ({ showHeroBanner = true, onOpen
 
   return (
     <div className="space-y-12">
-      {/* Banner & Magic Particles Action */}
+      {/* Banner & Coding Lab Action */}
       {showHeroBanner && (
         <div className="bg-gradient-to-r from-amber-500/15 via-purple-500/10 to-cyan-500/15 border border-amber-400/30 rounded-3xl p-6 md:p-8 flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
           <div className="flex items-center gap-5">

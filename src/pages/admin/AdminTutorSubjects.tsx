@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, X, Search, Users, Clock3, ExternalLink, ChevronDown, ChevronUp, Mail, ShieldCheck } from 'lucide-react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { Link } from 'react-router-dom';
 import SEO from '../../components/ui/SEO';
@@ -29,22 +29,33 @@ const AdminTutorSubjects: React.FC = () => {
   const load = async () => {
     setLoading(true);
     try {
-      const [pendingSnap, approvedSnap, usersSnap] = await Promise.all([
-        getDocs(query(collection(db, 'tutorSubjectApplications'), where('status', '==', 'pending'))),
-        getDocs(collection(db, 'tutorSubjects')),
-        getDocs(collection(db, 'users'))
+      const [pendingSnap, approvedSnap] = await Promise.all([
+        getDocs(query(collection(db, 'tutorSubjectApplications'), where('status', '==', 'pending'), limit(300))),
+        getDocs(query(collection(db, 'tutorSubjects'), limit(400))),
       ]);
       const pendingRows = pendingSnap.docs.map(d => ({ id: d.id, ...d.data() } as AppRow));
       const approvedRows = approvedSnap.docs.map(d => ({ id: d.id, ...d.data() } as AppRow));
+      const uniqueTutorIds = Array.from(
+        new Set([...pendingRows, ...approvedRows].map((r) => String(r.tutorId || '').trim()).filter(Boolean))
+      );
+
       const profiles: Record<string, TutorProfile> = {};
-      usersSnap.docs.forEach(d => {
-        const data = d.data();
-        profiles[d.id] = {
-          name: resolveRealName(data, data.email, 'Faculty Instructor'),
-          email: String(data.email || ''),
-          rank: String(data.rank || data.tutorRank || data.title || 'Faculty Lead')
-        };
-      });
+      const CHUNK = 15;
+      for (let i = 0; i < uniqueTutorIds.length; i += CHUNK) {
+        const slice = uniqueTutorIds.slice(i, i + CHUNK);
+        const snaps = await Promise.all(
+          slice.map((uid) => getDoc(doc(db, 'users', uid)).catch(() => null))
+        );
+        snaps.forEach((snap) => {
+          if (!snap?.exists()) return;
+          const data = snap.data() || {};
+          profiles[snap.id] = {
+            name: resolveRealName(data, data.email, 'Faculty Instructor'),
+            email: String(data.email || ''),
+            rank: String(data.rank || data.tutorRank || data.title || 'Faculty Lead'),
+          };
+        });
+      }
       setApplications(pendingRows);
       setApproved(approvedRows);
       setTutorProfiles(profiles);

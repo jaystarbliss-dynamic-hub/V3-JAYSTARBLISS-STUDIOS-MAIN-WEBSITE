@@ -131,13 +131,25 @@ export function classifyError(error: unknown, fallbackMessage?: string): ErrorCl
 
   // 2b. Student Directory / Sign-in Method Guidance
   if (
+    rawCode === 'access_index_rules_required' ||
+    rawMessage.includes('access-code directory rules are not deployed')
+  ) {
+    return {
+      category: 'server',
+      code: 'ACCESS_INDEX_RULES_REQUIRED',
+      userMessage: 'Student access-code sign-in requires the updated Firestore security rules to be deployed. Please deploy firestore.rules or contact your administrator.',
+      recoverable: true,
+    };
+  }
+
+  if (
     rawCode === 'access_index_sync_required' ||
     rawMessage.includes('requires directory sync')
   ) {
     return {
       category: 'server',
       code: 'ACCESS_INDEX_SYNC_REQUIRED',
-      userMessage: 'Student access-code sign-in is awaiting directory sync. Please ask your school administrator or tutor to open the Student Management or Credential Center page once to activate student access codes.',
+      userMessage: 'Student access-code sign-in is awaiting directory sync. Please ask your school administrator or tutor to open Student Management or Credential Center and click Sync Codes.',
       recoverable: true,
     };
   }

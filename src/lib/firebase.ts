@@ -1,20 +1,20 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { 
-  initializeFirestore, 
-  getFirestore, 
+import {
+  initializeFirestore,
+  getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   memoryLocalCache,
-  setLogLevel
+  setLogLevel,
 } from "firebase/firestore";
-import { 
-  getAuth, 
-  initializeAuth, 
-  browserLocalPersistence, 
-  browserSessionPersistence, 
-  indexedDBLocalPersistence, 
+import {
+  getAuth,
+  initializeAuth,
+  browserLocalPersistence,
+  browserSessionPersistence,
+  indexedDBLocalPersistence,
   inMemoryPersistence,
-  browserPopupRedirectResolver
+  browserPopupRedirectResolver,
 } from "firebase/auth";
 import { getStorage } from "firebase/storage";
 
@@ -27,10 +27,20 @@ try {
 }
 
 const envDbId = typeof import.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBASE_DATABASE_ID : "";
+const envPrimaryDbId =
+  typeof import.meta !== "undefined" ? (import.meta as any).env?.VITE_FIREBASE_PRIMARY_DATABASE_ID : "";
+
 export const DEFAULT_DATABASE_ID = "(default)";
 export const LEGACY_NAMED_DATABASE_ID = "ai-studio-jaystarblissdyna-085e16ac-52ee-43ae-9c0c-52f6db7f8f7c";
+export const CONFIGURED_DATABASE_IDS = [DEFAULT_DATABASE_ID, LEGACY_NAMED_DATABASE_ID] as const;
 export const ACTIVE_DB_STORAGE_KEY = "jaystar_active_database_id";
 export const READ_CACHE_PREFIX = "jaystar_fs_cache_";
+export const DATABASE_CHANGED_EVENT = "jaystar:database-changed";
+
+export function isValidDatabaseId(raw?: string | null): boolean {
+  const cleaned = String(raw || "").trim();
+  return cleaned === DEFAULT_DATABASE_ID || cleaned === LEGACY_NAMED_DATABASE_ID;
+}
 
 export function normalizeClientDatabaseId(raw?: string | null): string {
   const cleaned = String(raw || "").trim();
@@ -38,9 +48,25 @@ export function normalizeClientDatabaseId(raw?: string | null): string {
   return DEFAULT_DATABASE_ID;
 }
 
-export function isValidDatabaseId(raw?: string | null): boolean {
-  const cleaned = String(raw || "").trim();
-  return cleaned === DEFAULT_DATABASE_ID || cleaned === LEGACY_NAMED_DATABASE_ID;
+/**
+ * Authoritative primary database for writes. Fixed by platform configuration
+ * and NEVER altered by switching the active browser session database.
+ */
+export const AUTHORITATIVE_PRIMARY_DATABASE_ID: string = isValidDatabaseId(envPrimaryDbId)
+  ? String(envPrimaryDbId).trim()
+  : DEFAULT_DATABASE_ID;
+
+export const SECONDARY_REPLICA_DATABASE_ID: string =
+  AUTHORITATIVE_PRIMARY_DATABASE_ID === DEFAULT_DATABASE_ID
+    ? LEGACY_NAMED_DATABASE_ID
+    : DEFAULT_DATABASE_ID;
+
+export function getAuthoritativePrimaryDatabaseId(): string {
+  return AUTHORITATIVE_PRIMARY_DATABASE_ID;
+}
+
+export function getSecondaryReplicaDatabaseId(): string {
+  return SECONDARY_REPLICA_DATABASE_ID;
 }
 
 function resolveInitialDatabaseId(): string {
@@ -58,14 +84,22 @@ function resolveInitialDatabaseId(): string {
   if (isValidDatabaseId(envDbId)) {
     return String(envDbId).trim();
   }
-  return DEFAULT_DATABASE_ID;
+  return AUTHORITATIVE_PRIMARY_DATABASE_ID;
 }
 
 let activeDatabaseId = resolveInitialDatabaseId();
 export const ACTIVE_DATABASE_ID = activeDatabaseId;
 export const STANDBY_DATABASE_ID =
   ACTIVE_DATABASE_ID === DEFAULT_DATABASE_ID ? LEGACY_NAMED_DATABASE_ID : DEFAULT_DATABASE_ID;
-const PRIMARY_DATABASE_ID = ACTIVE_DATABASE_ID;
+
+const databaseChangeListeners = new Set<(nextDbId: string) => void>();
+
+export function subscribeDatabaseChanges(listener: (nextDbId: string) => void): () => void {
+  databaseChangeListeners.add(listener);
+  return () => {
+    databaseChangeListeners.delete(listener);
+  };
+}
 
 export function getActiveDatabaseId(): string {
   return activeDatabaseId;
@@ -75,6 +109,10 @@ export function getStandbyDatabaseId(): string {
   return activeDatabaseId === DEFAULT_DATABASE_ID
     ? LEGACY_NAMED_DATABASE_ID
     : DEFAULT_DATABASE_ID;
+}
+
+export function isUsingFailoverStandbyDatabase(): boolean {
+  return activeDatabaseId !== AUTHORITATIVE_PRIMARY_DATABASE_ID;
 }
 
 export function getDatabaseHeaders(): Record<string, string> {
@@ -125,6 +163,10 @@ export function clearDatabaseSessionCaches(): void {
   }
 }
 
+/**
+ * Switches the active client session database without changing authoritative primary
+ * ownership and without triggering any bulk/mass database sync.
+ */
 export function setActiveDatabaseId(nextDbId: string, reload = true): void {
   const normalized = normalizeClientDatabaseId(nextDbId);
   activeDatabaseId = normalized;
@@ -137,6 +179,20 @@ export function setActiveDatabaseId(nextDbId: string, reload = true): void {
     // ignore storage errors
   }
   clearDatabaseSessionCaches();
+  for (const listener of databaseChangeListeners) {
+    try {
+      listener(normalized);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  try {
+    if (win && typeof win.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      win.dispatchEvent(new CustomEvent(DATABASE_CHANGED_EVENT, { detail: { databaseId: normalized } }));
+    }
+  } catch {
+    // ignore in non-DOM test environments
+  }
   if (reload && win && win.location && typeof win.location.reload === "function") {
     win.location.reload();
   }
@@ -166,7 +222,7 @@ const firebaseConfig = {
   storageBucket: "jaystarbliss-studios.firebasestorage.app",
   messagingSenderId: "885364100276",
   appId: "1:885364100276:web:1159c4cbd9159aaa0e1be1",
-  firestoreDatabaseId: PRIMARY_DATABASE_ID
+  firestoreDatabaseId: ACTIVE_DATABASE_ID,
 };
 
 // Initialize Firebase App
@@ -205,22 +261,29 @@ function createFirestoreInstance(
   }
 }
 
-// Initialize primary Firestore with persistent IndexedDB cache (fallback to memory cache in restricted contexts)
+// Initialize active session Firestore handle with persistent IndexedDB cache
 const firestoreInstances = new Map<string, ReturnType<typeof getFirestore>>();
-const db: ReturnType<typeof getFirestore> = createFirestoreInstance(PRIMARY_DATABASE_ID, false);
-firestoreInstances.set(PRIMARY_DATABASE_ID, db);
+const db: ReturnType<typeof getFirestore> = createFirestoreInstance(ACTIVE_DATABASE_ID, false);
+firestoreInstances.set(ACTIVE_DATABASE_ID, db);
 
-// Keep defaultDb aliased to the active primary database so existing imports target the selected database
+// Keep defaultDb aliased to the active database so existing imports target the selected database
 const defaultDb = db;
 
 export function getFirestoreById(databaseId: string): ReturnType<typeof getFirestore> {
-  const normalized = normalizeClientDatabaseId(databaseId);
-  const existing = firestoreInstances.get(normalized);
+  const cleaned = String(databaseId || "").trim();
+  if (!isValidDatabaseId(cleaned)) {
+    throw new Error(`Unsupported Firebase database ID: "${cleaned}".`);
+  }
+  const existing = firestoreInstances.get(cleaned);
   if (existing) return existing;
   // Secondary/standby handle uses memoryLocalCache so IndexedDB persistent stores never collide
-  const created = createFirestoreInstance(normalized, true);
-  firestoreInstances.set(normalized, created);
+  const created = createFirestoreInstance(cleaned, true);
+  firestoreInstances.set(cleaned, created);
   return created;
+}
+
+export function getAuthoritativePrimaryFirestore(): ReturnType<typeof getFirestore> {
+  return getFirestoreById(AUTHORITATIVE_PRIMARY_DATABASE_ID);
 }
 
 export function getStandbyFirestore(): ReturnType<typeof getFirestore> {
@@ -233,7 +296,6 @@ export const getClientDatabases = () => [db];
 export const getAllClientDatabases = () => [db];
 
 // Initialize Auth with multi-tier persistence (localStorage -> indexedDB -> sessionStorage -> memory)
-// Register browserPopupRedirectResolver so signInWithRedirect and getRedirectResult work seamlessly.
 let auth: ReturnType<typeof getAuth>;
 try {
   const win = (globalThis as any).window;
@@ -242,9 +304,9 @@ try {
       browserLocalPersistence,
       indexedDBLocalPersistence,
       browserSessionPersistence,
-      inMemoryPersistence
+      inMemoryPersistence,
     ],
-    ...(win ? { popupRedirectResolver: browserPopupRedirectResolver } : {})
+    ...(win ? { popupRedirectResolver: browserPopupRedirectResolver } : {}),
   });
 } catch {
   auth = getAuth(app);
@@ -253,6 +315,3 @@ try {
 const storage = getStorage(app);
 
 export { app, db, defaultDb, auth, storage, firebaseConfig, browserPopupRedirectResolver };
-
-
-

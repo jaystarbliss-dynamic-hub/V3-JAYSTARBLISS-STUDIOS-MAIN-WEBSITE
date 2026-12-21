@@ -290,14 +290,13 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
             );
           }
         } else if (role === 'staff' || role === 'school') {
-          const [tutorAssList, authorizedSchools, authorizedStudents, allSchoolsSnap, loadedProgramsMap] =
+          const [tutorAssList, authorizedSchools, authorizedStudents, loadedProgramsMap] =
             await Promise.all([
               fetchAssignmentsForTutor({}),
               fetchAcademicSchoolsFallback().catch(() => []),
               fetchAcademicStudentsFallback({
                 scope: role === 'school' ? 'school' : 'tutor',
               }).catch(() => []),
-              getDocs(collection(db, 'schools')).catch(() => ({ docs: [] } as any)),
               fetchAllProgramsMap().catch(() => new Map<string, ProgramRecord>()),
             ]);
 
@@ -306,9 +305,19 @@ const AssignmentCenter: React.FC<{ role: AssignmentCenterRole }> = ({ role }) =>
           setPortalCache(cacheKey, { assignments: tutorAssList }, { roleHint: role });
 
           const rawSchoolDocById = new Map<string, any>();
-          allSchoolsSnap.docs?.forEach((d: any) => {
-            rawSchoolDocById.set(d.id, d.data() || {});
-          });
+          const uniqueSchoolIds = Array.from(
+            new Set(authorizedSchools.map((fs: any) => String(fs?.id || '').trim()).filter(Boolean))
+          ).slice(0, 40);
+          if (uniqueSchoolIds.length > 0) {
+            const schoolSnaps = await Promise.all(
+              uniqueSchoolIds.map((sid) => getDoc(doc(db, 'schools', sid)).catch(() => null))
+            );
+            schoolSnaps.forEach((snap) => {
+              if (snap?.exists()) {
+                rawSchoolDocById.set(snap.id, snap.data() || {});
+              }
+            });
+          }
 
           const schoolMap = new Map<string, SchoolOption>();
           authorizedSchools.forEach((fs: any) => {

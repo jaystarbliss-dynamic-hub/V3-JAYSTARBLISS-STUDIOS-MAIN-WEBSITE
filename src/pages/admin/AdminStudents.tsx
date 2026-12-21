@@ -25,7 +25,12 @@ import {
 } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
 import { checkUsernameAvailability, claimGlobalUsername, normalizeUsername } from '../../lib/usernameRegistry';
-import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
+import {
+  buildStudentAccessIndexEntry,
+  invalidateStudentAccessIndexHashes,
+  syncStudentAccessIndexEntryAcrossDbs,
+  syncStudentsBatchToAccessIndexDetailed,
+} from '../../lib/studentAccessIndex';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
 import {
   type ProgramRecord,
@@ -297,7 +302,7 @@ const AdminStudents: React.FC = () => {
   }, []);
 
   // Main Unified Student Data Loader - Authoritative direct Firestore query
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (forceIndexSync = false) => {
     setLoading(true);
     try {
       void migrateAllFirestoreClasses().catch(() => undefined);
@@ -732,6 +737,39 @@ const AdminStudents: React.FC = () => {
       });
 
       setStudents(aggregatedList);
+
+      // Activate student access codes in the zero-PII SHA-256 login directory (once per session by default)
+      if (aggregatedList.length > 0 && auth.currentUser) {
+        const indexBatch = aggregatedList.map((st) => ({
+          id: st.studentsDocId || st.individualStudentDocId || st.id,
+          data: {
+            username: st.username,
+            fullName: st.fullName,
+            email: st.email,
+            schoolId: st.schoolId,
+            parentId: st.parentId,
+            isIndependent: st.studentType === 'personal',
+            accessCode: st.accessCode,
+            accessCodeHash: st.accessCodeHash,
+            portalAccessEnabled: st.portalAccessEnabled,
+            accountStatus: st.accountStatus,
+          },
+        }));
+        void syncStudentsBatchToAccessIndexDetailed(db, indexBatch, {
+          force: forceIndexSync,
+          standbyDb: getStandbyFirestore(),
+        }).then((res) => {
+          if (forceIndexSync) {
+            if (res.permissionDenied) {
+              toast.error('Access directory sync was denied by Firestore rules. Please deploy firestore.rules.');
+            } else if (res.synced > 0) {
+              toast.success(`Activated ${res.synced} student access code${res.synced === 1 ? '' : 's'} in the login directory.`);
+            } else {
+              toast.success('Student directory and access codes are up to date.');
+            }
+          }
+        });
+      }
     } catch (error) {
       console.error('Unified student operations load error:', error);
       toast.error(error instanceof Error ? error.message : 'Unable to synchronize student directory.');
@@ -1180,34 +1218,69 @@ const AdminStudents: React.FC = () => {
 
       // Update ONLY the student's existing authoritative record(s) to avoid phantom docs and quota waste
       const writeOps: Promise<unknown>[] = [];
+      const standbyDb = getStandbyFirestore();
       const targetStdId = student.studentsDocId || (student.docSource === 'students' ? student.id : '');
       const targetIndId = student.individualStudentDocId || (student.docSource === 'individualStudents' ? student.id : '');
 
       if (targetStdId) {
         writeOps.push(setDoc(doc(db, 'students', targetStdId), updatePayload, { merge: true }));
+        if (standbyDb && standbyDb !== db) {
+          writeOps.push(setDoc(doc(standbyDb, 'students', targetStdId), updatePayload, { merge: true }).catch(() => null));
+        }
       }
       if (targetIndId) {
         writeOps.push(setDoc(doc(db, 'individualStudents', targetIndId), updatePayload, { merge: true }));
+        if (standbyDb && standbyDb !== db) {
+          writeOps.push(setDoc(doc(standbyDb, 'individualStudents', targetIndId), updatePayload, { merge: true }).catch(() => null));
+        }
       }
       if (!targetStdId && !targetIndId) {
         const fallbackColl = student.studentType === 'personal' ? 'individualStudents' : 'students';
         writeOps.push(setDoc(doc(db, fallbackColl, student.id), updatePayload, { merge: true }));
+        if (standbyDb && standbyDb !== db) {
+          writeOps.push(setDoc(doc(standbyDb, fallbackColl, student.id), updatePayload, { merge: true }).catch(() => null));
+        }
       }
       if (student.firebaseUid) {
         writeOps.push(setDoc(doc(db, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null));
+        if (standbyDb && standbyDb !== db) {
+          writeOps.push(setDoc(doc(standbyDb, 'users', student.firebaseUid), updatePayload, { merge: true }).catch(() => null));
+        }
       }
 
       const indexDocId = targetStdId || targetIndId || student.id;
-      writeOps.push(
-        syncStudentAccessIndexEntryAcrossDbs(db, getStandbyFirestore(), indexDocId, {
-          ...updatePayload,
+      const indexPayload = {
+        ...updatePayload,
+        username: student.username,
+        fullName: student.fullName,
+        email: student.email,
+        schoolId: student.schoolId,
+        parentId: student.parentId,
+        isIndependent: student.studentType === 'personal',
+      };
+      const builtNextIndex = await buildStudentAccessIndexEntry(indexDocId, indexPayload);
+      const keepHashes = builtNextIndex?.codeHashes || [];
+
+      if (student.accessCode || student.accessCodeHash) {
+        const prevIndexData = {
+          id: indexDocId,
           username: student.username,
           fullName: student.fullName,
           email: student.email,
           schoolId: student.schoolId,
           parentId: student.parentId,
           isIndependent: student.studentType === 'personal',
-        })
+          accessCode: student.accessCode,
+          accessCodeHash: student.accessCodeHash,
+        };
+        writeOps.push(invalidateStudentAccessIndexHashes(db, prevIndexData, keepHashes).catch(() => 0));
+        if (standbyDb && standbyDb !== db) {
+          writeOps.push(invalidateStudentAccessIndexHashes(standbyDb, prevIndexData, keepHashes).catch(() => 0));
+        }
+      }
+
+      writeOps.push(
+        syncStudentAccessIndexEntryAcrossDbs(db, standbyDb, indexDocId, indexPayload)
       );
 
       await Promise.all(writeOps);
@@ -1678,12 +1751,12 @@ const AdminStudents: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setToolsMenuOpen(false);
-                    void loadAllData();
+                    void loadAllData(true);
                   }}
                   className="w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
                 >
                   <RefreshCw size={14} className={loading ? 'animate-spin text-[#B91C1C]' : 'text-slate-400'} />
-                  <span>Sync Directory</span>
+                  <span>Sync Directory &amp; Access Codes</span>
                 </button>
                 <button
                   type="button"

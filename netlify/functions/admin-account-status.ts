@@ -1,5 +1,14 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  applyRequestDatabaseHeader,
+  getAdminDbPair,
+} from "../../api/_lib/firebase-admin";
+import {
+  commitPrimaryAndReplicate,
+  type PrimaryWriteItem,
+} from "../../api/_lib/database-replication";
+import { buildServerStudentAccessIndexEntry } from "../../api/_lib/student-login-compat.mjs";
 import {
   notifyBuildBudsSchoolLifecycle,
   notifyBuildBudsStudentEntitlementChange,
@@ -10,8 +19,8 @@ const STATUS_VALUES = new Set(["ACTIVE", "SUSPENDED", "BANNED", "DISABLED"]);
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body)
+  headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  body: JSON.stringify(body),
 });
 
 const getToken = (event: any) => {
@@ -24,15 +33,23 @@ export const handler: Handler = async (event) => {
   if (event.httpMethod !== "POST") return json(405, { error: "Method Not Allowed" });
 
   try {
+    const { primaryDbId, secondaryDbId, primaryDb, secondaryDb } = getAdminDbPair();
+    if (!primaryDb) {
+      return json(503, { error: "Authoritative primary database is unavailable." });
+    }
+
     const token = getToken(event);
     if (!token) return json(401, { error: "Authentication required." });
 
     const decoded = await adminAuth.verifyIdToken(token);
-    const callerSnap = await adminDb.collection("users").doc(decoded.uid).get();
+    const callerSnap = await primaryDb.collection("users").doc(decoded.uid).get();
     const caller = callerSnap.exists ? callerSnap.data() || {} : {};
     const callerRole = String(caller.role || "").toLowerCase();
 
-    if (!ADMIN_ROLES.has(callerRole) || ["disabled", "suspended", "banned"].includes(String(caller.accountStatus || "ACTIVE").toLowerCase())) {
+    if (
+      !ADMIN_ROLES.has(callerRole) ||
+      ["disabled", "suspended", "banned"].includes(String(caller.accountStatus || "ACTIVE").toLowerCase())
+    ) {
       return json(403, { error: "Administrator permissions are required." });
     }
 
@@ -49,7 +66,7 @@ export const handler: Handler = async (event) => {
     }
 
     const targetUser = await adminAuth.getUser(userId);
-    const targetProfileSnap = await adminDb.collection("users").doc(userId).get();
+    const targetProfileSnap = await primaryDb.collection("users").doc(userId).get();
     const targetProfile = targetProfileSnap.exists ? targetProfileSnap.data() || {} : {};
     const targetRole = String(targetProfile.role || "").toLowerCase();
 
@@ -57,35 +74,141 @@ export const handler: Handler = async (event) => {
       return json(403, { error: "Only a Super Admin can change another Super Admin's account state." });
     }
 
-    const previousStatus = String(targetProfile.accountStatus || (targetUser.disabled ? "DISABLED" : "ACTIVE")).toUpperCase();
+    const previousStatus = String(
+      targetProfile.accountStatus || (targetUser.disabled ? "DISABLED" : "ACTIVE")
+    ).toUpperCase();
     const disabled = status !== "ACTIVE";
     await adminAuth.updateUser(userId, { disabled });
 
     const now = new Date();
     const userUpdate: Record<string, unknown> = {
       accountStatus: status,
+      status,
+      portalAccessEnabled: !disabled,
       updatedAt: now,
     };
     if (disabled) userUpdate.disabledAt = now;
 
-    await adminDb.collection("users").doc(userId).set(userUpdate, { merge: true });
-
-    const profileUpdates: Record<string, unknown> = { accountStatus: status, updatedAt: now };
+    const profileUpdates: Record<string, unknown> = {
+      accountStatus: status,
+      status,
+      portalAccessEnabled: !disabled,
+      updatedAt: now,
+    };
     if (disabled) profileUpdates.disabledAt = now;
 
+    const writeItems: PrimaryWriteItem[] = [
+      {
+        collection: "users",
+        documentId: userId,
+        operation: "update",
+        data: userUpdate,
+        merge: true,
+        reason: "admin_account_status_user",
+      },
+    ];
+
     if (targetRole === "staff" || targetRole === "tutor" || targetRole === "instructor") {
-      await adminDb.collection("tutors").doc(userId).set(profileUpdates, { merge: true });
-    } else if (targetRole === "student") {
-      await adminDb.collection("individualStudents").doc(userId).set(profileUpdates, { merge: true });
+      writeItems.push({
+        collection: "tutors",
+        documentId: userId,
+        operation: "update",
+        data: profileUpdates,
+        merge: true,
+        reason: "admin_account_status_tutor",
+      });
+    } else if (targetRole === "student" || targetRole === "individual_student") {
+      const candidateStudentIds = Array.from(
+        new Set(
+          [userId, targetProfile.studentDocId, targetProfile.individualStudentId]
+            .map((v) => String(v || "").trim())
+            .filter(Boolean)
+        )
+      );
+      for (const sid of candidateStudentIds) {
+        const [indSnap, stuSnap] = await Promise.all([
+          primaryDb.collection("individualStudents").doc(sid).get(),
+          primaryDb.collection("students").doc(sid).get(),
+        ]);
+        const mergedData = {
+          ...(stuSnap.exists ? stuSnap.data() || {} : {}),
+          ...(indSnap.exists ? indSnap.data() || {} : {}),
+          ...targetProfile,
+          ...profileUpdates,
+        };
+        if (indSnap.exists || sid === userId) {
+          writeItems.push({
+            collection: "individualStudents",
+            documentId: sid,
+            operation: "update",
+            data: profileUpdates,
+            merge: true,
+            reason: "admin_account_status_student",
+          });
+        }
+        if (stuSnap.exists) {
+          writeItems.push({
+            collection: "students",
+            documentId: sid,
+            operation: "update",
+            data: profileUpdates,
+            merge: true,
+            reason: "admin_account_status_student",
+          });
+        }
+        const indexEntry = buildServerStudentAccessIndexEntry(sid, mergedData);
+        if (indexEntry) {
+          for (const h of indexEntry.codeHashes) {
+            writeItems.push({
+              collection: "studentAccessIndex",
+              documentId: h,
+              operation: "update",
+              data: { ...indexEntry.payload, active: !disabled },
+              merge: true,
+              reason: "admin_account_status_index",
+            });
+          }
+        }
+      }
     } else if (targetRole === "parent") {
-      await adminDb.collection("parents").doc(userId).set(profileUpdates, { merge: true });
-    } else if (targetRole === "school") {
-      await adminDb.collection("schools").doc(userId).set(profileUpdates, { merge: true });
+      writeItems.push({
+        collection: "parents",
+        documentId: userId,
+        operation: "update",
+        data: profileUpdates,
+        merge: true,
+        reason: "admin_account_status_parent",
+      });
+    } else if (targetRole === "school" || targetRole === "school_admin") {
+      writeItems.push({
+        collection: "schools",
+        documentId: String(targetProfile.schoolId || userId).trim(),
+        operation: "update",
+        data: profileUpdates,
+        merge: true,
+        reason: "admin_account_status_school",
+      });
     } else if (targetRole.includes("admin")) {
-      await adminDb.collection("admins").doc(userId).set({ status, updatedAt: now, ...(disabled ? { disabledAt: now } : {}) }, { merge: true });
+      writeItems.push({
+        collection: "admins",
+        documentId: userId,
+        operation: "update",
+        data: { status, updatedAt: now, ...(disabled ? { disabledAt: now } : {}) },
+        merge: true,
+        reason: "admin_account_status_admin",
+      });
     }
 
-    await adminDb.collection("activityLogs").add({
+    const replication = await commitPrimaryAndReplicate({
+      primaryDb,
+      secondaryDb,
+      primaryDbId,
+      secondaryDbId,
+      items: writeItems,
+      actorUid: decoded.uid,
+    });
+
+    await primaryDb.collection("activityLogs").add({
       action: "ACCOUNT_STATUS_CHANGED",
       actorId: decoded.uid,
       actorRole: callerRole,
@@ -94,6 +217,7 @@ export const handler: Handler = async (event) => {
       targetRole,
       previousStatus,
       nextStatus: status,
+      replicationStatus: replication.replicationStatus,
       createdAt: now,
     });
 
@@ -125,12 +249,15 @@ export const handler: Handler = async (event) => {
       status,
       disabled,
       email: targetUser.email || null,
+      replicationStatus: replication.replicationStatus,
+      replicationWarning: replication.warning,
     });
   } catch (error: any) {
     console.error("Admin account status error:", error);
-    const message = error?.code === "auth/user-not-found"
-      ? "Firebase Auth user not found."
-      : "Unable to update account access securely.";
+    const message =
+      error?.code === "auth/user-not-found"
+        ? "Firebase Auth user not found."
+        : "Unable to update account access securely.";
     return json(error?.code === "auth/user-not-found" ? 404 : 500, { error: message });
   }
 };

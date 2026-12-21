@@ -3,7 +3,7 @@ import {
   adminAuth,
   adminDb,
   applyRequestDatabaseHeader,
-  getDefaultAdminDb,
+  getAdminDb,
 } from "../../api/_lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import { enforceEntitlementOrLock } from "../../api/_lib/subscription-service";
@@ -15,8 +15,8 @@ import {
 } from "../../api/_lib/document-reference";
 
 function getAllAdminDbs() {
-  const defaultDb = getDefaultAdminDb();
-  return defaultDb ? [defaultDb] : [adminDb];
+  const activeDb = getAdminDb();
+  return activeDb ? [activeDb] : [adminDb];
 }
 import {
   answersForFinalization,

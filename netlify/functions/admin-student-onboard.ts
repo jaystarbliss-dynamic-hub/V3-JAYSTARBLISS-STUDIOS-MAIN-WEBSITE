@@ -1,6 +1,15 @@
 import type { Handler } from '@netlify/functions';
 import { createHash, randomBytes } from 'node:crypto';
-import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
+import {
+  adminAuth,
+  adminDb,
+  applyRequestDatabaseHeader,
+  getAdminDbPair,
+} from '../../api/_lib/firebase-admin';
+import {
+  commitPrimaryAndReplicate,
+  type PrimaryWriteItem,
+} from '../../api/_lib/database-replication';
 import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
@@ -211,25 +220,18 @@ export const handler: Handler = async (event) => {
       updatedAt: now,
     };
 
-    await studentRef.set(studentPayload);
-    await adminDb.collection('students').doc(studentRef.id).set(studentPayload, { merge: true });
+    const { primaryDbId, secondaryDbId, primaryDb, secondaryDb } = getAdminDbPair();
+    if (!primaryDb) {
+      throw new Error('Authoritative primary database is unavailable.');
+    }
+
     const adminAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
       ...studentPayload,
       accessCode,
       authEmail: authUser.email || '',
     });
-    if (adminAccessIndex) {
-      await Promise.all(
-        adminAccessIndex.codeHashes.map((h) =>
-          adminDb
-            .collection('studentAccessIndex')
-            .doc(h)
-            .set(adminAccessIndex.payload, { merge: true })
-            .catch(() => undefined)
-        )
-      );
-    }
-    await adminDb.collection('users').doc(authUser.uid).set({
+
+    const userPayload = {
       email: authUser.email || null,
       name: fullName,
       role: 'student',
@@ -247,10 +249,56 @@ export const handler: Handler = async (event) => {
       accountStatus: 'ACTIVE',
       createdAt: now,
       updatedAt: now,
+    };
+
+    const writeItems: PrimaryWriteItem[] = [
+      {
+        collection: 'individualStudents',
+        documentId: studentRef.id,
+        operation: 'create',
+        data: studentPayload,
+        reason: 'admin_student_onboard',
+      },
+      {
+        collection: 'students',
+        documentId: studentRef.id,
+        operation: 'create',
+        data: studentPayload,
+        merge: true,
+        reason: 'admin_student_onboard',
+      },
+      {
+        collection: 'users',
+        documentId: authUser.uid,
+        operation: 'create',
+        data: userPayload,
+        reason: 'admin_student_onboard_user',
+      },
+      ...(adminAccessIndex
+        ? adminAccessIndex.codeHashes.map(
+            (h): PrimaryWriteItem => ({
+              collection: 'studentAccessIndex',
+              documentId: h,
+              operation: 'create',
+              data: adminAccessIndex.payload,
+              merge: true,
+              reason: 'admin_student_onboard_index',
+            })
+          )
+        : []),
+    ];
+
+    const replication = await commitPrimaryAndReplicate({
+      primaryDb,
+      secondaryDb,
+      primaryDbId,
+      secondaryDbId,
+      items: writeItems,
+      actorUid: decoded.uid,
     });
 
     if (hasExplicitProgram) {
-      await adminDb.collection('enrollments').add({
+      await primaryDb.collection('enrollments').add({
         studentId: studentRef.id,
         studentUid: authUser.uid,
         studentName: fullName,
@@ -271,7 +319,7 @@ export const handler: Handler = async (event) => {
       });
     }
 
-    await adminDb.collection('activityLogs').add({
+    await primaryDb.collection('activityLogs').add({
       actorId: decoded.uid,
       action: 'ADMIN_STUDENT_ONBOARDED',
       targetId: studentRef.id,
@@ -285,6 +333,7 @@ export const handler: Handler = async (event) => {
         programId: finalProgramId || null,
         selectedProgramIds,
         pathwayStatus,
+        replicationStatus: replication.replicationStatus,
       },
     });
     return json(201, {
@@ -298,6 +347,8 @@ export const handler: Handler = async (event) => {
         portal: '/portal',
       },
       credentials: { username, accessCode, portal: '/portal' },
+      replicationStatus: replication.replicationStatus,
+      replicationWarning: replication.warning,
     });
   } catch (error) {
     if (createdUid) {

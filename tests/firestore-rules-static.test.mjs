@@ -170,3 +170,36 @@ test('tutorProgressReports permits STUDENT_SELF only when unlinked from parents 
   assert.ok(block.includes("resource.data.get('parentUid', '') == ''"));
   assert.ok(block.includes("resource.data.get('parentId', '') == ''"));
 });
+
+test('incremental replication collections deny all client writes and lock processor lease server-only', () => {
+  for (const header of [
+    'match /replicationOutbox/{eventId} {',
+    'match /replicationDeadLetter/{eventId} {',
+    'match /replicationState/{stateId} {',
+    'match /replicationCheckpoints/{checkpointId} {',
+    'match /replicationConflicts/{conflictId} {',
+  ]) {
+    const block = extractMatchBlock(rules, header);
+    assert.ok(block.includes('allow read: if isSuperAdmin();'), `${header} must restrict reads to Super Admin`);
+    assert.ok(block.includes('allow write: if false;'), `${header} must deny all client writes`);
+  }
+
+  const locksBlock = extractMatchBlock(rules, 'match /replicationLocks/{lockId} {');
+  assert.ok(locksBlock.includes('allow read, write: if false;'), 'replicationLocks must be strictly server-only');
+
+  const accessIndexBlock = extractMatchBlock(rules, 'match /studentAccessIndex/{codeHash} {');
+  assert.ok(accessIndexBlock.includes('allow list: if false;'), 'studentAccessIndex must deny collection listing');
+  assert.ok(accessIndexBlock.includes('isValidSha256Hash(codeHash)'), 'studentAccessIndex must enforce SHA-256 doc IDs');
+});
+
+test('firestore.indexes.json includes composite indexes for replicationOutbox queue processing', () => {
+  const outboxIndexes = (indexesJson.indexes || []).filter(
+    (idx) => idx.collectionGroup === 'replicationOutbox'
+  );
+  const shapes = outboxIndexes.map((idx) =>
+    idx.fields.map((f) => `${f.fieldPath}:${f.order}`).join(',')
+  );
+  assert.ok(shapes.includes('status:ASCENDING,nextAttemptAt:ASCENDING'), 'Missing status+nextAttemptAt index');
+  assert.ok(shapes.includes('status:ASCENDING,createdAt:ASCENDING'), 'Missing status+createdAt index');
+});
+

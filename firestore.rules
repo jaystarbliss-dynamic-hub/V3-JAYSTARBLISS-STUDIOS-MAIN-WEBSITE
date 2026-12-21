@@ -1895,7 +1895,12 @@ service cloud.firestore {
     match /studentAccessIndex/{codeHash} {
       allow get: if isValidSha256Hash(codeHash);
       allow list: if false;
-      allow create, update: if (isAnyAdmin() || isSchoolUser() || isStaffOrTutor()) &&
+      allow create, update: if (
+          isAnyAdmin() ||
+          isSchoolUser() ||
+          isStaffOrTutor() ||
+          (isAuth() && isParentOfStudent(request.resource.data.get('studentDocId', '')))
+        ) &&
         isValidSha256Hash(codeHash) &&
         isValidStudentAccessIndexEntry(request.resource.data);
       allow delete: if (isAnyAdmin() || isSchoolUser()) && isValidSha256Hash(codeHash);
@@ -2002,6 +2007,38 @@ service cloud.firestore {
     match /documentFolders/{folderId} {
       allow read: if isAuth();
       allow create, update, delete: if isAnyAdmin();
+    }
+
+    // =========================================================================
+    // INCREMENTAL DATABASE REPLICATION & RECONCILIATION (SERVER-ONLY WRITES)
+    // =========================================================================
+    match /replicationOutbox/{eventId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /replicationDeadLetter/{eventId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /replicationState/{stateId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /replicationCheckpoints/{checkpointId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /replicationConflicts/{conflictId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /replicationLocks/{lockId} {
+      allow read, write: if false;
     }
 
     match /{document=**} { allow read, write: if false; }

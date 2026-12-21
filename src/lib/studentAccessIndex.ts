@@ -1,7 +1,18 @@
-import { doc, getDoc, serverTimestamp, setDoc, type Firestore } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, type Firestore } from 'firebase/firestore';
 
 export const STUDENT_ACCESS_INDEX_COLLECTION = 'studentAccessIndex';
 export const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
+
+const PLACEHOLDER_ACCESS_CODES = new Set([
+  'protected code',
+  'protected',
+  'hidden',
+  'redacted',
+  'n/a',
+  'none',
+  'pending',
+  'unassigned',
+]);
 
 export interface StudentAccessIndexRecord {
   studentDocId: string;
@@ -20,6 +31,14 @@ export function sanitizeAccessInput(value: unknown): string {
     .replace(/\u00A0/g, ' ')
     .replace(/[\u2010-\u2015\u2212]/g, '-')
     .trim();
+}
+
+function isPlaceholderAccessCode(value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  if (!lower) return true;
+  if (PLACEHOLDER_ACCESS_CODES.has(lower)) return true;
+  if (/^[•*x-]+$/i.test(lower) && lower.length >= 4) return true;
+  return false;
 }
 
 export function normalizeAccessUsername(value: unknown): string {
@@ -51,7 +70,7 @@ export async function sha256HexClient(input: string): Promise<string> {
 
 export function buildClientAccessCodeVariants(value: unknown): string[] {
   const raw = sanitizeAccessInput(value);
-  if (!raw) return [];
+  if (!raw || isPlaceholderAccessCode(raw)) return [];
   const upper = raw.toUpperCase();
   const stripped = upper.replace(/[\s-]+/g, '');
   const variants = new Set<string>([raw, upper]);
@@ -140,9 +159,10 @@ export async function buildStudentAccessIndexEntry(
     studentData.studentCode,
     studentData.loginCode,
     studentData.accessPin,
+    studentData.customPassword,
   ]
     .map((v) => sanitizeAccessInput(v))
-    .filter(Boolean);
+    .filter((v) => Boolean(v) && !isPlaceholderAccessCode(v));
 
   const codeHashSet = new Set<string>();
   for (const code of plainCodes) {
@@ -159,6 +179,8 @@ export async function buildStudentAccessIndexEntry(
     studentData.passcodeHash,
     studentData.codeHash,
     studentData.hashedAccessCode,
+    studentData.passwordHash,
+    studentData.customPasswordHash,
   ]
     .map((v) => sanitizeAccessInput(v).toLowerCase())
     .filter((v) => SHA256_HEX_REGEX.test(v));
@@ -221,16 +243,14 @@ export async function syncStudentAccessIndexEntry(
     const built = await buildStudentAccessIndexEntry(studentDocId, studentData);
     if (!built) return false;
     let wroteAny = false;
+    // Write clean full-document payload (no { merge: true }) so legacy/unexpected keys
+    // never trip firestore.rules hasOnly(...) validation.
     await Promise.all(
       built.codeHashes.map((codeHash) =>
-        setDoc(
-          doc(targetDb, STUDENT_ACCESS_INDEX_COLLECTION, codeHash),
-          {
-            ...built.payload,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        )
+        setDoc(doc(targetDb, STUDENT_ACCESS_INDEX_COLLECTION, codeHash), {
+          ...built.payload,
+          updatedAt: serverTimestamp(),
+        })
           .then(() => {
             wroteAny = true;
           })
@@ -243,10 +263,91 @@ export async function syncStudentAccessIndexEntry(
   }
 }
 
+export interface StudentAccessIndexSyncResult {
+  primarySynced: boolean;
+  standbySynced: boolean;
+  status: 'synced' | 'primary_only_pending_replica' | 'failed';
+  primaryError?: string;
+  primaryErrorCode?: string;
+  standbyError?: string;
+}
+
+export async function syncStudentAccessIndexEntryDetailed(
+  primaryDb: Firestore,
+  standbyDb: Firestore | null | undefined,
+  studentDocId: string,
+  studentData: Record<string, any>
+): Promise<StudentAccessIndexSyncResult> {
+  const built = await buildStudentAccessIndexEntry(studentDocId, studentData);
+  if (!built) {
+    return {
+      primarySynced: false,
+      standbySynced: false,
+      status: 'failed',
+      primaryError: 'No access code hash could be derived for this student record.',
+      primaryErrorCode: 'no_access_code',
+    };
+  }
+
+  let primarySynced = false;
+  let primaryError: string | undefined;
+  let primaryErrorCode: string | undefined;
+  try {
+    await Promise.all(
+      built.codeHashes.map((codeHash) =>
+        setDoc(doc(primaryDb, STUDENT_ACCESS_INDEX_COLLECTION, codeHash), {
+          ...built.payload,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+    primarySynced = true;
+  } catch (err: any) {
+    primaryError = err?.message || String(err);
+    primaryErrorCode = String(err?.code || '').toLowerCase() || undefined;
+  }
+
+  if (!primarySynced) {
+    return {
+      primarySynced: false,
+      standbySynced: false,
+      status: 'failed',
+      primaryError,
+      primaryErrorCode,
+    };
+  }
+
+  if (!standbyDb || standbyDb === primaryDb) {
+    return { primarySynced: true, standbySynced: false, status: 'primary_only_pending_replica' };
+  }
+
+  let standbySynced = false;
+  let standbyError: string | undefined;
+  try {
+    await Promise.all(
+      built.codeHashes.map((codeHash) =>
+        setDoc(doc(standbyDb, STUDENT_ACCESS_INDEX_COLLECTION, codeHash), {
+          ...built.payload,
+          updatedAt: serverTimestamp(),
+        })
+      )
+    );
+    standbySynced = true;
+  } catch (err: any) {
+    standbyError = err?.message || String(err);
+  }
+
+  return {
+    primarySynced,
+    standbySynced,
+    status: standbySynced ? 'synced' : 'primary_only_pending_replica',
+    ...(standbyError ? { standbyError } : {}),
+  };
+}
+
 /**
- * Syncs a single student's zero-PII SHA-256 login hashes across both the active
- * and standby databases so students can sign in immediately regardless of which
- * database is active.
+ * Syncs a single student's zero-PII SHA-256 login hashes to the primary DB first,
+ * and best-effort to standby DB without masking primary write failures.
  */
 export async function syncStudentAccessIndexEntryAcrossDbs(
   primaryDb: Firestore,
@@ -254,14 +355,183 @@ export async function syncStudentAccessIndexEntryAcrossDbs(
   studentDocId: string,
   studentData: Record<string, any>
 ): Promise<boolean> {
-  const targets = standbyDb && standbyDb !== primaryDb ? [primaryDb, standbyDb] : [primaryDb];
-  const results = await Promise.all(
-    targets.map((target) => syncStudentAccessIndexEntry(target, studentDocId, studentData).catch(() => false))
-  );
-  return results.some(Boolean);
+  const res = await syncStudentAccessIndexEntryDetailed(primaryDb, standbyDb, studentDocId, studentData);
+  return res.primarySynced;
 }
 
+/**
+ * Deletes or marks obsolete/revoked student access-code hashes inactive so rotated/deleted
+ * credentials can no longer resolve on the client login path.
+ */
+export async function invalidateStudentAccessIndexHashes(
+  targetDb: Firestore,
+  oldStudentData: Record<string, any>,
+  keepHashes: string[] = []
+): Promise<number> {
+  const keepSet = new Set(keepHashes.map((h) => String(h || '').toLowerCase()));
+  const oldBuilt = await buildStudentAccessIndexEntry(
+    String(oldStudentData?.id || oldStudentData?.studentDocId || 'revoked'),
+    oldStudentData
+  );
+  if (!oldBuilt) return 0;
+  const obsolete = oldBuilt.codeHashes.filter((h) => !keepSet.has(h.toLowerCase()));
+  let invalidated = 0;
+  for (const hash of obsolete) {
+    const ref = doc(targetDb, STUDENT_ACCESS_INDEX_COLLECTION, hash);
+    try {
+      await deleteDoc(ref);
+      invalidated += 1;
+    } catch {
+      // Staff/tutors have update permission (not delete); fall back to schema-valid inactive overwrite
+      try {
+        await setDoc(ref, {
+          ...oldBuilt.payload,
+          active: false,
+          updatedAt: serverTimestamp(),
+        });
+        invalidated += 1;
+      } catch {
+        // Ignore if rules block client deletion/revocation; server endpoints perform hard delete
+      }
+    }
+  }
+  return invalidated;
+}
+
+const SYNCED_SESSION_STORAGE_KEY = 'jbs_student_access_index_synced_v1';
 const syncedSessionCache = new Set<string>();
+let sessionCacheHydrated = false;
+
+function hydrateSyncedSessionCache(): void {
+  if (sessionCacheHydrated) return;
+  sessionCacheHydrated = true;
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const raw = window.sessionStorage.getItem(SYNCED_SESSION_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && item) syncedSessionCache.add(item);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function persistSyncedSessionCache(): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const trimmed = Array.from(syncedSessionCache).slice(-1500);
+    window.sessionStorage.setItem(SYNCED_SESSION_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota/storage errors
+  }
+}
+
+export interface StudentAccessIndexBatchResult {
+  synced: number;
+  failed: number;
+  skipped: number;
+  permissionDenied: boolean;
+  quotaExceeded: boolean;
+  firstError?: string;
+}
+
+/**
+ * Idempotently syncs a list of student records into the zero-PII studentAccessIndex
+ * collection in bounded concurrent batches, returning detailed status metrics.
+ * Only caches keys AFTER primary write succeeds so failed syncs can be retried.
+ */
+export async function syncStudentsBatchToAccessIndexDetailed(
+  targetDb: Firestore,
+  students: Array<{ id: string; data: Record<string, any> }>,
+  options?: { force?: boolean; standbyDb?: Firestore | null }
+): Promise<StudentAccessIndexBatchResult> {
+  hydrateSyncedSessionCache();
+  const force = Boolean(options?.force);
+  const standbyDb = options?.standbyDb || null;
+
+  const pending: Array<{ id: string; data: Record<string, any>; cacheKey: string }> = [];
+  let skipped = 0;
+
+  for (const item of students) {
+    const rawCode = sanitizeAccessInput(
+      item.data?.accessCode || item.data?.passcode || item.data?.code || item.data?.customPassword || ''
+    );
+    const validPlainCode = rawCode && !isPlaceholderAccessCode(rawCode) ? rawCode : '';
+    const rawHash = sanitizeAccessInput(
+      item.data?.accessCodeHash || item.data?.passcodeHash || item.data?.codeHash || ''
+    ).toLowerCase();
+    const validHash = SHA256_HEX_REGEX.test(rawHash) ? rawHash : '';
+    const codeKey = validPlainCode || validHash;
+    if (!item.id || !codeKey) {
+      skipped += 1;
+      continue;
+    }
+    const statusKey = `${item.data?.accountStatus || item.data?.status || 'ACTIVE'}:${item.data?.portalAccessEnabled !== false}`;
+    const userKey = normalizeAccessUsername(item.data?.username || item.data?.studentUsername || '');
+    const cacheKey = `${item.id}:${userKey}:${codeKey}:${statusKey}`;
+    if (!force && syncedSessionCache.has(cacheKey)) {
+      skipped += 1;
+      continue;
+    }
+    pending.push({ id: item.id, data: item.data, cacheKey });
+  }
+
+  if (pending.length === 0) {
+    return { synced: 0, failed: 0, skipped, permissionDenied: false, quotaExceeded: false };
+  }
+
+  let synced = 0;
+  let failed = 0;
+  let permissionDenied = false;
+  let quotaExceeded = false;
+  let firstError: string | undefined;
+
+  const BATCH_SIZE = 10;
+  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+    const chunk = pending.slice(i, i + BATCH_SIZE);
+    const results = await Promise.all(
+      chunk.map(async (item) => {
+        const res = await syncStudentAccessIndexEntryDetailed(targetDb, standbyDb, item.id, item.data);
+        return { item, res };
+      })
+    );
+
+    for (const { item, res } of results) {
+      if (res.primarySynced) {
+        synced += 1;
+        syncedSessionCache.add(item.cacheKey);
+      } else {
+        failed += 1;
+        if (!firstError && res.primaryError) firstError = res.primaryError;
+        const errText = `${res.primaryErrorCode || ''} ${res.primaryError || ''}`.toLowerCase();
+        if (errText.includes('permission-denied') || errText.includes('missing or insufficient permissions')) {
+          permissionDenied = true;
+        }
+        if (errText.includes('resource-exhausted') || errText.includes('quota')) {
+          quotaExceeded = true;
+        }
+      }
+    }
+
+    // Stop early if Firestore rules rejected writes or daily quota is exhausted
+    if (permissionDenied || quotaExceeded) break;
+  }
+
+  if (synced > 0) persistSyncedSessionCache();
+
+  return {
+    synced,
+    failed,
+    skipped,
+    permissionDenied,
+    quotaExceeded,
+    ...(firstError ? { firstError } : {}),
+  };
+}
 
 /**
  * Idempotently syncs a list of student records into the zero-PII studentAccessIndex
@@ -272,36 +542,8 @@ export async function syncStudentsBatchToAccessIndex(
   students: Array<{ id: string; data: Record<string, any> }>,
   options?: { force?: boolean; standbyDb?: Firestore | null }
 ): Promise<number> {
-  const force = Boolean(options?.force);
-  const standbyDb = options?.standbyDb || null;
-  const pending = students.filter((item) => {
-    const codeKey = String(
-      item.data?.accessCodeHash || item.data?.accessCode || item.data?.passcode || item.data?.code || ''
-    ).trim();
-    if (!item.id || !codeKey) return false;
-    const statusKey = `${item.data?.accountStatus || item.data?.status || 'ACTIVE'}:${item.data?.portalAccessEnabled !== false}`;
-    const cacheKey = `${item.id}:${codeKey}:${statusKey}`;
-    if (!force && syncedSessionCache.has(cacheKey)) return false;
-    syncedSessionCache.add(cacheKey);
-    return true;
-  });
-
-  if (pending.length === 0) return 0;
-
-  let syncedCount = 0;
-  const BATCH_SIZE = 10;
-  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
-    const chunk = pending.slice(i, i + BATCH_SIZE);
-    const results = await Promise.all(
-      chunk.map((item) =>
-        standbyDb && standbyDb !== targetDb
-          ? syncStudentAccessIndexEntryAcrossDbs(targetDb, standbyDb, item.id, item.data)
-          : syncStudentAccessIndexEntry(targetDb, item.id, item.data)
-      )
-    );
-    syncedCount += results.filter(Boolean).length;
-  }
-  return syncedCount;
+  const result = await syncStudentsBatchToAccessIndexDetailed(targetDb, students, options);
+  return result.synced;
 }
 
 export interface AccessIndexLookupMatch {
@@ -316,6 +558,10 @@ export interface AccessIndexLookupMatch {
  * Looks up a student's zero-PII access index entry using ONLY single-doc `get`
  * operations keyed by SHA-256(accessCode). Verifies that the supplied identifier
  * matches one of the entry's SHA-256 identifier hashes.
+ *
+ * Propagates Firestore quota (`resource-exhausted`) and permission (`permission-denied`)
+ * errors when all lookup reads fail with that error so callers can distinguish directory
+ * outages/rule drift from an unindexed or invalid access code.
  */
 export async function lookupStudentAccessIndex(
   targetDb: Firestore,
@@ -333,6 +579,11 @@ export async function lookupStudentAccessIndex(
     buildClientIdentifierHashes(cleanCode),
   ]);
 
+  let totalReads = 0;
+  let successfulReads = 0;
+  let firstQuotaError: any = null;
+  let firstPermissionError: any = null;
+
   const checkCandidateSet = async (
     candidateCodeHashes: string[],
     candidateIdHashes: string[],
@@ -341,11 +592,26 @@ export async function lookupStudentAccessIndex(
     swapped: boolean
   ): Promise<AccessIndexLookupMatch | null> => {
     if (!candidateCodeHashes.length) return null;
+    totalReads += candidateCodeHashes.length;
     const snaps = await Promise.all(
       candidateCodeHashes.map((h) =>
         getDoc(doc(targetDb, STUDENT_ACCESS_INDEX_COLLECTION, h))
-          .then((snap) => ({ codeHash: h, snap }))
-          .catch(() => null)
+          .then((snap) => {
+            successfulReads += 1;
+            return { codeHash: h, snap };
+          })
+          .catch((err: any) => {
+            const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
+            if (!firstQuotaError && (msg.includes('resource-exhausted') || msg.includes('quota'))) {
+              firstQuotaError = err;
+            } else if (
+              !firstPermissionError &&
+              (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions'))
+            ) {
+              firstPermissionError = err;
+            }
+            return null;
+          })
       )
     );
 
@@ -387,6 +653,12 @@ export async function lookupStudentAccessIndex(
   // Preserve historical swapped-input support (student pasted access code into username box)
   const swapped = await checkCandidateSet(swappedCodeHashes, swappedIdHashes, cleanId, cleanCode, true);
   if (swapped) return swapped;
+
+  // If zero reads succeeded due to quota exhaustion or Firestore security rule denial, surface the real cause
+  if (totalReads > 0 && successfulReads === 0) {
+    if (firstQuotaError) throw firstQuotaError;
+    if (firstPermissionError) throw firstPermissionError;
+  }
 
   return null;
 }

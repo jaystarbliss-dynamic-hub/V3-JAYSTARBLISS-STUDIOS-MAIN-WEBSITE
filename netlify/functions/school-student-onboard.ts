@@ -4,9 +4,12 @@ import {
   adminAuth,
   adminDb,
   applyRequestDatabaseHeader,
-  getDefaultAdminDb,
-  getLegacyNamedAdminDb,
+  getAdminDbPair,
 } from '../../api/_lib/firebase-admin';
+import {
+  commitPrimaryAndReplicate,
+  type PrimaryWriteItem,
+} from '../../api/_lib/database-replication';
 import { FieldValue } from 'firebase-admin/firestore';
 import {
   normalizeClassName,
@@ -38,12 +41,16 @@ export const handler: Handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
   let createdUid = '';
   try {
+    const { primaryDbId, secondaryDbId, primaryDb, secondaryDb } = getAdminDbPair();
+    if (!primaryDb) {
+      return json(503, { error: 'Authoritative primary database is unavailable. Student was not created.' });
+    }
     const rawToken = bearer(event);
     if (!rawToken) return json(401, { error: 'Authentication required.' });
     const entitlementGuard = await enforceEntitlementOrLock(event);
     if (!entitlementGuard.ok) return entitlementGuard.response;
     const decoded = entitlementGuard.decoded;
-    const callerSnap = await adminDb.collection('users').doc(decoded.uid).get();
+    const callerSnap = await primaryDb.collection('users').doc(decoded.uid).get();
     if (!callerSnap.exists) return json(403, { error: 'Portal profile not found.' });
     const caller = callerSnap.data() || {};
     const role = String(caller.role || '').trim().toUpperCase();
@@ -55,7 +62,7 @@ export const handler: Handler = async (event) => {
     const body = JSON.parse(event.body || '{}');
     const schoolId = clean(isAdmin && body.schoolId ? body.schoolId : caller.schoolId || '');
     if (!schoolId) return json(403, { error: 'This account is not linked to a target school.' });
-    const schoolSnap = await adminDb.collection('schools').doc(schoolId).get();
+    const schoolSnap = await primaryDb.collection('schools').doc(schoolId).get();
     if (!schoolSnap.exists) return json(404, { error: 'School record not found.' });
     const school = schoolSnap.data() || {};
     if (blocked(school.accountStatus || school.status)) {
@@ -64,7 +71,7 @@ export const handler: Handler = async (event) => {
 
     // BULK STUDENT ONBOARDING MODE
     if (body.action === 'bulk' && Array.isArray(body.rows)) {
-      const existingSnap = await adminDb
+      const existingSnap = await primaryDb
         .collection('individualStudents')
         .where('schoolId', '==', schoolId)
         .limit(500)
@@ -97,7 +104,7 @@ export const handler: Handler = async (event) => {
         }
 
         // Check global username uniqueness
-        const dupGlobal = await adminDb
+        const dupGlobal = await primaryDb
           .collection('individualStudents')
           .where('username', '==', row.username)
           .limit(1)
@@ -128,7 +135,7 @@ export const handler: Handler = async (event) => {
             disabled: false,
           });
           rowUid = authUser.uid;
-          const studentRef = adminDb.collection('individualStudents').doc();
+          const studentRef = primaryDb.collection('individualStudents').doc();
 
           const studentRecord = {
             fullName: row.fullName,
@@ -174,23 +181,58 @@ export const handler: Handler = async (event) => {
             updatedAt: now,
           };
 
-          const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean) as FirebaseFirestore.Firestore[];
           const bulkAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
             ...studentRecord,
             authEmail: authUser.email || '',
           });
-          await Promise.all(
-            targetDbs.flatMap((dbInstance) => [
-              dbInstance.collection('individualStudents').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
-              dbInstance.collection('students').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
-              dbInstance.collection('users').doc(authUser.uid).set(userRecord, { merge: true }).catch(() => undefined),
-              ...(bulkAccessIndex
-                ? bulkAccessIndex.codeHashes.map((h) =>
-                    dbInstance.collection('studentAccessIndex').doc(h).set(bulkAccessIndex.payload, { merge: true }).catch(() => undefined)
-                  )
-                : []),
-            ])
-          );
+
+          const bulkItems: PrimaryWriteItem[] = [
+            {
+              collection: 'individualStudents',
+              documentId: studentRef.id,
+              operation: 'create',
+              data: studentRecord,
+              merge: true,
+              reason: 'school_bulk_onboard',
+            },
+            {
+              collection: 'students',
+              documentId: studentRef.id,
+              operation: 'create',
+              data: studentRecord,
+              merge: true,
+              reason: 'school_bulk_onboard',
+            },
+            {
+              collection: 'users',
+              documentId: authUser.uid,
+              operation: 'create',
+              data: userRecord,
+              merge: true,
+              reason: 'school_bulk_onboard',
+            },
+            ...(bulkAccessIndex
+              ? bulkAccessIndex.codeHashes.map(
+                  (h): PrimaryWriteItem => ({
+                    collection: 'studentAccessIndex',
+                    documentId: h,
+                    operation: 'create',
+                    data: bulkAccessIndex.payload,
+                    merge: true,
+                    reason: 'school_bulk_onboard_index',
+                  })
+                )
+              : []),
+          ];
+
+          const repResult = await commitPrimaryAndReplicate({
+            primaryDb,
+            secondaryDb,
+            primaryDbId,
+            secondaryDbId,
+            items: bulkItems,
+            actorUid: decoded.uid,
+          });
 
           existingUsernames.add(row.username);
           results.push({
@@ -203,6 +245,7 @@ export const handler: Handler = async (event) => {
             accessCode,
             portal: '/portal/student',
             status: 'CREATED',
+            replicationStatus: repResult.replicationStatus,
             errors: [],
           });
         } catch (rowErr: any) {
@@ -386,25 +429,61 @@ export const handler: Handler = async (event) => {
       createdAt: now,
       updatedAt: now,
     };
-    const targetDbs = [getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(Boolean) as FirebaseFirestore.Firestore[];
     const singleAccessIndex = buildServerStudentAccessIndexEntry(studentRef.id, {
       ...studentRecord,
       authEmail: authUser.email || '',
     });
-    await Promise.all(
-      targetDbs.flatMap((dbInstance) => [
-        dbInstance.collection('individualStudents').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
-        dbInstance.collection('students').doc(studentRef.id).set(studentRecord, { merge: true }).catch(() => undefined),
-        dbInstance.collection('users').doc(authUser.uid).set(userRecord, { merge: true }).catch(() => undefined),
-        ...(singleAccessIndex
-          ? singleAccessIndex.codeHashes.map((h) =>
-              dbInstance.collection('studentAccessIndex').doc(h).set(singleAccessIndex.payload, { merge: true }).catch(() => undefined)
-            )
-          : []),
-      ])
-    );
+
+    const singleItems: PrimaryWriteItem[] = [
+      {
+        collection: 'individualStudents',
+        documentId: studentRef.id,
+        operation: 'create',
+        data: studentRecord,
+        merge: true,
+        reason: 'school_single_onboard',
+      },
+      {
+        collection: 'students',
+        documentId: studentRef.id,
+        operation: 'create',
+        data: studentRecord,
+        merge: true,
+        reason: 'school_single_onboard',
+      },
+      {
+        collection: 'users',
+        documentId: authUser.uid,
+        operation: 'create',
+        data: userRecord,
+        merge: true,
+        reason: 'school_single_onboard_user',
+      },
+      ...(singleAccessIndex
+        ? singleAccessIndex.codeHashes.map(
+            (h): PrimaryWriteItem => ({
+              collection: 'studentAccessIndex',
+              documentId: h,
+              operation: 'create',
+              data: singleAccessIndex.payload,
+              merge: true,
+              reason: 'school_single_onboard_index',
+            })
+          )
+        : []),
+    ];
+
+    const replication = await commitPrimaryAndReplicate({
+      primaryDb,
+      secondaryDb,
+      primaryDbId,
+      secondaryDbId,
+      items: singleItems,
+      actorUid: decoded.uid,
+    });
+
     if (finalProgramId || finalProgramName) {
-      await adminDb.collection('enrollments').add({
+      await primaryDb.collection('enrollments').add({
         studentId: studentRef.id,
         studentUid: authUser.uid,
         studentName: fullName,
@@ -419,7 +498,7 @@ export const handler: Handler = async (event) => {
         updatedAt: now,
       });
     }
-    await adminDb.collection('activityLogs').add({
+    await primaryDb.collection('activityLogs').add({
       actorId: decoded.uid,
       action: 'SCHOOL_STUDENT_ONBOARDED',
       targetId: studentRef.id,
@@ -432,18 +511,19 @@ export const handler: Handler = async (event) => {
         parentId: parentId || null,
         programId: finalProgramId || null,
         programName: finalProgramName || null,
+        replicationStatus: replication.replicationStatus,
       },
     });
     try {
-      const adminUsers = await adminDb
+      const adminUsers = await primaryDb
         .collection('users')
         .where('role', 'in', ['admin', 'ADMIN', 'super_admin', 'SUPER_ADMIN', 'superadmin', 'SUPERADMIN'])
         .limit(30)
         .get();
       const recipients = adminUsers.docs;
-      const batch = adminDb.batch();
+      const batch = primaryDb.batch();
       for (const admin of recipients) {
-        const notification = adminDb
+        const notification = primaryDb
           .collection('notifications')
           .doc('school-student-' + studentRef.id + '-' + admin.id);
         batch.set(notification, {
@@ -486,6 +566,8 @@ export const handler: Handler = async (event) => {
         portal: '/portal/student',
       },
       credentials: { username, accessCode, portal: '/portal/student' },
+      replicationStatus: replication.replicationStatus,
+      replicationWarning: replication.warning,
     });
   } catch (error) {
     if (createdUid) await adminAuth.deleteUser(createdUid).catch(() => undefined);

@@ -1,6 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { createHash, randomBytes } from 'node:crypto';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
+import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -90,6 +91,14 @@ export const handler: Handler = async event => {
         };
         await adminDb.collection('individualStudents').doc(docId).set(record, { merge: true });
         await adminDb.collection('students').doc(docId).set(record, { merge: true });
+        const idxEntry = buildServerStudentAccessIndexEntry(docId, record);
+        if (idxEntry) {
+          await Promise.all(
+            idxEntry.codeHashes.map((h: string) =>
+              adminDb.collection('studentAccessIndex').doc(h).set(idxEntry.payload)
+            )
+          );
+        }
         recoveredCount++;
       }
 

@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { auth, subscribeDatabaseChanges } from './firebase';
 import { getActiveImpersonation } from '../utils/impersonation';
 
 /**
@@ -13,7 +13,7 @@ import { getActiveImpersonation } from '../utils/impersonation';
  *     long-lived localStorage unless explicitly opted in for non-sensitive public catalogs).
  *   - Cached data is UI state only — never authoritative for RBAC/payment/security decisions.
  *   - Automatically purges in-memory, in-flight, and session-scoped entries on logout or
- *     impersonation/session-scope changes so data can never leak across users.
+ *     impersonation/session-scope/database changes so data can never leak across users or databases.
  */
 
 const PORTAL_CACHE_PREFIX = 'jaystar_portal_swr_v2::';
@@ -54,13 +54,19 @@ function removePrefixedKeys(storage: Storage | undefined, prefixes: string[]): v
   }
 }
 
-if (typeof window !== 'undefined') {
-  window.addEventListener('jaystar:session-scope-changed', () => {
-    inMemoryPortalCache.clear();
-    inFlightRequests.clear();
-    inMemoryPageState.clear();
+const purgeAllPortalMemoryAndSessionCaches = () => {
+  inMemoryPortalCache.clear();
+  inFlightRequests.clear();
+  inMemoryPageState.clear();
+  if (typeof window !== 'undefined') {
     removePrefixedKeys(window.sessionStorage, [PORTAL_CACHE_PREFIX, PAGE_STATE_PREFIX]);
-  });
+  }
+};
+
+subscribeDatabaseChanges(purgeAllPortalMemoryAndSessionCaches);
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('jaystar:session-scope-changed', purgeAllPortalMemoryAndSessionCaches);
 }
 
 export function buildActiveSessionScopeKey(roleHint?: string): string {

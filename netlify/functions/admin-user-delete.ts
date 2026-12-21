@@ -1,5 +1,13 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, getAdminDatabases, hasAdminAuth, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  applyRequestDatabaseHeader,
+  getAdminDatabases,
+  getAdminDbPair,
+  hasAdminAuth,
+} from "../../api/_lib/firebase-admin";
+import { replicateAlreadyCommittedPrimaryItems } from "../../api/_lib/database-replication";
+import { buildStudentCodeHashes } from "../../api/_lib/student-login-compat.mjs";
 
 const KNOWN_SUPER_ADMIN_EMAILS = new Set([
   "johnrufai242@gmail.com",
@@ -249,6 +257,35 @@ export const handler: Handler = async (event) => {
         }
       }
 
+      // Collect SHA-256 access code hashes from deleted student records so studentAccessIndex entries are revoked
+      const codeHashesToDelete = new Set<string>();
+      const collectHashesFromData = (data: Record<string, any> | undefined) => {
+        if (!data) return;
+        for (const rawField of [data.accessCode, data.passcode, data.code, data.studentCode, data.loginCode, data.customPassword]) {
+          const val = String(rawField || "").trim();
+          if (val) {
+            for (const h of buildStudentCodeHashes(val)) codeHashesToDelete.add(h);
+          }
+        }
+        for (const hashField of [data.accessCodeHash, data.passcodeHash, data.codeHash]) {
+          const cleaned = String(hashField || "").trim().toLowerCase();
+          if (/^[a-f0-9]{64}$/.test(cleaned)) codeHashesToDelete.add(cleaned);
+        }
+      };
+      collectHashesFromData(targetData);
+      for (const ref of docsToDelete) {
+        const colName = ref.parent.id;
+        if (colName === "students" || colName === "individualStudents" || colName === "users") {
+          try {
+            const snap = await ref.get();
+            if (snap.exists) collectHashesFromData(snap.data());
+          } catch {}
+        }
+      }
+      for (const h of codeHashesToDelete) {
+        docsToDelete.push(database.collection("studentAccessIndex").doc(h));
+      }
+
       // Deduplicate refs by path
       const uniqueRefsMap = new Map<string, FirebaseFirestore.DocumentReference>();
       for (const ref of docsToDelete) {
@@ -277,6 +314,24 @@ export const handler: Handler = async (event) => {
             } catch {}
           }
         }
+      }
+
+      // Propagate tombstones incrementally to secondary replica so deleted records stay deleted
+      const { primaryDb, secondaryDb, primaryDbId, secondaryDbId } = getAdminDbPair();
+      if (primaryDb && database === primaryDb && uniqueRefs.length > 0) {
+        await replicateAlreadyCommittedPrimaryItems({
+          primaryDb,
+          secondaryDb,
+          primaryDbId,
+          secondaryDbId,
+          items: uniqueRefs.map((ref) => ({
+            collection: ref.parent.id,
+            documentId: ref.id,
+            operation: "delete" as const,
+            reason: "admin_user_delete_tombstone",
+          })),
+          actorUid: callerUid || "super_admin",
+        }).catch(() => undefined);
       }
 
       // Preserved audit log (do NOT delete activityLogs)

@@ -458,10 +458,14 @@ const SecurePortalLogin: React.FC = () => {
     // 1.5 Zero-PII SHA-256 Access-Index lookup (single-doc get by hash, works under hardened firestore.rules
     // across both active and standby databases even when Netlify Functions are unavailable).
     let indexQuotaHit = false;
+    let indexPermissionDenied = false;
     let indexMatchDb = db;
     let indexMatch = await lookupStudentAccessIndex(db, rawInput, inputCode).catch((err: any) => {
       const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
       if (msg.includes('resource-exhausted') || msg.includes('quota')) indexQuotaHit = true;
+      if (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions')) {
+        indexPermissionDenied = true;
+      }
       return null;
     });
     if (!indexMatch) {
@@ -470,6 +474,9 @@ const SecurePortalLogin: React.FC = () => {
         const standbyMatch = await lookupStudentAccessIndex(standby, rawInput, inputCode).catch((err: any) => {
           const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
           if (msg.includes('resource-exhausted') || msg.includes('quota')) indexQuotaHit = true;
+          if (msg.includes('permission-denied') || msg.includes('missing or insufficient permissions')) {
+            indexPermissionDenied = true;
+          }
           return null;
         });
         if (standbyMatch) {
@@ -545,19 +552,26 @@ const SecurePortalLogin: React.FC = () => {
         }
       }
 
+      const userBootstrapPayload = {
+        uid: indexedAuthUser.uid,
+        email: indexedAuthUser.email || preferredSyntheticEmail,
+        role: 'STUDENT',
+        studentDocId: matchedDocId,
+        username: effectiveUserSlug,
+        schoolId: indexMatch.entry.schoolId || null,
+        portalAccessEnabled: true,
+        accountStatus: 'ACTIVE',
+        status: 'ACTIVE',
+        updatedAt: serverTimestamp(),
+      };
       if (!existingUserSnap?.exists()) {
-        await setDoc(doc(db, 'users', indexedAuthUser.uid), {
-          uid: indexedAuthUser.uid,
-          email: indexedAuthUser.email || preferredSyntheticEmail,
-          role: 'STUDENT',
-          studentDocId: matchedDocId,
-          username: effectiveUserSlug,
-          schoolId: indexMatch.entry.schoolId || null,
-          portalAccessEnabled: true,
-          accountStatus: 'ACTIVE',
-          status: 'ACTIVE',
-          updatedAt: serverTimestamp(),
-        }).catch(() => null);
+        await setDoc(doc(db, 'users', indexedAuthUser.uid), userBootstrapPayload).catch(() => null);
+      }
+      if (indexMatchDb !== db) {
+        const standbyUserSnap = await getDoc(doc(indexMatchDb, 'users', indexedAuthUser.uid)).catch(() => null);
+        if (!standbyUserSnap?.exists()) {
+          await setDoc(doc(indexMatchDb, 'users', indexedAuthUser.uid), userBootstrapPayload).catch(() => null);
+        }
       }
 
       // Now authenticated: fetch authoritative student record from active DB (falling back to matched standby DB if needed)
@@ -662,13 +676,20 @@ const SecurePortalLogin: React.FC = () => {
         (quotaErr as any).code = 'resource-exhausted';
         throw quotaErr;
       }
+      if (indexPermissionDenied) {
+        const rulesErr = new Error(
+          'Student access-code directory rules are not deployed on this Firebase database yet. Please deploy the latest firestore.rules to activate student access-code sign-in.'
+        );
+        (rulesErr as any).code = 'ACCESS_INDEX_RULES_REQUIRED';
+        throw rulesErr;
+      }
       if (serverResult.status === 401) {
         throw new Error(
           serverResult.error || 'Invalid student username or access code. Please check your details and try again.'
         );
       }
       const syncErr = new Error(
-        'Student access-code sign-in requires directory sync or server authentication. Please ask your administrator to run "Sync Student Access Directory" in Settings.'
+        'Student access-code sign-in requires directory sync or server authentication. Please ask your administrator or tutor to open Student Management or Credential Center and click Sync Codes.'
       );
       (syncErr as any).code =
         serverResult.code === 'DIRECTORY_UNAVAILABLE' || serverResult.status === 503
@@ -977,18 +998,41 @@ const SecurePortalLogin: React.FC = () => {
     let isMatch = false;
 
     try {
-      let resolved = await resolveStudentInDatabase(db);
-      if (!resolved || !resolved.matchedCode) {
-        // Check standby database in case credentials were just rotated or created on the other database
+      let resolved: { docId: string; data: any; matchedCode: boolean } | null = null;
+      let primaryLookupError: any = null;
+      try {
+        resolved = await resolveStudentInDatabase(db);
+      } catch (primaryErr: any) {
+        primaryLookupError = primaryErr;
+      }
+
+      const primaryCode = String(primaryLookupError?.code || '').toLowerCase();
+      const primaryMsg = String(primaryLookupError?.message || '').toLowerCase();
+      const shouldFailoverToStandby = Boolean(
+        primaryLookupError &&
+          (primaryCode.includes('resource-exhausted') ||
+            primaryCode.includes('unavailable') ||
+            primaryCode === 'directory_unavailable' ||
+            primaryMsg.includes('quota') ||
+            primaryMsg.includes('unavailable'))
+      );
+
+      if (!resolved && shouldFailoverToStandby) {
         try {
           const standbyResolved = await resolveStudentInDatabase(getStandbyFirestore());
-          if (standbyResolved && (standbyResolved.matchedCode || !resolved)) {
+          if (standbyResolved) {
             resolved = standbyResolved;
+            primaryLookupError = null;
           }
         } catch {
-          // ignore standby lookup error
+          // Retain original primary failover error if standby also fails
         }
       }
+
+      if (!resolved && primaryLookupError) {
+        throw primaryLookupError;
+      }
+
       if (resolved) {
         studentDocId = resolved.docId;
         studentData = resolved.data;

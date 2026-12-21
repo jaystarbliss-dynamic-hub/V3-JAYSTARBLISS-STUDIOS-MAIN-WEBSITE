@@ -197,8 +197,68 @@ test("firestore.rules strictly isolates studentAccessIndex with single-doc SHA-2
   const rules = fs.readFileSync(path.join(rootDir, "firestore.rules"), "utf8");
   const idxStart = rules.indexOf("match /studentAccessIndex/{codeHash}");
   assert.ok(idxStart > 0);
-  const idxBlock = rules.slice(idxStart, idxStart + 420);
+  const idxBlock = rules.slice(idxStart, idxStart + 520);
   assert.match(idxBlock, /allow\s+get:\s*if\s+isValidSha256Hash\(codeHash\);/);
   assert.match(idxBlock, /allow\s+list:\s*if\s+false;/);
   assert.match(idxBlock, /isValidStudentAccessIndexEntry\(request\.resource\.data\)/);
+  assert.match(idxBlock, /isParentOfStudent\(request\.resource\.data\.get\('studentDocId',\s*''\)\)/);
+});
+
+test("maclawrenceomoile_qjmf4 + JBS-L5KG-HEBN style credentials index and match cleanly across client/server helpers", () => {
+  const entry = buildServerStudentAccessIndexEntry("stu_mac_01", {
+    fullName: "Maclawrence Omoile",
+    username: "maclawrenceomoile_qjmf4",
+    accessCode: "JBS-L5KG-HEBN",
+    schoolId: "school_01",
+    accountStatus: "ACTIVE",
+    portalAccessEnabled: true,
+  });
+
+  assert.ok(entry);
+  assert.ok(entry.codeHashes.includes(hashStudentAccessCode("JBS-L5KG-HEBN")));
+  assert.ok(entry.codeHashes.includes(sha256("JBSL5KGHEBN")));
+  assert.equal(entry.payload.usernameHash, sha256("maclawrenceomoile_qjmf4"));
+  assert.ok(entry.payload.identifierHashes.includes(sha256("maclawrenceomoile_qjmf4")));
+  assert.equal(
+    matchesStudentCredentials([{ username: "maclawrenceomoile_qjmf4", accessCode: "JBS-L5KG-HEBN" }], "JBS-L5KG-HEBN", "maclawrenceomoile_qjmf4"),
+    true
+  );
+  assert.equal(
+    matchesStudentIdentifier([{ username: "maclawrenceomoile_qjmf4", fullName: "Maclawrence Omoile" }], "maclawrenceomoile_qjmf4", "stu_mac_01"),
+    true
+  );
+});
+
+test("billing fallback, credential center, admin students, roster, and access index prevent directory-sync deadlocks", () => {
+  const rootDir = process.cwd();
+  const billingSrc = fs.readFileSync(path.join(rootDir, "src/lib/billing.ts"), "utf8");
+  const credCenterSrc = fs.readFileSync(path.join(rootDir, "src/pages/portal/StudentCredentialCenter.tsx"), "utf8");
+  const adminStudentsSrc = fs.readFileSync(path.join(rootDir, "src/pages/admin/AdminStudents.tsx"), "utf8");
+  const schoolRosterSrc = fs.readFileSync(path.join(rootDir, "src/pages/portal/SchoolRoster.tsx"), "utf8");
+  const indexLibSrc = fs.readFileSync(path.join(rootDir, "src/lib/studentAccessIndex.ts"), "utf8");
+  const loginSrc = fs.readFileSync(path.join(rootDir, "src/pages/SecurePortalLogin.tsx"), "utf8");
+  const portalLoginFn = fs.readFileSync(path.join(rootDir, "netlify/functions/portal-access-login.ts"), "utf8");
+
+  // billing.ts student-credential-issue browser fallback MUST sync studentAccessIndex and mirror to standby
+  assert.match(billingSrc, /syncStudentAccessIndexEntryDetailed\(/);
+  assert.match(billingSrc, /invalidateStudentAccessIndexHashes\(/);
+  assert.match(billingSrc, /getStandbyFirestore\(/);
+
+  // AdminStudents, StudentCredentialCenter, and SchoolRoster MUST wire batch studentAccessIndex sync
+  assert.match(credCenterSrc, /syncStudentsBatchToAccessIndexDetailed\(/);
+  assert.match(adminStudentsSrc, /syncStudentsBatchToAccessIndexDetailed\(/);
+  assert.match(schoolRosterSrc, /syncStudentsBatchToAccessIndexDetailed\(/);
+
+  // studentAccessIndex.ts must NOT write forbidden revokedAt field, must filter placeholders, and must propagate permission/quota errors
+  assert.doesNotMatch(indexLibSrc, /revokedAt:/);
+  assert.match(indexLibSrc, /PLACEHOLDER_ACCESS_CODES/);
+  assert.match(indexLibSrc, /if \(firstQuotaError\) throw firstQuotaError;/);
+  assert.match(indexLibSrc, /if \(firstPermissionError\) throw firstPermissionError;/);
+
+  // SecurePortalLogin must distinguish undeployed rules vs unindexed codes and bootstrap users/{uid} on standby matches
+  assert.match(loginSrc, /ACCESS_INDEX_RULES_REQUIRED/);
+  assert.match(loginSrc, /if \(indexMatchDb !== db\)/);
+
+  // portal-access-login must support O(1) indexOnly standby lookup without full scans
+  assert.match(portalLoginFn, /indexOnly:\s*!shouldAttemptStandbyFailover/);
 });

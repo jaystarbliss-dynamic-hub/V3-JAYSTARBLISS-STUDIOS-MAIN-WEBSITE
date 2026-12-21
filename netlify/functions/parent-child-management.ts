@@ -1,6 +1,16 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
-import { adminAuth, adminDb, getAllAdminDbs, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  adminDb,
+  applyRequestDatabaseHeader,
+  getAdminDbPair,
+  getAllAdminDbs,
+  hasAdminAuth,
+  hasAdminDb,
+} from "../../api/_lib/firebase-admin";
+import { replicateAlreadyCommittedPrimaryItems } from "../../api/_lib/database-replication";
+import { buildStudentCodeHashes } from "../../api/_lib/student-login-compat.mjs";
 import { getUserRecord, normaliseRole, isPrivilegedRole } from "../../api/_lib/billing";
 
 const json = (statusCode: number, body: Record<string, any>) => ({
@@ -324,8 +334,30 @@ export const handler: Handler = async (event) => {
         refsToDelete.push(database.collection("users").doc(childUid));
       }
       if (childUsername) {
-        refsToDelete.push(database.collection("studentAccessIndex").doc(childUsername));
         refsToDelete.push(database.collection("usernames").doc(childUsername));
+      }
+
+      // Revoke real SHA-256 studentAccessIndex entries keyed by access code hash (not raw username)
+      const childCodeHashes = new Set<string>();
+      for (const rawField of [
+        childData.accessCode,
+        childData.passcode,
+        childData.code,
+        childData.studentCode,
+        childData.loginCode,
+        childData.customPassword,
+      ]) {
+        const val = String(rawField || "").trim();
+        if (val) {
+          for (const h of buildStudentCodeHashes(val)) childCodeHashes.add(h);
+        }
+      }
+      for (const hField of [childData.accessCodeHash, childData.passcodeHash, childData.codeHash]) {
+        const cleaned = String(hField || "").trim().toLowerCase();
+        if (/^[a-f0-9]{64}$/.test(cleaned)) childCodeHashes.add(cleaned);
+      }
+      for (const h of childCodeHashes) {
+        refsToDelete.push(database.collection("studentAccessIndex").doc(h));
       }
 
       const erRefs = await findMatchingEnrollmentRequests(database);
@@ -343,6 +375,23 @@ export const handler: Handler = async (event) => {
           await ref.delete().catch(() => undefined);
         }
       });
+
+      const { primaryDb, secondaryDb, primaryDbId, secondaryDbId } = getAdminDbPair();
+      if (primaryDb && database === primaryDb && unique.size > 0) {
+        await replicateAlreadyCommittedPrimaryItems({
+          primaryDb,
+          secondaryDb,
+          primaryDbId,
+          secondaryDbId,
+          items: Array.from(unique.values()).map((ref) => ({
+            collection: ref.parent.id,
+            documentId: ref.id,
+            operation: "delete" as const,
+            reason: "parent_delete_child_tombstone",
+          })),
+          actorUid: callerUid,
+        }).catch(() => undefined);
+      }
 
       // Mark any child subscription doc as cancelled/deleted while preserving financial/payment history
       const subId = `parent_${callerUid}_child_${childId}`;

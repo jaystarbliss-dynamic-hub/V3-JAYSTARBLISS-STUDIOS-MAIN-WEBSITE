@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
 import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
 import { getAuth, type Auth } from "firebase-admin/auth";
@@ -5,7 +6,6 @@ import { getFirestore, type Firestore } from "firebase-admin/firestore";
 
 let cachedApp: App | null = null;
 let cachedAuth: Auth | null = null;
-let cachedDb: Firestore | null = null;
 
 function readServiceAccount(): Record<string, any> {
   const raw =
@@ -124,35 +124,176 @@ export function getAdminAuth(): Auth | null {
 
 let cachedDefaultDb: Firestore | null = null;
 let cachedLegacyNamedDb: Firestore | null = null;
+
 export const DEFAULT_DATABASE_ID = "(default)";
 export const LEGACY_NAMED_DATABASE_ID = "ai-studio-jaystarblissdyna-085e16ac-52ee-43ae-9c0c-52f6db7f8f7c";
+export const CONFIGURED_DATABASE_IDS = [DEFAULT_DATABASE_ID, LEGACY_NAMED_DATABASE_ID] as const;
 
-let activeRequestDatabaseId: string | null = null;
+export type ConfiguredDatabaseId = (typeof CONFIGURED_DATABASE_IDS)[number];
 
-export function normalizeDatabaseId(raw?: string | null): string {
+export class InvalidDatabaseIdError extends Error {
+  readonly code = "INVALID_DATABASE_ID";
+  readonly statusCode = 400;
+  readonly received: string;
+
+  constructor(received: string) {
+    super(`Unsupported Firebase database ID requested: "${received}".`);
+    this.name = "InvalidDatabaseIdError";
+    this.received = received;
+  }
+}
+
+export class DatabaseUnavailableError extends Error {
+  readonly code = "DATABASE_UNAVAILABLE";
+  readonly statusCode = 503;
+  readonly databaseId: string;
+
+  constructor(databaseId: string, detail?: string) {
+    super(
+      detail
+        ? `Requested Firebase database "${databaseId}" is unavailable: ${detail}`
+        : `Requested Firebase database "${databaseId}" is unavailable.`
+    );
+    this.name = "DatabaseUnavailableError";
+    this.databaseId = databaseId;
+  }
+}
+
+export function isConfiguredDatabaseId(raw?: string | null): raw is ConfiguredDatabaseId {
+  const cleaned = String(raw || "").trim();
+  return cleaned === DEFAULT_DATABASE_ID || cleaned === LEGACY_NAMED_DATABASE_ID;
+}
+
+/**
+ * Authoritative primary database for writes and replication outbox ownership.
+ * Defaults to "(default)" unless explicitly pinned via FIREBASE_PRIMARY_DATABASE_ID.
+ * Client request headers and UI switches NEVER alter authoritative primary ownership.
+ */
+export function getAuthoritativePrimaryDatabaseId(): ConfiguredDatabaseId {
+  const envPrimary = String(process.env.FIREBASE_PRIMARY_DATABASE_ID || "").trim();
+  if (isConfiguredDatabaseId(envPrimary)) {
+    return envPrimary;
+  }
+  return DEFAULT_DATABASE_ID;
+}
+
+export function getSecondaryReplicaDatabaseId(): ConfiguredDatabaseId {
+  return getAuthoritativePrimaryDatabaseId() === DEFAULT_DATABASE_ID
+    ? LEGACY_NAMED_DATABASE_ID
+    : DEFAULT_DATABASE_ID;
+}
+
+export const AUTHORITATIVE_PRIMARY_DATABASE_ID: ConfiguredDatabaseId = getAuthoritativePrimaryDatabaseId();
+export const SECONDARY_REPLICA_DATABASE_ID: ConfiguredDatabaseId = getSecondaryReplicaDatabaseId();
+
+/**
+ * Request-scoped AsyncLocalStorage so concurrent serverless requests targeting
+ * different database IDs never bleed into each other.
+ */
+const requestDatabaseContext = new AsyncLocalStorage<ConfiguredDatabaseId>();
+
+export function normalizeDatabaseId(raw?: string | null): ConfiguredDatabaseId {
   const cleaned = String(raw || "").trim();
   if (cleaned === LEGACY_NAMED_DATABASE_ID) return LEGACY_NAMED_DATABASE_ID;
   return DEFAULT_DATABASE_ID;
 }
 
-export function getActiveAdminDatabaseId(): string {
-  return normalizeDatabaseId(activeRequestDatabaseId || process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
+export function parseStrictDatabaseId(raw?: string | null): ConfiguredDatabaseId {
+  const cleaned = String(raw || "").trim();
+  if (!cleaned) {
+    return getDefaultRequestDatabaseId();
+  }
+  if (!isConfiguredDatabaseId(cleaned)) {
+    throw new InvalidDatabaseIdError(cleaned);
+  }
+  return cleaned;
 }
 
-export function applyRequestDatabaseHeader(headers?: Record<string, string | undefined> | null): string {
-  if (!headers) {
-    activeRequestDatabaseId = normalizeDatabaseId(process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
-    return activeRequestDatabaseId;
+function getDefaultRequestDatabaseId(): ConfiguredDatabaseId {
+  const envDefault = String(process.env.FIREBASE_DATABASE_ID || "").trim();
+  if (isConfiguredDatabaseId(envDefault)) {
+    return envDefault;
   }
-  let raw = "";
+  return getAuthoritativePrimaryDatabaseId();
+}
+
+export function extractRequestDatabaseHeader(
+  headers?: Record<string, string | undefined> | null
+): string {
+  if (!headers) return "";
   for (const [key, val] of Object.entries(headers)) {
     if (key.toLowerCase() === "x-firebase-database-id" && typeof val === "string" && val.trim()) {
-      raw = val.trim();
-      break;
+      return val.trim();
     }
   }
-  activeRequestDatabaseId = normalizeDatabaseId(raw || process.env.FIREBASE_DATABASE_ID || DEFAULT_DATABASE_ID);
-  return activeRequestDatabaseId;
+  return "";
+}
+
+export function resolveRequestDatabaseId(
+  headers?: Record<string, string | undefined> | null,
+  options?: { strict?: boolean }
+): ConfiguredDatabaseId {
+  const rawHeader = extractRequestDatabaseHeader(headers);
+  if (rawHeader) {
+    if (options?.strict) {
+      return parseStrictDatabaseId(rawHeader);
+    }
+    if (isConfiguredDatabaseId(rawHeader)) {
+      return rawHeader;
+    }
+    console.warn(`[firebase-admin] Ignoring unrecognized X-Firebase-Database-Id header "${rawHeader}".`);
+  }
+  return getDefaultRequestDatabaseId();
+}
+
+export function getActiveAdminDatabaseId(): ConfiguredDatabaseId {
+  const scoped = requestDatabaseContext.getStore();
+  if (scoped) return scoped;
+  return getDefaultRequestDatabaseId();
+}
+
+/**
+ * Binds the current async execution context to the request's database ID using
+ * AsyncLocalStorage.enterWith(). Existing Netlify functions calling this at handler
+ * entry gain strict per-request isolation without shared global mutation.
+ */
+export function applyRequestDatabaseHeader(
+  headers?: Record<string, string | undefined> | null,
+  options?: { strict?: boolean }
+): ConfiguredDatabaseId {
+  const resolved = resolveRequestDatabaseId(headers, options);
+  requestDatabaseContext.enterWith(resolved);
+  return resolved;
+}
+
+/**
+ * Executes a callback inside an isolated AsyncLocalStorage database context.
+ */
+export function runWithRequestDatabase<T>(
+  headersOrDbId: Record<string, string | undefined> | string | null | undefined,
+  fn: () => T,
+  options?: { strict?: boolean }
+): T {
+  const resolved: ConfiguredDatabaseId =
+    typeof headersOrDbId === "string"
+      ? options?.strict
+        ? parseStrictDatabaseId(headersOrDbId)
+        : normalizeDatabaseId(headersOrDbId)
+      : resolveRequestDatabaseId(headersOrDbId, options);
+  return requestDatabaseContext.run(resolved, fn);
+}
+
+/**
+ * Higher-order wrapper for Netlify/API handlers to enforce isolated request DB routing.
+ */
+export function withRequestDatabase<TEvent extends { headers?: Record<string, string | undefined> | null }, TResult>(
+  handler: (event: TEvent, ...rest: any[]) => Promise<TResult> | TResult,
+  options?: { strict?: boolean }
+): (event: TEvent, ...rest: any[]) => Promise<TResult> {
+  return async (event: TEvent, ...rest: any[]) => {
+    const dbId = resolveRequestDatabaseId(event?.headers, options);
+    return requestDatabaseContext.run(dbId, () => handler(event, ...rest));
+  };
 }
 
 export function getDefaultAdminDb(): Firestore | null {
@@ -182,25 +323,75 @@ export function getLegacyNamedAdminDb(): Firestore | null {
     }
     cachedLegacyNamedDb = instance;
     return cachedLegacyNamedDb;
-  } catch {
+  } catch (err) {
+    console.error(
+      `[firebase-admin] Failed to initialize named database "${LEGACY_NAMED_DATABASE_ID}":`,
+      err instanceof Error ? err.message : String(err)
+    );
     return null;
   }
 }
 
-export function getAdminDb(preferredDbId?: string | null): Firestore | null {
-  const targetDbId = normalizeDatabaseId(
-    preferredDbId ?? activeRequestDatabaseId ?? process.env.FIREBASE_DATABASE_ID ?? DEFAULT_DATABASE_ID
-  );
-  if (targetDbId === LEGACY_NAMED_DATABASE_ID) {
-    const legacy = getLegacyNamedAdminDb();
-    if (legacy) return legacy;
+/**
+ * Returns the Firestore Admin handle for an exact database ID.
+ * NEVER silently falls back to "(default)" if the named database cannot be initialized.
+ */
+export function getAdminDbForId(
+  databaseId: string,
+  options?: { strict?: boolean }
+): Firestore | null {
+  const cleaned = String(databaseId || "").trim();
+  if (!isConfiguredDatabaseId(cleaned)) {
+    if (options?.strict) {
+      throw new InvalidDatabaseIdError(cleaned);
+    }
+    return null;
+  }
+  if (cleaned === LEGACY_NAMED_DATABASE_ID) {
+    return getLegacyNamedAdminDb();
   }
   return getDefaultAdminDb();
 }
 
+export function getAdminDb(preferredDbId?: string | null): Firestore | null {
+  if (preferredDbId !== undefined && preferredDbId !== null && String(preferredDbId).trim() !== "") {
+    const cleaned = String(preferredDbId).trim();
+    if (!isConfiguredDatabaseId(cleaned)) {
+      return null;
+    }
+    return getAdminDbForId(cleaned);
+  }
+  const targetDbId = getActiveAdminDatabaseId();
+  return getAdminDbForId(targetDbId);
+}
+
+export function getAuthoritativeAdminDb(): Firestore | null {
+  return getAdminDbForId(getAuthoritativePrimaryDatabaseId());
+}
+
+export function getSecondaryReplicaAdminDb(): Firestore | null {
+  return getAdminDbForId(getSecondaryReplicaDatabaseId());
+}
+
+export function getAdminDbPair(): {
+  primaryDbId: ConfiguredDatabaseId;
+  secondaryDbId: ConfiguredDatabaseId;
+  primaryDb: Firestore | null;
+  secondaryDb: Firestore | null;
+} {
+  const primaryDbId = getAuthoritativePrimaryDatabaseId();
+  const secondaryDbId = getSecondaryReplicaDatabaseId();
+  return {
+    primaryDbId,
+    secondaryDbId,
+    primaryDb: getAdminDbForId(primaryDbId),
+    secondaryDb: getAdminDbForId(secondaryDbId),
+  };
+}
+
 export function getAdminDatabases(): Firestore[] {
-  const primary = getAdminDb();
-  return primary ? [primary] : [];
+  const active = getAdminDb();
+  return active ? [active] : [];
 }
 
 export function getAllAdminDbs(): Firestore[] {
@@ -216,21 +407,23 @@ export const adminAuth = new Proxy({} as Auth, {
     }
     const val = (auth as any)[prop];
     return typeof val === "function" ? val.bind(auth) : val;
-  }
+  },
 });
 
 export const adminDb = new Proxy({} as Firestore, {
   get(_, prop) {
-    const db = getAdminDb();
+    const activeId = getActiveAdminDatabaseId();
+    const db = getAdminDbForId(activeId);
     if (!db) {
-      throw new Error("Firebase Admin Firestore is not configured. Check the Netlify Firebase Admin environment variables.");
+      throw new DatabaseUnavailableError(
+        activeId,
+        "Check Firebase Admin credentials and database configuration."
+      );
     }
     const val = (db as any)[prop];
     return typeof val === "function" ? val.bind(db) : val;
-  }
+  },
 });
 
 export const hasAdminAuth = (): boolean => getAdminAuth() !== null;
 export const hasAdminDb = (): boolean => getAdminDb() !== null;
-
-

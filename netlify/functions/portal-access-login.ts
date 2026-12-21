@@ -1,5 +1,18 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, getAdminDatabases, getDefaultAdminDb, getLegacyNamedAdminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import {
+  adminAuth,
+  adminDb,
+  applyRequestDatabaseHeader,
+  getActiveAdminDatabaseId,
+  getAdminDbForId,
+  getAdminDbPair,
+  getAuthoritativePrimaryDatabaseId,
+  getSecondaryReplicaDatabaseId,
+} from "../../api/_lib/firebase-admin";
+import {
+  classifyReplicationError,
+  replicateAlreadyCommittedPrimaryItems,
+} from "../../api/_lib/database-replication";
 import {
   buildServerStudentAccessIndexEntry,
   buildStudentCodeHashes,
@@ -53,7 +66,12 @@ const toTitleCase = (value: string) =>
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
     .join(" ");
 
-async function findStudent(identifier: string, suppliedCode: string, db: FirebaseFirestore.Firestore): Promise<StudentLoginCandidate | null> {
+async function findStudent(
+  identifier: string,
+  suppliedCode: string,
+  db: FirebaseFirestore.Firestore,
+  options?: { indexOnly?: boolean }
+): Promise<StudentLoginCandidate | null> {
   const raw = sanitizeLoginInput(identifier);
   const code = sanitizeLoginInput(suppliedCode);
   const username = normalizeUsername(raw);
@@ -346,6 +364,9 @@ async function findStudent(identifier: string, suppliedCode: string, db: Firebas
   if (indexLookupQuotaError) {
     throw indexLookupQuotaError;
   }
+  if (options?.indexOnly) {
+    return null;
+  }
 
   // Step 1: Fast primary indexed lookup by username / email (bounded to canonical fields)
   const primarySpecs: Array<{ collectionName: string; field: string; value: string }> = [];
@@ -525,14 +546,14 @@ export const handler: Handler = async (event) => {
     let response: Record<string, any> = {};
 
     if (role === "student") {
-      const primaryDbs = getAdminDatabases();
-      const allDbs = [
-        ...primaryDbs,
-        ...[getDefaultAdminDb(), getLegacyNamedAdminDb()].filter(
-          (d): d is FirebaseFirestore.Firestore => Boolean(d) && !primaryDbs.includes(d as FirebaseFirestore.Firestore)
-        ),
-      ];
-      if (allDbs.length === 0) {
+      const requestedDbId = getActiveAdminDatabaseId();
+      const primaryDbId = getAuthoritativePrimaryDatabaseId();
+      const secondaryDbId = getSecondaryReplicaDatabaseId();
+      const standbyDbId = requestedDbId === primaryDbId ? secondaryDbId : primaryDbId;
+
+      const requestedDb = getAdminDbForId(requestedDbId);
+      const standbyDb = getAdminDbForId(standbyDbId);
+      if (!requestedDb && !standbyDb) {
         return {
           statusCode: 200,
           headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
@@ -541,29 +562,61 @@ export const handler: Handler = async (event) => {
       }
 
       let candidate: StudentLoginCandidate | null = null;
-      let activeDb: FirebaseFirestore.Firestore = allDbs[0];
+      let activeDb: FirebaseFirestore.Firestore = (requestedDb || standbyDb)!;
+      let activeDbId: string = requestedDb ? requestedDbId : standbyDbId;
       let successfulDbLookups = 0;
       const dbErrors: string[] = [];
 
-      for (const dbInstance of allDbs) {
+      // Query ONLY the active request database in normal operation so typos/invalid codes
+      // do not double read volume across both databases. Only fail over to the standby DB
+      // if the active DB is unavailable or quota-exhausted.
+      let shouldAttemptStandbyFailover = !requestedDb;
+      if (requestedDb) {
         try {
-          const found = await findStudent(identifier, code, dbInstance);
+          const found = await findStudent(identifier, code, requestedDb);
           successfulDbLookups += 1;
           if (found) {
             candidate = found;
-            activeDb = dbInstance;
-            break;
+            activeDb = requestedDb;
+            activeDbId = requestedDbId;
           }
         } catch (dbErr: any) {
-          const errSummary = String(dbErr?.code || dbErr?.message || "unknown");
-          dbErrors.push(errSummary);
-          console.warn("[portal-access-login] Database instance lookup warning:", dbErr);
+          const classified = classifyReplicationError(dbErr);
+          dbErrors.push(`${classified.category}:${classified.sanitizedMessage}`);
+          console.warn("[portal-access-login] Active database lookup error:", classified.category);
+          if (
+            classified.category.startsWith("quota_") ||
+            classified.category === "unavailable" ||
+            classified.category === "network"
+          ) {
+            shouldAttemptStandbyFailover = true;
+          }
+        }
+      }
+
+      if (!candidate && standbyDb && standbyDb !== requestedDb) {
+        try {
+          const found = await findStudent(identifier, code, standbyDb, {
+            indexOnly: !shouldAttemptStandbyFailover,
+          });
+          if (shouldAttemptStandbyFailover || found) {
+            successfulDbLookups += 1;
+          }
+          if (found) {
+            candidate = found;
+            activeDb = standbyDb;
+            activeDbId = standbyDbId;
+          }
+        } catch (dbErr: any) {
+          const classified = classifyReplicationError(dbErr);
+          dbErrors.push(`${classified.category}:${classified.sanitizedMessage}`);
+          console.warn("[portal-access-login] Standby lookup error:", classified.category);
         }
       }
 
       if (!candidate && successfulDbLookups === 0) {
         const quotaExhausted = dbErrors.some((e) =>
-          /resource[-_ ]?exhausted|quota/i.test(String(e))
+          /quota_|resource[-_ ]?exhausted|quota/i.test(String(e))
         );
         console.error("[portal-access-login] All Firestore database lookups failed:", dbErrors);
         return {
@@ -669,6 +722,15 @@ export const handler: Handler = async (event) => {
       if (!storedAccessHash && legacyCode) updates.accessCodeHash = hashAccessCode(legacyCode);
       await snap.ref.set(updates, { merge: true });
 
+      const replicatedItems: Array<{ collection: string; documentId: string; operation: "update"; reason: string }> = [
+        {
+          collection: snap.ref.parent.id || "individualStudents",
+          documentId: recordId,
+          operation: "update",
+          reason: "portal_access_login_link_student",
+        },
+      ];
+
       // Also sync firebaseUid/userId to the sibling collection doc if it exists so
       // Firestore security rules (isOwnStudent) allow seamless reads on StudentDashboard & Exams.
       if (candidate.sourceCollection !== "users") {
@@ -678,6 +740,12 @@ export const handler: Handler = async (event) => {
           const sibSnap = await activeDb.collection(siblingCollection).doc(recordId).get();
           if (sibSnap.exists) {
             await sibSnap.ref.set(updates, { merge: true });
+            replicatedItems.push({
+              collection: siblingCollection,
+              documentId: recordId,
+              operation: "update",
+              reason: "portal_access_login_link_sibling",
+            });
           }
         } catch {}
       }
@@ -700,7 +768,13 @@ export const handler: Handler = async (event) => {
         updatedAt: new Date(),
       };
       await activeDb.collection("users").doc(uid).set(userPayload, { merge: true });
-      const collectionName = snap.ref.parent.id || "individualStudents";
+      replicatedItems.push({
+        collection: "users",
+        documentId: uid,
+        operation: "update",
+        reason: "portal_access_login_link_user",
+      });
+
       const mergedStudentRecord = { ...profile, ...updates };
       const accessIndexEntry = buildServerStudentAccessIndexEntry(recordId, {
         ...mergedStudentRecord,
@@ -708,22 +782,33 @@ export const handler: Handler = async (event) => {
       });
       if (accessIndexEntry) {
         await Promise.all(
-          allDbs.flatMap((targetDb) =>
-            accessIndexEntry.codeHashes.map((h) =>
-              targetDb
-                .collection("studentAccessIndex")
-                .doc(h)
-                .set(accessIndexEntry.payload, { merge: true })
-                .catch(() => undefined)
-            )
+          accessIndexEntry.codeHashes.map((h) =>
+            activeDb.collection("studentAccessIndex").doc(h).set(accessIndexEntry.payload, { merge: true })
           )
         );
-      }
-      for (const otherDb of allDbs) {
-        if (otherDb !== activeDb) {
-          await otherDb.collection("users").doc(uid).set(userPayload, { merge: true }).catch(() => undefined);
-          await otherDb.collection(collectionName).doc(recordId).set(mergedStudentRecord, { merge: true }).catch(() => undefined);
+        for (const h of accessIndexEntry.codeHashes) {
+          replicatedItems.push({
+            collection: "studentAccessIndex",
+            documentId: h,
+            operation: "update",
+            reason: "portal_access_login_refresh_index",
+          });
         }
+      }
+
+      // Enqueue reliable incremental replication from authoritative primary -> secondary replica
+      const { primaryDb, secondaryDb } = getAdminDbPair();
+      if (activeDbId === primaryDbId && primaryDb) {
+        await replicateAlreadyCommittedPrimaryItems({
+          primaryDb,
+          secondaryDb,
+          primaryDbId,
+          secondaryDbId,
+          items: replicatedItems,
+          actorUid: uid,
+        }).catch((repErr) => {
+          console.warn("[portal-access-login] Incremental replication enqueue warning:", repErr?.message || String(repErr));
+        });
       }
 
       response = {

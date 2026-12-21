@@ -1,24 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc, setDoc, collection, getDocs, query, limit, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, getDocs, query, limit, serverTimestamp } from 'firebase/firestore';
 import {
   db,
   auth,
+  AUTHORITATIVE_PRIMARY_DATABASE_ID,
   DEFAULT_DATABASE_ID,
   LEGACY_NAMED_DATABASE_ID,
+  SECONDARY_REPLICA_DATABASE_ID,
   getActiveDatabaseId,
   setActiveDatabaseId,
-  getFirestoreById,
   getDatabaseHeaders
 } from '../../lib/firebase';
 import {
-  SYNC_COLLECTION_GROUPS,
-  getCollectionsForGroups,
-  runClientMirrorSync,
-  type MirrorSyncDirection,
-  type MirrorSyncSummary,
-  type CollectionSyncResult
+  ALL_SYNC_COLLECTIONS,
+  type AccessIndexRebuildPageResponse,
+  type ReconciliationCostEstimate,
+  type ReconciliationPageResponse,
+  type ReplicationHealthResponse,
 } from '../../lib/databaseSync';
-import { syncStudentsBatchToAccessIndex } from '../../lib/studentAccessIndex';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
   Loader2,
@@ -102,24 +101,28 @@ const AdminSettings: React.FC = () => {
 
   // Database Sync State
   const activeDbId = getActiveDatabaseId();
-  const [syncingLegacyDb, setSyncingLegacyDb] = useState(false);
-  const [syncProgress, setSyncProgress] = useState<{ current: number; total: number; collection: string } | null>(null);
-  const [selectedSyncGroups, setSelectedSyncGroups] = useState<string[]>(
-    SYNC_COLLECTION_GROUPS.map((g) => g.id)
-  );
-  const [includeAuthRecovery, setIncludeAuthRecovery] = useState(false);
-  const [lastSyncSummary, setLastSyncSummary] = useState<MirrorSyncSummary | null>(null);
-  const [showSyncDetails, setShowSyncDetails] = useState(false);
   const [legacySyncResult, setLegacySyncResult] = useState<{ success: boolean; message: string } | null>(null);
-  const [rebuildingIndex, setRebuildingIndex] = useState(false);
   const [checkingDbStatus, setCheckingDbStatus] = useState(false);
-  const [dbStatusRows, setDbStatusRows] = useState<Array<{
-    collection: string;
-    defaultCount: number;
-    legacyCount: number;
-    defaultQuotaHit?: boolean;
-    legacyQuotaHit?: boolean;
-  }> | null>(null);
+  const [replicationHealth, setReplicationHealth] = useState<ReplicationHealthResponse['health'] | null>(null);
+  const [processingOutbox, setProcessingOutbox] = useState(false);
+  const [togglingPause, setTogglingPause] = useState(false);
+  const [retryingFailed, setRetryingFailed] = useState(false);
+  const [inspectingQueue, setInspectingQueue] = useState(false);
+  const [queueSnapshot, setQueueSnapshot] = useState<{
+    pending: Array<Record<string, any>>;
+    deadLetter: Array<Record<string, any>>;
+    conflicts: Array<Record<string, any>>;
+  } | null>(null);
+  const [reconcileCollection, setReconcileCollection] = useState<string>('individualStudents');
+  const [estimatingReconcile, setEstimatingReconcile] = useState(false);
+  const [reconcileEstimate, setReconcileEstimate] = useState<ReconciliationCostEstimate | null>(null);
+  const [runningReconcile, setRunningReconcile] = useState(false);
+  const [confirmReconcileRepairs, setConfirmReconcileRepairs] = useState(false);
+  const [reconcilePageResult, setReconcilePageResult] = useState<ReconciliationPageResponse | null>(null);
+  const [rebuildSourceCollection, setRebuildSourceCollection] = useState<'individualStudents' | 'students'>('individualStudents');
+  const [confirmAccessRebuild, setConfirmAccessRebuild] = useState(false);
+  const [rebuildingIndex, setRebuildingIndex] = useState(false);
+  const [rebuildPageResult, setRebuildPageResult] = useState<AccessIndexRebuildPageResponse | null>(null);
 
   // Channel Edit / Add Modal State
   const [channelModal, setChannelModal] = useState<ChannelEditTarget | null>(null);
@@ -446,311 +449,251 @@ const AdminSettings: React.FC = () => {
   };
 
 
-  const toggleSyncGroup = (groupId: string) => {
-    setSelectedSyncGroups((prev) =>
-      prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
-    );
-  };
-
-  const handleMirrorSyncDatabases = async (direction: MirrorSyncDirection = 'both') => {
-    const collections = getCollectionsForGroups(selectedSyncGroups);
-    if (selectedSyncGroups.length === 0 || collections.length === 0) {
-      setLegacySyncResult({
-        success: false,
-        message: 'Select at least one data group to mirror before running sync.'
-      });
-      return;
+  const callAdminDatabaseSync = async (bodyPayload: Record<string, unknown>) => {
+    if (!auth.currentUser) {
+      throw new Error('Super Admin authentication is required for database operations.');
     }
-
-    setSyncingLegacyDb(true);
-    setLegacySyncResult(null);
-    setLastSyncSummary(null);
-    setSyncProgress({ current: 0, total: collections.length, collection: 'Preparing...' });
-
-    try {
-      let recoveredFromAuth = 0;
-      if (includeAuthRecovery && auth.currentUser) {
-        try {
-          const token = await auth.currentUser.getIdToken();
-          const res = await fetch('/.netlify/functions/admin-students-directory', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-              ...getDatabaseHeaders()
-            }
-          });
-          if (res.ok) {
-            const payload = await res.json().catch(() => ({}));
-            recoveredFromAuth = Number(payload.recoveredCount || 0);
-          }
-        } catch {
-          // ignore if Netlify function unavailable in preview
-        }
-      }
-
-      // Prefer server-side Admin SDK mirror sync so server-only collections (jdiExams, jdiExamAttempts,
-      // jdiQuestionBank, studentAccessIndex, schoolPasscodes) mirror 100% faithfully without rules blocks.
-      let summary: MirrorSyncSummary | null = null;
-      let usedServerSync = false;
-
-      if (auth.currentUser) {
-        try {
-          const token = await auth.currentUser.getIdToken();
-          const CHUNK_SIZE = 4;
-          const allResults: CollectionSyncResult[] = [];
-          const allErrors: string[] = [];
-          let totalCopiedDef = 0;
-          let totalCopiedLeg = 0;
-          let totalMerged = 0;
-          let totalSkipped = 0;
-          let totalCheckedDocs = 0;
-          let hitQuota = false;
-          let serverAvailable = true;
-
-          for (let i = 0; i < collections.length; i += CHUNK_SIZE) {
-            const batchCols = collections.slice(i, i + CHUNK_SIZE);
-            setSyncProgress({
-              current: Math.min(i + batchCols.length, collections.length),
-              total: collections.length,
-              collection: `${batchCols[0]}${batchCols.length > 1 ? ` (+${batchCols.length - 1})` : ''}`,
-            });
-
-            const res = await fetch('/.netlify/functions/admin-database-sync', {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                ...getDatabaseHeaders(),
-              },
-              body: JSON.stringify({
-                action: 'mirror',
-                direction,
-                collections: batchCols,
-              }),
-            });
-
-            const payload = await res.json().catch(() => ({}));
-            if (res.status === 404 || res.status === 503 || payload?.fallback) {
-              serverAvailable = false;
-              break;
-            }
-            if (!res.ok) {
-              throw new Error(payload?.error || `Server sync failed (${res.status})`);
-            }
-
-            usedServerSync = true;
-            totalCopiedDef += Number(payload.copiedToDefault || 0);
-            totalCopiedLeg += Number(payload.copiedToLegacy || 0);
-            totalMerged += Number(payload.mergedCount || 0);
-            totalSkipped += Number(payload.skippedIdentical || 0);
-            totalCheckedDocs += Number(payload.checkedDocs || 0);
-            if (Array.isArray(payload.collectionResults)) {
-              allResults.push(...payload.collectionResults);
-            }
-            if (Array.isArray(payload.errors)) {
-              allErrors.push(...payload.errors);
-            }
-            if (payload.quotaHit) {
-              hitQuota = true;
-              break;
-            }
-          }
-
-          if (serverAvailable && usedServerSync) {
-            summary = {
-              copiedToDefault: totalCopiedDef,
-              copiedToLegacy: totalCopiedLeg,
-              mergedCount: totalMerged,
-              skippedIdentical: totalSkipped,
-              checkedDocs: totalCheckedDocs,
-              collectionsChecked: allResults.length,
-              totalCollections: collections.length,
-              collectionResults: allResults,
-              errors: allErrors,
-              quotaHit: hitQuota,
-            };
-          }
-        } catch (serverErr: any) {
-          console.warn('[AdminSettings] Server mirror sync unavailable, falling back to client sync:', serverErr);
-        }
-      }
-
-      if (!summary) {
-        const { getDocsFromCache } = await import('firebase/firestore');
-        const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
-        const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
-
-        summary = await runClientMirrorSync({
-          defaultDb: defaultFirestore,
-          legacyDb: legacyFirestore,
-          direction,
-          collections,
-          collectionFn: collection,
-          docFn: doc,
-          getDocsFn: getDocs,
-          getDocsFromCacheFn: getDocsFromCache,
-          writeBatchFn: writeBatch,
-          onProgress: (p) => setSyncProgress(p)
-        });
-      }
-
-      setLastSyncSummary(summary);
-      const changedCollections = summary.collectionResults
-        .filter((r) => r.copiedToDefault > 0 || r.copiedToLegacy > 0 || r.mergedCount > 0)
-        .map((r) => `${r.collection}: +${r.copiedToDefault}→def/+${r.copiedToLegacy}→ai`);
-
-      const authSuffix = includeAuthRecovery ? ` Verified ${recoveredFromAuth} Auth account(s).` : '';
-      const modeTag = usedServerSync ? 'Server-side full sync' : 'Client-side sync';
-      const errorSuffix =
-        summary.errors.length > 0
-          ? ` ${summary.errors.length} collection warning(s) occurred.`
-          : '';
-
-      if (summary.quotaHit) {
-        setLegacySyncResult({
-          success: false,
-          message: `${modeTag} paused due to daily Firestore read quota after checking ${summary.collectionsChecked}/${summary.totalCollections} collections. Saved ${summary.copiedToDefault} -> (default) and ${summary.copiedToLegacy} -> AI Shared before stopping.${errorSuffix}`
-        });
-      } else if (
-        summary.copiedToDefault > 0 ||
-        summary.copiedToLegacy > 0 ||
-        summary.mergedCount > 0 ||
-        recoveredFromAuth > 0
-      ) {
-        setLegacySyncResult({
-          success: summary.errors.length === 0,
-          message: `${modeTag} finished across ${summary.collectionsChecked} collections (${summary.checkedDocs} unique docs). Copied ${summary.copiedToDefault} -> (default), ${summary.copiedToLegacy} -> AI Shared Quota, merged ${summary.mergedCount} conflict(s), skipped ${summary.skippedIdentical} identical.${changedCollections.length > 0 ? ` [${changedCollections.slice(0, 6).join(', ')}${changedCollections.length > 6 ? '…' : ''}]` : ''}${authSuffix}${errorSuffix}`
-        });
-      } else {
-        setLegacySyncResult({
-          success: summary.errors.length === 0,
-          message: `${modeTag}: both databases are identical across all ${summary.skippedIdentical} checked document(s) in ${summary.collectionsChecked} collections.${authSuffix}${errorSuffix}`
-        });
-      }
-    } catch (err: any) {
-      const msg = String(err?.message || err || '');
-      const isQuota = msg.toLowerCase().includes('quota') || err?.code === 'resource-exhausted';
-      setLegacySyncResult({
-        success: false,
-        message: isQuota
-          ? 'Daily Firestore quota is temporarily exhausted. Switch to the standby database or retry after the Midnight PT (8:00 AM WAT) reset.'
-          : `Database sync warning: ${msg}`
-      });
-    } finally {
-      setSyncingLegacyDb(false);
-      setSyncProgress(null);
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch('/.netlify/functions/admin-database-sync', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...getDatabaseHeaders(),
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.error || `Database sync request failed (${res.status})`);
     }
-  };
-
-  const handleRebuildStudentAccessDirectory = async () => {
-    setRebuildingIndex(true);
-    setLegacySyncResult(null);
-    try {
-      if (auth.currentUser) {
-        const token = await auth.currentUser.getIdToken();
-        const res = await fetch('/.netlify/functions/admin-database-sync', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            ...getDatabaseHeaders(),
-          },
-          body: JSON.stringify({ action: 'rebuild_student_access_index' }),
-        });
-        const payload = await res.json().catch(() => ({}));
-        if (res.ok && !payload.fallback) {
-          setLegacySyncResult({
-            success: Boolean(payload.ok),
-            message: `Student Access Directory synchronized: indexed ${payload.indexedStudents || 0} student(s) (${payload.hashDocsPrepared || 0} login hashes written: ${payload.wroteDefault || 0} -> (default), ${payload.wroteLegacy || 0} -> AI Shared Quota).${payload.quotaHit ? ' One database hit daily quota.' : ''}`,
-          });
-          return;
-        }
-      }
-
-      // Client fallback (syncs active & standby databases directly)
-      const defaultFirestore = getFirestoreById(DEFAULT_DATABASE_ID);
-      const legacyFirestore = getFirestoreById(LEGACY_NAMED_DATABASE_ID);
-      const merged = new Map<string, Record<string, any>>();
-      for (const targetDb of [db, defaultFirestore === db ? legacyFirestore : defaultFirestore]) {
-        for (const colName of ['individualStudents', 'students'] as const) {
-          const snap = await getDocs(collection(targetDb, colName)).catch(() => null);
-          snap?.docs.forEach((d) => {
-            const prev = merged.get(d.id) || {};
-            const next = d.data() || {};
-            merged.set(d.id, {
-              ...prev,
-              ...next,
-              accessCode: next.accessCode || prev.accessCode || next.passcode || prev.passcode || '',
-              accessCodeHash: next.accessCodeHash || prev.accessCodeHash || '',
-              username: next.username || prev.username || '',
-            });
-          });
-        }
-      }
-      const studentList = Array.from(merged.entries()).map(([id, data]) => ({ id, data }));
-      const syncedCount = await syncStudentsBatchToAccessIndex(defaultFirestore, studentList, {
-        force: true,
-        standbyDb: legacyFirestore,
-      });
-      setLegacySyncResult({
-        success: true,
-        message: `Student Access Directory synchronized across both databases for ${syncedCount} student(s).`,
-      });
-    } catch (err: any) {
-      setLegacySyncResult({
-        success: false,
-        message: err?.message || 'Unable to synchronize student access directory.',
-      });
-    } finally {
-      setRebuildingIndex(false);
-    }
+    return payload;
   };
 
   const handleCheckDbStatus = async () => {
     setCheckingDbStatus(true);
     setLegacySyncResult(null);
     try {
-      if (auth.currentUser) {
-        const token = await auth.currentUser.getIdToken();
-        const res = await fetch('/.netlify/functions/admin-database-sync', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            ...getDatabaseHeaders(),
-          },
-          body: JSON.stringify({ action: 'status' }),
-        });
-        const payload = await res.json().catch(() => ({}));
-        if (res.ok && Array.isArray(payload.counts)) {
-          setDbStatusRows(payload.counts);
-          if (payload.defaultQuotaHit || payload.legacyQuotaHit) {
-            const which =
-              payload.defaultQuotaHit && payload.legacyQuotaHit
-                ? 'both databases'
-                : payload.defaultQuotaHit
-                ? '(default)'
-                : 'AI Shared Quota';
-            setLegacySyncResult({
-              success: false,
-              message: `Daily Firestore quota alert detected on ${which}. Switch to the healthy database or wait for the Midnight PT (8:00 AM WAT) reset.`,
-            });
-          }
-          return;
+      const payload = await callAdminDatabaseSync({ action: 'status' });
+      if (payload?.health) {
+        setReplicationHealth(payload.health);
+        const h = payload.health;
+        if (h.inQuotaCooldown || h.lastQuotaError) {
+          setLegacySyncResult({
+            success: !h.inQuotaCooldown,
+            message: h.inQuotaCooldown
+              ? `Replica is in quota cooldown (${h.lastQuotaErrorCategory || 'quota'}) until ${new Date(h.quotaCooldownUntil).toLocaleTimeString()}. Pending events remain safely queued.`
+              : `Health refreshed. Pending: ${h.counts.pending}, Failed/Dead-letter: ${h.counts.deadLetter}, Unresolved conflicts: ${h.counts.unresolvedConflicts}.`,
+          });
+        } else {
+          setLegacySyncResult({
+            success: Boolean(h.primary.available),
+            message: `Health refreshed. Primary: ${h.primary.available ? 'Online' : 'Unavailable'} · Secondary: ${h.secondary.available ? 'Online' : 'Unavailable'} · Pending events: ${h.counts.pending}.`,
+          });
         }
       }
+    } catch (err: any) {
       setLegacySyncResult({
         success: false,
-        message: 'Live server count verification requires the live deployment endpoint.',
+        message: err?.message || 'Could not load database replication health.',
+      });
+    } finally {
+      setCheckingDbStatus(false);
+    }
+  };
+
+  const handleProcessOutboxBatch = async () => {
+    setProcessingOutbox(true);
+    setLegacySyncResult(null);
+    try {
+      const payload = await callAdminDatabaseSync({ action: 'process_outbox', maxEvents: 25, timeBudgetMs: 7500 });
+      const s = payload?.summary;
+      setLegacySyncResult({
+        success: !s?.haltedByQuota && !s?.haltedByUnavailable,
+        message: s?.skippedReason
+          ? `Outbox run skipped: ${s.skippedReason}`
+          : `Processed ${s?.processed || 0} outbox event(s): ${s?.completed || 0} completed (${s?.skippedIdentical || 0} identical skipped, ${s?.deleted || 0} deleted), ${s?.retried || 0} scheduled for retry, ${s?.deadLettered || 0} dead-lettered.${s?.haltedByQuota ? ' Halted early due to quota protection.' : ''}`,
+      });
+      await handleCheckDbStatus();
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to process replication outbox.',
+      });
+    } finally {
+      setProcessingOutbox(false);
+    }
+  };
+
+  const handleToggleReplicationPause = async () => {
+    setTogglingPause(true);
+    setLegacySyncResult(null);
+    try {
+      const nextPause = !replicationHealth?.paused;
+      await callAdminDatabaseSync({
+        action: nextPause ? 'pause_replication' : 'resume_replication',
+        reason: nextPause ? 'Paused by Super Admin in Admin Settings' : undefined,
+        clearCooldown: !nextPause,
+      });
+      setLegacySyncResult({
+        success: true,
+        message: nextPause
+          ? 'Background incremental replication paused. New primary writes will queue safely in the outbox.'
+          : 'Incremental replication resumed and quota cooldown cleared.',
+      });
+      await handleCheckDbStatus();
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to update replication pause state.',
+      });
+    } finally {
+      setTogglingPause(false);
+    }
+  };
+
+  const handleRetryFailedEvents = async () => {
+    setRetryingFailed(true);
+    setLegacySyncResult(null);
+    try {
+      const payload = await callAdminDatabaseSync({
+        action: 'retry_failed',
+        limit: 50,
+        includeDeadLetter: true,
+      });
+      setLegacySyncResult({
+        success: true,
+        message: `Re-queued ${payload.requeued || 0} event(s) (${payload.fromDeadLetter || 0} restored from dead-letter) for immediate retry.`,
+      });
+      await handleCheckDbStatus();
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to retry failed replication events.',
+      });
+    } finally {
+      setRetryingFailed(false);
+    }
+  };
+
+  const handleInspectQueue = async () => {
+    setInspectingQueue(true);
+    try {
+      const payload = await callAdminDatabaseSync({ action: 'inspect_queue', limit: 20 });
+      setQueueSnapshot({
+        pending: Array.isArray(payload.pending) ? payload.pending : [],
+        deadLetter: Array.isArray(payload.deadLetter) ? payload.deadLetter : [],
+        conflicts: Array.isArray(payload.conflicts) ? payload.conflicts : [],
       });
     } catch (err: any) {
       setLegacySyncResult({
         success: false,
-        message: err?.message || 'Could not check database counts.',
+        message: err?.message || 'Unable to inspect replication queue.',
       });
     } finally {
-      setCheckingDbStatus(false);
+      setInspectingQueue(false);
+    }
+  };
+
+  const handleEstimateReconciliation = async () => {
+    setEstimatingReconcile(true);
+    setReconcileEstimate(null);
+    setReconcilePageResult(null);
+    try {
+      const payload = await callAdminDatabaseSync({
+        action: 'estimate_reconciliation',
+        collections: [reconcileCollection],
+      });
+      if (payload?.estimate) {
+        setReconcileEstimate(payload.estimate);
+      }
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to estimate reconciliation cost.',
+      });
+    } finally {
+      setEstimatingReconcile(false);
+    }
+  };
+
+  const handleRunReconciliationPage = async (applyRepairs: boolean, resumeFromCursor?: string | null, resumeJobId?: string | null) => {
+    if (applyRepairs && !confirmReconcileRepairs) {
+      setLegacySyncResult({
+        success: false,
+        message: 'Confirm reconciliation repairs using the checkbox before applying changes.',
+      });
+      return;
+    }
+    setRunningReconcile(true);
+    setLegacySyncResult(null);
+    try {
+      const payload = await callAdminDatabaseSync({
+        action: 'reconcile_page',
+        collection: reconcileCollection,
+        pageSize: 50,
+        cursor: resumeFromCursor || null,
+        jobId: resumeJobId || null,
+        dryRun: !applyRepairs,
+        applyRepairs,
+        confirmReconciliation: applyRepairs && confirmReconcileRepairs,
+      });
+      if (payload?.page) {
+        setReconcilePageResult(payload.page);
+        const p: ReconciliationPageResponse = payload.page;
+        setLegacySyncResult({
+          success: !p.haltedByQuota && !p.error,
+          message: p.haltedByQuota
+            ? `Reconciliation page halted cleanly due to quota protection. Checkpoint saved (${p.jobId}).`
+            : `${p.dryRun ? 'Dry-run' : 'Repair'} page on "${p.collection}": checked ${p.processedOnPage} doc(s), ${p.identicalCount} identical, ${p.missingOnSecondary.length} missing on replica, ${p.driftedDocIds.length} drifted${!p.dryRun ? `, ${p.repairedCount} repaired` : ''}.${p.completed ? ' Collection scan complete.' : ' Click Next Page to continue.'}`,
+        });
+      }
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Controlled reconciliation failed.',
+      });
+    } finally {
+      setRunningReconcile(false);
+    }
+  };
+
+  const handleRebuildStudentAccessDirectory = async (resumeCursor?: string | null, resumeJobId?: string | null) => {
+    if (!confirmAccessRebuild) {
+      setLegacySyncResult({
+        success: false,
+        message: 'Please check the confirmation box before running paginated student access directory rebuild.',
+      });
+      return;
+    }
+    setRebuildingIndex(true);
+    setLegacySyncResult(null);
+    try {
+      const payload = await callAdminDatabaseSync({
+        action: 'rebuild_student_access_index',
+        sourceCollection: rebuildSourceCollection,
+        pageSize: 50,
+        cursor: resumeCursor || null,
+        jobId: resumeJobId || null,
+        confirmRebuild: true,
+      });
+      if (payload?.page) {
+        const p: AccessIndexRebuildPageResponse = payload.page;
+        setRebuildPageResult(p);
+        setLegacySyncResult({
+          success: !p.haltedByQuota && !p.error,
+          message: p.haltedByQuota
+            ? `Access directory rebuild paused due to quota protection. Resume from checkpoint ${p.jobId}.`
+            : `Indexed ${p.indexedPrimary} student(s) from "${p.sourceCollection}" (${p.replicatedToSecondary} synced to replica, ${p.queuedForSecondary} queued).${p.completed ? ' Collection completed.' : ' Click Next Page to continue.'}`,
+        });
+      }
+    } catch (err: any) {
+      setLegacySyncResult({
+        success: false,
+        message: err?.message || 'Unable to run server-side student access directory rebuild.',
+      });
+    } finally {
+      setRebuildingIndex(false);
     }
   };
 
@@ -1731,7 +1674,7 @@ const AdminSettings: React.FC = () => {
               </div>
             </section>
 
-            {/* Dual-Database Failover & Mirror Sync */}
+            {/* Dual-Database Failover & Incremental Outbox Replication */}
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
               <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
                 {/* Left Column */}
@@ -1741,51 +1684,86 @@ const AdminSettings: React.FC = () => {
                   </div>
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Database Failover &amp; Sync
+                      Database Replication &amp; Failover
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                      Switch your active Firestore database immediately, run non-destructive two-way mirror sync across all app data groups, or export student credentials.
+                      Incremental outbox replication keeps the secondary replica synchronized without full-collection scans. Switching active session routing never changes authoritative primary ownership.
                     </p>
-                    <div className="mt-2.5 text-xs text-slate-600 dark:text-slate-300">
-                      Active:{' '}
-                      <span className="font-mono font-semibold text-[#14284B] dark:text-white">
-                        {activeDbId === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
-                      </span>
+                    <div className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                      <div>
+                        Authoritative Primary:{' '}
+                        <span className="font-mono font-semibold text-[#14284B] dark:text-white">
+                          {AUTHORITATIVE_PRIMARY_DATABASE_ID === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
+                        </span>
+                      </div>
+                      <div>
+                        Secondary Replica:{' '}
+                        <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                          {SECONDARY_REPLICA_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'AI Shared Quota' : '(default)'}
+                        </span>
+                      </div>
+                      <div>
+                        Active Session DB:{' '}
+                        <span className="font-mono font-semibold text-[#14284B] dark:text-white">
+                          {activeDbId === DEFAULT_DATABASE_ID ? '(default)' : 'AI Shared Quota'}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Right Column */}
                 <div className="flex-1 min-w-0 space-y-4">
+                  {/* Outbox Controls */}
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleMirrorSyncDatabases('both')}
-                      disabled={syncingLegacyDb || rebuildingIndex}
+                      onClick={handleCheckDbStatus}
+                      disabled={checkingDbStatus}
                       className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {syncingLegacyDb ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                      <span>{syncingLegacyDb ? 'Mirroring Databases...' : 'Two-Way Mirror Sync'}</span>
+                      {checkingDbStatus ? <Loader2 size={14} className="animate-spin" /> : <Database size={14} />}
+                      <span>{checkingDbStatus ? 'Refreshing...' : 'Refresh Replication Health'}</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={handleRebuildStudentAccessDirectory}
-                      disabled={rebuildingIndex || syncingLegacyDb}
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      onClick={handleProcessOutboxBatch}
+                      disabled={processingOutbox}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#14284B] text-[#14284B] dark:text-slate-100 hover:bg-[#14284B]/5 disabled:opacity-50 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {rebuildingIndex ? <Loader2 size={14} className="animate-spin" /> : <Shield size={14} />}
-                      <span>{rebuildingIndex ? 'Syncing Access Codes...' : 'Sync Student Access Directory'}</span>
+                      {processingOutbox ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                      <span>{processingOutbox ? 'Processing Batch...' : 'Process Outbox Batch (Max 25)'}</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={handleCheckDbStatus}
-                      disabled={checkingDbStatus || syncingLegacyDb}
+                      onClick={handleToggleReplicationPause}
+                      disabled={togglingPause}
                       className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      {checkingDbStatus ? <Loader2 size={14} className="animate-spin" /> : <Database size={14} />}
-                      <span>{checkingDbStatus ? 'Checking...' : 'Check DB Counts & Quota'}</span>
+                      {togglingPause ? <Loader2 size={14} className="animate-spin" /> : <Shield size={14} />}
+                      <span>{replicationHealth?.paused ? 'Resume Replication' : 'Pause Replication'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRetryFailedEvents}
+                      disabled={retryingFailed}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {retryingFailed ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                      <span>Retry Failed / Dead-Letter</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleInspectQueue}
+                      disabled={inspectingQueue}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {inspectingQueue ? <Loader2 size={14} className="animate-spin" /> : <Eye size={14} />}
+                      <span>Inspect Queue</span>
                     </button>
 
                     <button
@@ -1798,154 +1776,243 @@ const AdminSettings: React.FC = () => {
                     </button>
                   </div>
 
-                  {dbStatusRows && (
-                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-                      <table className="w-full text-[11px] text-left">
-                        <thead>
-                          <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                            <th className="py-1.5 pr-3 font-semibold">Collection</th>
-                            <th className="py-1.5 px-3 font-semibold">(default)</th>
-                            <th className="py-1.5 px-3 font-semibold">AI Shared Quota</th>
-                            <th className="py-1.5 pl-3 font-semibold">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {dbStatusRows.map((row) => {
-                            const matched =
-                              row.defaultCount >= 0 &&
-                              row.legacyCount >= 0 &&
-                              row.defaultCount === row.legacyCount;
-                            return (
-                              <tr key={row.collection}>
-                                <td className="py-1.5 pr-3 font-mono text-slate-800 dark:text-slate-200">
-                                  {row.collection}
-                                </td>
-                                <td className="py-1.5 px-3 font-mono">
-                                  {row.defaultQuotaHit ? (
-                                    <span className="text-[#B91C1C] font-semibold">Quota Hit</span>
-                                  ) : row.defaultCount >= 0 ? (
-                                    row.defaultCount
-                                  ) : (
-                                    '—'
-                                  )}
-                                </td>
-                                <td className="py-1.5 px-3 font-mono">
-                                  {row.legacyQuotaHit ? (
-                                    <span className="text-[#B91C1C] font-semibold">Quota Hit</span>
-                                  ) : row.legacyCount >= 0 ? (
-                                    row.legacyCount
-                                  ) : (
-                                    '—'
-                                  )}
-                                </td>
-                                <td className="py-1.5 pl-3 font-semibold">
-                                  {row.defaultQuotaHit || row.legacyQuotaHit ? (
-                                    <span className="text-[#B91C1C]">Quota Reached</span>
-                                  ) : matched ? (
-                                    <span className="text-[#14284B] dark:text-slate-200">In Sync</span>
-                                  ) : (
-                                    <span className="text-[#B91C1C]">Needs Sync</span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                  {/* Lightweight Replication Health Summary */}
+                  {replicationHealth && (
+                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-2.5 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[10px] uppercase text-slate-500 font-semibold">Pending Queue</div>
+                          <div className="text-base font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                            {replicationHealth.counts.pending}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[10px] uppercase text-slate-500 font-semibold">Dead-Letter</div>
+                          <div className="text-base font-bold font-mono text-[#B91C1C] mt-0.5">
+                            {replicationHealth.counts.deadLetter}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[10px] uppercase text-slate-500 font-semibold">Conflicts</div>
+                          <div className="text-base font-bold font-mono text-amber-600 dark:text-amber-400 mt-0.5">
+                            {replicationHealth.counts.unresolvedConflicts}
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[10px] uppercase text-slate-500 font-semibold">Replication Lag</div>
+                          <div className="text-base font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                            {replicationHealth.replicationLagMs > 0
+                              ? `${Math.round(replicationHealth.replicationLagMs / 1000)}s`
+                              : '0s'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                        <div>
+                          Primary: <span className="font-semibold">{replicationHealth.primary.available ? 'Available' : `Unavailable (${replicationHealth.primary.errorCategory || 'error'})`}</span>
+                        </div>
+                        <div>
+                          Secondary: <span className="font-semibold">{replicationHealth.secondary.available ? 'Available' : `Unavailable (${replicationHealth.secondary.errorCategory || 'error'})`}</span>
+                        </div>
+                        <div>
+                          Replication State: <span className="font-semibold">{replicationHealth.paused ? 'Paused' : replicationHealth.inQuotaCooldown ? 'Quota Cooldown' : 'Active'}</span>
+                        </div>
+                        <div>
+                          Last Successful Sync: <span className="font-mono">{replicationHealth.lastSuccessfulReplicationAt ? new Date(replicationHealth.lastSuccessfulReplicationAt).toLocaleString() : 'Never recorded'}</span>
+                        </div>
+                        {replicationHealth.lastQuotaError && (
+                          <div className="sm:col-span-2 text-[#B91C1C]">
+                            Last Quota Alert ({replicationHealth.lastQuotaErrorCategory || 'quota'}): {replicationHealth.lastQuotaError}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
-                  {/* Scope selector so admins can sync all groups or minimize reads by selecting specific groups */}
-                  <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                        Sync Scope ({selectedSyncGroups.length}/{SYNC_COLLECTION_GROUPS.length} groups · {getCollectionsForGroups(selectedSyncGroups).length} collections)
-                      </span>
-                      <div className="flex items-center gap-3 text-[11px] font-semibold">
+                  {/* Queue Inspection Table */}
+                  {queueSnapshot && (
+                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                          Queue Inspector ({queueSnapshot.pending.length} pending · {queueSnapshot.deadLetter.length} dead-letter · {queueSnapshot.conflicts.length} conflicts)
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setSelectedSyncGroups(SYNC_COLLECTION_GROUPS.map((g) => g.id))}
-                          className="text-[#14284B] dark:text-slate-200 hover:underline cursor-pointer"
+                          onClick={() => setQueueSnapshot(null)}
+                          className="text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
                         >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSyncGroups(['identity', 'billing', 'academic'])}
-                          className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
-                        >
-                          Core Only
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSyncGroups([])}
-                          className="text-[#B91C1C] hover:underline cursor-pointer"
-                        >
-                          Clear
+                          Close
                         </button>
                       </div>
+                      {queueSnapshot.pending.length === 0 && queueSnapshot.deadLetter.length === 0 && queueSnapshot.conflicts.length === 0 ? (
+                        <p className="text-slate-500">Outbox queue, dead-letter queue, and conflict log are empty.</p>
+                      ) : (
+                        <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                          {queueSnapshot.pending.map((item) => (
+                            <div key={item.eventId} className="py-1.5 flex items-center justify-between gap-2">
+                              <span className="font-mono truncate">{item.collection}/{item.documentId} ({item.operation})</span>
+                              <span className="text-slate-500 shrink-0">status: {item.status} · attempts: {item.attemptCount}</span>
+                            </div>
+                          ))}
+                          {queueSnapshot.deadLetter.map((item) => (
+                            <div key={item.id} className="py-1.5 flex items-center justify-between gap-2 text-[#B91C1C]">
+                              <span className="font-mono truncate">DLQ: {item.collection}/{item.documentId}</span>
+                              <span className="shrink-0">{item.lastErrorCategory || 'error'}</span>
+                            </div>
+                          ))}
+                          {queueSnapshot.conflicts.map((item) => (
+                            <div key={item.id} className="py-1.5 flex items-center justify-between gap-2 text-amber-700 dark:text-amber-400">
+                              <span className="font-mono truncate">CONFLICT: {item.collection}/{item.documentId}</span>
+                              <span className="shrink-0">{Array.isArray(item.conflictingFields) ? item.conflictingFields.join(', ') : 'fields'}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                      {SYNC_COLLECTION_GROUPS.map((group) => {
-                        const checked = selectedSyncGroups.includes(group.id);
-                        return (
-                          <label
-                            key={group.id}
-                            className={`flex items-start gap-2 p-2 rounded-md border text-[11px] cursor-pointer transition-colors ${
-                              checked
-                                ? 'border-[#14284B] bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                                : 'border-slate-200 dark:border-slate-800 bg-transparent text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleSyncGroup(group.id)}
-                              className="mt-0.5 accent-[#14284B] cursor-pointer"
-                            />
-                            <span className="leading-snug">
-                              <span className="font-semibold block">{group.label}</span>
-                              <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {group.collections.length} collections
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
+                  )}
+
+                  {/* Controlled Single-Collection Paginated Reconciliation */}
+                  <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-3">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                        Controlled Single-Collection Reconciliation (Paginated · Max 50 Docs / Page)
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Full multi-collection mirroring is disabled to protect daily quota. Estimate cost with aggregation counts first, preview differences with dry-run, and confirm before repairing.
+                      </p>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 pt-1 cursor-pointer">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={reconcileCollection}
+                        onChange={(e) => {
+                          setReconcileCollection(e.target.value);
+                          setReconcileEstimate(null);
+                          setReconcilePageResult(null);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-100"
+                      >
+                        {ALL_SYNC_COLLECTIONS.map((col) => (
+                          <option key={col} value={col}>
+                            {col}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={handleEstimateReconciliation}
+                        disabled={estimatingReconcile || runningReconcile}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        {estimatingReconcile ? 'Estimating...' : 'Estimate Cost (count only)'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRunReconciliationPage(false)}
+                        disabled={runningReconcile}
+                        className="px-3 py-1.5 rounded-lg border border-[#14284B] text-[#14284B] dark:text-slate-100 hover:bg-[#14284B]/5 text-xs font-semibold cursor-pointer"
+                      >
+                        {runningReconcile ? 'Scanning Page...' : 'Run Dry-Run Page'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRunReconciliationPage(true)}
+                        disabled={runningReconcile || !confirmReconcileRepairs}
+                        className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Apply Repairs (This Page)
+                      </button>
+
+                      {reconcilePageResult && !reconcilePageResult.completed && reconcilePageResult.nextCursor && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRunReconciliationPage(
+                              !reconcilePageResult.dryRun,
+                              reconcilePageResult.nextCursor,
+                              reconcilePageResult.jobId
+                            )
+                          }
+                          disabled={runningReconcile}
+                          className="px-3 py-1.5 rounded-lg bg-[#14284B] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Next Page →
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={includeAuthRecovery}
-                        onChange={(e) => setIncludeAuthRecovery(e.target.checked)}
-                        className="accent-[#14284B] cursor-pointer"
+                        checked={confirmReconcileRepairs}
+                        onChange={(e) => setConfirmReconcileRepairs(e.target.checked)}
+                        className="accent-[#B91C1C] cursor-pointer"
                       />
-                      <span>Also scan Firebase Auth accounts for unlinked student profiles (uses extra reads)</span>
+                      <span>I confirm applying primary-to-secondary reconciliation writes for this single collection page.</span>
+                    </label>
+
+                    {reconcileEstimate && reconcileEstimate.collections[0] && (
+                      <div className="text-[11px] font-mono text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2">
+                        Estimated cost for {reconcileEstimate.collections[0].collection}: primary={reconcileEstimate.collections[0].primaryCount} docs, replica={reconcileEstimate.collections[0].secondaryCount} docs (~{reconcileEstimate.totalEstimatedDocReads} reads for full scan; each page reads ≤100 docs).
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Paginated Student Access Directory Rebuild (Server-Only) */}
+                  <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-2.5">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                      Paginated Student Access Directory Rebuild (Server-Only)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={rebuildSourceCollection}
+                        onChange={(e) => {
+                          setRebuildSourceCollection(e.target.value as 'individualStudents' | 'students');
+                          setRebuildPageResult(null);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-100"
+                      >
+                        <option value="individualStudents">individualStudents</option>
+                        <option value="students">students</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRebuildStudentAccessDirectory()}
+                        disabled={rebuildingIndex || !confirmAccessRebuild}
+                        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-40 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {rebuildingIndex ? <Loader2 size={13} className="animate-spin" /> : <Shield size={13} />}
+                        <span>{rebuildingIndex ? 'Indexing Page...' : 'Rebuild Access Directory Page (50)'}</span>
+                      </button>
+
+                      {rebuildPageResult && !rebuildPageResult.completed && rebuildPageResult.nextCursor && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRebuildStudentAccessDirectory(rebuildPageResult.nextCursor, rebuildPageResult.jobId)
+                          }
+                          disabled={rebuildingIndex}
+                          className="px-3 py-1.5 rounded-lg bg-[#14284B] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Next Page →
+                        </button>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmAccessRebuild}
+                        onChange={(e) => setConfirmAccessRebuild(e.target.checked)}
+                        className="accent-[#B91C1C] cursor-pointer"
+                      />
+                      <span>Confirm server-side paginated rebuild of zero-PII SHA-256 student login hashes.</span>
                     </label>
                   </div>
 
-                  {syncProgress && (
-                    <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 space-y-1.5">
-                      <div className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-200 font-medium">
-                        <span className="flex items-center gap-2">
-                          <Loader2 size={13} className="animate-spin text-[#14284B] dark:text-white" />
-                          <span>Checking <span className="font-mono">{syncProgress.collection}</span></span>
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {syncProgress.current}/{syncProgress.total}
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-sm overflow-hidden">
-                        <div
-                          className="h-full bg-[#14284B] transition-all duration-200"
-                          style={{
-                            width: `${syncProgress.total > 0 ? Math.min(100, Math.round((syncProgress.current / syncProgress.total) * 100)) : 0}%`
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
+                  {/* Active Session Failover Routing Cards */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div
                       className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
@@ -1959,36 +2026,22 @@ const AdminSettings: React.FC = () => {
                           <span className="text-xs font-bold font-mono text-slate-900 dark:text-white">
                             (default) — Standard Edition
                           </span>
-                          <span
-                            className={`text-[11px] font-bold uppercase tracking-wider ${
-                              activeDbId === DEFAULT_DATABASE_ID
-                                ? 'text-[#14284B] dark:text-white'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {activeDbId === DEFAULT_DATABASE_ID ? 'Active' : 'Standby'}
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-[#14284B] dark:text-white">
+                            {AUTHORITATIVE_PRIMARY_DATABASE_ID === DEFAULT_DATABASE_ID ? 'Primary' : 'Replica'} · {activeDbId === DEFAULT_DATABASE_ID ? 'Active' : 'Standby'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          Region nam5 • Independent 50k daily reads / 20k writes.
+                          Region nam5 • Authoritative primary store by default. Verify exact quota &amp; billing tier in Firebase Console.
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div>
                         <button
                           type="button"
                           disabled={activeDbId === DEFAULT_DATABASE_ID}
                           onClick={() => setActiveDatabaseId(DEFAULT_DATABASE_ID, true)}
                           className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                         >
-                          {activeDbId === DEFAULT_DATABASE_ID ? 'Currently Active' : 'Switch to (default)'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={syncingLegacyDb}
-                          onClick={() => handleMirrorSyncDatabases('legacy-to-default')}
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          Pull from AI Shared
+                          {activeDbId === DEFAULT_DATABASE_ID ? 'Currently Active Session DB' : 'Route Session to (default)'}
                         </button>
                       </div>
                     </div>
@@ -2005,21 +2058,15 @@ const AdminSettings: React.FC = () => {
                           <span className="text-xs font-bold font-mono text-slate-900 dark:text-white truncate">
                             AI Shared Quota (us-west1)
                           </span>
-                          <span
-                            className={`text-[11px] font-bold uppercase tracking-wider ${
-                              activeDbId === LEGACY_NAMED_DATABASE_ID
-                                ? 'text-[#14284B] dark:text-white'
-                                : 'text-slate-400'
-                            }`}
-                          >
-                            {activeDbId === LEGACY_NAMED_DATABASE_ID ? 'Active' : 'Standby'}
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                            {SECONDARY_REPLICA_DATABASE_ID === LEGACY_NAMED_DATABASE_ID ? 'Replica' : 'Primary'} · {activeDbId === LEGACY_NAMED_DATABASE_ID ? 'Active' : 'Standby'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          Enterprise Edition • Resets daily at Midnight PT (8:00 AM WAT).
+                          Enterprise Edition standby replica • Switching routes this browser session without altering primary authority or triggering bulk sync.
                         </p>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div>
                         <button
                           type="button"
                           disabled={activeDbId === LEGACY_NAMED_DATABASE_ID}
@@ -2027,16 +2074,8 @@ const AdminSettings: React.FC = () => {
                           className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] disabled:opacity-40 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                         >
                           {activeDbId === LEGACY_NAMED_DATABASE_ID
-                            ? 'Currently Active'
-                            : 'Switch to AI Shared'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={syncingLegacyDb}
-                          onClick={() => handleMirrorSyncDatabases('default-to-legacy')}
-                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          Push to AI Shared
+                            ? 'Currently Active Session DB'
+                            : 'Route Session to Standby'}
                         </button>
                       </div>
                     </div>
@@ -2058,33 +2097,6 @@ const AdminSettings: React.FC = () => {
                         )}
                         <span className="leading-relaxed flex-1">{legacySyncResult.message}</span>
                       </div>
-                      {lastSyncSummary && lastSyncSummary.collectionResults.length > 0 && (
-                        <div className="pt-1 border-t border-slate-200 dark:border-slate-700">
-                          <button
-                            type="button"
-                            onClick={() => setShowSyncDetails((prev) => !prev)}
-                            className="text-[11px] font-semibold text-[#14284B] dark:text-slate-200 hover:underline cursor-pointer"
-                          >
-                            {showSyncDetails ? 'Hide per-collection report' : 'View per-collection report'}
-                          </button>
-                          {showSyncDetails && (
-                            <div className="mt-2 max-h-56 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-md bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
-                              {lastSyncSummary.collectionResults
-                                .filter((r) => r.defaultCount > 0 || r.legacyCount > 0 || r.error)
-                                .map((row) => (
-                                  <div key={row.collection} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300">
-                                    <span className="font-mono font-medium truncate">{row.collection}</span>
-                                    <span className="shrink-0 font-mono text-[10px]">
-                                      {row.error
-                                        ? `WARN: ${row.error.slice(0, 48)}`
-                                        : `def:${row.defaultCount} ai:${row.legacyCount} +def:${row.copiedToDefault} +ai:${row.copiedToLegacy} skip:${row.skippedIdentical}`}
-                                    </span>
-                                  </div>
-                                ))}
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
