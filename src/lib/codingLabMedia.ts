@@ -20,8 +20,10 @@ export const ARENA_ILLUSTRATIONS: Record<CodingLabGameTypeId, string> = {
   maze_adventures: arenaMazeImg,
   pattern_planet: arenaPatternImg,
   space_explorer: arenaSpaceImg,
+  builders_bay: arenaFactoryImg,
   robot_factory: arenaFactoryImg,
   debugging_arena: arenaDebugImg,
+  arcade_studio: arenaCreatorImg,
   creator_universe: arenaCreatorImg,
 };
 

@@ -1,25 +1,33 @@
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
-  Bot,
-  Check,
+  ArrowRight,
+  ArrowUp,
+  Camera,
   CheckCircle2,
   Clock,
-  Code2,
-  Compass,
+  Contrast,
   ExternalLink,
+  Gamepad2,
   Gauge,
+  HelpCircle,
+  History,
+  Home,
+  Layers,
   Lightbulb,
   Loader2,
   Maximize2,
   Minimize2,
   Moon,
+  MoreVertical,
+  PanelLeft,
   Pause,
   Play,
   RotateCcw,
+  Save,
   Send,
-  Settings,
-  Star,
+  ShieldAlert,
   StepForward,
   Sun,
   User,
@@ -27,47 +35,46 @@ import {
   VolumeX,
   WifiOff,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
   compileBlocklyWorkspaceToAst,
+  compileSingleStackWorkspaceToAst,
   executeCodingLabProgram,
 } from '../../../../api/_lib/coding-lab-game/interpreter';
-import { DIFFICULTY_TIER_META } from '../../../../api/_lib/coding-lab-game/complexity';
+import {
+  generatePythonLikeCodeFromAst,
+  parsePythonLikeCodeToAst,
+} from '../../../../api/_lib/coding-lab-game/codeTranspiler';
 import type {
+  ArcadeEngineConfig,
+  ArcadeInputEvent,
   CodingLabLevelDefinition,
   CompiledProgramAst,
   ExecutionResult,
   ExecutionStep,
   HeroStyleId,
+  StudentPortfolioProject,
 } from '../../../../api/_lib/coding-lab-game/types';
+import {
+  getArcadeBonusStageForMilestone,
+  type ArcadeBonusStageDefinition,
+} from '../../../../api/_lib/coding-lab-game/arcade';
+import { saveStudentPortfolioProject } from '../../../services/codingLab/CodingLabPortfolioService';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { MazeScene3D, type CameraViewMode, type SceneLiveState } from './MazeScene3D';
-import { BlocklyWorkspacePanel } from './BlocklyWorkspacePanel';
+import { BlocklyWorkspacePanel, type BlockStackClickPayload } from './BlocklyWorkspacePanel';
+import { GuidedTextCodePanel } from './GuidedTextCodePanel';
+import { MissionCompletionModal } from './MissionCompletionModal';
+import { CharacterSelectionModal } from './CharacterCarousel3D';
+import {
+  CompanionAvatarBadge,
+  getCompanionById,
+  resolveEffectiveHeroForLevel,
+  resolveLevelCompanionRestriction,
+} from './companions';
 import { gameAudio } from './proceduralAudio';
-import { championsCupImg } from '../../../lib/codingLabMedia';
-
-const HERO_OPTIONS: Array<{
-  id: HeroStyleId;
-  label: string;
-  caption: string;
-}> = [
-  {
-    id: 'explorer_bot',
-    label: 'Explorer Bot',
-    caption: 'Agile walking robot',
-  },
-  {
-    id: 'autonomous_rover',
-    label: 'Solar Rover',
-    caption: '4-wheel adventure rover',
-  },
-  {
-    id: 'hover_drone',
-    label: 'Hover Drone',
-    caption: 'Flying quad-rotor scout',
-  },
-];
 
 const CAMERA_OPTIONS: Array<{ id: CameraViewMode; label: string }> = [
   { id: 'isometric', label: 'Iso' },
@@ -97,11 +104,26 @@ export interface CodingLabGamePlayerProps {
   backLabel?: string;
   nextLevelLabel?: string;
   onNextLevel?: () => void;
+  onPlayBonusStage?: (stage: ArcadeBonusStageDefinition) => void;
   allowHints?: boolean;
   /** Assessment timer deadline ISO string (optional). */
   deadlineAt?: string | null;
   attemptBadge?: string;
   accountOwner?: CodingLabAccountOwnerInfo;
+  /** True when a verified platform admin is testing in isolated preview mode (zero XP/progress writes). */
+  isAdminPreview?: boolean;
+  /** True when learner is replaying an upgraded 3.0 level they already cleared earlier. */
+  isUpdatedLevelReplay?: boolean;
+  /** Authenticated student UID & display name for Student Project Portfolio saving. */
+  studentUid?: string;
+  studentName?: string;
+  /** Optional saved portfolio project opened for playtest or editing. */
+  initialPortfolioProject?: StudentPortfolioProject | null;
+  /** Callback invoked when a new version is saved to the student's portfolio. */
+  onPortfolioSaved?: (
+    project: StudentPortfolioProject,
+    allProjects: StudentPortfolioProject[]
+  ) => void;
   /** Called after a passing run in playground mode to persist server-verified XP & mastery. */
   onVerifyPlaygroundRun?: (payload: {
     workspaceJson: Record<string, unknown>;
@@ -112,6 +134,9 @@ export interface CodingLabGamePlayerProps {
     durationSeconds: number;
     retriesBeforePass: number;
     sessionAttempts: number;
+    sourceCode?: string;
+    arcadeInputs?: ArcadeInputEvent[];
+    customArcadeConfig?: Partial<ArcadeEngineConfig>;
   }) => Promise<{ xpAwarded: number } | void>;
   /** Called when learner clicks Submit in assignment or assessment mode. */
   onSubmitOfficialWork?: (payload: {
@@ -120,6 +145,7 @@ export interface CodingLabGamePlayerProps {
     execution: ExecutionResult;
     heroStyle: HeroStyleId;
     reason: 'manual_submit' | 'timer_expired';
+    sourceCode?: string;
   }) => Promise<void>;
 }
 
@@ -184,10 +210,18 @@ function getOwnerInitials(name?: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
-function buildInitialSceneState(level: CodingLabLevelDefinition): SceneLiveState {
+function buildInitialSceneState(
+  level: CodingLabLevelDefinition,
+  customArcadeConfig?: Partial<ArcadeEngineConfig>
+): SceneLiveState {
+  const arcadeSource =
+    level.engineType === 'creator'
+      ? { ...(level.creatorConfig?.starterArcadeConfig || {}), ...(customArcadeConfig || {}) }
+      : level.arcadeConfig;
+
   return {
-    x: level.start.x,
-    y: level.start.y,
+    x: arcadeSource?.playerStart?.x ?? level.start.x,
+    y: arcadeSource?.playerStart?.y ?? level.start.y,
     dir: level.start.dir,
     isJumping: false,
     isColliding: false,
@@ -200,6 +234,26 @@ function buildInitialSceneState(level: CodingLabLevelDefinition): SceneLiveState
     stepAction: undefined,
     stepDurationMs: 0,
     continuousWalk: false,
+    isBackward: false,
+    altitude: level.flightConfig?.startAltitude ?? 1,
+    fuel: level.flightConfig?.startingFuel,
+    carryingItem: null,
+    placedTiles: level.patternConfig?.starterCells
+      ? level.patternConfig.starterCells.map((c) => ({
+          x: c.x,
+          y: c.y,
+          color: c.color,
+          shape: c.shape,
+        }))
+      : [],
+    placedParts: level.constructionConfig?.starterParts
+      ? level.constructionConfig.starterParts.map((p) => ({ x: p.x, y: p.y, part: p.part }))
+      : [],
+    loadTestPassed: undefined,
+    beltItemColor: level.automationConfig?.spawnQueue?.[0]?.color,
+    diverterOpen: false,
+    arcadeScore: 0,
+    arcadeLives: arcadeSource?.initialLives ?? 3,
   };
 }
 
@@ -250,25 +304,61 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   initialHero,
   onHeroChange,
   onBack,
-  backLabel = 'Back to Hub',
   nextLevelLabel = 'Next Mission',
   onNextLevel,
+  onPlayBonusStage,
   allowHints = true,
   deadlineAt = null,
   attemptBadge,
   accountOwner,
+  isAdminPreview = false,
+  isUpdatedLevelReplay = false,
+  studentUid,
+  studentName,
+  initialPortfolioProject = null,
+  onPortfolioSaved,
   onVerifyPlaygroundRun,
   onSubmitOfficialWork,
 }) => {
   const { isDark, setTheme } = useTheme();
+  const activeEngine = level.engineType || 'navigation';
+  const isInteractiveArcadeOrCreator = activeEngine === 'arcade' || activeEngine === 'creator';
+  const canSaveToPortfolio =
+    activeEngine === 'creator' ||
+    activeEngine === 'arcade' ||
+    Boolean(level.creatorConfig?.allowPortfolioSave) ||
+    Boolean(level.milestoneKind);
 
+  const isTextCodingLevel =
+    level.programmingMode === 'guided_text' ||
+    level.programmingMode === 'text_transfer' ||
+    level.programmingMode === 'text_challenge';
+
+  const shouldRevealCodeOnComplete =
+    !isTextCodingLevel &&
+    (level.programmingMode === 'visual_with_code_reveal' ||
+      (level.curriculumSequenceNumber ?? 0) >= 100);
+
+  const companionRestriction = useMemo(() => resolveLevelCompanionRestriction(level), [level]);
   const [heroStyle, setHeroStyle] = useState<HeroStyleId>(
     initialHero || level.defaultHero || 'explorer_bot'
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const effectiveHero = useMemo(
+    () => resolveEffectiveHeroForLevel(level, heroStyle),
+    [level, heroStyle]
+  );
+  const activeCompanionMeta = useMemo(() => getCompanionById(effectiveHero), [effectiveHero]);
+
   const [ownerOpen, setOwnerOpen] = useState(false);
+  const [characterModalOpen, setCharacterModalOpen] = useState(false);
+  const [briefingOpen, setBriefingOpen] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [highContrastBlocks, setHighContrastBlocks] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [stageCollapsed, setStageCollapsed] = useState(false);
   const [mobilePane, setMobilePane] = useState<'split' | 'scene' | 'blocks'>('split');
+  const [workspaceLayoutNonce, setWorkspaceLayoutNonce] = useState(0);
   const [cameraMode, setCameraMode] = useState<CameraViewMode>('isometric');
   const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2>(1);
   const [muted, setMuted] = useState(false);
@@ -276,11 +366,77 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
 
-  const [workspaceJson, setWorkspaceJson] = useState<Record<string, unknown>>({});
-  const [compiledAst, setCompiledAst] = useState<CompiledProgramAst>(() =>
-    compileBlocklyWorkspaceToAst(level.starterWorkspace || null, level.allowedBlocks)
+  const latestPortfolioVersion =
+    initialPortfolioProject?.versions?.[initialPortfolioProject.versions.length - 1] || null;
+
+  const [workspaceJson, setWorkspaceJson] = useState<Record<string, unknown>>(
+    () =>
+      (latestPortfolioVersion?.workspaceJson as Record<string, unknown>) ||
+      (level.starterWorkspace as Record<string, unknown>) ||
+      {}
   );
-  const [liveState, setLiveState] = useState<SceneLiveState>(() => buildInitialSceneState(level));
+  const [textCode, setTextCode] = useState<string>(
+    () =>
+      latestPortfolioVersion?.sourceCode ||
+      level.textChallengeConfig?.starterCode ||
+      '# Write your commands below\n'
+  );
+  const [textParseError, setTextParseError] = useState<string | null>(null);
+  const [compiledAst, setCompiledAst] = useState<CompiledProgramAst>(() => {
+    if (isTextCodingLevel) {
+      const parsed = parsePythonLikeCodeToAst(
+        latestPortfolioVersion?.sourceCode || level.textChallengeConfig?.starterCode || '',
+        level.allowedBlocks
+      );
+      return parsed.ast;
+    }
+    return compileBlocklyWorkspaceToAst(
+      (latestPortfolioVersion?.workspaceJson as Record<string, unknown>) ||
+        level.starterWorkspace ||
+        null,
+      level.allowedBlocks
+    );
+  });
+
+  // Multi-engine interactive state (Arcade / Creator Studio / Portfolio)
+  const [customArcadeConfig, setCustomArcadeConfig] = useState<Partial<ArcadeEngineConfig>>(
+    () =>
+      latestPortfolioVersion?.customArcadeConfig ||
+      level.creatorConfig?.starterArcadeConfig ||
+      {}
+  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
+    () =>
+      initialPortfolioProject?.templateId ||
+      level.creatorConfig?.templates?.[0]?.id ||
+      'coin_dash'
+  );
+  const [liveArcadeInputs, setLiveArcadeInputs] = useState<ArcadeInputEvent[]>(
+    () =>
+      level.arcadeConfig?.scriptedInputs ||
+      level.creatorConfig?.starterArcadeConfig?.scriptedInputs ||
+      []
+  );
+  const [playtestKeyboardActive, setPlaytestKeyboardActive] = useState(false);
+
+  // Portfolio Save Drawer state
+  const [portfolioSaveOpen, setPortfolioSaveOpen] = useState(false);
+  const [activePortfolioProjectId, setActivePortfolioProjectId] = useState<string | undefined>(
+    () => initialPortfolioProject?.id
+  );
+  const [portfolioTitle, setPortfolioTitle] = useState<string>(
+    () => initialPortfolioProject?.title || `${level.title} Build`
+  );
+  const [portfolioNote, setPortfolioNote] = useState<string>('');
+  const [savingPortfolio, setSavingPortfolio] = useState(false);
+  const [portfolioSaveMessage, setPortfolioSaveMessage] = useState<string | null>(null);
+
+  const [liveState, setLiveState] = useState<SceneLiveState>(() =>
+    buildInitialSceneState(
+      level,
+      latestPortfolioVersion?.customArcadeConfig || level.creatorConfig?.starterArcadeConfig
+    )
+  );
   const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -291,15 +447,28 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   const [submittingWork, setSubmittingWork] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [revealedHintCount, setRevealedHintCount] = useState(0);
+  const [hintModalOpen, setHintModalOpen] = useState(false);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
 
-  const settingsRef = useRef<HTMLDivElement>(null);
   const ownerRef = useRef<HTMLDivElement>(null);
+  const mobileActionsRef = useRef<HTMLDivElement>(null);
+  const hintTriggerRef = useRef<HTMLButtonElement>(null);
+  const hintCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const briefingCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+
+  // Keep local hero preference synchronized with shared parent student preference
+  useEffect(() => {
+    if (initialHero) {
+      setHeroStyle(initialHero);
+    }
+  }, [initialHero]);
 
   // Playback cursor refs + stable callback ref so parent re-renders never disrupt playback
   const playbackTimerRef = useRef<number | null>(null);
   const playbackResultRef = useRef<ExecutionResult | null>(null);
   const playbackIndexRef = useRef<number>(0);
+  const playbackDetachedRef = useRef<boolean>(false);
   const stepSeqRef = useRef<number>(0);
   const speedMultiplierRef = useRef<1 | 2>(speedMultiplier);
   speedMultiplierRef.current = speedMultiplier;
@@ -317,39 +486,206 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     }
   }, []);
 
-  // Close popovers when clicking outside or pressing Escape
-  useEffect(() => {
-    if (!settingsOpen && !ownerOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (settingsOpen && settingsRef.current && !settingsRef.current.contains(target)) {
-        setSettingsOpen(false);
+  const triggerLayoutRefresh = useCallback(() => {
+    setWorkspaceLayoutNonce((n) => n + 1);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event('resize'));
+      }, 120);
+    }
+  }, []);
+
+  const handleMobilePaneChange = useCallback(
+    (nextPane: 'split' | 'scene' | 'blocks') => {
+      setMobilePane(nextPane);
+      triggerLayoutRefresh();
+    },
+    [triggerLayoutRefresh]
+  );
+
+  const closeHintModal = useCallback(() => {
+    setHintModalOpen(false);
+    window.setTimeout(() => {
+      hintTriggerRef.current?.focus();
+    }, 30);
+  }, []);
+
+  // True Fullscreen 3D View with native API + seamless viewport fallback (NEVER resets level or Blockly!)
+  const handleToggleFullscreen = useCallback(() => {
+    gameAudio.play('click');
+    const el = stageContainerRef.current;
+    const isNativeFs = Boolean(typeof document !== 'undefined' && document.fullscreenElement);
+
+    if (isFullscreen || isNativeFs) {
+      if (isNativeFs && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {
+          // Graceful fallback if exitFullscreen rejects
+        });
       }
+      setIsFullscreen(false);
+      triggerLayoutRefresh();
+      return;
+    }
+
+    setIsFullscreen(true);
+    if (el && typeof el.requestFullscreen === 'function') {
+      el.requestFullscreen().catch(() => {
+        // Iframe or browser policy blocked native fullscreen; CSS full-viewport overlay remains active cleanly!
+      });
+    }
+    triggerLayoutRefresh();
+  }, [isFullscreen, triggerLayoutRefresh]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      if (!active) {
+        setIsFullscreen(false);
+        triggerLayoutRefresh();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, [triggerLayoutRefresh]);
+
+  // Close popovers, mission briefing, hint modal, or CSS fullscreen on outside pointerdown or Escape
+  useEffect(() => {
+    if (!ownerOpen && !mobileActionsOpen && !hintModalOpen && !briefingOpen && !isFullscreen) {
+      return;
+    }
+    const handleOutsidePointer = (e: PointerEvent) => {
+      const target = e.target as Node;
       if (ownerOpen && ownerRef.current && !ownerRef.current.contains(target)) {
         setOwnerOpen(false);
+      }
+      if (
+        mobileActionsOpen &&
+        mobileActionsRef.current &&
+        !mobileActionsRef.current.contains(target)
+      ) {
+        setMobileActionsOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setSettingsOpen(false);
-        setOwnerOpen(false);
+        if (hintModalOpen) {
+          closeHintModal();
+          return;
+        }
+        if (briefingOpen) {
+          setBriefingOpen(false);
+          return;
+        }
+        if (ownerOpen || mobileActionsOpen) {
+          setOwnerOpen(false);
+          setMobileActionsOpen(false);
+          return;
+        }
+        if (isFullscreen) {
+          if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+          setIsFullscreen(false);
+          triggerLayoutRefresh();
+        }
       }
     };
-    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('pointerdown', handleOutsidePointer);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('pointerdown', handleOutsidePointer);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [settingsOpen, ownerOpen]);
+  }, [
+    ownerOpen,
+    mobileActionsOpen,
+    hintModalOpen,
+    briefingOpen,
+    isFullscreen,
+    closeHintModal,
+    triggerLayoutRefresh,
+  ]);
 
-  // Reset state cleanly whenever level changes
+  useEffect(() => {
+    if (hintModalOpen) {
+      const timer = window.setTimeout(() => {
+        hintCloseBtnRef.current?.focus();
+      }, 40);
+      return () => window.clearTimeout(timer);
+    }
+  }, [hintModalOpen]);
+
+  useEffect(() => {
+    if (briefingOpen) {
+      const timer = window.setTimeout(() => {
+        briefingCloseBtnRef.current?.focus();
+      }, 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [briefingOpen]);
+
+  // Reset state cleanly whenever level or loaded portfolio project changes
   useEffect(() => {
     clearPlaybackTimer();
     stepSeqRef.current = 0;
-    setLiveState(buildInitialSceneState(level));
-    setWorkspaceJson((level.starterWorkspace as Record<string, unknown>) || {});
-    setCompiledAst(compileBlocklyWorkspaceToAst(level.starterWorkspace || null, level.allowedBlocks));
+    playbackDetachedRef.current = false;
+
+    const loadedVer =
+      initialPortfolioProject && initialPortfolioProject.sourceLevelId === level.id
+        ? initialPortfolioProject.versions[initialPortfolioProject.versions.length - 1] || null
+        : null;
+    const nextCustomArcade =
+      loadedVer?.customArcadeConfig || level.creatorConfig?.starterArcadeConfig || {};
+    const nextWs =
+      (loadedVer?.workspaceJson as Record<string, unknown>) ||
+      (level.starterWorkspace as Record<string, unknown>) ||
+      {};
+    const starterCode =
+      loadedVer?.sourceCode ||
+      level.textChallengeConfig?.starterCode ||
+      '# Write your commands below\n';
+
+    if (initialHero) {
+      setHeroStyle(initialHero);
+    }
+    setBriefingOpen(true);
+
+    setCustomArcadeConfig(nextCustomArcade);
+    setSelectedTemplateId(
+      initialPortfolioProject?.templateId ||
+        level.creatorConfig?.templates?.[0]?.id ||
+        'coin_dash'
+    );
+    setLiveArcadeInputs(
+      level.arcadeConfig?.scriptedInputs ||
+        nextCustomArcade.scriptedInputs ||
+        level.creatorConfig?.starterArcadeConfig?.scriptedInputs ||
+        []
+    );
+    setPlaytestKeyboardActive(false);
+    setActivePortfolioProjectId(initialPortfolioProject?.id);
+    setPortfolioTitle(initialPortfolioProject?.title || `${level.title} Build`);
+    setPortfolioNote('');
+    setPortfolioSaveOpen(false);
+    setPortfolioSaveMessage(null);
+
+    setLiveState(buildInitialSceneState(level, nextCustomArcade));
+    setWorkspaceJson(nextWs);
+    setTextCode(starterCode);
+    setTextParseError(null);
+    const textMode =
+      level.programmingMode === 'guided_text' ||
+      level.programmingMode === 'text_transfer' ||
+      level.programmingMode === 'text_challenge';
+    if (textMode) {
+      setCompiledAst(parsePythonLikeCodeToAst(starterCode, level.allowedBlocks).ast);
+    } else {
+      setCompiledAst(compileBlocklyWorkspaceToAst(nextWs || null, level.allowedBlocks));
+    }
     setHighlightedBlockId(null);
     setIsRunning(false);
     setIsPaused(false);
@@ -358,14 +694,15 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     setXpEarnedBanner(null);
     setServerError(null);
     setRevealedHintCount(0);
-    setSettingsOpen(false);
+    setHintModalOpen(false);
     setOwnerOpen(false);
+    setMobileActionsOpen(false);
     playbackResultRef.current = null;
     playbackIndexRef.current = 0;
     levelStartedAtRef.current = Date.now();
     failedRunsBeforePassRef.current = 0;
     sessionAttemptsRef.current = 0;
-  }, [level, clearPlaybackTimer]);
+  }, [level, initialPortfolioProject, initialHero, clearPlaybackTimer]);
 
   // Online connectivity listener
   useEffect(() => {
@@ -394,20 +731,34 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       setRemainingSeconds(secs);
       if (secs === 0 && !autoSubmitTriggeredRef.current && onSubmitOfficialWork) {
         autoSubmitTriggeredRef.current = true;
-        const execRes = executeCodingLabProgram(level, compiledAst);
+        const execAst = isTextCodingLevel
+          ? parsePythonLikeCodeToAst(textCode, level.allowedBlocks).ast
+          : compiledAst;
+        const execRes = executeCodingLabProgram(level, execAst);
         void onSubmitOfficialWork({
           workspaceJson,
-          compiledAst,
+          compiledAst: execAst,
           execution: execRes,
           heroStyle,
           reason: 'timer_expired',
+          sourceCode: isTextCodingLevel ? textCode : undefined,
         });
       }
     };
     tick();
     const iv = window.setInterval(tick, 1000);
     return () => window.clearInterval(iv);
-  }, [mode, deadlineAt, level, compiledAst, workspaceJson, heroStyle, onSubmitOfficialWork]);
+  }, [
+    mode,
+    deadlineAt,
+    level,
+    compiledAst,
+    workspaceJson,
+    heroStyle,
+    onSubmitOfficialWork,
+    isTextCodingLevel,
+    textCode,
+  ]);
 
   const handleWorkspaceChange = useCallback(
     (saved: Record<string, unknown>) => {
@@ -418,7 +769,47 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     [level.allowedBlocks]
   );
 
+  const handleTextCodeChange = useCallback(
+    (nextCode: string) => {
+      setTextCode(nextCode);
+      const parsed = parsePythonLikeCodeToAst(nextCode, level.allowedBlocks);
+      setCompiledAst(parsed.ast);
+      if (parsed.ok) {
+        setTextParseError(null);
+      }
+    },
+    [level.allowedBlocks]
+  );
+
+  const compileActiveProgram = useCallback((): {
+    ok: boolean;
+    ast: CompiledProgramAst;
+    sourceCode?: string;
+    errorMessage?: string;
+  } => {
+    if (isTextCodingLevel) {
+      const parsed = parsePythonLikeCodeToAst(textCode, level.allowedBlocks);
+      setCompiledAst(parsed.ast);
+      if (!parsed.ok) {
+        const firstErr = parsed.errors[0];
+        const msg = firstErr
+          ? `Line ${firstErr.lineNumber}: ${firstErr.message}`
+          : 'Please fix the syntax error in your code before running.';
+        setTextParseError(msg);
+        return { ok: false, ast: parsed.ast, sourceCode: textCode, errorMessage: msg };
+      }
+      setTextParseError(null);
+      return { ok: true, ast: parsed.ast, sourceCode: textCode };
+    }
+    const ast = compileBlocklyWorkspaceToAst(workspaceJson, level.allowedBlocks);
+    setCompiledAst(ast);
+    return { ok: true, ast };
+  }, [isTextCodingLevel, textCode, workspaceJson, level.allowedBlocks]);
+
   const handleHeroSelect = (nextHero: HeroStyleId) => {
+    if (companionRestriction.restricted && !companionRestriction.allowedHeroes.includes(nextHero)) {
+      return;
+    }
     setHeroStyle(nextHero);
     gameAudio.play('click');
     onHeroChange?.(nextHero);
@@ -455,6 +846,22 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
           ? [...prev.activatedSwitchIds, step.activatedSwitchId]
           : prev.activatedSwitchIds;
 
+      const nextPlacedTiles =
+        step.action === 'stamp' && step.tileColor
+          ? [
+              ...(prev.placedTiles || []).filter((t) => !(t.x === step.x && t.y === step.y)),
+              { x: step.x, y: step.y, color: step.tileColor, shape: step.tileShape || 'square' },
+            ]
+          : prev.placedTiles;
+
+      const nextPlacedParts =
+        step.action === 'build' && step.partType
+          ? [
+              ...(prev.placedParts || []).filter((p) => !(p.x === step.x && p.y === step.y)),
+              { x: step.x, y: step.y, part: step.partType },
+            ]
+          : prev.placedParts;
+
       return {
         x: step.x,
         y: step.y,
@@ -470,6 +877,27 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         stepAction: isSpatialStep ? step.action : prev.stepAction,
         stepDurationMs: isSpatialStep ? durationMs : prev.stepDurationMs,
         continuousWalk: isSpatialStep ? continuousWalk : prev.continuousWalk,
+        isBackward: isSpatialStep ? step.note === 'backward' : prev.isBackward,
+        altitude: step.altitude ?? prev.altitude,
+        fuel: step.fuel ?? prev.fuel,
+        carryingItem:
+          step.carryingItem !== undefined
+            ? step.carryingItem
+            : step.action === 'swoop' || step.action === 'collect'
+              ? 'twig'
+              : step.action === 'deliver'
+                ? null
+                : prev.carryingItem,
+        placedTiles: nextPlacedTiles,
+        placedParts: nextPlacedParts,
+        loadTestPassed:
+          step.action === 'load_test'
+            ? result.engineTelemetry?.loadTestPassed
+            : prev.loadTestPassed,
+        beltItemColor: step.beltItemColor ?? prev.beltItemColor,
+        diverterOpen: step.diverterOpen ?? prev.diverterOpen,
+        arcadeScore: step.score ?? prev.arcadeScore,
+        arcadeLives: step.lives ?? prev.arcadeLives,
       };
     });
 
@@ -508,8 +936,11 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     async (
       result: ExecutionResult,
       astSnapshot: CompiledProgramAst,
-      wsSnapshot: Record<string, unknown>
+      wsSnapshot: Record<string, unknown>,
+      sourceCodeSnapshot?: string
     ) => {
+      const wasDetachedStack = playbackDetachedRef.current;
+      playbackDetachedRef.current = false;
       setIsRunning(false);
       setIsPaused(false);
       setHighlightedBlockId(null);
@@ -518,8 +949,36 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         isJumping: false,
         isColliding: false,
         continuousWalk: false,
+        isBackward: false,
+        altitude: result.engineTelemetry?.altitude ?? prev.altitude,
+        fuel: result.engineTelemetry?.fuelRemaining ?? prev.fuel,
+        loadTestPassed: result.engineTelemetry?.loadTestPassed ?? prev.loadTestPassed,
+        arcadeScore: result.engineTelemetry?.arcadeScore ?? prev.arcadeScore,
+        arcadeLives: result.engineTelemetry?.arcadeLives ?? prev.arcadeLives,
+        placedTiles:
+          result.engineTelemetry?.placedTiles
+            ? result.engineTelemetry.placedTiles.map((c) => ({
+                x: c.x,
+                y: c.y,
+                color: c.color,
+                shape: c.shape,
+              }))
+            : prev.placedTiles,
+        placedParts:
+          result.engineTelemetry?.placedParts
+            ? result.engineTelemetry.placedParts.map((p) => ({
+                x: p.x,
+                y: p.y,
+                part: p.part,
+              }))
+            : prev.placedParts,
       }));
       setLastResult(result);
+
+      // Detached Scratch-like stack previews never record official completion or XP
+      if (wasDetachedStack) {
+        return;
+      }
 
       if (!result.passed) {
         failedRunsBeforePassRef.current += 1;
@@ -538,12 +997,11 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         failedRunsBeforePassRef.current = 0;
         sessionAttemptsRef.current = 0;
 
-        gameAudio.play('victory');
         if (mode === 'playground' || mode === 'preview') {
           setShowVictoryModal(true);
         }
         const verifyHandler = onVerifyPlaygroundRunRef.current;
-        if (mode === 'playground' && verifyHandler) {
+        if (mode === 'playground' && !isAdminPreview && verifyHandler) {
           if (!isOnline) {
             setServerError(
               'You solved the puzzle! Reconnect to the internet to sync your XP and progress.'
@@ -562,6 +1020,9 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               durationSeconds,
               retriesBeforePass,
               sessionAttempts,
+              sourceCode: sourceCodeSnapshot,
+              arcadeInputs: isInteractiveArcadeOrCreator ? liveArcadeInputs : undefined,
+              customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
             });
             if (verified && typeof verified.xpAwarded === 'number') {
               setXpEarnedBanner(verified.xpAwarded);
@@ -578,72 +1039,316 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         }
       }
     },
-    [mode, isOnline, heroStyle]
+    [
+      mode,
+      isOnline,
+      heroStyle,
+      isAdminPreview,
+      isInteractiveArcadeOrCreator,
+      liveArcadeInputs,
+      activeEngine,
+      customArcadeConfig,
+    ]
   );
 
   const scheduleNextFrame = useCallback(
     (
       result: ExecutionResult,
       astSnapshot: CompiledProgramAst,
-      wsSnapshot: Record<string, unknown>
+      wsSnapshot: Record<string, unknown>,
+      sourceCodeSnapshot?: string
     ) => {
       const idx = playbackIndexRef.current;
       if (idx >= result.trace.length) {
-        void finishPlayback(result, astSnapshot, wsSnapshot);
+        void finishPlayback(result, astSnapshot, wsSnapshot, sourceCodeSnapshot);
         return;
       }
       const delayMs = applyTraceStep(result, idx);
       playbackIndexRef.current = idx + 1;
       playbackTimerRef.current = window.setTimeout(() => {
-        scheduleNextFrame(result, astSnapshot, wsSnapshot);
+        scheduleNextFrame(result, astSnapshot, wsSnapshot, sourceCodeSnapshot);
       }, delayMs);
     },
     [applyTraceStep, finishPlayback]
   );
 
-  const handleRun = () => {
+  const handleRun = useCallback(() => {
     clearPlaybackTimer();
     stepSeqRef.current = 0;
-    sessionAttemptsRef.current += 1;
+    playbackDetachedRef.current = false;
+    setMobileActionsOpen(false);
     setShowVictoryModal(false);
     setServerError(null);
     setLastResult(null);
-    setLiveState(buildInitialSceneState(level));
 
-    const ast = compileBlocklyWorkspaceToAst(workspaceJson, level.allowedBlocks);
-    setCompiledAst(ast);
-    const result = executeCodingLabProgram(level, ast);
+    const compiled = compileActiveProgram();
+    if (!compiled.ok) {
+      gameAudio.play('collision');
+      setServerError(compiled.errorMessage || 'Check your code for syntax issues.');
+      return;
+    }
+
+    sessionAttemptsRef.current += 1;
+    setLiveState(buildInitialSceneState(level, customArcadeConfig));
+
+    const result = executeCodingLabProgram(level, compiled.ast, {
+      arcadeInputs: isInteractiveArcadeOrCreator ? liveArcadeInputs : undefined,
+      customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+    });
     playbackResultRef.current = result;
     playbackIndexRef.current = 0;
 
     if (result.trace.length === 0) {
-      void finishPlayback(result, ast, workspaceJson);
+      void finishPlayback(result, compiled.ast, workspaceJson, compiled.sourceCode);
       return;
     }
 
     setIsRunning(true);
     setIsPaused(false);
     playbackTimerRef.current = window.setTimeout(() => {
-      scheduleNextFrame(result, ast, workspaceJson);
+      scheduleNextFrame(result, compiled.ast, workspaceJson, compiled.sourceCode);
     }, 90);
-  };
+  }, [
+    clearPlaybackTimer,
+    compileActiveProgram,
+    level,
+    workspaceJson,
+    finishPlayback,
+    scheduleNextFrame,
+    isInteractiveArcadeOrCreator,
+    liveArcadeInputs,
+    activeEngine,
+    customArcadeConfig,
+  ]);
+
+  /**
+   * Live interactive Arcade/Creator playtest input handler.
+   * Appends a directional press and immediately re-simulates the student's ruleset.
+   */
+  const handleArcadeDirectionInput = useCallback(
+    (dir: 'up' | 'down' | 'left' | 'right') => {
+      if (!isInteractiveArcadeOrCreator) return;
+      const compiled = compileActiveProgram();
+      if (!compiled.ok) return;
+
+      const nextInputs: ArcadeInputEvent[] = [
+        ...liveArcadeInputs,
+        { tick: liveArcadeInputs.length + 1, key: dir },
+      ].slice(-40);
+      setLiveArcadeInputs(nextInputs);
+
+      const result = executeCodingLabProgram(level, compiled.ast, {
+        arcadeInputs: nextInputs,
+        customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+      });
+      setLastResult(result);
+      const lastTrace = result.trace[result.trace.length - 1];
+      setLiveState((prev) => ({
+        ...prev,
+        x: lastTrace?.x ?? prev.x,
+        y: lastTrace?.y ?? prev.y,
+        dir: lastTrace?.dir ?? prev.dir,
+        goalReached: result.passed,
+        arcadeScore: result.engineTelemetry?.arcadeScore ?? prev.arcadeScore,
+        arcadeLives: result.engineTelemetry?.arcadeLives ?? prev.arcadeLives,
+        stepSeq: (prev.stepSeq ?? 0) + 1,
+        stepAction: lastTrace?.action,
+        stepDurationMs: 140,
+      }));
+      gameAudio.play(result.passed ? 'victory' : 'step');
+    },
+    [
+      isInteractiveArcadeOrCreator,
+      compileActiveProgram,
+      liveArcadeInputs,
+      level,
+      activeEngine,
+      customArcadeConfig,
+    ]
+  );
+
+  // Keyboard Arrow/WASD playtest listener when playtest mode is active
+  useEffect(() => {
+    if (!isInteractiveArcadeOrCreator || !playtestKeyboardActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const keyMap: Record<string, 'up' | 'down' | 'left' | 'right'> = {
+        ArrowUp: 'up',
+        KeyW: 'up',
+        ArrowDown: 'down',
+        KeyS: 'down',
+        ArrowLeft: 'left',
+        KeyA: 'left',
+        ArrowRight: 'right',
+        KeyD: 'right',
+      };
+      const mapped = keyMap[e.code] || keyMap[e.key];
+      if (!mapped) return;
+      e.preventDefault();
+      handleArcadeDirectionInput(mapped);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isInteractiveArcadeOrCreator, playtestKeyboardActive, handleArcadeDirectionInput]);
+
+  const handleSavePortfolioProject = useCallback(async () => {
+    if (!studentUid || savingPortfolio) return;
+    const compiled = compileActiveProgram();
+    if (!compiled.ok) {
+      setPortfolioSaveMessage(compiled.errorMessage || 'Fix code errors before saving.');
+      return;
+    }
+    setSavingPortfolio(true);
+    setPortfolioSaveMessage(null);
+    try {
+      const execCheck = executeCodingLabProgram(level, compiled.ast, {
+        arcadeInputs: isInteractiveArcadeOrCreator ? liveArcadeInputs : undefined,
+        customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+      });
+      const generatedCode =
+        compiled.sourceCode || generatePythonLikeCodeFromAst(compiled.ast).code;
+      const saved = await saveStudentPortfolioProject({
+        uid: studentUid,
+        ownerName: studentName,
+        projectId: activePortfolioProjectId,
+        title: portfolioTitle.trim() || `${level.title} Build`,
+        description: level.creatorConfig?.briefSummary || level.objective,
+        engineType: activeEngine,
+        templateId: activeEngine === 'creator' ? selectedTemplateId : undefined,
+        worldNumber: level.worldNumber,
+        sourceLevelId: level.id,
+        note: portfolioNote.trim() || (activePortfolioProjectId ? 'Updated rules & tuning' : 'Initial creation'),
+        workspaceJson,
+        sourceCode: generatedCode,
+        customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+        passedPlaytest: execCheck.passed,
+        blockCount: compiled.ast.totalBlocks,
+      });
+      setActivePortfolioProjectId(saved.project.id);
+      setPortfolioNote('');
+      setPortfolioSaveMessage(`Saved v${saved.project.currentVersion} to My Projects.`);
+      onPortfolioSaved?.(saved.project, saved.projects);
+      gameAudio.play('collect');
+    } catch {
+      setPortfolioSaveMessage('Could not save right now. Please try again.');
+    } finally {
+      setSavingPortfolio(false);
+    }
+  }, [
+    studentUid,
+    studentName,
+    savingPortfolio,
+    compileActiveProgram,
+    level,
+    isInteractiveArcadeOrCreator,
+    liveArcadeInputs,
+    activeEngine,
+    customArcadeConfig,
+    activePortfolioProjectId,
+    portfolioTitle,
+    selectedTemplateId,
+    portfolioNote,
+    workspaceJson,
+    onPortfolioSaved,
+  ]);
+
+  /**
+   * Scratch-like click-to-run on any connected or detached block stack.
+   * Executes locally without writing to Firestore.
+   */
+  const handleRunBlockStack = useCallback(
+    (payload: BlockStackClickPayload) => {
+      if (isTextCodingLevel) return;
+      const stackAst = payload.isDetached
+        ? compileSingleStackWorkspaceToAst(
+            payload.workspaceJson,
+            payload.rootBlockId,
+            level.allowedBlocks
+          )
+        : compileBlocklyWorkspaceToAst(payload.workspaceJson, level.allowedBlocks);
+
+      if (stackAst.main.length === 0) {
+        return;
+      }
+
+      clearPlaybackTimer();
+      stepSeqRef.current = 0;
+      playbackDetachedRef.current = payload.isDetached;
+      setWorkspaceJson(payload.workspaceJson);
+      if (!payload.isDetached) {
+        setCompiledAst(stackAst);
+        sessionAttemptsRef.current += 1;
+      }
+      setShowVictoryModal(false);
+      setServerError(null);
+      setLastResult(null);
+      setLiveState(buildInitialSceneState(level, customArcadeConfig));
+
+      const result = executeCodingLabProgram(level, stackAst, {
+        arcadeInputs: isInteractiveArcadeOrCreator ? liveArcadeInputs : undefined,
+        customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+      });
+      playbackResultRef.current = result;
+      playbackIndexRef.current = 0;
+
+      if (result.trace.length === 0) {
+        void finishPlayback(result, stackAst, payload.workspaceJson);
+        return;
+      }
+
+      setIsRunning(true);
+      setIsPaused(false);
+      playbackTimerRef.current = window.setTimeout(() => {
+        scheduleNextFrame(result, stackAst, payload.workspaceJson);
+      }, 75);
+    },
+    [
+      isTextCodingLevel,
+      level,
+      clearPlaybackTimer,
+      finishPlayback,
+      scheduleNextFrame,
+      isInteractiveArcadeOrCreator,
+      liveArcadeInputs,
+      activeEngine,
+      customArcadeConfig,
+    ]
+  );
 
   const handleStep = () => {
     clearPlaybackTimer();
+    setMobileActionsOpen(false);
     setShowVictoryModal(false);
     setServerError(null);
 
     if (!playbackResultRef.current || playbackIndexRef.current === 0) {
       stepSeqRef.current = 0;
+      playbackDetachedRef.current = false;
+      const compiled = compileActiveProgram();
+      if (!compiled.ok) {
+        gameAudio.play('collision');
+        setServerError(compiled.errorMessage || 'Check your code for syntax issues.');
+        return;
+      }
       sessionAttemptsRef.current += 1;
-      const ast = compileBlocklyWorkspaceToAst(workspaceJson, level.allowedBlocks);
-      setCompiledAst(ast);
-      const result = executeCodingLabProgram(level, ast);
+      const result = executeCodingLabProgram(level, compiled.ast, {
+        arcadeInputs: isInteractiveArcadeOrCreator ? liveArcadeInputs : undefined,
+        customArcadeConfig: activeEngine === 'creator' ? customArcadeConfig : undefined,
+      });
       playbackResultRef.current = result;
       playbackIndexRef.current = 0;
-      setLiveState(buildInitialSceneState(level));
+      setLiveState(buildInitialSceneState(level, customArcadeConfig));
       if (result.trace.length === 0) {
-        void finishPlayback(result, ast, workspaceJson);
+        void finishPlayback(result, compiled.ast, workspaceJson, compiled.sourceCode);
         return;
       }
     }
@@ -657,7 +1362,12 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       applyTraceStep(result, idx);
       playbackIndexRef.current = idx + 1;
       if (idx + 1 >= result.trace.length) {
-        void finishPlayback(result, compiledAst, workspaceJson);
+        void finishPlayback(
+          result,
+          compiledAst,
+          workspaceJson,
+          isTextCodingLevel ? textCode : undefined
+        );
       }
     }
   };
@@ -670,19 +1380,27 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     } else if (isPaused && playbackResultRef.current) {
       setIsPaused(false);
       setIsRunning(true);
-      scheduleNextFrame(playbackResultRef.current, compiledAst, workspaceJson);
+      scheduleNextFrame(
+        playbackResultRef.current,
+        compiledAst,
+        workspaceJson,
+        isTextCodingLevel ? textCode : undefined
+      );
     }
   };
 
   const handleReset = () => {
     clearPlaybackTimer();
     stepSeqRef.current = 0;
+    playbackDetachedRef.current = false;
+    setMobileActionsOpen(false);
     setIsRunning(false);
     setIsPaused(false);
     setHighlightedBlockId(null);
-    setLiveState(buildInitialSceneState(level));
+    setLiveState(buildInitialSceneState(level, customArcadeConfig));
     setLastResult(null);
     setShowVictoryModal(false);
+    setServerError(null);
     playbackResultRef.current = null;
     playbackIndexRef.current = 0;
     gameAudio.play('click');
@@ -694,18 +1412,24 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       setServerError('You are offline. Reconnect to the internet before submitting.');
       return;
     }
+    const compiled = compileActiveProgram();
+    if (!compiled.ok) {
+      gameAudio.play('collision');
+      setServerError(compiled.errorMessage || 'Fix syntax errors before submitting.');
+      return;
+    }
     setSubmittingWork(true);
     setServerError(null);
     try {
-      const ast = compileBlocklyWorkspaceToAst(workspaceJson, level.allowedBlocks);
-      const execResult = executeCodingLabProgram(level, ast);
+      const execResult = executeCodingLabProgram(level, compiled.ast);
       setLastResult(execResult);
       await onSubmitOfficialWork({
         workspaceJson,
-        compiledAst: ast,
+        compiledAst: compiled.ast,
         execution: execResult,
         heroStyle,
         reason: 'manual_submit',
+        sourceCode: compiled.sourceCode,
       });
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Submission failed. Please try again.');
@@ -727,86 +1451,96 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     gameAudio.setMuted(next);
   };
 
+  const handleOpenHints = () => {
+    if (revealedHintCount === 0 && level.hints.length > 0) {
+      setRevealedHintCount(1);
+    }
+    setHintModalOpen(true);
+    gameAudio.play('click');
+  };
+
   const ownerName = accountOwner?.name || 'Explorer';
   const ownerInitials = getOwnerInitials(ownerName);
   const showScenePane = focusMode || mobilePane === 'split' || mobilePane === 'scene';
   const showBlocksPane = !focusMode && (mobilePane === 'split' || mobilePane === 'blocks');
 
+  const cycleCameraMode = () => {
+    const order: CameraViewMode[] = ['isometric', 'chase', 'top'];
+    const idx = order.indexOf(cameraMode);
+    setCameraMode(order[(idx + 1) % order.length]);
+    gameAudio.play('click');
+  };
+
   return (
     <div
-      className={`flex flex-col h-full min-h-[100dvh] overflow-x-hidden transition-colors duration-200 ${
-        isDark ? 'bg-slate-950 text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
+      className={`flex flex-col min-h-[100dvh] lg:h-[100dvh] lg:overflow-hidden overflow-x-hidden transition-colors duration-200 ${
+        isDark ? 'bg-[#121316] text-slate-100' : 'bg-[#F5F7FB] text-slate-900'
       }`}
+      style={{
+        backgroundImage: isDark
+          ? 'radial-gradient(rgba(255,255,255,0.11) 1px, transparent 1px)'
+          : 'radial-gradient(rgba(15,23,42,0.11) 1px, transparent 1px)',
+        backgroundSize: '22px 22px',
+      }}
     >
-      {/* Clean Single-Row Responsive Mission Header */}
+      {/* Stitch-Style Minimalist Slim Top Bar: Left Home + Level Title | Right Grouped Transport Pill + Avatar */}
       <header
-        className={`sticky top-0 relative z-[120] flex items-center justify-between gap-2 px-3 sm:px-5 py-2 border-b shadow-xs transition-colors ${
+        className={`sticky top-0 z-[120] flex items-center justify-between gap-3 px-3 sm:px-5 h-12 sm:h-13 border-b backdrop-blur-md transition-colors shrink-0 ${
           isDark
-            ? 'bg-slate-900/95 border-slate-800 text-slate-100'
-            : 'bg-white/95 border-slate-200 text-slate-900'
+            ? 'bg-[#121316]/88 border-white/8 text-slate-100'
+            : 'bg-white/88 border-slate-200/80 text-slate-900'
         }`}
       >
-        {/* Left: Back Button + Mission Title */}
+        {/* Left: Home Icon + Single-Line Level Context & Title */}
         <div className="flex items-center gap-2.5 min-w-0">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3 sm:py-1.5 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
+              className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95 ${
                 isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                  ? 'bg-white/6 hover:bg-white/12 border-white/10 text-slate-200 hover:text-white'
+                  : 'bg-slate-100/80 hover:bg-slate-200/80 border-slate-200 text-slate-700 hover:text-slate-900'
               }`}
-              title={backLabel}
+              title="Return to level map"
+              aria-label="Return to level map"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">{backLabel}</span>
+              <Home className="w-4 h-4" />
             </button>
           )}
-          <div className="min-w-0">
-            <div
-              className={`flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-bold ${
-                isDark ? 'text-slate-400' : 'text-slate-500'
-              }`}
-            >
-              <Compass className={`w-3 h-3 shrink-0 ${isDark ? 'text-red-400' : 'text-[#B91C1C]'}`} />
-              <span className="truncate">
-                World {level.worldNumber}
-                {level.chapterNumber ? ` · Ch ${level.chapterNumber}` : ''} · Lv {level.levelNumber}
-              </span>
-              {DIFFICULTY_TIER_META[level.difficulty] && (
-                <span className={isDark ? 'hidden xl:inline text-slate-400' : 'hidden xl:inline text-slate-500'}>
-                  · {DIFFICULTY_TIER_META[level.difficulty].label}
-                </span>
-              )}
-              {attemptBadge && (
-                <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
-                  · {attemptBadge}
-                </span>
-              )}
-            </div>
+
+          <div className="flex items-baseline gap-2 min-w-0">
             <h1
-              className={`text-xs sm:text-base font-extrabold truncate ${
+              className={`text-xs sm:text-sm font-bold tracking-tight truncate ${
                 isDark ? 'text-white' : 'text-slate-900'
               }`}
             >
               {level.title}
             </h1>
+            <span
+              className={`hidden sm:inline text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
+              · World {level.worldNumber}
+              {level.chapterNumber ? ` · Ch ${level.chapterNumber}` : ''} · Level {level.levelNumber}
+              {attemptBadge ? ` · ${attemptBadge}` : ''}
+            </span>
           </div>
         </div>
 
-        {/* Right: Assessment Timer + Playback Transport + Settings + Account */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right: Organized Grouped Transport Pill + Mobile Utility Icons + Account Avatar */}
+        <div className="flex items-center gap-2 shrink-0">
           {formattedTimer && (
             <div
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold tabular-nums border ${
+              className={`inline-flex items-center gap-1 px-1.5 text-[11px] sm:text-xs font-bold tabular-nums ${
                 remainingSeconds !== null && remainingSeconds <= 180
                   ? isDark
-                    ? 'bg-red-950/70 border-red-800 text-red-300'
-                    : 'bg-red-50 border-red-200 text-[#B91C1C]'
+                    ? 'text-red-300'
+                    : 'text-[#B91C1C]'
                   : isDark
-                    ? 'bg-slate-800 border-slate-700 text-slate-200'
-                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                    ? 'text-slate-200'
+                    : 'text-slate-700'
               }`}
             >
               <Clock className="w-3.5 h-3.5" />
@@ -814,32 +1548,38 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
             </div>
           )}
 
-          {/* Playback Transport Buttons */}
-          <div className="inline-flex items-center gap-1 sm:gap-1.5">
+          {/* Unified Stitch-Style Action Pill: Run + Step + Reset grouped cleanly together */}
+          <div
+            className={`inline-flex items-center rounded-full p-0.5 border ${
+              isDark
+                ? 'bg-white/6 border-white/10'
+                : 'bg-slate-100/90 border-slate-200/90'
+            }`}
+          >
             {!isRunning && !isPaused ? (
               <button
                 type="button"
                 onClick={handleRun}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-[11px] sm:text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span className="hidden xs:inline sm:inline">Run</span>
+                <span>Run</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handlePauseResume}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isPaused ? (
                   <>
                     <Play className="w-3.5 h-3.5 fill-current" />
-                    <span className="hidden sm:inline">Resume</span>
+                    <span>Resume</span>
                   </>
                 ) : (
                   <>
                     <Pause className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Pause</span>
+                    <span>Pause</span>
                   </>
                 )}
               </button>
@@ -849,294 +1589,168 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
               type="button"
               onClick={handleStep}
               disabled={isRunning}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+              className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
                 isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                  ? 'text-slate-200 hover:bg-white/10 hover:text-white'
+                  : 'text-slate-700 hover:bg-white hover:text-slate-900'
               }`}
-              title="Run one block step at a time"
+              title="Run one step at a time"
               aria-label="Step forward"
             >
               <StepForward className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Step</span>
+              <span className="hidden xl:inline">Step</span>
             </button>
 
             <button
               type="button"
               onClick={handleReset}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 isDark
-                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                  ? 'text-slate-200 hover:bg-white/10 hover:text-white'
+                  : 'text-slate-700 hover:bg-white hover:text-slate-900'
               }`}
-              title="Reset hero to start position"
+              title="Reset companion to start position"
               aria-label="Reset mission"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Reset</span>
+              <span className="hidden xl:inline">Reset</span>
             </button>
 
-            {(mode === 'assessment' || mode === 'assignment') && onSubmitOfficialWork && (
-              <button
-                type="button"
-                onClick={() => void handleSubmitOfficial()}
-                disabled={submittingWork || !isOnline}
-                className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-[11px] sm:text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                {submittingWork ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
-                <span>Submit</span>
-              </button>
-            )}
-          </div>
-
-          {/* ONE Consolidated Settings Button & Anchored Popover */}
-          <div ref={settingsRef} className="relative z-[140]">
+            {/* Mobile/Tablet Mission Instructions (?) + Hint (💡) grouped cleanly inside the Run pill (< lg) */}
+            <span className={`lg:hidden h-4 w-px mx-0.5 ${isDark ? 'bg-white/15' : 'bg-slate-300'}`} />
             <button
               type="button"
               onClick={() => {
                 setOwnerOpen(false);
-                setSettingsOpen((o) => !o);
+                setMobileActionsOpen(false);
+                setBriefingOpen(true);
+                gameAudio.play('click');
               }}
-              aria-label="Game settings"
-              aria-expanded={settingsOpen}
-              title="Game Settings (Theme, Hero, Camera, Speed, Sound)"
-              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
-                settingsOpen
-                  ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+              aria-label="Mission instructions"
+              title="Mission instructions"
+              className={`lg:hidden w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                briefingOpen
+                  ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
                   : isDark
-                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                    ? 'text-slate-200 hover:bg-white/10'
+                    : 'text-slate-700 hover:bg-white'
               }`}
             >
-              <Settings className="w-4 h-4" />
+              <HelpCircle className="w-3.5 h-3.5" />
             </button>
 
-            {settingsOpen && (
-              <div
-                className={`absolute right-0 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-3 z-[140] space-y-3 ${
-                  isDark
-                    ? 'bg-slate-900 border-slate-700 text-slate-100'
-                    : 'bg-white border-sky-100 text-slate-800'
+            {allowHints && level.hints.length > 0 && (
+              <button
+                ref={hintTriggerRef}
+                type="button"
+                onClick={handleOpenHints}
+                aria-label="Show hint"
+                title="Show hint"
+                className={`lg:hidden relative w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  hintModalOpen
+                    ? 'bg-indigo-600 text-white'
+                    : isDark
+                      ? 'text-sky-300 hover:bg-white/10'
+                      : 'text-sky-700 hover:bg-white'
                 }`}
               >
-                {/* 1. Bright / Dark Theme */}
-                <div className="space-y-1.5">
-                  <div
-                    className={`text-[11px] font-extrabold uppercase tracking-wider ${
-                      isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}
+                <Lightbulb className="w-3.5 h-3.5" />
+                {revealedHintCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-indigo-600 text-white text-[8px] font-extrabold flex items-center justify-center"
                   >
-                    Theme Mode
-                  </div>
-                  <div
-                    className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
-                      isDark ? 'bg-slate-800' : 'bg-sky-50'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTheme('light');
-                        gameAudio.play('click');
-                      }}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
-                        !isDark
-                          ? 'bg-white text-sky-700 shadow-xs'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      <Sun className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Bright</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTheme('dark');
-                        gameAudio.play('click');
-                      }}
-                      className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
-                        isDark
-                          ? 'bg-slate-700 text-sky-300 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Moon className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Dark</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2. Explorer Character */}
-                <div className="space-y-1.5">
-                  <div
-                    className={`text-[11px] font-extrabold uppercase tracking-wider ${
-                      isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  >
-                    Explorer Character
-                  </div>
-                  <div className="space-y-1">
-                    {HERO_OPTIONS.map((hero) => {
-                      const active = heroStyle === hero.id;
-                      return (
-                        <button
-                          key={hero.id}
-                          type="button"
-                          onClick={() => handleHeroSelect(hero.id)}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                            active
-                              ? isDark
-                                ? 'bg-sky-950/70 border-sky-600 text-sky-100'
-                                : 'bg-sky-50 border-sky-200 text-sky-900'
-                              : isDark
-                                ? 'border-transparent hover:bg-slate-800 text-slate-300'
-                                : 'border-transparent hover:bg-slate-50 text-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-                                active
-                                  ? 'bg-sky-600 text-white'
-                                  : isDark
-                                    ? 'bg-slate-800 text-sky-400'
-                                    : 'bg-sky-50 text-sky-600'
-                              }`}
-                            >
-                              <Bot className="w-3.5 h-3.5" />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="text-xs font-extrabold truncate">{hero.label}</div>
-                              <div
-                                className={`text-[10px] truncate ${
-                                  isDark ? 'text-slate-400' : 'text-slate-500'
-                                }`}
-                              >
-                                {hero.caption}
-                              </div>
-                            </div>
-                          </div>
-                          {active && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 3. Camera Angle */}
-                <div className="space-y-1.5">
-                  <div
-                    className={`text-[11px] font-extrabold uppercase tracking-wider ${
-                      isDark ? 'text-slate-400' : 'text-slate-500'
-                    }`}
-                  >
-                    Camera View
-                  </div>
-                  <div
-                    className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
-                      isDark ? 'bg-slate-800' : 'bg-sky-50'
-                    }`}
-                  >
-                    {CAMERA_OPTIONS.map((cam) => {
-                      const active = cameraMode === cam.id;
-                      return (
-                        <button
-                          key={cam.id}
-                          type="button"
-                          onClick={() => {
-                            setCameraMode(cam.id);
-                            gameAudio.play('click');
-                          }}
-                          className={`py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
-                            active
-                              ? isDark
-                                ? 'bg-slate-700 text-sky-300 shadow-xs'
-                                : 'bg-white text-sky-700 shadow-xs'
-                              : isDark
-                                ? 'text-slate-400 hover:text-white'
-                                : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {cam.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* 4. Speed, Sound & Expand Controls */}
-                <div className="grid grid-cols-3 gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setSpeedMultiplier((s) => (s === 1 ? 2 : 1))}
-                    className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
-                      isDark
-                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                        : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
-                    }`}
-                  >
-                    <Gauge className="w-3.5 h-3.5 text-sky-500" />
-                    <span>{speedMultiplier}x Speed</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
-                      isDark
-                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                        : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
-                    }`}
-                  >
-                    {muted ? (
-                      <VolumeX className="w-3.5 h-3.5 text-rose-500" />
-                    ) : (
-                      <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
-                    )}
-                    <span>{muted ? 'Muted' : 'Sound'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setFocusMode((f) => !f)}
-                    className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
-                      focusMode
-                        ? 'bg-sky-600 border-sky-600 text-white'
-                        : isDark
-                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                          : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
-                    }`}
-                  >
-                    {focusMode ? (
-                      <Minimize2 className="w-3.5 h-3.5" />
-                    ) : (
-                      <Maximize2 className="w-3.5 h-3.5 text-sky-500" />
-                    )}
-                    <span>{focusMode ? 'Split' : 'Expand 3D'}</span>
-                  </button>
-                </div>
-              </div>
+                    {revealedHintCount}
+                  </span>
+                )}
+              </button>
             )}
+
+            {/* Mobile compact Step/Reset overflow inside the same pill (< md) */}
+            <div ref={mobileActionsRef} className="relative md:hidden z-[140]">
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerOpen(false);
+                  setMobileActionsOpen((o) => !o);
+                }}
+                aria-label="Playback actions"
+                aria-expanded={mobileActionsOpen}
+                className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  mobileActionsOpen
+                    ? 'bg-slate-900 text-white'
+                    : isDark
+                      ? 'text-slate-200 hover:bg-white/10'
+                      : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                <MoreVertical className="w-3.5 h-3.5" />
+              </button>
+
+              {mobileActionsOpen && (
+                <div
+                  className={`absolute right-0 mt-2 w-40 rounded-xl border shadow-xl p-1.5 z-[145] space-y-1 ${
+                    isDark
+                      ? 'bg-[#1B1D24] border-white/10 text-slate-100'
+                      : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={handleStep}
+                    disabled={isRunning}
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                      isDark ? 'hover:bg-white/8' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <StepForward className="w-3.5 h-3.5 text-sky-500" />
+                    <span>Step Forward</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      isDark ? 'hover:bg-white/8' : 'hover:bg-slate-100'
+                    }`}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-sky-500" />
+                    <span>Reset Stage</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* ONE Account Owner Profile Icon & Anchored Popover */}
+          {(mode === 'assessment' || mode === 'assignment') && onSubmitOfficialWork && (
+            <button
+              type="button"
+              onClick={() => void handleSubmitOfficial()}
+              disabled={submittingWork || !isOnline}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              {submittingWork ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>Submit</span>
+            </button>
+          )}
+
+          {/* Unified Compact Account Profile & Settings Dropdown */}
           <div ref={ownerRef} className="relative z-[140]">
             <button
               type="button"
               onClick={() => {
-                setSettingsOpen(false);
+                setMobileActionsOpen(false);
                 setOwnerOpen((o) => !o);
               }}
-              aria-label="Account profile"
+              aria-label="Account and Lab Settings"
               aria-expanded={ownerOpen}
-              title={`Account: ${ownerName}`}
-              className={`w-9 h-9 rounded-full border text-xs font-black flex items-center justify-center transition-colors cursor-pointer ${
+              title={`Account & Settings (${ownerName})`}
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border text-xs font-black flex items-center justify-center transition-colors cursor-pointer ${
                 ownerOpen
-                  ? 'bg-sky-600 border-sky-600 text-white'
+                  ? 'bg-slate-900 border-slate-900 text-white dark:bg-sky-600 dark:border-sky-600'
                   : isDark
                     ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
                     : 'bg-sky-100 hover:bg-sky-200 border-sky-200 text-sky-800'
@@ -1147,12 +1761,13 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
 
             {ownerOpen && (
               <div
-                className={`absolute right-0 mt-2 w-64 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-3.5 z-[140] space-y-3 ${
+                className={`absolute right-0 mt-2 w-72 sm:w-80 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-76px)] overflow-y-auto rounded-2xl border shadow-2xl p-3.5 z-[145] space-y-3.5 ${
                   isDark
                     ? 'bg-slate-900 border-slate-700 text-slate-100'
-                    : 'bg-white border-sky-100 text-slate-800'
+                    : 'bg-white border-slate-200 text-slate-800'
                 }`}
               >
+                {/* Account Header */}
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-10 h-10 rounded-full flex items-center justify-center text-sm font-black shrink-0 ${
@@ -1169,15 +1784,18 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                       }`}
                     >
                       {accountOwner?.roleLabel ||
-                        (mode === 'assessment'
-                          ? 'Assessment Session'
-                          : mode === 'preview'
-                            ? 'Instructor Preview'
-                            : 'Coding Lab Explorer')}
+                        (isAdminPreview
+                          ? 'Admin Preview Mode'
+                          : mode === 'assessment'
+                            ? 'Assessment Session'
+                            : mode === 'preview'
+                              ? 'Instructor Preview'
+                              : 'Coding Lab Explorer')}
                     </div>
                   </div>
                 </div>
 
+                {/* Explorer Stats */}
                 {(typeof accountOwner?.xp === 'number' ||
                   typeof accountOwner?.stars === 'number' ||
                   typeof accountOwner?.completedCount === 'number') && (
@@ -1185,7 +1803,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                     className={`grid grid-cols-3 gap-1.5 rounded-xl p-2 text-center border ${
                       isDark
                         ? 'bg-slate-800/80 border-slate-700'
-                        : 'bg-sky-50/80 border-sky-100'
+                        : 'bg-slate-50 border-slate-200/80'
                     }`}
                   >
                     <div>
@@ -1199,7 +1817,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs font-black tabular-nums text-amber-500">
+                      <div className="text-xs font-black tabular-nums text-rose-500">
                         {accountOwner.stars ?? 0}
                       </div>
                       <div
@@ -1211,7 +1829,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs font-black tabular-nums text-emerald-500">
+                      <div className="text-xs font-black tabular-nums text-sky-600 dark:text-sky-400">
                         {accountOwner.completedCount ?? 0}
                       </div>
                       <div
@@ -1225,8 +1843,209 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                   </div>
                 )}
 
+                {/* Consolidated Lab Settings */}
+                <div
+                  className={`pt-3 border-t space-y-3 ${
+                    isDark ? 'border-slate-800' : 'border-slate-200'
+                  }`}
+                >
+                  {/* 1. Theme Mode */}
+                  <div className="space-y-1.5">
+                    <div
+                      className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                        isDark ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      Appearance
+                    </div>
+                    <div
+                      className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
+                        isDark ? 'bg-slate-800' : 'bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTheme('light');
+                          gameAudio.play('click');
+                        }}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                          !isDark
+                            ? 'bg-white text-sky-700 shadow-xs'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Bright</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTheme('dark');
+                          gameAudio.play('click');
+                        }}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                          isDark
+                            ? 'bg-slate-700 text-sky-300 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Dark</span>
+                      </button>
+                    </div>
+
+                    {!isTextCodingLevel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighContrastBlocks((v) => !v);
+                          gameAudio.play('click');
+                        }}
+                        className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                          highContrastBlocks
+                            ? isDark
+                              ? 'bg-indigo-950/60 border-indigo-600 text-indigo-200'
+                              : 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                            : isDark
+                              ? 'bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Contrast className="w-3.5 h-3.5" />
+                          <span>High-Contrast Blocks</span>
+                        </span>
+                        <span className="text-[10px] font-extrabold">
+                          {highContrastBlocks ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 2. Clean Unboxed Clickable Coding Companion Row (Icon + Name Only) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOwnerOpen(false);
+                      setCharacterModalOpen(true);
+                      gameAudio.play('click');
+                    }}
+                    title="Switch Coding Companion"
+                    className={`w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-xl text-left transition-colors cursor-pointer ${
+                      isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100/80'
+                    }`}
+                  >
+                    <CompanionAvatarBadge heroId={effectiveHero} size="sm" />
+                    <span className="text-xs font-extrabold truncate">
+                      {activeCompanionMeta.name}
+                    </span>
+                  </button>
+
+                  {/* 3. Camera View */}
+                  <div className="space-y-1.5">
+                    <div
+                      className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                        isDark ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      Camera View
+                    </div>
+                    <div
+                      className={`grid grid-cols-3 gap-1 p-1 rounded-xl ${
+                        isDark ? 'bg-slate-800' : 'bg-slate-100'
+                      }`}
+                    >
+                      {CAMERA_OPTIONS.map((cam) => {
+                        const active = cameraMode === cam.id;
+                        return (
+                          <button
+                            key={cam.id}
+                            type="button"
+                            onClick={() => {
+                              setCameraMode(cam.id);
+                              gameAudio.play('click');
+                            }}
+                            className={`py-1.5 rounded-lg text-[11px] font-extrabold transition-colors cursor-pointer ${
+                              active
+                                ? isDark
+                                  ? 'bg-slate-700 text-sky-300 shadow-xs'
+                                  : 'bg-white text-sky-700 shadow-xs'
+                                : isDark
+                                  ? 'text-slate-400 hover:text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {cam.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 4. Speed, Sound & Expand 3D Controls */}
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSpeedMultiplier((s) => (s === 1 ? 2 : 1))}
+                      className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                        isDark
+                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <Gauge className="w-3.5 h-3.5 text-sky-500" />
+                      <span>{speedMultiplier}x Speed</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                        isDark
+                          ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      {muted ? (
+                        <VolumeX className="w-3.5 h-3.5 text-rose-500" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 text-sky-500" />
+                      )}
+                      <span>{muted ? 'Muted' : 'Sound'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFocusMode((f) => !f);
+                        triggerLayoutRefresh();
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1 py-2 rounded-xl border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                        focusMode
+                          ? 'bg-sky-600 border-sky-600 text-white'
+                          : isDark
+                            ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                            : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      {focusMode ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5 text-sky-500" />
+                      )}
+                      <span>{focusMode ? 'Split' : 'Expand 3D'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Account Navigation Links */}
                 {(accountOwner?.onPortal || accountOwner?.onStudio) && (
-                  <div className="space-y-1.5 pt-1">
+                  <div
+                    className={`space-y-1.5 pt-3 border-t ${
+                      isDark ? 'border-slate-800' : 'border-slate-200'
+                    }`}
+                  >
                     {accountOwner.onStudio && (
                       <button
                         type="button"
@@ -1275,23 +2094,57 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         </div>
       </header>
 
-      {/* Mobile View Switcher (< lg screens) for ergonomic phone play without cramping */}
+      {/* Isolated Admin Preview Banner */}
+      {isAdminPreview && (
+        <div
+          className={`px-3 sm:px-5 py-1.5 border-b text-[11px] font-semibold flex items-center justify-between gap-2 shrink-0 ${
+            isDark
+              ? 'bg-indigo-950/50 border-indigo-900/60 text-indigo-200'
+              : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+            <span>Admin Preview · All Worlds Unlocked · Progress &amp; XP Not Recorded</span>
+          </span>
+        </div>
+      )}
+
+      {/* Visible Updated-Level Replay Mode Banner */}
+      {!isAdminPreview && isUpdatedLevelReplay && (
+        <div
+          className={`px-3 sm:px-5 py-1.5 border-b text-[11px] font-semibold flex items-center justify-between gap-2 shrink-0 ${
+            isDark
+              ? 'bg-sky-950/40 border-sky-900/60 text-sky-200'
+              : 'bg-sky-50 border-sky-200 text-sky-900'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <History className="w-3.5 h-3.5 shrink-0 text-sky-500" />
+            <span>
+              Updated-Level Replay · Historical completion preserved · +0 XP on replay
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Mobile View Switcher (< lg screens) with Clean State-Preserving Layout Transitions */}
       {!focusMode && (
         <div
-          className={`lg:hidden px-2.5 pt-2 flex items-center justify-center ${
-            isDark ? 'bg-[#070D19]' : 'bg-[#EEF7FF]'
+          className={`lg:hidden px-2.5 pt-2 shrink-0 ${
+            isDark ? 'bg-slate-950' : 'bg-[#F8FAFC]'
           }`}
         >
           <div
             className={`grid grid-cols-3 gap-1 p-1 rounded-xl w-full border ${
-              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
+              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
             }`}
           >
             {(
               [
                 { id: 'split', label: 'Split View' },
                 { id: 'scene', label: '3D Stage' },
-                { id: 'blocks', label: 'Code Blocks' },
+                { id: 'blocks', label: isTextCodingLevel ? 'Code Editor' : 'Code Blocks' },
               ] as const
             ).map((tab) => {
               const active = mobilePane === tab.id;
@@ -1299,12 +2152,10 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setMobilePane(tab.id)}
+                  onClick={() => handleMobilePaneChange(tab.id)}
                   className={`py-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
                     active
-                      ? isDark
-                        ? 'bg-sky-600 text-white'
-                        : 'bg-sky-600 text-white'
+                      ? 'bg-sky-600 text-white shadow-xs'
                       : isDark
                         ? 'text-slate-300 hover:text-white'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1321,7 +2172,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       {/* Online-Only Connectivity Guard Banner */}
       {!isOnline && (
         <div
-          className={`px-4 py-2 border-b text-xs font-semibold flex items-center gap-2 ${
+          className={`px-4 py-2 border-b text-xs font-semibold flex items-center gap-2 shrink-0 ${
             isDark
               ? 'bg-rose-950/70 border-rose-900 text-rose-200'
               : 'bg-rose-50 border-rose-200 text-rose-800'
@@ -1335,182 +2186,558 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
         </div>
       )}
 
-      {/* Main Split-Screen Workspace + 3D Stage */}
-      <div
-        className={`relative z-10 flex-1 grid gap-2.5 sm:gap-3 p-2.5 sm:p-3 min-h-0 ${
-          focusMode ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
-        }`}
-      >
-        {/* Left/Top Column: Mission Instructions + 3D World Viewport */}
+      {/* Spacious Stitch-Style Studio Layout: Floating Left 3D Stage (~39%, collapsible) + Wide Open Right Coding Workspace (~61%+) + Right-Edge Vertical Tool Rail */}
+      <div className="relative z-10 flex-1 flex flex-col lg:flex-row gap-2 sm:gap-3 p-2 sm:p-3 lg:pr-16 lg:min-h-0">
+        {/* Left/Top Column: Floating 3D Game World Panel (Collapsible on desktop to give 100% coding room!) */}
+        {(!stageCollapsed || focusMode) && (
         <div
-          className={`${showScenePane ? 'flex' : 'hidden lg:flex'} flex-col gap-2.5 min-h-0 ${
+          className={`${showScenePane ? 'flex' : 'hidden lg:flex'} flex-col overflow-hidden rounded-2xl border lg:min-h-0 transition-all ${
+            isDark
+              ? 'bg-[#171920]/95 border-white/10'
+              : 'bg-white/95 border-slate-200/90 shadow-xs'
+          } ${
             focusMode
-              ? 'h-[calc(100dvh-96px)]'
-              : mobilePane === 'scene'
-                ? 'h-[calc(100dvh-132px)] lg:h-auto lg:col-span-6'
-                : 'lg:col-span-6'
+              ? 'flex-1 h-[calc(100dvh-96px)]'
+              : 'lg:w-[39%] xl:w-[38%] shrink-0'
           }`}
         >
-          {/* Mission Instructions Banner */}
+          {/* 3D Interactive Game World with True Fullscreen Support (Preserves Game & Blockly State!) */}
           <div
-            className={`rounded-2xl border shadow-xs px-3.5 py-2.5 space-y-1.5 transition-colors ${
-              isDark ? 'bg-slate-900 border-slate-800' : 'bg-white border-sky-100'
-            }`}
+            ref={stageContainerRef}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-[155] bg-slate-950 flex flex-col'
+                : focusMode
+                  ? 'relative flex-1 min-h-[260px] sm:min-h-[360px]'
+                  : mobilePane === 'scene'
+                    ? 'relative h-[calc(100dvh-230px)] min-h-[230px] sm:min-h-[340px] lg:h-auto lg:flex-1 lg:min-h-0'
+                    : 'relative h-[185px] sm:h-[310px] lg:h-auto lg:flex-1 lg:min-h-[300px]'
+            }
           >
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="min-w-0 flex-1">
-                <div
-                  className={`text-[11px] font-extrabold ${
-                    isDark ? 'text-sky-400' : 'text-sky-600'
-                  }`}
-                >
-                  Mission Instructions
+            {/* Fullscreen Floating Top HUD with Essential Playback Controls & Obvious Exit */}
+            {isFullscreen && (
+              <div className="absolute top-3 left-3 right-3 z-30 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto px-3.5 py-2 rounded-2xl bg-slate-900/90 border border-slate-700/90 text-white shadow-lg flex items-center gap-2.5 max-w-[45%]">
+                  <span className="text-[11px] font-bold text-slate-300 hidden sm:inline">
+                    World {level.worldNumber} · Lv {level.levelNumber}
+                  </span>
+                  <span className="text-xs sm:text-sm font-extrabold truncate">{level.title}</span>
                 </div>
-                <p
-                  className={`text-xs sm:text-sm font-semibold leading-relaxed mt-0.5 break-words ${
-                    isDark ? 'text-slate-100' : 'text-slate-800'
-                  }`}
-                >
-                  {level.objective}
-                </p>
+
+                <div className="pointer-events-auto flex items-center gap-1.5 bg-slate-900/90 border border-slate-700/90 p-1.5 rounded-2xl shadow-lg">
+                  {!isRunning && !isPaused ? (
+                    <button
+                      type="button"
+                      onClick={handleRun}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Run</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handlePauseResume}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      {isPaused ? <Play className="w-3.5 h-3.5 fill-current" /> : <Pause className="w-3.5 h-3.5" />}
+                      <span>{isPaused ? 'Resume' : 'Pause'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleStep}
+                    disabled={isRunning}
+                    aria-label="Step forward"
+                    title="Step forward"
+                    className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    <StepForward className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    aria-label="Reset mission"
+                    title="Reset mission"
+                    className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleFullscreen}
+                    aria-label="Exit fullscreen"
+                    title="Exit fullscreen (Esc)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 text-xs font-extrabold cursor-pointer"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Exit</span>
+                  </button>
+                </div>
               </div>
+            )}
 
-              {allowHints && level.hints.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setRevealedHintCount((c) => Math.min(level.hints.length, c + 1))
-                  }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shrink-0 ${
-                    isDark
-                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
-                      : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
-                  }`}
-                >
-                  <Lightbulb className={`w-3.5 h-3.5 ${isDark ? 'text-sky-400' : 'text-sky-600'}`} />
-                  <span>
-                    {revealedHintCount === 0
-                      ? 'Hint'
-                      : `Hint ${revealedHintCount}/${level.hints.length}`}
-                  </span>
-                </button>
-              )}
-            </div>
+            {/* Recognizable Expand / Fullscreen Icon Button on Top-Right Corner of 3D Viewport */}
+            {!isFullscreen && (
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                aria-label="Enter fullscreen game view"
+                title="Fullscreen 3D view"
+                className={`absolute top-2.5 right-2.5 z-20 w-8 h-8 rounded-xl border flex items-center justify-center shadow-sm transition-all cursor-pointer active:scale-95 ${
+                  isDark
+                    ? 'bg-slate-900/90 hover:bg-slate-800 border-slate-700 text-slate-200 hover:text-white'
+                    : 'bg-white/95 hover:bg-white border-slate-200 text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            )}
 
-            <div
-              className={`flex flex-wrap items-center gap-2 pt-0.5 text-[11px] ${
-                isDark ? 'text-slate-400' : 'text-slate-600'
-              }`}
-            >
-              <span>
-                Block Goal:{' '}
-                <strong className={isDark ? 'text-white' : 'text-slate-900'}>
-                  {level.maxBlocks} blocks
-                </strong>
-              </span>
-              <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-              <span>
-                Step Limit:{' '}
-                <strong className={isDark ? 'text-white' : 'text-slate-900'}>
-                  {level.maxSteps} steps
-                </strong>
-              </span>
-              {level.requiredBlocksExecuted && level.requiredBlocksExecuted.length > 0 && (
-                <>
-                  <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>·</span>
-                  <span className={`font-bold ${isDark ? 'text-sky-400' : 'text-sky-700'}`}>
-                    Required:{' '}
-                    {level.requiredBlocksExecuted.map((b) => b.replace(/_/g, ' ')).join(', ')}
-                  </span>
-                </>
-              )}
+            <div className="w-full h-full">
+              <SceneErrorBoundary resetKey={`${level.id}-${effectiveHero}`} isDark={isDark}>
+                <MazeScene3D
+                  level={level}
+                  heroStyle={effectiveHero}
+                  liveState={liveState}
+                  isDark={isDark}
+                  cameraMode={cameraMode}
+                  onCameraModeChange={setCameraMode}
+                  speedMultiplier={speedMultiplier}
+                  onToggleSpeed={() => setSpeedMultiplier((s) => (s === 1 ? 2 : 1))}
+                  muted={muted}
+                  onToggleMute={toggleMute}
+                  focusMode={focusMode}
+                  onToggleFocusMode={() => {
+                    setFocusMode((f) => !f);
+                    triggerLayoutRefresh();
+                  }}
+                  hideUtilityDock={true}
+                  mobileScrollSafe={!isFullscreen && !focusMode && mobilePane === 'split'}
+                />
+              </SceneErrorBoundary>
             </div>
           </div>
 
-          {revealedHintCount > 0 && (
+          {/* Engine-Specific Live Telemetry Strip (Flush attached inside 3D panel — zero extra card boxes!) */}
+          {(level.birdRescueConfig ||
+            activeEngine !== 'navigation' ||
+            canSaveToPortfolio) && (
             <div
-              className={`rounded-2xl border px-3.5 py-2.5 space-y-1.5 text-xs ${
+              className={`border-t px-3.5 py-2 text-xs space-y-2 shrink-0 ${
                 isDark
-                  ? 'bg-slate-900/95 border-sky-900 text-slate-200'
-                  : 'bg-sky-50/90 border-sky-200 text-slate-800'
+                  ? 'bg-[#15171D] border-white/8 text-slate-200'
+                  : 'bg-slate-50/90 border-slate-200/80 text-slate-800'
               }`}
             >
-              {level.hints.slice(0, revealedHintCount).map((hint, idx) => (
-                <div key={idx} className="flex items-start gap-2 leading-relaxed">
-                  <Lightbulb
-                    className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                      isDark ? 'text-sky-400' : 'text-sky-600'
-                    }`}
-                  />
-                  <span className="font-medium">{hint}</span>
+              {/* Row 1: Compact Engine Metrics + Action Triggers */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold">
+                  {activeEngine === 'navigation' && level.birdRescueConfig && (
+                    <>
+                      <span className={isDark ? 'text-sky-400 font-bold' : 'text-sky-700 font-bold'}>
+                        Skybound Rescue
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        Gathered: {liveState.collectedIds.length}/{level.birdRescueConfig.requiredDeliveries}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        Nest: {liveState.goalReached ? 'Delivered' : liveState.carryingItem ? 'Carrying to Nest' : 'Awaiting Delivery'}
+                      </span>
+                    </>
+                  )}
+
+                  {activeEngine === 'flight' && level.flightConfig && (
+                    <>
+                      <span className={isDark ? 'text-sky-400 font-bold' : 'text-sky-700 font-bold'}>
+                        Rocket Telemetry
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Fuel: {liveState.fuel ?? level.flightConfig.startingFuel}/{level.flightConfig.maxFuel}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Altitude: Band {liveState.altitude ?? level.flightConfig.startAltitude} (Target {level.flightConfig.targetAltitude})
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        Pad ({level.flightConfig.targetPad.x},{level.flightConfig.targetPad.y}):{' '}
+                        {lastResult?.engineTelemetry?.landedOnPad ? 'Docked' : 'In Flight'}
+                      </span>
+                    </>
+                  )}
+
+                  {activeEngine === 'pattern' && level.patternConfig && (
+                    <>
+                      <span className={isDark ? 'text-fuchsia-400 font-bold' : 'text-fuchsia-700 font-bold'}>
+                        Pattern Studio
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Match: {lastResult?.engineTelemetry?.matchPercent ?? 0}% (
+                        {lastResult?.engineTelemetry?.matchedCellCount ?? 0}/{level.patternConfig.targetCells.length})
+                      </span>
+                      {level.patternConfig.symmetryRule && level.patternConfig.symmetryRule !== 'none' && (
+                        <>
+                          <span className="opacity-40">·</span>
+                          <span>Symmetry: {level.patternConfig.symmetryRule}</span>
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {activeEngine === 'construction' && level.constructionConfig && (
+                    <>
+                      <span className={isDark ? 'text-orange-400 font-bold' : 'text-orange-700 font-bold'}>
+                        Structural Engineering
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Parts: {liveState.placedParts?.length ?? 0}/{level.constructionConfig.budgetParts}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Integrity: {lastResult?.engineTelemetry?.structuralIntegrityPercent ?? 0}%
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>
+                        Load Test:{' '}
+                        {liveState.loadTestPassed === true
+                          ? 'Passed'
+                          : liveState.loadTestPassed === false
+                            ? 'Failed'
+                            : 'Ready'}
+                      </span>
+                    </>
+                  )}
+
+                  {activeEngine === 'automation' && level.automationConfig && (
+                    <>
+                      <span className={isDark ? 'text-cyan-400 font-bold' : 'text-cyan-700 font-bold'}>
+                        Factory Line
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Sorted: {lastResult?.engineTelemetry?.sortedCount ?? 0}/
+                        {level.automationConfig.requiredSortedCount}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Misroutes: {lastResult?.engineTelemetry?.misroutedCount ?? 0}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span>Diverter: {liveState.diverterOpen ? 'OPEN' : 'CLOSED'}</span>
+                    </>
+                  )}
+
+                  {isInteractiveArcadeOrCreator && (
+                    <>
+                      <span className={isDark ? 'text-indigo-400 font-bold' : 'text-indigo-700 font-bold'}>
+                        {activeEngine === 'creator' ? 'Game Creator Studio' : 'Interactive Arcade'}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">
+                        Score: {liveState.arcadeScore ?? 0}/
+                        {customArcadeConfig.goalScore ??
+                          level.arcadeConfig?.goalScore ??
+                          level.creatorConfig?.starterArcadeConfig?.goalScore ??
+                          20}
+                      </span>
+                      <span className="opacity-40">·</span>
+                      <span className="tabular-nums">Lives: {liveState.arcadeLives ?? 3}</span>
+                    </>
+                  )}
                 </div>
-              ))}
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {isInteractiveArcadeOrCreator && (
+                    <button
+                      type="button"
+                      onClick={() => setPlaytestKeyboardActive((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                        playtestKeyboardActive
+                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                          : isDark
+                            ? 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                            : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Gamepad2 className="w-3.5 h-3.5" />
+                      <span>{playtestKeyboardActive ? 'WASD / Arrows ON' : 'Keyboard Playtest'}</span>
+                    </button>
+                  )}
+
+                  {canSaveToPortfolio && studentUid && (
+                    <button
+                      type="button"
+                      onClick={() => setPortfolioSaveOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                        portfolioSaveOpen
+                          ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+                          : isDark
+                            ? 'bg-slate-800 border-slate-700 text-sky-300 hover:bg-slate-700'
+                            : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                      }`}
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Save to Portfolio</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Pattern Planet Compact Target Swatch Preview */}
+              {activeEngine === 'pattern' && level.patternConfig && (
+                <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <span className={`text-[11px] font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    Target Blueprint ({level.patternConfig.boardWidth}×{level.patternConfig.boardHeight})
+                  </span>
+                  <div
+                    className="grid gap-0.5"
+                    style={{
+                      gridTemplateColumns: `repeat(${level.patternConfig.boardWidth}, minmax(0, 1fr))`,
+                    }}
+                  >
+                    {Array.from(
+                      { length: level.patternConfig.boardWidth * level.patternConfig.boardHeight },
+                      (_, i) => {
+                        const tx = i % level.patternConfig!.boardWidth;
+                        const ty = Math.floor(i / level.patternConfig!.boardWidth);
+                        const cell = level.patternConfig!.targetCells.find(
+                          (c) => c.x === tx && c.y === ty
+                        );
+                        const colorMap: Record<string, string> = {
+                          red: '#ef4444',
+                          blue: '#3b82f6',
+                          gold: '#f59e0b',
+                          green: '#10b981',
+                          purple: '#a855f7',
+                          cyan: '#06b6d4',
+                        };
+                        return (
+                          <span
+                            key={i}
+                            className="w-3 h-3 rounded-[3px] border border-slate-300/60 dark:border-slate-700"
+                            style={{
+                              backgroundColor: cell ? colorMap[cell.color] || '#38bdf8' : 'transparent',
+                            }}
+                            title={cell ? `(${tx},${ty}) ${cell.color}` : `(${tx},${ty}) empty`}
+                          />
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Arcade & Creator D-Pad Playtest Controls */}
+              {isInteractiveArcadeOrCreator && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-center gap-1">
+                    <span className={`text-[11px] font-semibold mr-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      Live D-Pad:
+                    </span>
+                    {(
+                      [
+                        { dir: 'left', icon: ArrowLeft, label: 'Move Left' },
+                        { dir: 'up', icon: ArrowUp, label: 'Move Up' },
+                        { dir: 'down', icon: ArrowDown, label: 'Move Down' },
+                        { dir: 'right', icon: ArrowRight, label: 'Move Right' },
+                      ] as const
+                    ).map(({ dir, icon: Icon, label }) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() => handleArcadeDirectionInput(dir)}
+                        aria-label={label}
+                        className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                          isDark
+                            ? 'bg-slate-800 hover:bg-indigo-600 border-slate-700 text-slate-100'
+                            : 'bg-slate-50 hover:bg-indigo-600 hover:text-white border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
+                      Inputs: {liveArcadeInputs.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLiveArcadeInputs([]);
+                        setLiveState(buildInitialSceneState(level, customArcadeConfig));
+                      }}
+                      className="font-bold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      Clear Inputs
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Creator Studio Template & Arena Customizer */}
+              {activeEngine === 'creator' && level.creatorConfig && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`inline-flex items-center gap-1 text-[11px] font-bold ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
+                      <Layers className="w-3.5 h-3.5 text-sky-500" />
+                      Template:
+                    </span>
+                    <select
+                      aria-label="Creator Studio Template"
+                      value={selectedTemplateId}
+                      onChange={(e) => setSelectedTemplateId(e.target.value)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                        isDark
+                          ? 'bg-slate-800 border-slate-700 text-slate-100'
+                          : 'bg-white border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      {(level.creatorConfig.templates || level.creatorConfig.availableTemplates || []).map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.title || tpl.name || tpl.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 font-semibold">
+                      <span className={isDark ? 'text-slate-400' : 'text-slate-600'}>Win Goal:</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={
+                          customArcadeConfig.goalScore ??
+                          level.creatorConfig.starterArcadeConfig.goalScore
+                        }
+                        onChange={(e) =>
+                          setCustomArcadeConfig((prev) => ({
+                            ...prev,
+                            goalScore: Math.max(10, Math.min(100, Number(e.target.value) || 20)),
+                          }))
+                        }
+                        className={`w-14 rounded-md border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                          isDark
+                            ? 'bg-slate-800 border-slate-700 text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-900'
+                        }`}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Portfolio Save Drawer */}
+              {portfolioSaveOpen && studentUid && (
+                <div
+                  className={`rounded-xl border p-3 space-y-2 ${
+                    isDark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={portfolioTitle}
+                      onChange={(e) => setPortfolioTitle(e.target.value)}
+                      placeholder="Project title"
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                        isDark
+                          ? 'bg-slate-900 border-slate-700 text-slate-100'
+                          : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      value={portfolioNote}
+                      onChange={(e) => setPortfolioNote(e.target.value)}
+                      placeholder="Version note (e.g., Added hazard bonus)"
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs ${
+                        isDark
+                          ? 'bg-slate-900 border-slate-700 text-slate-100'
+                          : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-semibold ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
+                      {portfolioSaveMessage ||
+                        (activePortfolioProjectId
+                          ? 'Saves as a new version in My Projects'
+                          : 'Creates a versioned project in My Projects')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingPortfolio}
+                      onClick={() => void handleSavePortfolioProject()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingPortfolio ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>Save Version</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
-          {/* 3D Interactive Game World */}
-          <div className="flex-1 min-h-[260px] sm:min-h-[330px] lg:min-h-[380px]">
-            <SceneErrorBoundary resetKey={`${level.id}-${heroStyle}`} isDark={isDark}>
-              <MazeScene3D
-                level={level}
-                heroStyle={heroStyle}
-                liveState={liveState}
-                isDark={isDark}
-                cameraMode={cameraMode}
-                onCameraModeChange={setCameraMode}
-                speedMultiplier={speedMultiplier}
-                onToggleSpeed={() => setSpeedMultiplier((s) => (s === 1 ? 2 : 1))}
-                muted={muted}
-                onToggleMute={toggleMute}
-                focusMode={focusMode}
-                onToggleFocusMode={() => setFocusMode((f) => !f)}
-                hideUtilityDock={true}
-              />
-            </SceneErrorBoundary>
-          </div>
-
-          {/* Constructive Execution Feedback Banner */}
-          {(lastResult || serverError) && (
+          {/* Constructive Execution Feedback Strip (Flush inside 3D panel — zero extra card boxes!) */}
+          {(lastResult || serverError || textParseError) && (
             <div
-              className={`rounded-2xl border px-3.5 py-2.5 text-xs flex flex-col gap-1.5 shadow-xs ${
-                serverError
+              className={`border-t px-3.5 py-2 text-xs flex flex-col gap-1 shrink-0 ${
+                serverError || textParseError
                   ? isDark
-                    ? 'bg-rose-950/60 border-rose-800 text-rose-200'
+                    ? 'bg-rose-950/60 border-rose-800/70 text-rose-200'
                     : 'bg-rose-50 border-rose-200 text-rose-800'
                   : lastResult?.passed
                     ? isDark
-                      ? 'bg-emerald-950/60 border-emerald-800 text-emerald-200'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      ? 'bg-sky-950/55 border-sky-800/70 text-sky-100'
+                      : 'bg-sky-50 border-sky-200 text-sky-950'
                     : isDark
-                      ? 'bg-slate-900 border-slate-800 text-slate-200'
-                      : 'bg-sky-50 border-sky-200 text-slate-800'
+                      ? 'bg-[#171920] border-white/8 text-slate-200'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
                 <div className="flex items-center gap-2 min-w-0">
-                  {lastResult?.passed && !serverError ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                  {lastResult?.passed && !serverError && !textParseError ? (
+                    <CheckCircle2 className="w-4 h-4 text-sky-500 shrink-0" />
                   ) : (
                     <XCircle
                       className={`w-4 h-4 shrink-0 ${
-                        serverError ? 'text-rose-500' : 'text-sky-500'
+                        serverError || textParseError ? 'text-rose-500' : 'text-sky-500'
                       }`}
                     />
                   )}
-                  <span className="leading-snug">{serverError || lastResult?.feedbackMessage}</span>
+                  <span className="leading-snug">
+                    {serverError || textParseError || lastResult?.feedbackMessage}
+                  </span>
                 </div>
-                {lastResult && (
+                {lastResult && !textParseError && (
                   <span
                     className={`text-[11px] tabular-nums shrink-0 ${
                       isDark ? 'text-slate-400' : 'text-slate-500'
                     }`}
                   >
-                    {lastResult.stepsExecuted} steps · {lastResult.totalBlocks} blocks
+                    {lastResult.stepsExecuted} steps · {lastResult.totalBlocks}{' '}
+                    {isTextCodingLevel ? 'cmds' : 'blocks'}
                   </span>
                 )}
               </div>
 
-              {lastResult && lastResult.requirementChecks.length > 0 && (
+              {lastResult && !textParseError && lastResult.requirementChecks.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-0.5 text-[11px] font-semibold">
                   {lastResult.requirementChecks.map((chk) => (
                     <span
@@ -1518,8 +2745,8 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
                       className={
                         chk.passed
                           ? isDark
-                            ? 'text-emerald-400'
-                            : 'text-emerald-700'
+                            ? 'text-sky-300'
+                            : 'text-sky-700'
                           : isDark
                             ? 'text-slate-400'
                             : 'text-slate-600'
@@ -1533,286 +2760,546 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
             </div>
           )}
         </div>
+        )}
 
-        {/* Right Column: Blockly Visual Workspace */}
+        {/* Right/Main Expansive Coding Workspace (~61% desktop width, 100% when 3D panel collapsed) */}
         {!focusMode && (
           <div
-            className={`${showBlocksPane ? 'flex' : 'hidden lg:flex'} lg:col-span-6 flex-col ${
+            className={`${showBlocksPane ? 'flex' : 'hidden lg:flex'} flex-1 min-w-0 flex-col overflow-hidden rounded-2xl border lg:min-h-0 ${
+              isDark
+                ? 'bg-[#14161C] border-white/10'
+                : 'bg-white border-slate-200/90 shadow-xs'
+            } ${
               mobilePane === 'blocks'
-                ? 'h-[calc(100dvh-132px)] lg:h-auto'
-                : 'min-h-[340px] sm:min-h-[380px] lg:min-h-0'
+                ? 'h-[calc(100dvh-160px)] min-h-[340px] sm:min-h-[420px] lg:h-auto'
+                : 'h-[350px] sm:h-[440px] lg:h-auto lg:min-h-0'
             }`}
           >
-            <BlocklyWorkspacePanel
-              levelId={level.id}
-              allowedBlocks={level.allowedBlocks}
-              maxBlocks={level.maxBlocks}
-              usedBlocks={compiledAst.totalBlocks}
-              starterWorkspace={level.starterWorkspace}
-              highlightedBlockId={highlightedBlockId}
-              isDark={isDark}
-              onChange={handleWorkspaceChange}
-            />
+            {isTextCodingLevel ? (
+              <GuidedTextCodePanel
+                levelId={level.id}
+                programmingMode={level.programmingMode || 'guided_text'}
+                allowedBlocks={level.allowedBlocks}
+                maxBlocks={level.maxBlocks}
+                usedBlocks={compiledAst.totalBlocks}
+                code={textCode}
+                textConfig={level.textChallengeConfig}
+                isDark={isDark}
+                onChange={handleTextCodeChange}
+                onRun={handleRun}
+              />
+            ) : (
+              <BlocklyWorkspacePanel
+                levelId={
+                  initialPortfolioProject
+                    ? `${level.id}__${initialPortfolioProject.id}_v${initialPortfolioProject.currentVersion}`
+                    : level.id
+                }
+                allowedBlocks={level.allowedBlocks}
+                maxBlocks={level.maxBlocks}
+                usedBlocks={compiledAst.totalBlocks}
+                starterWorkspace={
+                  (latestPortfolioVersion?.workspaceJson as Record<string, unknown>) ||
+                  level.starterWorkspace
+                }
+                highlightedBlockId={highlightedBlockId}
+                isDark={isDark}
+                highContrast={highContrastBlocks}
+                frameless
+                layoutNonce={workspaceLayoutNonce}
+                onChange={handleWorkspaceChange}
+                onRunBlockStack={handleRunBlockStack}
+              />
+            )}
           </div>
         )}
+
+        {/* Stitch-Style Right-Edge Vertical Floating Tool Rail (All secondary icons organized & sorted together!) */}
+        <aside
+          aria-label="Workspace tools"
+          className={`hidden lg:flex flex-col items-center gap-1 fixed right-3 top-1/2 -translate-y-1/2 z-40 rounded-full p-1.5 border shadow-xl backdrop-blur-md transition-colors ${
+            isDark
+              ? 'bg-[#1B1D24]/92 border-white/10 text-slate-300'
+              : 'bg-white/95 border-slate-200 text-slate-600'
+          }`}
+        >
+          {/* Help & Learning Group */}
+          <button
+            type="button"
+            onClick={() => {
+              setOwnerOpen(false);
+              setBriefingOpen(true);
+              gameAudio.play('click');
+            }}
+            aria-label="Mission instructions"
+            title="Mission instructions"
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              briefingOpen
+                ? isDark
+                  ? 'bg-white text-slate-900'
+                  : 'bg-slate-900 text-white'
+                : isDark
+                  ? 'hover:bg-white/10 hover:text-white'
+                  : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <HelpCircle className="w-4 h-4" />
+          </button>
+
+          {allowHints && level.hints.length > 0 && (
+            <button
+              ref={hintTriggerRef}
+              type="button"
+              onClick={handleOpenHints}
+              aria-label="Show hint"
+              title={
+                revealedHintCount > 0
+                  ? `Show hint (${revealedHintCount}/${level.hints.length})`
+                  : 'Show hint'
+              }
+              className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                hintModalOpen
+                  ? 'bg-indigo-600 text-white'
+                  : isDark
+                    ? 'hover:bg-white/10 text-sky-300 hover:text-white'
+                    : 'hover:bg-slate-100 text-sky-700 hover:text-slate-900'
+              }`}
+            >
+              <Lightbulb className="w-4 h-4" />
+              {revealedHintCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-indigo-600 text-white text-[9px] font-extrabold flex items-center justify-center"
+                >
+                  {revealedHintCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          <span className={`w-5 h-px my-0.5 ${isDark ? 'bg-white/12' : 'bg-slate-200'}`} />
+
+          {/* Layout & Viewport Group */}
+          <button
+            type="button"
+            onClick={() => {
+              setFocusMode(false);
+              setStageCollapsed((v) => !v);
+              triggerLayoutRefresh();
+              gameAudio.play('click');
+            }}
+            aria-label={stageCollapsed ? 'Show 3D stage' : 'Maximize coding workspace'}
+            title={stageCollapsed ? 'Show 3D stage' : 'Hide 3D stage for wider workspace'}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              stageCollapsed
+                ? 'bg-sky-600 text-white'
+                : isDark
+                  ? 'hover:bg-white/10 hover:text-white'
+                  : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            aria-label="Fullscreen 3D view"
+            title="Fullscreen 3D view"
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              isDark ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+
+          <span className={`w-5 h-px my-0.5 ${isDark ? 'bg-white/12' : 'bg-slate-200'}`} />
+
+          {/* Simulation Controls Group: Camera, Speed, Sound */}
+          <button
+            type="button"
+            onClick={cycleCameraMode}
+            aria-label={`Camera view: ${cameraMode}`}
+            title={`Camera: ${cameraMode} (click to cycle)`}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              isDark ? 'hover:bg-white/10 hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpeedMultiplier((s) => (s === 1 ? 2 : 1));
+              gameAudio.play('click');
+            }}
+            aria-label={`Playback speed ${speedMultiplier}x`}
+            title={`Speed: ${speedMultiplier}x`}
+            className={`w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-black transition-colors cursor-pointer ${
+              speedMultiplier === 2
+                ? 'bg-sky-600 text-white'
+                : isDark
+                  ? 'hover:bg-white/10 hover:text-white'
+                  : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {speedMultiplier}x
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+            title={muted ? 'Sound muted' : 'Sound on'}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              muted
+                ? 'text-rose-500 hover:bg-rose-500/10'
+                : isDark
+                  ? 'hover:bg-white/10 hover:text-white'
+                  : 'hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        </aside>
       </div>
 
-      {/* Kid-Friendly Victory Celebration Modal with Real Champions Cup Image & Animated Star-Drop Slots */}
-      {showVictoryModal && lastResult?.passed && (
-        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4">
-          <style>{`
-            @keyframes jbStarSlotDrop {
-              0% {
-                opacity: 0;
-                transform: translateY(-62px) scale(1.65) rotate(-22deg);
-              }
-              62% {
-                opacity: 1;
-                transform: translateY(6px) scale(0.9) rotate(6deg);
-              }
-              82% {
-                opacity: 1;
-                transform: translateY(-3px) scale(1.08) rotate(-2deg);
-              }
-              100% {
-                opacity: 1;
-                transform: translateY(0) scale(1) rotate(0deg);
-              }
-            }
-            @keyframes jbStarRingBurst {
-              0% {
-                opacity: 0;
-                transform: scale(0.5);
-              }
-              50% {
-                opacity: 0.75;
-                transform: scale(1.25);
-              }
-              100% {
-                opacity: 0;
-                transform: scale(1.65);
-              }
-            }
-            @keyframes jbCupFloat {
-              0%, 100% { transform: translateY(0px); }
-              50% { transform: translateY(-4px); }
-            }
-          `}</style>
+      {/* Accessible Centered Hint Modal (Replaces Layout-Shifting Inline Hint Box) */}
+      {hintModalOpen && (
+        <div
+          className="fixed inset-0 z-[148] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="jb-hint-modal-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeHintModal();
+          }}
+        >
           <div
-            className={`w-full max-w-md rounded-3xl border-2 shadow-2xl overflow-hidden text-center ${
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${
               isDark
                 ? 'bg-slate-900 border-slate-700 text-slate-100'
-                : 'bg-white border-sky-100 text-slate-900'
+                : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
             <div
-              className={`px-6 pt-6 pb-4 space-y-3.5 ${
-                isDark
-                  ? 'bg-gradient-to-b from-slate-800 via-slate-900 to-slate-900'
-                  : 'bg-gradient-to-b from-sky-50 via-emerald-50/50 to-white'
+              className={`flex items-center justify-between px-5 py-3.5 border-b ${
+                isDark ? 'border-slate-800' : 'border-slate-200'
               }`}
             >
-              <div
-                className={`mx-auto w-24 h-24 sm:w-28 sm:h-28 rounded-3xl border-2 shadow-md overflow-hidden flex items-center justify-center ${
-                  isDark ? 'bg-slate-800 border-slate-700' : 'bg-white border-sky-100'
-                }`}
-                style={{ animation: 'jbCupFloat 3s ease-in-out infinite' }}
-              >
-                <img
-                  src={championsCupImg}
-                  alt="Champions Cup Trophy"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-
-              <div>
-                <div
-                  className={`inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full border text-xs font-extrabold ${
-                    isDark
-                      ? 'bg-emerald-950/70 border-emerald-800 text-emerald-300'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  }`}
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  <span>Mission Cleared!</span>
-                </div>
-                <h2
-                  className={`text-xl sm:text-2xl font-extrabold mt-1.5 ${
-                    isDark ? 'text-white' : 'text-slate-900'
-                  }`}
-                >
-                  {level.title}
+              <div className="flex items-center gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-500 shrink-0" />
+                <h2 id="jb-hint-modal-title" className="text-sm sm:text-base font-extrabold">
+                  Mission Hints ({revealedHintCount}/{level.hints.length})
                 </h2>
-                <p
-                  className={`text-xs sm:text-sm mt-1 leading-relaxed ${
-                    isDark ? 'text-slate-300' : 'text-slate-600'
-                  }`}
-                >
-                  {lastResult.feedbackMessage}
-                </p>
               </div>
-
-              <div className="pt-2 pb-1">
-                <div className="flex items-center justify-center gap-3.5">
-                  {[1, 2, 3].map((n) => {
-                    const earned = n <= lastResult.stars;
-                    const delaySec = 0.14 + (n - 1) * 0.28;
-                    return (
-                      <div
-                        key={n}
-                        className={`relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl flex items-center justify-center border-2 transition-colors ${
-                          earned
-                            ? isDark
-                              ? 'bg-slate-800 border-sky-700 shadow-inner'
-                              : 'bg-sky-50/90 border-sky-200 shadow-inner'
-                            : isDark
-                              ? 'bg-slate-800/50 border-dashed border-slate-700 shadow-inner'
-                              : 'bg-slate-50/90 border-dashed border-slate-200 shadow-inner'
-                        }`}
-                        title={
-                          earned
-                            ? `Star ${n} Earned!`
-                            : `Use fewer blocks (${level.maxBlocks} max) to unlock Star ${n}`
-                        }
-                      >
-                        <Star
-                          className={`w-8 h-8 sm:w-9 sm:h-9 ${
-                            isDark
-                              ? 'text-slate-700 fill-slate-800'
-                              : 'text-slate-200/90 fill-slate-100'
-                          }`}
-                        />
-
-                        {earned && (
-                          <>
-                            <span
-                              className="absolute inset-0 rounded-2xl border-2 border-emerald-400 pointer-events-none"
-                              style={{
-                                opacity: 0,
-                                animation: `jbStarRingBurst 0.55s ease-out ${delaySec + 0.32}s forwards`,
-                              }}
-                            />
-                            <div
-                              className="absolute inset-0 flex items-center justify-center"
-                              style={{
-                                opacity: 0,
-                                animation: `jbStarSlotDrop 0.56s cubic-bezier(0.22, 1.28, 0.36, 1) ${delaySec}s forwards`,
-                              }}
-                            >
-                              <Star className="w-9 h-9 sm:w-10 sm:h-10 text-amber-400 fill-amber-400 drop-shadow-md" />
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                <div
-                  className={`mt-2 text-[11px] font-bold ${
-                    isDark ? 'text-sky-300' : 'text-sky-700'
-                  }`}
-                >
-                  {lastResult.stars === 3
-                    ? '3 / 3 Stars · Optimal Block Efficiency!'
-                    : lastResult.stars === 2
-                      ? `2 / 3 Stars · Solve in ${level.maxBlocks} blocks or fewer for 3 Stars!`
-                      : `1 / 3 Stars · Try a shorter block solution for all 3 Stars!`}
-                </div>
-              </div>
+              <button
+                ref={hintCloseBtnRef}
+                type="button"
+                onClick={closeHintModal}
+                aria-label="Close hints"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  isDark
+                    ? 'text-slate-400 hover:text-white hover:bg-slate-800'
+                    : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="px-6 pb-6 space-y-4">
-              <div
-                className={`grid grid-cols-3 gap-2 rounded-2xl border p-3.5 text-xs ${
-                  isDark
-                    ? 'bg-slate-800/80 border-slate-700'
-                    : 'bg-sky-50/80 border-sky-100'
-                }`}
-              >
-                <div>
-                  <div className={isDark ? 'text-slate-400 font-semibold' : 'text-slate-500 font-semibold'}>
-                    Blocks
-                  </div>
-                  <div
-                    className={`text-base font-extrabold tabular-nums mt-0.5 ${
-                      isDark ? 'text-white' : 'text-slate-900'
-                    }`}
-                  >
-                    {lastResult.totalBlocks}/{level.maxBlocks}
-                  </div>
-                </div>
-                <div>
-                  <div className={isDark ? 'text-slate-400 font-semibold' : 'text-slate-500 font-semibold'}>
-                    Steps
-                  </div>
-                  <div
-                    className={`text-base font-extrabold tabular-nums mt-0.5 ${
-                      isDark ? 'text-white' : 'text-slate-900'
-                    }`}
-                  >
-                    {lastResult.stepsExecuted}
-                  </div>
-                </div>
-                <div>
-                  <div className={isDark ? 'text-slate-400 font-semibold' : 'text-slate-500 font-semibold'}>
-                    XP Reward
-                  </div>
-                  <div className="text-base font-extrabold text-emerald-500 tabular-nums mt-0.5">
-                    {verifyingServer ? '...' : `+${xpEarnedBanner ?? level.xpReward}`}
-                  </div>
-                </div>
-              </div>
-
-              {serverError && (
+            <div className="p-5 max-h-[55vh] overflow-y-auto space-y-3">
+              {level.hints.slice(0, Math.max(1, revealedHintCount)).map((hint, idx) => (
                 <div
-                  className={`text-xs font-medium rounded-2xl px-3.5 py-2.5 border ${
+                  key={idx}
+                  className={`rounded-xl border p-3.5 text-xs sm:text-sm leading-relaxed flex items-start gap-2.5 ${
                     isDark
-                      ? 'text-sky-200 bg-slate-800 border-slate-700'
-                      : 'text-sky-800 bg-sky-50 border-sky-200'
+                      ? 'bg-slate-800/75 border-slate-700 text-slate-200'
+                      : 'bg-slate-50 border-slate-200 text-slate-800'
                   }`}
                 >
-                  {serverError}
+                  <span
+                    className={`w-5 h-5 rounded-full text-[11px] font-extrabold flex items-center justify-center shrink-0 mt-0.5 ${
+                      isDark
+                        ? 'bg-sky-900 text-sky-300'
+                        : 'bg-sky-100 text-sky-700'
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="font-medium">{hint}</span>
                 </div>
-              )}
+              ))}
+            </div>
 
-              <div className="flex items-center justify-center gap-2.5 pt-1">
+            <div
+              className={`px-5 py-3.5 border-t flex items-center justify-between gap-2 ${
+                isDark
+                  ? 'border-slate-800 bg-slate-900/90'
+                  : 'border-slate-200 bg-slate-50/70'
+              }`}
+            >
+              {revealedHintCount < level.hints.length ? (
                 <button
                   type="button"
-                  onClick={handleReset}
-                  className={`px-4 py-2.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                  onClick={() => {
+                    setRevealedHintCount((c) => Math.min(level.hints.length, c + 1));
+                    gameAudio.play('click');
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
                     isDark
-                      ? 'bg-slate-800 hover:bg-slate-700 text-sky-300'
-                      : 'bg-sky-50 hover:bg-sky-100 text-sky-700'
+                      ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                      : 'bg-white hover:bg-sky-50 border-sky-200 text-sky-700'
                   }`}
                 >
-                  Replay
+                  <Lightbulb className="w-3.5 h-3.5" />
+                  <span>
+                    Reveal Next Hint ({revealedHintCount + 1}/{level.hints.length})
+                  </span>
                 </button>
-                {onNextLevel ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowVictoryModal(false);
-                      onNextLevel();
-                    }}
-                    className="flex-1 px-5 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors cursor-pointer"
-                  >
-                    {nextLevelLabel}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowVictoryModal(false)}
-                    className="flex-1 px-5 py-2.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-extrabold shadow-xs transition-colors cursor-pointer"
-                  >
-                    Continue
-                  </button>
-                )}
-              </div>
+              ) : (
+                <span
+                  className={`text-[11px] font-semibold ${
+                    isDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  All hints revealed
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={closeHintModal}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                Got It
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Smooth Animated Mission Briefing Overlay (Slides gently from top to center; disappears completely once dismissed) */}
+      {briefingOpen && (
+        <div
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="jb-mission-briefing-title"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setBriefingOpen(false);
+          }}
+        >
+          <style>{`
+            @keyframes jbBriefingSlideIn {
+              0% {
+                opacity: 0;
+                transform: translateY(-34px) scale(0.97);
+              }
+              100% {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+              }
+            }
+            .jb-briefing-panel {
+              animation: jbBriefingSlideIn 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .jb-briefing-panel {
+                animation: none;
+              }
+            }
+          `}</style>
+          <div
+            className={`jb-briefing-panel w-full max-w-lg rounded-3xl border shadow-2xl overflow-hidden ${
+              isDark
+                ? 'bg-[#121830] border-sky-400/30 text-slate-100'
+                : 'bg-white border-sky-200/90 text-slate-900'
+            }`}
+          >
+            {/* Playful Level-Map-Style Sky-to-Indigo Header Banner */}
+            <div
+              className="relative px-6 pt-5 pb-5 text-white overflow-hidden"
+              style={{
+                background: isDark
+                  ? 'linear-gradient(135deg, #1E1B5E 0%, #1D4ED8 55%, #0284C7 100%)'
+                  : 'linear-gradient(135deg, #2563EB 0%, #38BDF8 62%, #6366F1 100%)',
+              }}
+            >
+              {/* Soft Decorative Sky Clouds & Stars */}
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 w-full h-full opacity-25"
+                viewBox="0 0 500 120"
+                preserveAspectRatio="none"
+              >
+                <circle cx="420" cy="24" r="2.6" fill="#FFFFFF" />
+                <circle cx="365" cy="18" r="2" fill="#E0F2FE" />
+                <circle cx="458" cy="48" r="2.2" fill="#FFFFFF" />
+                <ellipse cx="430" cy="112" rx="95" ry="26" fill="#FFFFFF" />
+                <ellipse cx="75" cy="116" rx="80" ry="22" fill="#FFFFFF" />
+              </svg>
+
+              <div className="relative flex items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-100">
+                    World {level.worldNumber}
+                    {level.chapterNumber ? ` · Chapter ${level.chapterNumber}` : ''} · Level{' '}
+                    {level.levelNumber}
+                  </div>
+                  <h2
+                    id="jb-mission-briefing-title"
+                    className="text-xl sm:text-2xl font-black tracking-tight truncate text-white drop-shadow-xs"
+                  >
+                    {level.title}
+                  </h2>
+                </div>
+                <button
+                  ref={briefingCloseBtnRef}
+                  type="button"
+                  onClick={() => setBriefingOpen(false)}
+                  aria-label="Close mission instructions"
+                  className="w-8 h-8 rounded-full flex items-center justify-center bg-white/18 hover:bg-white/30 text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Clean Unboxed Mission Objective & Inline Details */}
+            <div className="px-6 py-5 space-y-4">
+              <p
+                className={`text-sm sm:text-base font-bold leading-relaxed ${
+                  isDark ? 'text-slate-100' : 'text-slate-800'
+                }`}
+              >
+                {level.objective}
+              </p>
+
+              {/* Inline Unboxed Mission Stats & Companion */}
+              <div
+                className={`flex flex-wrap items-center gap-x-5 gap-y-2.5 pt-2 border-t text-xs sm:text-sm font-semibold ${
+                  isDark ? 'border-white/10 text-slate-300' : 'border-slate-200/80 text-slate-600'
+                }`}
+              >
+                <span>
+                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>
+                    {isTextCodingLevel ? 'Command Goal:' : 'Block Goal:'}
+                  </span>{' '}
+                  <strong className={isDark ? 'text-white' : 'text-slate-900'}>
+                    {level.maxBlocks} {isTextCodingLevel ? 'commands' : 'blocks'}
+                  </strong>
+                </span>
+                <span>
+                  <span className={isDark ? 'text-slate-400' : 'text-slate-500'}>Step Limit:</span>{' '}
+                  <strong className={isDark ? 'text-white' : 'text-slate-900'}>
+                    {level.maxSteps} steps
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <CompanionAvatarBadge heroId={effectiveHero} size="sm" />
+                  <strong className={isDark ? 'text-white' : 'text-slate-900'}>
+                    {activeCompanionMeta.name}
+                  </strong>
+                </span>
+              </div>
+
+              {companionRestriction.restricted && companionRestriction.reason && (
+                <p className={`text-xs font-medium ${isDark ? 'text-sky-300' : 'text-indigo-700'}`}>
+                  {companionRestriction.reason}
+                </p>
+              )}
+
+              {level.requiredBlocksExecuted && level.requiredBlocksExecuted.length > 0 && (
+                <div className="space-y-1">
+                  <div
+                    className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                      isDark ? 'text-slate-400' : 'text-slate-500'
+                    }`}
+                  >
+                    Required Blocks
+                  </div>
+                  <div
+                    className={`text-xs font-bold leading-relaxed ${
+                      isDark ? 'text-sky-300' : 'text-sky-800'
+                    }`}
+                  >
+                    {level.requiredBlocksExecuted
+                      .map((b) => b.replace(/_/g, ' '))
+                      .join(' · ')}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Playful Footer Action */}
+            <div
+              className={`px-6 py-4 flex items-center justify-between gap-3 ${
+                isDark ? 'bg-white/[0.03]' : 'bg-sky-50/55'
+              }`}
+            >
+              <span className={`text-[11px] font-medium ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Tap <strong>?</strong> anytime to reopen this guide.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBriefingOpen(false);
+                  gameAudio.play('click');
+                }}
+                className="shrink-0 inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-gradient-to-r from-[#2563EB] to-[#4F46E5] hover:from-[#1D4ED8] hover:to-[#4338CA] text-white text-xs sm:text-sm font-black shadow-lg transition-all hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Start Mission</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shared 3D Character Selection Modal (Opened from Account Dropdown -> Change Character) */}
+      <CharacterSelectionModal
+        open={characterModalOpen}
+        onClose={() => setCharacterModalOpen(false)}
+        selectedHero={heroStyle}
+        onSelectHero={handleHeroSelect}
+        level={level}
+        isDark={isDark}
+      />
+
+      {/* Redesigned Mission Completion Modal (Curved Flying Stars + Synchronized Sparkle Audio + Progressive Code Reveal + Replay Mode + Arcade Bonus Unlock) */}
+      {showVictoryModal && lastResult?.passed && (
+        <MissionCompletionModal
+          open={showVictoryModal}
+          level={level}
+          result={lastResult}
+          compiledAst={compiledAst}
+          isDark={isDark}
+          isAdminPreview={isAdminPreview}
+          isUpdatedLevelReplay={isUpdatedLevelReplay}
+          verifyingServer={verifyingServer}
+          xpEarnedBanner={xpEarnedBanner}
+          serverError={serverError}
+          shouldRevealCode={shouldRevealCodeOnComplete}
+          nextLevelLabel={nextLevelLabel}
+          unlockedBonusStage={
+            mode === 'playground' || mode === 'preview'
+              ? getArcadeBonusStageForMilestone(
+                  typeof level.globalLevelNumber === 'number' && level.globalLevelNumber > 0
+                    ? level.globalLevelNumber
+                    : (Math.max(1, level.worldNumber) - 1) * 300 + Math.max(1, level.levelNumber)
+                )
+              : null
+          }
+          onPlayBonusStage={onPlayBonusStage}
+          onReplay={handleReset}
+          onNextLevel={onNextLevel}
+          onClose={() => setShowVictoryModal(false)}
+        />
+      )}
     </div>
   );
 };
+
 

@@ -26,6 +26,8 @@ export interface WorldProgressionStats {
   masteryRequiredTotal: number;
   chaptersCompleted: number;
   totalChapters: number;
+  requiredToUnlockNext: number;
+  remainingToUnlockNext: number;
   unlocked: boolean;
 }
 
@@ -172,15 +174,14 @@ export function computeProgressionStateFromCatalog(params: {
       }
     }
 
-    // Mastery-based world unlocking
+    // Strict sequential world unlocking (Coding Lab V2.5):
+    // - World 1 is the only initially unlocked world for students.
+    // - World N (N > 1) unlocks ONLY when every published playable level in World N - 1 is completed.
+    //   (Historical later-world completions remain preserved in student records without deleting data.)
     let unlocked = world.worldNumber === 1;
     if (world.worldNumber > 1) {
       const prev = worldStats[world.worldNumber - 1];
-      const requiredGate = Math.min(
-        Math.max(1, world.requiredMasteredFromPrevWorld),
-        Math.max(1, prev?.masteryRequiredTotal ?? 1)
-      );
-      if (prev && prev.masteryCompleted >= requiredGate) {
+      if (prev && prev.publishedCount > 0 && prev.completedCount >= prev.publishedCount) {
         unlocked = true;
       }
     }
@@ -188,6 +189,9 @@ export function computeProgressionStateFromCatalog(params: {
     if (unlocked && !unlockedWorlds.includes(world.worldNumber)) {
       unlockedWorlds.push(world.worldNumber);
     }
+
+    const requiredToUnlockNext = worldLevels.length;
+    const remainingToUnlockNext = Math.max(0, requiredToUnlockNext - completed.length);
 
     worldStats[world.worldNumber] = {
       publishedCount: worldLevels.length,
@@ -197,6 +201,8 @@ export function computeProgressionStateFromCatalog(params: {
       masteryRequiredTotal: masteryLevels.length,
       chaptersCompleted: worldChaptersCompleted,
       totalChapters: chaptersMap.size,
+      requiredToUnlockNext,
+      remainingToUnlockNext,
       unlocked,
     };
   }
@@ -269,8 +275,8 @@ export function computeProgressionStateFromCatalog(params: {
         title: nextCore.title,
         reason: isFreshWorld
           ? `Start your newly unlocked world: ${frontierWorld?.name || `World ${frontierWorldNum}`}.`
-          : nextCore.masteryRequired && nextWorld && !worldStats[nextWorld.worldNumber]?.unlocked
-            ? `Mastery milestone in ${nextCore.chapterTitle || `Chapter ${nextCore.chapterNumber ?? 1}`} — counts toward unlocking ${nextWorld.name}.`
+          : nextWorld && !worldStats[nextWorld.worldNumber]?.unlocked
+            ? `Continue Chapter ${nextCore.chapterNumber ?? 1} (${frontierStats?.completedCount ?? 0}/${frontierStats?.publishedCount ?? 100} completed in World ${frontierWorldNum} to unlock ${nextWorld.name}).`
             : `Continue Chapter ${nextCore.chapterNumber ?? 1}: ${nextCore.chapterTitle || nextCore.stageGroup}.`,
         category: isFreshWorld
           ? 'new_world'
@@ -330,6 +336,147 @@ export function computeProgressionStateFromCatalog(params: {
     recommendedNextMission,
     worldStats,
   };
+}
+
+/**
+ * Checks whether a student has unlocked the given world number under strict progression.
+ */
+export function isWorldUnlockedForStudent(
+  worldNumber: number,
+  unlockedWorlds: number[]
+): boolean {
+  if (worldNumber <= 1) return true;
+  return unlockedWorlds.includes(worldNumber);
+}
+
+/**
+ * Builds a clear, specific explanation of what a student needs to unlock a locked world.
+ */
+export function getWorldUnlockRequirementMessage(
+  worldNumber: number,
+  worldStats: Record<number, WorldProgressionStats>
+): string {
+  if (worldNumber <= 1) return 'World 1 is unlocked and ready to play.';
+  const prevWorldNumber = worldNumber - 1;
+  const prev = worldStats[prevWorldNumber];
+  if (!prev) {
+    return `Complete all published missions in World ${prevWorldNumber} to unlock World ${worldNumber}.`;
+  }
+  const remaining = Math.max(0, prev.publishedCount - prev.completedCount);
+  if (remaining === 0) {
+    return `World ${worldNumber} is unlocked!`;
+  }
+  return `Complete all ${prev.publishedCount} missions in World ${prevWorldNumber} to unlock World ${worldNumber} (${prev.completedCount}/${prev.publishedCount} done · ${remaining} remaining).`;
+}
+
+/**
+ * Enforces strict sequential level unlocking across all published worlds:
+ * - Already-completed historical levels remain revisit-able/replayable.
+ * - Level 1 of an unlocked world is unlocked.
+ * - Any Level N (N > 1) inside an unlocked world requires Level N - 1 in that world to be completed.
+ * - No level inside a locked world can be entered until the world itself is unlocked.
+ */
+export function isLevelSequentiallyUnlocked(params: {
+  level: CodingLabLevelDefinition;
+  worldLevels: CodingLabLevelDefinition[];
+  completedLevelIds: string[];
+  unlockedWorlds: number[];
+}): boolean {
+  const { level, worldLevels, completedLevelIds, unlockedWorlds } = params;
+  const doneSet = new Set(completedLevelIds);
+
+  // Historical completions remain revisit-able without losing records
+  if (doneSet.has(level.id)) return true;
+
+  // Enforce strict world unlock gate
+  if (!isWorldUnlockedForStudent(level.worldNumber, unlockedWorlds)) {
+    return false;
+  }
+
+  const ordered = [...worldLevels]
+    .filter((l) => l.worldNumber === level.worldNumber && l.published && l.publicationStatus !== 'archived')
+    .sort((a, b) => a.levelNumber - b.levelNumber);
+
+  const idx = ordered.findIndex((l) => l.id === level.id);
+  if (idx <= 0) {
+    // First level of an unlocked world (or standalone custom level)
+    return idx === 0 || level.levelNumber <= 1;
+  }
+
+  const preceding = ordered[idx - 1];
+  return Boolean(preceding && doneSet.has(preceding.id));
+}
+
+/**
+ * Produces a student-friendly explanation of why a level is locked on the continuous adventure map.
+ */
+export function getLevelUnlockRequirementMessage(params: {
+  level: CodingLabLevelDefinition;
+  worldLevels: CodingLabLevelDefinition[];
+  completedLevelIds: string[];
+  unlockedWorlds: number[];
+  worldStats: Record<number, WorldProgressionStats>;
+}): string {
+  const { level, worldLevels, completedLevelIds, unlockedWorlds, worldStats } = params;
+  if (!isWorldUnlockedForStudent(level.worldNumber, unlockedWorlds)) {
+    return getWorldUnlockRequirementMessage(level.worldNumber, worldStats);
+  }
+  const ordered = [...worldLevels]
+    .filter((l) => l.worldNumber === level.worldNumber && l.published && l.publicationStatus !== 'archived')
+    .sort((a, b) => a.levelNumber - b.levelNumber);
+  const idx = ordered.findIndex((l) => l.id === level.id);
+  if (idx > 0) {
+    const prev = ordered[idx - 1];
+    if (!completedLevelIds.includes(prev.id)) {
+      const prevGlobal = getContinuousGlobalLevelNumber(prev);
+      const currGlobal = getContinuousGlobalLevelNumber(level);
+      return `Complete Level ${prevGlobal} (${prev.title}) to unlock Level ${currGlobal}.`;
+    }
+  }
+  return `Level ${getContinuousGlobalLevelNumber(level)} is ready to play.`;
+}
+
+/**
+ * Returns the continuous, unbroken global level number (1..3,000 across the 10 published worlds)
+ * so the Level Map progresses monotonically without resetting at chapter or world boundaries.
+ */
+export function getContinuousGlobalLevelNumber(
+  level: Pick<CodingLabLevelDefinition, 'worldNumber' | 'levelNumber'>
+): number {
+  const worldIdx = Math.max(0, Number(level.worldNumber || 1) - 1);
+  const localLevel = Math.max(1, Number(level.levelNumber || 1));
+  return worldIdx * 300 + localLevel;
+}
+
+/**
+ * Resolves the single current active level for a student along the continuous path:
+ * the earliest sequentially unlocked, not-yet-completed level across unlocked worlds
+ * in ascending world & level order (always Level 1 of World 1 when starting out).
+ */
+export function resolveCurrentAdventureLevel(params: {
+  allLevels: CodingLabLevelDefinition[];
+  completedLevelIds: string[];
+  unlockedWorlds: number[];
+}): CodingLabLevelDefinition | null {
+  const { allLevels, completedLevelIds, unlockedWorlds } = params;
+  if (allLevels.length === 0) return null;
+
+  const doneSet = new Set(completedLevelIds);
+  const unlockedSet = new Set(unlockedWorlds.length > 0 ? unlockedWorlds : [1]);
+  const sortedUnlockedWorlds = Array.from(unlockedSet).sort((a, b) => a - b);
+
+  for (const wNum of sortedUnlockedWorlds) {
+    const wLevels = allLevels
+      .filter((l) => l.worldNumber === wNum && l.published && l.publicationStatus !== 'archived')
+      .sort((a, b) => a.levelNumber - b.levelNumber);
+    const firstUncompleted = wLevels.find((l) => !doneSet.has(l.id));
+    if (firstUncompleted) return firstUncompleted;
+  }
+
+  const orderedPublished = allLevels
+    .filter((l) => l.published && l.publicationStatus !== 'archived')
+    .sort((a, b) => a.worldNumber - b.worldNumber || a.levelNumber - b.levelNumber);
+  return orderedPublished[orderedPublished.length - 1] || allLevels[0];
 }
 
 const LEGACY_CLONED_ID_REGEX = /^w([1-9]|10)-l(\d+)$/;

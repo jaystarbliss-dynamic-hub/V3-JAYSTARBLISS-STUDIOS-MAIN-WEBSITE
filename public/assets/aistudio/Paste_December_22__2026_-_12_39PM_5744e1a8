@@ -1,0 +1,971 @@
+# MASTER PROMPT: JAYSTARBLISS CODING LAB — 3D WORLD TRANSFORMATION, CURRICULUM REDESIGN & STUDENT PROGRESS PRESERVATION
+
+You are acting as a **senior full-stack engineer, game systems architect, 3D experience designer, visual programming specialist, educational game designer, and QA engineer** working on the existing Jaystarbliss Studios Coding Lab.
+
+Your task is to deeply inspect the existing application and transform Coding Lab into a rich, visually engaging, multi-world 3D programming and game-creation environment for children.
+
+This is not a request to simply change colours, replace characters, add more animations, or generate hundreds of slightly different maze levels.
+
+**The fundamental experience must change.**
+
+The existing experience is heavily centred on navigating a robot or character through a grid until it reaches a destination. That foundation has value, but the Coding Lab must grow beyond it.
+
+Students should be able to explore different environments, interact with different kinds of objects, control different characters, operate machines, fly spacecraft, build structures, solve patterns, automate factories, debug broken systems, and eventually create their own playable games.
+
+The educational progression should be intentional:
+
+**Students begin by learning to control things. They learn to make things interact. They learn to create behaviours and systems. Eventually, they use what they have learnt to design and build their own games.**
+
+The desired experience is one where students initially feel that they are playing exciting games, gradually realise that they are learning programming, and eventually discover that they can create the games themselves.
+
+---
+
+# PART 1 — INSPECT THE EXISTING APPLICATION BEFORE MAKING CHANGES
+
+Do not begin by replacing files or creating an entirely separate application.
+
+First, inspect the complete existing repository and understand how Coding Lab currently works.
+
+Investigate:
+
+- The overall project architecture and framework.
+- The current Coding Lab interface and navigation.
+- World selection and level selection.
+- The existing 3D rendering system and game scenes.
+- Current character models, animations, environments and assets.
+- Blockly integration and all registered custom blocks.
+- The Blockly workspace and toolbox configuration.
+- The compiler, AST representation and interpreter.
+- Game execution, validation and completion logic.
+- Curriculum generation, chapters, archetypes and difficulty calculation.
+- Student progress, achievements, experience points and saved projects.
+- The database structure and existing student data services.
+- Backend functions and database security rules.
+- Existing tests and build configuration.
+
+Pay particular attention to the existing files and modules responsible for:
+
+- `api/_lib/coding-lab-game/`
+- `src/components/coding-lab/game/`
+- `src/services/codingLab/`
+- Curriculum generation and progression.
+- Blockly workspace registration and interpretation.
+- Student progress persistence.
+
+These are starting points, not an exhaustive list. Follow the actual dependencies throughout the repository.
+
+### Critical architectural instructions
+
+1. Do not discard the existing Blockly implementation. Reuse and extend it.
+2. Do not replace the existing interpreter merely because a new game engine is being introduced.
+3. Do not introduce a second, disconnected Coding Lab application.
+4. Do not duplicate existing services unnecessarily.
+5. Do not create visual programming blocks that look functional but have no actual execution semantics.
+6. Do not use `eval()`, `new Function()`, or arbitrary JavaScript execution to implement student programs.
+7. Preserve the existing deterministic, constrained programming execution model.
+8. Maintain compatibility with existing backend and student data.
+9. Do not deploy, publish, push to GitHub, or overwrite production data without explicit authorisation.
+
+First establish the actual current state of the repository. Do not assume that old documentation, comments, tests, and active runtime code always agree.
+
+For example, verify the actual number of published levels instead of treating planned curriculum capacity as already playable. Resolve outdated tests and documentation where they contradict the active implementation.
+
+Once the architecture is understood, proceed with the redesign in controlled implementation phases. Do not stop after producing a proposal or architecture document.
+
+---
+
+# PART 2 — TRANSFORM THE VISUAL EXPERIENCE
+
+## The current problem
+
+The current experience relies too heavily on the same basic visual structure:
+
+- A character or robot.
+- A grid or maze.
+- Movement instructions.
+- Obstacles.
+- A destination.
+- Different variations of the same basic exercise.
+
+This can teach programming fundamentals, but it becomes repetitive when used as the primary experience across hundreds of levels.
+
+The new Coding Lab must introduce genuinely different environments, characters, mechanics, animations, cameras and gameplay objectives.
+
+## Desired visual direction
+
+Create a polished, colourful, immersive 3D environment with the visual quality and playful accessibility of modern sandbox and educational adventure games.
+
+Use an original visual identity inspired by the readability, character appeal and approachable 3D presentation of games such as Roblox, without copying Roblox branding, characters, assets or interfaces.
+
+The result should feature:
+
+- Smooth, well-proportioned 3D characters.
+- Distinctive character personalities and animations.
+- Beautifully designed environments.
+- Rich environmental details.
+- Responsive character movement.
+- Smooth transitions between gameplay states.
+- Dynamic lighting and shadows where appropriate.
+- Engaging particle and interaction effects.
+- Camera movement appropriate to each game.
+- Animated environmental objects.
+- Visually satisfying success and completion sequences.
+
+Avoid making every environment look like the same world with different colours.
+
+A rocket environment should feel like a space adventure. A bird rescue environment should feel like an outdoor nature adventure. A construction environment should feel like an engineering sandbox. A factory should feel like an operational production environment.
+
+Each world must have a distinct visual identity.
+
+## Character animation system
+
+Introduce or extend a reusable character animation system.
+
+Depending on the character and game engine, support appropriate animation states such as:
+
+- Idle.
+- Walking.
+- Running.
+- Turning.
+- Jumping.
+- Flying.
+- Falling.
+- Landing.
+- Collecting objects.
+- Interacting with objects.
+- Building.
+- Operating machinery.
+- Celebrating.
+- Failing or reacting to mistakes.
+- Completing an objective.
+
+Animations must respond to actual gameplay events.
+
+For example, when a bird collects a twig, it should visibly interact with the object. When a rocket accelerates, its propulsion and movement should respond. When a structure is completed, there should be an appropriate construction or celebration sequence.
+
+Do not implement animations as random decorative loops disconnected from gameplay.
+
+Use existing animation assets where appropriate. Where they do not exist, create suitable original models, reusable procedural animations or other technically appropriate solutions using the application's existing rendering stack.
+
+### 3D performance requirements
+
+The application must remain usable on ordinary student laptops, tablets and mobile devices.
+
+Implement appropriate optimisation:
+
+- Reuse shared models and materials.
+- Avoid unnecessary high-polygon assets.
+- Optimise textures and model loading.
+- Use instancing or similar techniques for repeated environmental objects.
+- Avoid loading every world's complete assets simultaneously.
+- Lazy-load or preload nearby environments where appropriate.
+- Provide sensible fallbacks for lower-performance devices.
+- Respect reduced-motion preferences.
+- Prevent unnecessary rendering and animation when scenes are inactive.
+
+The experience should look polished without becoming unnecessarily heavy.
+
+---
+
+# PART 3 — INTRODUCE DISTINCT GAMEPLAY ENGINES
+
+Do not build seven disconnected games that each implement their own Blockly editor.
+
+The objective is to create reusable gameplay engines that share the existing visual programming foundation.
+
+The Blockly workspace, compiler, typed AST, execution controls, security restrictions and student experience should remain consistent where possible.
+
+However, the gameplay mechanics, environments, objectives and assessment should differ according to the activity.
+
+Develop the following engine architecture, adapting names and integration points to the repository's actual structure.
+
+## 1. Navigation and Exploration Engine
+
+Purpose: teach basic sequencing, orientation, movement, coordinates and planning.
+
+Possible activities:
+
+- Explore islands.
+- Navigate caves.
+- Cross bridges.
+- Find hidden objects.
+- Deliver supplies.
+- Navigate around obstacles.
+- Follow paths and reach destinations.
+
+This is where the existing grid-navigation system can remain useful.
+
+However, it must no longer define the entire Coding Lab experience.
+
+## 2. Flight and Space Engine
+
+Purpose: teach directional control, repeated movement, planning, coordinates, angles, fuel management and eventually more advanced variables.
+
+Activities could include:
+
+- Controlling a rocket.
+- Flying through asteroid fields.
+- Collecting fuel.
+- Navigating space stations.
+- Avoiding moving obstacles.
+- Landing at designated locations.
+- Planning a flight route.
+
+The game should support actual flight-related behaviours rather than simply displaying a rocket that moves through the old robot maze system.
+
+Introduce appropriate mechanics such as heading, thrust, fuel, altitude, velocity or other relevant representations as the curriculum requires.
+
+## 3. Pattern and Matching Engine
+
+Purpose: develop pattern recognition, sequencing, loops and nested loops.
+
+Activities could include:
+
+- Matching coloured objects.
+- Completing visual patterns.
+- Arranging shapes.
+- Recreating geometric structures.
+- Sorting items into patterns.
+- Creating repeated designs.
+- Solving increasingly complex pattern puzzles.
+
+The student should manipulate and generate meaningful patterns rather than just move a character around a grid.
+
+## 4. Construction and Engineering Engine
+
+Purpose: connect programming concepts to engineering, architecture, measurement, spatial reasoning and constraints.
+
+Activities could include:
+
+- Building bridges.
+- Constructing houses.
+- Designing towers.
+- Creating roads.
+- Placing structural components.
+- Building platforms.
+- Connecting different construction elements.
+- Testing whether a structure meets its design requirements.
+
+Students should learn to use programming instructions to construct and modify things.
+
+For more advanced activities, introduce relevant concepts such as coordinates, measurements, repeated structures, counters, variables, reusable procedures and validation constraints.
+
+Where a structure has physical requirements, implement a meaningful simplified simulation. Do not pretend to provide a realistic engineering simulation where the underlying system does not support it.
+
+## 5. Simulation and Factory Automation Engine
+
+Purpose: teach logical conditions, loops, variables, counters, sensors and automation.
+
+Activities could include:
+
+- Moving objects along conveyor belts.
+- Sorting items.
+- Operating machines.
+- Managing production lines.
+- Detecting objects.
+- Responding to sensors.
+- Controlling gates.
+- Automating repetitive processes.
+- Fixing incorrectly configured factory systems.
+
+Machines must react to the student's program.
+
+The student should see the consequences of incorrect conditions, missing loops or poorly designed instructions.
+
+## 6. Arcade and Interactive Game Engine
+
+Purpose: introduce the student to actual game systems.
+
+Support the concepts as they are taught:
+
+- Player controls.
+- Keyboard or other input events.
+- Character movement.
+- Object interactions.
+- Collision detection.
+- Scoring.
+- Lives.
+- Timers.
+- Collectibles.
+- Obstacles.
+- Game states.
+- Win conditions.
+- Failure conditions.
+- Restart behaviour.
+
+An arcade environment should support the creation of genuinely playable experiences.
+
+Do not introduce a keyboard-event or collision block in the toolbox unless the compiler, interpreter and runtime can execute its behaviour correctly.
+
+## 7. Game Creator Engine
+
+This is the eventual destination of the Coding Lab experience.
+
+Students should gradually progress from completing guided programming challenges to designing their own small games.
+
+The Creator Engine should ultimately support a structured workflow:
+
+1. Receive a design brief.
+2. Choose a game template or starting environment.
+3. Select and configure supported objects.
+4. Program behaviour using Blockly.
+5. Run and test the game.
+6. Identify problems.
+7. Debug and improve the project.
+8. Save the project.
+9. Return later to improve it.
+10. Showcase or share an approved version where the platform supports it.
+
+Saved projects should become part of the student's learning portfolio.
+
+Allow multiple valid solutions. Assessment must not insist that every student uses exactly the same sequence of blocks when different valid programs can achieve the objective.
+
+---
+
+# PART 4 — REDESIGN THE TEN-WORLD CURRICULUM
+
+The existing ten-world structure provides a useful foundation. Evolve it into a richer, connected educational adventure.
+
+Use the following thematic direction as the proposed curriculum identity. Adapt the exact names and ordering where the repository's existing learning objectives require it, but preserve a coherent progression of programming concepts.
+
+| World | Proposed identity | Main experience |
+|---|---|---|
+| 1 | Explorer's Launchpad | Exploration and navigation |
+| 2 | Skybound Rescue | Bird adventures and environmental interaction |
+| 3 | Rocket Frontier | Spaceflight and repeated movement |
+| 4 | Pattern Planet | Matching, patterns and geometric creation |
+| 5 | Builder's Bay | Bridges, houses and engineering construction |
+| 6 | Logic Wilds | Conditional behaviours and environmental sensing |
+| 7 | Factory Frontier | Automation, counters and variables |
+| 8 | Function City | Reusable routines and procedural problem-solving |
+| 9 | Debugging District | Debugging, testing and optimisation |
+| 10 | Creator Universe | Complete playable games and capstone projects |
+
+These are connected learning environments, not ten cosmetic skins.
+
+For example:
+
+- The bird environment should teach concepts through bird movement, rescue, interactions and collecting objects.
+- The rocket environment should introduce actual flight mechanics and route planning.
+- The construction environment should use building objects and structural objectives.
+- The factory environment should involve systems, sensors and automation.
+- The Creator Universe should allow students to combine previously learned concepts into playable games.
+
+Do not force every concept into every game. Select the appropriate gameplay mechanics for each learning objective.
+
+## Five 20-level Acts per world
+
+If the current published curriculum remains at 100 levels per world, organise each world pedagogically into five connected Acts of 20 levels each.
+
+Preserve existing stable level identifiers and progress mappings wherever possible. The Act structure can be a higher-level curriculum grouping rather than requiring destructive replacement of existing identifiers or database records.
+
+Each Act should introduce a meaningful experience, not 20 arbitrary map variations.
+
+Use this general structure:
+
+### Levels 1–4: Discover
+
+Introduce a new programming concept or mechanic through simple guided challenges.
+
+The student should understand what the new instructions do and see the result immediately.
+
+### Levels 5–8: Experiment
+
+Allow the student to practise and explore variations of the concept.
+
+Introduce slightly more complex objectives and different situations.
+
+### Levels 9–12: Combine
+
+Combine the new concept with previously learned skills.
+
+The student should begin solving problems that require planning rather than simply following an obvious instruction sequence.
+
+### Levels 13–17: Build
+
+Introduce a small, meaningful project.
+
+The student should create or configure something that demonstrates the concepts learnt in the Act.
+
+Examples:
+
+- A bird rescue challenge.
+- A small rocket flight mission.
+- A pattern-generation project.
+- A bridge or tower construction.
+- A functioning mini production line.
+- A basic interactive arcade game.
+
+### Levels 18–19: Test and Improve
+
+Students should debug, optimise and improve their work.
+
+Allow more than one valid solution where appropriate.
+
+### Level 20: Act Finale
+
+The final level should be a genuine project, challenge or showcase.
+
+The student should feel that they have achieved something beyond completing another maze.
+
+## Project milestones
+
+Use progressively larger projects:
+
+- Every 20 levels: a Mini Build.
+- Every 40 levels: a Major Build combining multiple Acts.
+- Every 100 levels: a World Showcase or capstone.
+
+These milestones should produce meaningful student work where appropriate, not just another completion animation.
+
+## Curriculum sequencing rules
+
+This is extremely important.
+
+A level must never require a concept that the student has not been taught or reasonably introduced to already.
+
+For every new challenge, track:
+
+- Learning objective.
+- New concepts introduced.
+- Concepts already taught.
+- Required Blockly blocks.
+- Required game mechanics.
+- Expected behaviours.
+- Difficulty target.
+- Success conditions.
+- Possible valid approaches.
+- Common mistakes.
+- Hints and explanations.
+- Assessment criteria.
+
+Concepts must return throughout the curriculum in increasingly sophisticated combinations.
+
+For example:
+
+A student who learns repetition in an early world should later use repetition to control a rocket, generate a pattern, automate a factory and create repeated game behaviours.
+
+This is how the curriculum should develop real programming understanding.
+
+Do not simply generate more levels to achieve a numerical target.
+
+---
+
+# PART 5 — MAKE THE GAMEPLAY MECHANICS REAL
+
+The engine architecture must be supported by actual execution semantics.
+
+The current interpreter is navigation-oriented. That is understandable given the original design, but the new experience will require more than movement commands.
+
+Extend the existing programming model carefully.
+
+Potential engine-specific capabilities include:
+
+| Engine | Required gameplay capabilities |
+|---|---|
+| Navigation | Movement, turns, orientation, obstacles, interactions |
+| Flight | Direction, thrust, heading, flight state, fuel |
+| Pattern | Object placement, colour or shape matching, pattern rules |
+| Construction | Placement, coordinates, dimensions, constraints |
+| Automation | Sensors, machine states, conditions, repeated operations |
+| Arcade | Inputs, events, movement, collisions, scoring, lives and timers |
+| Creator | Project configuration, reusable behaviours, game state and validation |
+
+Use strongly typed game state and typed AST instructions.
+
+Where event-driven programming is necessary, implement a controlled event model with bounded execution and explicit scheduling. Do not create unbounded execution loops or uncontrolled background processes.
+
+Each engine must have:
+
+- A defined state schema.
+- A supported instruction set.
+- A corresponding compiler implementation.
+- Interpreter/runtime semantics.
+- Validation rules.
+- Success and failure conditions.
+- Automated tests.
+
+The toolbox must adapt to the current activity.
+
+A construction challenge should not expose irrelevant rocket-flight blocks. An early navigation challenge should not expose advanced game-development controls before they are taught.
+
+**Every visible block must have a real, tested meaning.**
+
+Do not add decorative or nonfunctional programming blocks simply to make the toolbox look impressive.
+
+---
+
+# PART 6 — IMPROVE LEARNING FEEDBACK AND GAME INTERACTION
+
+The application should feel responsive and educational.
+
+When a student runs a program:
+
+- The program should execute predictably.
+- Relevant game animations should play.
+- The student should be able to understand the result.
+- Errors should produce understandable feedback.
+- The student should be able to stop or restart execution.
+- The execution state should not become inconsistent.
+- The student should be able to make corrections and retry.
+
+When a student succeeds:
+
+- Provide an appropriate completion animation.
+- Show what concept or skill they demonstrated.
+- Explain why the solution worked where useful.
+- Record the attempt and appropriate learning progress.
+- Offer a meaningful next action.
+
+When a student fails:
+
+- Do not make failure feel punitive.
+- Show useful feedback or hints.
+- Explain likely mistakes at an age-appropriate level.
+- Encourage experimentation.
+- Allow the student to try again.
+
+Assessment should consider whether the program works and whether the intended concepts are demonstrated.
+
+Do not make speed, number of blocks or a single prescribed solution the only measure of success.
+
+---
+
+# PART 7 — STUDENT PROGRESS MUST NEVER BE LOST
+
+This is one of the most important requirements in the entire project.
+
+**The redesign is an update to an existing learning platform, not a reset of the student population.**
+
+Existing students must retain their learning history.
+
+Before implementing changes, inspect the complete student progress data model and every service that reads or writes it.
+
+Preserve, at minimum:
+
+- Student account and identity.
+- Completed levels.
+- Unlocked worlds and levels.
+- XP and experience history.
+- Scores and best scores.
+- Achievements and badges.
+- Streaks, where implemented.
+- Existing attempts and submission history.
+- Saved projects.
+- Portfolio records.
+- Curriculum completion records.
+- Timestamps and other relevant learning history.
+
+Do not:
+
+- Reset student progress.
+- Delete old level records.
+- Replace all student progress documents.
+- Generate new student accounts.
+- Change student identifiers.
+- Revoke earned achievements.
+- Remove unlocked content.
+- Award existing XP a second time because a level has been redesigned.
+
+## Curriculum versioning
+
+Introduce a proper curriculum release/version system.
+
+Every published curriculum update should have an identifiable version, for example:
+
+- Coding Lab 2.1
+- Coding Lab 2.2
+- Coding Lab 3.0
+
+Use a versioning strategy that matches the application's existing architecture.
+
+Each release should record which worlds, Acts, levels, mechanics or learning experiences have changed.
+
+Maintain a mapping between legacy level identifiers and their equivalent updated content whenever content is migrated or reorganised.
+
+Where possible, keep stable identifiers for existing levels.
+
+Where an old level is replaced by a significantly different activity, retain the original learning record and provide an explicit equivalence mapping.
+
+Never assume that changing the content of an existing level makes the student's previous completion disappear.
+
+## Safe migration requirements
+
+Any progress or curriculum migration must be:
+
+- Backward-compatible.
+- Idempotent.
+- Tested against existing records.
+- Safe for students who have not logged in during the update.
+- Designed to avoid unnecessary database reads and writes.
+- Recoverable if an update fails.
+
+Before applying a migration, provide a dry-run or equivalent validation showing what records would change.
+
+Avoid modifying unrelated student documents.
+
+Do not weaken database security rules to make migration easier.
+
+Preserve existing backend validation and authorisation controls.
+
+---
+
+# PART 8 — INTRODUCE A "CODING LAB HAS BEEN UPDATED" EXPERIENCE
+
+When an existing student next enters Coding Lab after a new curriculum release, introduce a polished, friendly update notification.
+
+The experience should make students curious about what has changed.
+
+It should not make them feel that their previous work has been erased.
+
+## Suggested notification
+
+**Title: Coding Lab Has Been Updated!**
+
+"There's something new waiting for you!
+
+We've redesigned parts of your Coding Lab adventure with new worlds, activities, characters and challenges. Your previous progress is still here, so you can continue learning right where you stopped.
+
+Would you like to explore what's new?"
+
+The notification should display the actual changes relevant to that release.
+
+For example:
+
+- New 3D environments.
+- New characters and animations.
+- Updated levels.
+- New programming challenges.
+- New project-building activities.
+- New gameplay mechanics.
+
+Do not show features as new unless they are actually available in the published version.
+
+## Notification actions
+
+Include appropriate actions such as:
+
+1. **Explore Updates** — shows the worlds and levels that changed.
+2. **Try an Updated Level** — opens an updated level in replay mode.
+3. **Continue Learning** — returns the student to their previous position.
+4. **Maybe Later** — dismisses the notification.
+
+Where the first or second level in a world has been redesigned, the notification may offer a direct option such as:
+
+"Try the updated Level 1 or Level 2 to see what's new."
+
+The actual options must depend on which levels changed in that release.
+
+Do not force every student to restart at Level 1.
+
+## Updated-level replay mode
+
+When a student chooses to retry a changed level:
+
+- Open the updated version of that level.
+- Retain the previous completion record.
+- Retain the student's previous attempts.
+- Save the new attempt separately.
+- Do not reset their overall progress.
+- Do not revoke previously earned rewards.
+- Do not award the same first-completion XP or badge twice.
+- Allow improved performance to update appropriate best-score or mastery records.
+- Do not bypass world or level unlocking rules.
+
+The replay experience should be visibly identified as an updated-level replay where appropriate.
+
+It must not accidentally replace the student's historical result.
+
+## Notification persistence
+
+The update notification must be tied to a real curriculum release.
+
+Store enough information to determine:
+
+- Which release the student has already seen.
+- Which updates are relevant to the student's progress.
+- Which updated levels are available for replay.
+- Whether the student dismissed or explored the notification.
+
+Show it when the student next logs into Coding Lab after an unseen release.
+
+Do not display the same notification on every login.
+
+A later curriculum release should generate a new notification.
+
+Do not rely solely on browser local storage for this feature. Student update acknowledgement should remain consistent across supported devices.
+
+---
+
+# PART 9 — BUILD A STUDENT PROJECT PORTFOLIO
+
+As students move beyond introductory programming, their work should become something they can revisit.
+
+Introduce or extend a project portfolio using the existing application architecture.
+
+Students should be able to:
+
+- View their completed projects.
+- Open a saved project.
+- See when it was created or last updated.
+- Reopen it in the appropriate programming environment.
+- Test the project.
+- Improve it.
+- Save new versions.
+- Compare previous versions where practical.
+
+A student's saved project must retain the information necessary to reopen it correctly.
+
+Do not save only a screenshot or a final score. Preserve the structured project representation required by the relevant engine.
+
+Where the application supports teacher or parent access, ensure access follows the existing permission model.
+
+Do not expose one student's private work to another student.
+
+---
+
+# PART 10 — WORLD SELECTION AND PRESENTATION
+
+Redesign the world selection experience so that it feels like a journey through a collection of distinct adventures.
+
+Each world should have:
+
+- A distinctive name and identity.
+- A unique environment preview.
+- Its own character or visual theme.
+- A short introduction.
+- Its learning focus.
+- Progress information.
+- Completion status.
+- A meaningful visual indication of locked, available and completed worlds.
+
+Do not simply show ten identical cards with different background colours.
+
+The world selection view should communicate that students are progressing through different kinds of experiences.
+
+Where appropriate, use animated previews, subtle 3D scenes or lightweight scene thumbnails.
+
+Keep loading times reasonable.
+
+Locked worlds must remain visible where appropriate, helping students understand the journey ahead, but the interface must clearly communicate unlock requirements.
+
+Preserve and correctly implement the existing progression rules. Do not silently make worlds accessible merely because the interface has been redesigned.
+
+---
+
+# PART 11 — PERFORMANCE, DATABASE AND SECURITY
+
+The new experience must not introduce unnecessary backend usage or compromise existing security.
+
+In particular:
+
+- Do not write to the database every time a Blockly block is dragged.
+- Do not persist every animation frame.
+- Do not issue excessive progress queries during rendering.
+- Do not create unnecessary repeated listeners.
+- Do not duplicate student progress records.
+- Do not make every world load all curriculum data independently.
+- Do not introduce a new backend service if an appropriate one already exists.
+- Use the existing caching, batching and persistence patterns where they are sound.
+
+Persist meaningful events such as level attempts, completion, checkpoints, project saves and release acknowledgements.
+
+Keep student data protected by existing authentication and authorisation requirements.
+
+Ensure that replay mode cannot be used to manipulate XP, unlocks or achievement records.
+
+---
+
+# PART 12 — TESTING AND QUALITY ASSURANCE
+
+Do not consider the redesign complete simply because the interface renders.
+
+The implementation must be tested.
+
+## Curriculum tests
+
+Verify that:
+
+- Published levels have valid definitions.
+- The actual published level count agrees with the active curriculum configuration.
+- Each level has an appropriate game engine.
+- Every required mechanic is supported by the runtime.
+- Difficulty targets are enforced, not merely documented.
+- Levels are solvable.
+- Learning concepts follow the intended sequence.
+- New levels do not depend on concepts that have not been taught.
+- Gameplay experiences are meaningfully different.
+- Duplicate and near-duplicate levels are detected across the curriculum, not just within a single chapter.
+
+## Engine tests
+
+Write tests for every implemented game engine.
+
+Test:
+
+- Valid instruction execution.
+- Invalid instructions.
+- Game-state transitions.
+- Success and failure conditions.
+- Collision or interaction logic where applicable.
+- State resets.
+- Execution limits.
+- Error handling.
+- Different valid solutions.
+- Correct save and replay behaviour.
+
+Test the actual mechanics. A model rendering successfully is not proof that the game engine works.
+
+## Progress preservation tests
+
+Before declaring the work complete, verify using representative legacy student records that:
+
+1. Existing completed levels remain completed.
+2. XP and achievement records remain intact.
+3. Unlocked worlds remain unlocked.
+4. Saved projects remain accessible.
+5. Old attempts remain available.
+6. A new curriculum release produces the update notification.
+7. Dismissing the notification prevents it from repeatedly appearing.
+8. Choosing an updated-level replay launches the correct updated content.
+9. Replaying a completed level does not award duplicate first-completion rewards.
+10. Continuing learning returns the student to the correct previous position.
+
+Include students with partial progress, extensive progress and older records in the compatibility tests.
+
+## Interface and performance tests
+
+Verify that:
+
+- The 3D environments load correctly.
+- Character animations respond to gameplay.
+- The correct game engine opens for each activity.
+- Blockly blocks correspond to the selected engine.
+- The editor and game viewport remain usable.
+- Mobile layouts work.
+- Lower-performance devices have sensible fallbacks.
+- Loading and scene transitions do not break the learning experience.
+
+Run the available type checks, linting, unit tests, integration tests and production build.
+
+Fix regressions introduced by the work.
+
+Do not conceal failing tests or report tests as successful when they were not run.
+
+---
+
+# PART 13 — IMPLEMENTATION ORDER
+
+Execute this work in controlled phases.
+
+### Phase 1: Repository audit and architecture map
+
+Inspect the application, document the current architecture and identify the exact modules that need to change.
+
+Identify risks to existing students and progress persistence.
+
+### Phase 2: Curriculum and game architecture
+
+Define the world structure, Act structure, game-engine interfaces, typed state models and curriculum-versioning strategy.
+
+Confirm that the proposed design fits the existing codebase rather than creating an unrelated system.
+
+### Phase 3: Core visual and engine foundation
+
+Extend the existing game runtime to support multiple activity engines.
+
+Build reusable character, animation, environment and interaction systems.
+
+Preserve the existing Blockly editor and safe interpreter.
+
+### Phase 4: Representative playable experiences
+
+Implement complete, tested examples of the different activity types:
+
+- Navigation adventure.
+- Bird rescue.
+- Rocket flight.
+- Pattern or matching challenge.
+- Construction project.
+- Factory automation.
+- Interactive arcade project.
+
+Each example must be genuinely playable, not just a scene with nonfunctional buttons or decorative models.
+
+### Phase 5: Curriculum integration
+
+Connect the experiences to the ten-world curriculum.
+
+Implement the five 20-level Acts per 100-level world where that matches the verified published curriculum structure.
+
+Ensure concepts build on one another and project milestones are meaningful.
+
+### Phase 6: Student progress compatibility
+
+Implement curriculum versioning, legacy level mappings, safe migrations and the update notification.
+
+Verify progress preservation before enabling the new release.
+
+### Phase 7: Project portfolio and polish
+
+Complete the student project workflow, refine visual presentation, character animations, world transitions and feedback.
+
+### Phase 8: Full QA and release readiness
+
+Run the complete test suite, perform regression checks and confirm database compatibility.
+
+Do not publish the update to production without explicit authorisation.
+
+If a phase cannot be completed safely within the current implementation session, finish the current safe unit of work, document the exact remaining tasks and do not pretend incomplete features are operational.
+
+---
+
+# PART 14 — ACCEPTANCE CRITERIA
+
+The redesign is only successful when all the following are true:
+
+1. Coding Lab no longer feels like one robot maze repeated across hundreds of levels.
+2. Students can experience genuinely different gameplay environments.
+3. Characters have smooth animations connected to actual game events.
+4. Rockets, birds, patterns, construction projects, factories and arcade activities have meaningful mechanics.
+5. The different game engines share a maintainable programming foundation.
+6. Blockly instructions execute correctly in their corresponding environments.
+7. The curriculum teaches concepts before requiring students to use them.
+8. Every 20-level Act has a coherent learning journey and meaningful project outcome.
+9. Students gradually progress towards building their own playable games.
+10. Existing student progress, achievements, XP, attempts and saved projects remain intact.
+11. Students receive a one-time update notification when a new curriculum version is available.
+12. Students can voluntarily retry updated levels without losing previous records or receiving duplicate rewards.
+13. The application remains responsive on supported devices.
+14. Existing authentication, security and backend protections remain intact.
+15. All important functionality is covered by actual tests.
+
+---
+
+# FINAL INSTRUCTIONS
+
+Think of this as evolving Coding Lab into a **complete visual programming adventure and game-creation academy**, not simply redesigning its appearance.
+
+Do not take shortcuts that produce impressive screenshots but weak functionality.
+
+Do not create seven different visual themes while retaining the same underlying movement-and-reach-the-goal mechanics.
+
+Do not prioritise the number of levels over the quality of the learning experience.
+
+Do not destroy existing architecture that is already working well.
+
+Do not reset student records or make students start over.
+
+Do not add unsupported programming blocks.
+
+Do not claim to have implemented an engine, migration, animation or feature that is only partially implemented.
+
+Make deliberate architectural decisions, implement them in manageable stages, and test them.
+
+**The desired final experience:**
+
+A student enters Coding Lab and chooses an adventure. Today, they might rescue birds, control rockets, solve patterns, construct a bridge or automate a factory. As they progress, they learn programming concepts and reuse them in increasingly sophisticated challenges. Eventually, they enter the Creator Universe and build a game of their own.
+
+When they return after an update, they discover new experiences waiting for them, while all their previous achievements and learning progress are still there.
+
+**That is the direction of Jaystarbliss Studios Coding Lab. Build towards that experience.**

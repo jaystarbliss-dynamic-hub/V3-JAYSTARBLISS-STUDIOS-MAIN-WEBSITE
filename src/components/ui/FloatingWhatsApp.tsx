@@ -27,15 +27,18 @@ export const FloatingWhatsApp: React.FC = () => {
   }, []);
 
   // Show ONLY on the main public website, never on login, portal, admin dashboards, or Coding Lab.
+  const normalizedPath = location.pathname.toLowerCase();
   const isExcluded =
     codingLabActive ||
-    location.pathname === '/portal' ||
-    location.pathname === '/login' ||
-    location.pathname === '/register' ||
-    location.pathname === '/coding-lab' ||
-    location.pathname.startsWith('/coding-lab/') ||
-    location.pathname.startsWith('/portal') ||
-    location.pathname.startsWith('/admin');
+    normalizedPath === '/portal' ||
+    normalizedPath === '/login' ||
+    normalizedPath === '/register' ||
+    normalizedPath === '/coding-lab' ||
+    normalizedPath.startsWith('/coding-lab/') ||
+    normalizedPath === '/coding-game' ||
+    normalizedPath.startsWith('/coding-game/') ||
+    normalizedPath.startsWith('/portal') ||
+    normalizedPath.startsWith('/admin');
 
   useEffect(() => {
     if (isExcluded) return;

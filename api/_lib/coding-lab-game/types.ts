@@ -6,15 +6,35 @@
 
 export type CodingLabEngineVersion = 'game-v2' | 'scratch-v1';
 
+export type CodingLabEngineType =
+  | 'navigation'
+  | 'flight'
+  | 'pattern'
+  | 'construction'
+  | 'automation'
+  | 'arcade'
+  | 'creator';
+
 export type CodingLabGameTypeId =
   | 'maze_adventures'
   | 'space_explorer'
   | 'robot_factory'
   | 'debugging_arena'
   | 'pattern_planet'
+  | 'builders_bay'
+  | 'arcade_studio'
   | 'creator_universe';
 
-export type HeroStyleId = 'explorer_bot' | 'autonomous_rover' | 'hover_drone';
+export type HeroStyleId =
+  | 'explorer_bot'
+  | 'autonomous_rover'
+  | 'hover_drone'
+  | 'sky_bird'
+  | 'star_rocket'
+  | 'prism_drone'
+  | 'builder_mech'
+  | 'factory_bot'
+  | 'arcade_hero';
 
 export type WorldThemeId =
   | 'command_garden'
@@ -45,7 +65,10 @@ export type LevelObjectType =
   | 'door'
   | 'switch'
   | 'crate'
-  | 'battery';
+  | 'battery'
+  | 'twig'
+  | 'chick'
+  | 'nest';
 
 export interface MazeLevelObject {
   id: string;
@@ -60,13 +83,59 @@ export interface MazeLevelObject {
 }
 
 export type CodingLabBlockType =
+  // Core Navigation & Movement (Engine 1)
   | 'move_forward'
+  | 'move_backward'
   | 'turn_left'
   | 'turn_right'
+  | 'face_direction'
+  | 'turn_degrees'
   | 'move_steps'
   | 'jump'
+  // Bird Rescue Interactions (Engine 1 — World 2 Skybound Rescue)
+  | 'fly_forward'
+  | 'swoop_collect'
+  | 'deliver_nest'
+  // Flight & Space (Engine 2 — World 3 Rocket Frontier)
+  | 'thrust_forward'
+  | 'boost_thrust'
+  | 'steer_left'
+  | 'steer_right'
+  | 'change_altitude'
+  | 'refuel_cell'
+  | 'land_pad'
+  // Pattern & Matching (Engine 3 — World 4 Pattern Planet)
+  | 'set_brush_color'
+  | 'stamp_tile'
+  | 'move_cursor'
+  | 'mirror_stamp'
+  // Construction & Engineering (Engine 4 — World 5 Builder's Bay)
+  | 'move_crane'
+  | 'place_pillar'
+  | 'place_beam'
+  | 'place_deck'
+  | 'place_wall'
+  | 'run_load_test'
+  // Factory Automation (Engine 5 — World 7 & 8)
+  | 'advance_belt'
+  | 'toggle_diverter'
+  | 'process_item'
+  | 'if_item_color'
+  | 'route_to_bin'
+  // Arcade & Game Creator (Engines 6 & 7 — World 10)
+  | 'on_key_move'
+  | 'on_collect_coin'
+  | 'on_hit_hazard'
+  | 'add_score'
+  | 'lose_life'
+  | 'set_win_score'
+  | 'spawn_coin'
+  // Loops
   | 'repeat_times'
   | 'repeat_until_goal'
+  | 'while_path_ahead'
+  | 'while_path_blocked'
+  // Logic & Sensing
   | 'if_path_ahead'
   | 'if_path_left'
   | 'if_path_right'
@@ -74,15 +143,226 @@ export type CodingLabBlockType =
   | 'if_object_here'
   | 'if_else_path_ahead'
   | 'if_else_path_blocked'
+  | 'if_counter_compare'
+  | 'if_logic_sensor'
+  // Actions
   | 'collect_item'
   | 'open_door'
   | 'activate_switch'
   | 'wait'
+  // Data / Variables
   | 'set_counter'
   | 'change_counter'
   | 'repeat_counter'
+  // Functions
   | 'define_function'
   | 'call_function';
+
+export type PatternColorId = 'coral' | 'sky' | 'gold' | 'mint' | 'violet';
+export type PatternShapeId = 'square' | 'circle' | 'star' | 'diamond';
+export type ConstructionPartType = 'pillar' | 'beam' | 'deck' | 'wall';
+export type FactoryItemColor = 'red' | 'blue' | 'gold' | 'green';
+export type ArcadeKeyDirection = 'up' | 'down' | 'left' | 'right';
+export type ActPhaseId = 'discover' | 'experiment' | 'combine' | 'build' | 'test_improve' | 'finale' | 'act_finale';
+export type MilestoneKind = 'mini_build' | 'major_build' | 'world_showcase';
+
+export interface BirdRescueConfig {
+  nestPosition?: { x: number; y: number };
+  nestCoord?: { x: number; y: number };
+  requiredDeliveries?: number;
+  twigsRequired?: number;
+  chicksRequired?: number;
+  requireNestDelivery?: boolean;
+  windZones?: Array<{ x: number; y: number; pushDir: CardinalDirection }>;
+}
+
+export interface FlightEngineConfig {
+  startingFuel: number;
+  maxFuel: number;
+  startAltitude: number;
+  targetAltitude: number;
+  targetPad: { x: number; y: number };
+  fuelCells: Array<{ id: string; x: number; y: number; amount: number }>;
+  boostRings: Array<{ id: string; x: number; y: number }>;
+  asteroids: Array<{ id: string; x: number; y: number; altitude?: number }>;
+}
+
+export interface PatternCellSpec {
+  x: number;
+  y: number;
+  color: PatternColorId;
+  shape: PatternShapeId;
+}
+
+export interface PatternEngineConfig {
+  boardWidth: number;
+  boardHeight: number;
+  targetCells: PatternCellSpec[];
+  starterCells?: PatternCellSpec[];
+  paletteColors: PatternColorId[];
+  paletteShapes: PatternShapeId[];
+  symmetryRule?: 'none' | 'mirror_x' | 'mirror_y' | 'sequence';
+  matchThresholdPercent?: number;
+}
+
+export interface ConstructionPartSpec {
+  x: number;
+  y: number;
+  part: ConstructionPartType;
+}
+
+export interface ConstructionEngineConfig {
+  siteWidth: number;
+  siteHeight: number;
+  /** Ground profile along X (0..siteWidth-1): 'ground' supports pillars directly; 'gap'/'water' requires bridged support. */
+  terrainProfile: Array<'ground' | 'gap' | 'water'>;
+  targets: ConstructionPartSpec[];
+  starterParts?: ConstructionPartSpec[];
+  requiredSpan: number;
+  budgetParts: number;
+  loadWeight: number;
+  requireLoadTest: boolean;
+}
+
+export interface AutomationStationSpec {
+  x: number;
+  kind: 'sensor' | 'gate' | 'machine' | 'bin';
+  color?: FactoryItemColor;
+  label?: string;
+}
+
+export interface AutomationItemSpec {
+  id: string;
+  color: FactoryItemColor;
+  kind: 'crate' | 'core' | 'chip' | 'battery' | 'parcel';
+  needsProcessing?: boolean;
+}
+
+export interface AutomationEngineConfig {
+  beltLength: number;
+  stations: AutomationStationSpec[];
+  spawnQueue: AutomationItemSpec[];
+  requiredSortedCount: number;
+  maxMisroutes: number;
+  requireProcessing?: boolean;
+}
+
+export interface ArcadeInputEvent {
+  tick: number;
+  key: ArcadeKeyDirection;
+}
+
+export interface ArcadeCoinSpec {
+  id: string;
+  x: number;
+  y: number;
+  value?: number;
+}
+
+export interface ArcadeHazardSpec {
+  id: string;
+  x: number;
+  y: number;
+  patrolAxis?: 'x' | 'y';
+  range?: number;
+}
+
+export interface ArcadeEngineConfig {
+  arenaWidth: number;
+  arenaHeight: number;
+  playerStart: { x: number; y: number };
+  coins: ArcadeCoinSpec[];
+  hazards: ArcadeHazardSpec[];
+  goalScore: number;
+  initialLives: number;
+  timeLimitTicks: number;
+  /** Deterministic test input sequence verifying that the student's arcade rules work end-to-end. */
+  scriptedInputs: ArcadeInputEvent[];
+}
+
+export type CreatorSystemRequirement =
+  | 'movement'
+  | 'collectible'
+  | 'scoring'
+  | 'hazard'
+  | 'win_condition';
+
+export interface CreatorTemplateOption {
+  id: string;
+  title?: string;
+  name?: string;
+  theme?: WorldThemeId;
+  themeLabel?: string;
+  accentHex?: string;
+  description?: string;
+  arenaWidth?: number;
+  arenaHeight?: number;
+  starterCoins?: ArcadeCoinSpec[];
+  starterHazards?: ArcadeHazardSpec[];
+  defaultGoalScore?: number;
+  defaultLives?: number;
+  defaultCoinCount?: number;
+  defaultHazardCount?: number;
+}
+
+export interface CreatorEngineConfig {
+  designBrief?: string;
+  briefTitle?: string;
+  briefSummary?: string;
+  availableTemplates?: CreatorTemplateOption[];
+  templates?: CreatorTemplateOption[];
+  defaultTemplateId?: string;
+  requiredSystems: CreatorSystemRequirement[];
+  minGoalScore?: number;
+  allowPortfolioSave?: boolean;
+  starterArcadeConfig: ArcadeEngineConfig;
+}
+
+export interface CurriculumActDefinition {
+  id: string;
+  worldNumber: number;
+  actNumber: number;
+  title: string;
+  summary: string;
+  levelStart: number;
+  levelEnd: number;
+  milestoneKind: MilestoneKind;
+  milestoneTitle: string;
+}
+
+export type ProgrammingMode =
+  | 'visual_only'
+  | 'visual_with_code_reveal'
+  | 'guided_text'
+  | 'text_challenge'
+  | 'visual_mastery'
+  | 'text_transfer';
+
+export type SensorPredicateId =
+  | 'path_ahead'
+  | 'path_left'
+  | 'path_right'
+  | 'path_blocked'
+  | 'object_here';
+
+export type LogicOperator = 'AND' | 'OR' | 'NOT';
+
+export type ComparisonOperator = '>' | '<' | '==';
+
+export interface TextChallengeConfig {
+  /** Pedagogical prompt guiding the learner in text coding mode. */
+  prompt: string;
+  /** Optional guided starter code scaffold (fill-in-the-blank, incomplete loop, or bug fix). */
+  starterCode: string;
+  /** Quick-insert command chips shown in guided text mode. */
+  helperCommands: string[];
+  /** Pedagogical scaffold style for progressive text transition. */
+  scaffoldKind: 'fill_blank' | 'complete_loop' | 'fix_lines' | 'independent_script';
+  /** Short reminder reinforcing the block-to-text mapping. */
+  patternNote: string;
+  /** Verified reference text solution used by curriculum QA tests (never auto-filled for learners). */
+  referenceCode?: string;
+}
 
 export type DifficultyTier =
   | 'beginner'
@@ -187,6 +467,13 @@ export type ChallengeArchetypeId =
   | 'capstone_counter_function_grid'
   | 'capstone_debug_mastery'
   | 'capstone_grand_algorithm'
+  | 'collect_and_branch'
+  | 'sensor_detour_decision'
+  | 'key_door_dependency'
+  | 'function_combo_synthesis'
+  | 'faulty_turn_trace'
+  | 'off_by_one_loop_debug'
+  | 'multi_fault_logic_repair'
   | 'handcrafted_custom';
 
 export interface ChallengeComplexityDimensions {
@@ -235,8 +522,11 @@ export interface CodingLabWorldDefinition {
   name: string;
   subtitle: string;
   gameType: CodingLabGameTypeId;
+  engineType: CodingLabEngineType;
   theme: WorldThemeId;
   defaultHero: HeroStyleId;
+  characterLabel?: string;
+  environmentSummary?: string;
   concepts: string[];
   description: string;
   levelSlotStart: number;
@@ -252,6 +542,7 @@ export interface CodingLabWorldDefinition {
 
 export interface CodingLabGameRegistryEntry {
   id: CodingLabGameTypeId;
+  engineType: CodingLabEngineType;
   title: string;
   tagline: string;
   conceptsSummary: string;
@@ -274,11 +565,41 @@ export interface CodingLabLevelDefinition {
   levelNumber: number;
   /** Global slot index 1..3000 across the 10-world curriculum architecture. */
   globalLevelNumber: number;
+  /**
+   * Contiguous 1-based published learning milestone index (1..1000 across published playable levels).
+   * Drives progressive text coding activation starting around milestone 100.
+   */
+  curriculumSequenceNumber?: number;
+  /** Data-driven programming mode governing visual, code-reveal, and guided/independent text UX. */
+  programmingMode?: ProgrammingMode;
+  /** Core programming concept spotlighted when revealing or writing text code. */
+  programmingConcept?: string;
+  /** Short pedagogical transition note connecting visual blocks to text syntax. */
+  transitionNote?: string;
+  /** Structured configuration for guided_text, text_transfer, and text_challenge levels. */
+  textChallengeConfig?: TextChallengeConfig;
   stageGroup: string;
   stageType: StageType;
   masteryGroup: string;
   archetype?: ChallengeArchetypeId;
   gameType: CodingLabGameTypeId;
+  /** Gameplay engine powering this level (defaults to 'navigation' for legacy definitions). */
+  engineType?: CodingLabEngineType;
+  /** Connected 5-Act curriculum structure within each 100-level world (1..5). */
+  actNumber?: number;
+  actTitle?: string;
+  actPhase?: ActPhaseId;
+  milestoneKind?: MilestoneKind;
+  /** Release ID in which this level received redesigned 3D/gameplay upgrades. */
+  updatedInRelease?: string;
+  /** Engine-specific gameplay configurations. */
+  birdRescueConfig?: BirdRescueConfig;
+  flightConfig?: FlightEngineConfig;
+  patternConfig?: PatternEngineConfig;
+  constructionConfig?: ConstructionEngineConfig;
+  automationConfig?: AutomationEngineConfig;
+  arcadeConfig?: ArcadeEngineConfig;
+  creatorConfig?: CreatorEngineConfig;
   title: string;
   objective: string;
   difficulty: DifficultyTier;
@@ -339,7 +660,22 @@ export interface CommandNode {
   count?: number;
   delta?: number;
   value?: number;
+  direction?: CardinalDirection;
+  degrees?: 90 | 180 | 270 | -90;
+  compareOp?: ComparisonOperator;
+  logicOp?: LogicOperator;
+  sensorA?: SensorPredicateId;
+  sensorB?: SensorPredicateId;
   fnName?: string;
+  /** Multi-engine typed block parameters */
+  color?: string;
+  shape?: string;
+  altitudeDelta?: number;
+  binName?: string;
+  keyName?: ArcadeKeyDirection;
+  partType?: ConstructionPartType;
+  x?: number;
+  y?: number;
   body?: CommandNode[];
   elseBody?: CommandNode[];
 }
@@ -362,6 +698,23 @@ export interface ExecutionStep {
     | 'move'
     | 'turn'
     | 'jump'
+    | 'fly'
+    | 'swoop'
+    | 'deliver'
+    | 'thrust'
+    | 'boost'
+    | 'altitude'
+    | 'refuel'
+    | 'land'
+    | 'stamp'
+    | 'build'
+    | 'load_test'
+    | 'conveyor'
+    | 'divert'
+    | 'process'
+    | 'arcade_move'
+    | 'arcade_score'
+    | 'arcade_hit'
     | 'collect'
     | 'open_door'
     | 'activate_switch'
@@ -380,7 +733,56 @@ export interface ExecutionStep {
   activatedSwitchId?: string;
   bridgesActive?: boolean;
   counterValue?: number;
+  altitude?: number;
+  fuel?: number;
+  carryingItem?: string | null;
+  tileColor?: PatternColorId;
+  tileShape?: PatternShapeId;
+  partType?: ConstructionPartType;
+  beltItemColor?: FactoryItemColor | null;
+  diverterOpen?: boolean;
+  score?: number;
+  lives?: number;
   note?: string;
+}
+
+export interface EngineExecutionTelemetry {
+  engineType: CodingLabEngineType;
+  // Bird rescue
+  deliveredCount?: number;
+  requiredDeliveries?: number;
+  // Flight
+  fuelRemaining?: number;
+  maxFuel?: number;
+  altitude?: number;
+  targetAltitude?: number;
+  landedOnPad?: boolean;
+  // Pattern
+  placedTiles?: PatternCellSpec[];
+  matchedCellCount?: number;
+  targetCellCount?: number;
+  matchPercent?: number;
+  // Construction
+  placedParts?: ConstructionPartSpec[];
+  supportedPartCount?: number;
+  loadTestRun?: boolean;
+  loadTestPassed?: boolean;
+  structuralIntegrityPercent?: number;
+  // Automation
+  sortedCount?: number;
+  requiredSortedCount?: number;
+  misroutedCount?: number;
+  processedCount?: number;
+  diverterOpen?: boolean;
+  // Arcade & Creator
+  arcadeScore?: number;
+  arcadeGoalScore?: number;
+  arcadeLives?: number;
+  arcadeWon?: boolean;
+  arcadeLost?: boolean;
+  creatorSystemsSatisfied?: CreatorSystemRequirement[];
+  creatorSystemsMissing?: CreatorSystemRequirement[];
+  conceptDemonstrated?: string;
 }
 
 export interface RequirementCheckResult {
@@ -402,6 +804,16 @@ export type ExecutionFailureCode =
   | 'FELL_IN_WATER'
   | 'HIT_HAZARD'
   | 'OUT_OF_BOUNDS'
+  | 'OUT_OF_FUEL'
+  | 'WRONG_ALTITUDE'
+  | 'PATTERN_MISMATCH'
+  | 'STRUCTURE_UNSUPPORTED'
+  | 'LOAD_TEST_FAILED'
+  | 'FACTORY_MISROUTE'
+  | 'FACTORY_UNDER_TARGET'
+  | 'ARCADE_OUT_OF_LIVES'
+  | 'ARCADE_GOAL_NOT_MET'
+  | 'CREATOR_BRIEF_INCOMPLETE'
   | 'GOAL_NOT_REACHED'
   | 'MISSING_REQUIRED_ITEMS'
   | 'MISSING_REQUIRED_BLOCK_PRESENT'
@@ -424,6 +836,7 @@ export interface ExecutionResult {
   trace: ExecutionStep[];
   requirementChecks: RequirementCheckResult[];
   stars: 0 | 1 | 2 | 3;
+  engineTelemetry?: EngineExecutionTelemetry;
 }
 
 export type GameRubricCriterionType =
@@ -653,11 +1066,80 @@ export interface LegacyProgressMigrationReport {
   notes: string[];
 }
 
+export interface LegacyLevelEquivalence {
+  legacyLevelId: string;
+  activeLevelId: string;
+  worldNumber: number;
+  reason: string;
+}
+
+export interface CurriculumReleaseHighlight {
+  id: string;
+  worldNumber?: number;
+  engineType?: CodingLabEngineType;
+  title: string;
+  description: string;
+  sampleLevelId?: string;
+}
+
+export interface CurriculumReleaseManifest {
+  releaseId: string;
+  displayName: string;
+  releasedAt: string;
+  summary: string;
+  changedWorldNumbers: number[];
+  featuredUpdatedLevelIds: string[];
+  highlights: CurriculumReleaseHighlight[];
+  legacyEquivalences: LegacyLevelEquivalence[];
+}
+
+export interface UpdatedLevelReplayRecord {
+  levelId: string;
+  releaseId: string;
+  replayedAt: string;
+  bestReplayStars: number;
+  replayCount: number;
+}
+
+export interface StudentPortfolioVersion {
+  version?: number;
+  versionNumber?: number;
+  savedAt: string;
+  note: string;
+  templateId?: string;
+  workspaceJson: Record<string, unknown>;
+  sourceCode?: string;
+  compiledAst?: CompiledProgramAst | null;
+  customConfig?: Partial<ArcadeEngineConfig> | null;
+  customArcadeConfig?: Partial<ArcadeEngineConfig> | null;
+  passedTest?: boolean;
+  passedPlaytest?: boolean;
+  blockCount?: number;
+  bestScore?: number;
+}
+
+export interface StudentPortfolioProject {
+  id: string;
+  ownerUid: string;
+  ownerName?: string;
+  title: string;
+  description: string;
+  engineType: CodingLabEngineType;
+  sourceLevelId: string;
+  worldNumber: number;
+  templateId?: string;
+  currentVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  versions: StudentPortfolioVersion[];
+}
+
 export interface StudentCodingLabProgressSummary {
   studentUid: string;
   studentName?: string;
   schoolId?: string | null;
   curriculumVersion?: string;
+  curriculumReleaseVersion?: string;
   totalXp: number;
   completedCount: number;
   masteredCount?: number;
@@ -684,6 +1166,14 @@ export interface StudentCodingLabProgressSummary {
   lastCompletedLevelId?: string;
   /** Title of the most recently completed level. */
   lastCompletedLevelTitle?: string;
+  /** Curriculum release notification & replay tracking (persisted cross-device). */
+  lastSeenReleaseVersion?: string;
+  dismissedReleaseVersions?: string[];
+  exploredReleaseVersions?: string[];
+  replayedUpdatedLevelIds?: string[];
+  updatedLevelReplays?: Record<string, UpdatedLevelReplayRecord>;
+  /** Saved Game Creator & Build projects strictly scoped to this student. */
+  portfolioProjects?: StudentPortfolioProject[];
   updatedAt?: string;
 }
 

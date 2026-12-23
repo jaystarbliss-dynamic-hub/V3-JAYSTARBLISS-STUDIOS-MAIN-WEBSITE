@@ -15,9 +15,9 @@ import type { ChallengeArchetypeId, CurriculumChapterDefinition } from './types'
 
 export const ACTIVE_CURRICULUM_VERSION = 'v2.0-progressive';
 export const LEGACY_CURRICULUM_VERSION = 'game-v2-legacy-v1';
-export const PUBLISHED_LEVELS_PER_WORLD = 100;
+export const PUBLISHED_LEVELS_PER_WORLD = 300;
 export const LEVELS_PER_CHAPTER = 10;
-export const PUBLISHED_CHAPTERS_PER_WORLD = 10;
+export const PUBLISHED_CHAPTERS_PER_WORLD = 30;
 
 interface ChapterSeedSpec {
   title: string;
@@ -973,8 +973,14 @@ const WORLD_CHAPTER_SPECS: Record<number, ChapterSeedSpec[]> = {
 
 export const CURRICULUM_CHAPTERS: CurriculumChapterDefinition[] = [];
 
+const EXPANSION_TIER_PREFIXES: Array<{ tierIndex: 1 | 2; label: string; diffBoost: number }> = [
+  { tierIndex: 1, label: 'Expedition', diffBoost: 4 },
+  { tierIndex: 2, label: 'Mastery', diffBoost: 8 },
+];
+
 for (let worldNumber = 1; worldNumber <= 10; worldNumber += 1) {
   const specs = WORLD_CHAPTER_SPECS[worldNumber] || [];
+  // Chapters 1–10: Core Foundation Tier (Slots 1–100)
   specs.forEach((spec, idx) => {
     const chapterNumber = idx + 1;
     const slotStart = idx * LEVELS_PER_CHAPTER + 1;
@@ -996,39 +1002,44 @@ for (let worldNumber = 1; worldNumber <= 10; worldNumber += 1) {
     });
   });
 
-  // Track unpublished planned expansion slots (101–300 per world) transparently in the manifest
-  // without exposing placeholder levels as playable content.
-  CURRICULUM_CHAPTERS.push({
-    id: `w${worldNumber}-expansion-tier-2`,
-    worldNumber,
-    chapterNumber: 11,
-    title: 'Expansion Tier II (Planned Slots 101–200)',
-    summary: 'Reserved curriculum capacity for validated expansion missions and studio bulk imports.',
-    learningObjective: 'Extend world mastery through newly authored and validated challenges.',
-    conceptsIntroduced: [],
-    conceptsReinforced: specs[specs.length - 1]?.conceptsReinforced || [],
-    archetypes: specs[specs.length - 1]?.archetypes || ['handcrafted_custom'],
-    slotStart: 101,
-    slotEnd: 200,
-    targetDifficultyRange: specs[specs.length - 1]?.targetDifficultyRange || [20, 80],
-    publishedInRelease: false,
-  });
-
-  CURRICULUM_CHAPTERS.push({
-    id: `w${worldNumber}-expansion-tier-3`,
-    worldNumber,
-    chapterNumber: 12,
-    title: 'Expansion Tier III (Planned Slots 201–300)',
-    summary: 'Reserved mastery capacity for future validated challenges and tournament trials.',
-    learningObjective: 'Provide long-term skill enrichment once authored and validated.',
-    conceptsIntroduced: [],
-    conceptsReinforced: specs[specs.length - 1]?.conceptsReinforced || [],
-    archetypes: specs[specs.length - 1]?.archetypes || ['handcrafted_custom'],
-    slotStart: 201,
-    slotEnd: 300,
-    targetDifficultyRange: specs[specs.length - 1]?.targetDifficultyRange || [30, 95],
-    publishedInRelease: false,
-  });
+  // Chapters 11–20 (Slots 101–200) & Chapters 21–30 (Slots 201–300):
+  // Full playable Expedition & Mastery chapters expanding every world to 300 playable levels (3,000 total).
+  for (const tier of EXPANSION_TIER_PREFIXES) {
+    specs.forEach((spec, idx) => {
+      const chapterNumber = tier.tierIndex * 10 + idx + 1;
+      const slotStart = (chapterNumber - 1) * LEVELS_PER_CHAPTER + 1;
+      const slotEnd = slotStart + LEVELS_PER_CHAPTER - 1;
+      const rotatedArchetypes: ChallengeArchetypeId[] = [
+        ...spec.archetypes.slice(tier.tierIndex % Math.max(1, spec.archetypes.length)),
+        ...spec.archetypes.slice(0, tier.tierIndex % Math.max(1, spec.archetypes.length)),
+      ];
+      const nextSpec = specs[(idx + tier.tierIndex) % Math.max(1, specs.length)];
+      const enrichedArchetypes = Array.from(
+        new Set<ChallengeArchetypeId>([
+          ...rotatedArchetypes,
+          ...(nextSpec?.archetypes || []),
+        ])
+      );
+      CURRICULUM_CHAPTERS.push({
+        id: `w${worldNumber}-ch${chapterNumber}`,
+        worldNumber,
+        chapterNumber,
+        title: `${tier.label}: ${spec.title}`,
+        summary: `${spec.summary} (${tier.label} progression across deeper mission layouts.)`,
+        learningObjective: spec.learningObjective,
+        conceptsIntroduced: spec.conceptsIntroduced,
+        conceptsReinforced: spec.conceptsReinforced,
+        archetypes: enrichedArchetypes,
+        slotStart,
+        slotEnd,
+        targetDifficultyRange: [
+          Math.min(96, spec.targetDifficultyRange[0] + tier.diffBoost),
+          Math.min(100, spec.targetDifficultyRange[1] + tier.diffBoost),
+        ],
+        publishedInRelease: true,
+      });
+    });
+  }
 }
 
 export function getPublishedChaptersForWorld(worldNumber: number): CurriculumChapterDefinition[] {
@@ -1047,4 +1058,47 @@ export function getChapterForSlot(
       levelNumber >= c.slotStart &&
       levelNumber <= c.slotEnd
   );
+}
+
+export interface WorldActBlueprint {
+  actNumber: 1 | 2 | 3 | 4 | 5;
+  id: string;
+  worldNumber: number;
+  title: string;
+  slotStart: number;
+  slotEnd: number;
+  milestoneKind: 'mini_build' | 'major_build' | 'world_showcase';
+  milestoneLevelNumber: number;
+  summary: string;
+}
+
+const ACT_MILESTONE_KIND: Record<number, 'mini_build' | 'major_build' | 'world_showcase'> = {
+  1: 'mini_build',
+  2: 'major_build',
+  3: 'mini_build',
+  4: 'major_build',
+  5: 'world_showcase',
+};
+
+export function getActsForWorld(worldNumber: number): WorldActBlueprint[] {
+  const chapters = getPublishedChaptersForWorld(worldNumber);
+  const levelsPerAct = Math.max(20, Math.floor(PUBLISHED_LEVELS_PER_WORLD / 5));
+  const chaptersPerAct = Math.max(2, Math.floor(chapters.length / 5));
+  return ([1, 2, 3, 4, 5] as const).map((actNumber) => {
+    const chA = chapters[(actNumber - 1) * chaptersPerAct];
+    const chB = chapters[actNumber * chaptersPerAct - 1];
+    const slotStart = (actNumber - 1) * levelsPerAct + 1;
+    const slotEnd = actNumber === 5 ? PUBLISHED_LEVELS_PER_WORLD : actNumber * levelsPerAct;
+    return {
+      actNumber,
+      id: `w${worldNumber}-act${actNumber}`,
+      worldNumber,
+      title: chA && chB && chA !== chB ? `${chA.title} → ${chB.title}` : chA?.title || `Act ${actNumber}`,
+      slotStart,
+      slotEnd,
+      milestoneKind: ACT_MILESTONE_KIND[actNumber],
+      milestoneLevelNumber: slotEnd,
+      summary: chA?.summary || 'Discover, experiment, combine, build, test, and complete the Act Finale.',
+    };
+  });
 }

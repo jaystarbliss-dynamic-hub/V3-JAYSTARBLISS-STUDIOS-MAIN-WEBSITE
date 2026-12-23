@@ -218,6 +218,8 @@ export default defineConfig({
         manualChunks(id) {
           if (id.includes('node_modules/firebase/')) return 'firebase'
           if (id.includes('node_modules/three/') || id.includes('node_modules/@react-three/')) return 'three'
+          if (id.includes('node_modules/blockly/')) return 'blockly'
+          if (id.includes('node_modules/framer-motion/') || id.includes('node_modules/motion/')) return 'motion'
           if (id.includes('node_modules/recharts/')) return 'charts'
           if (
             id.includes('node_modules/react-quill/') ||

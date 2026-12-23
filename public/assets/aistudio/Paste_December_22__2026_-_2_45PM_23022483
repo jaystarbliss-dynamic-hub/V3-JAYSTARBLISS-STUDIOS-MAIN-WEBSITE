@@ -1,0 +1,963 @@
+# MASTER IMPLEMENTATION PROMPT
+## JAYSTARBLISS STUDIOS CODING LAB — 3D GAME INTERFACE, CHARACTER EXPERIENCE & VISUAL REDESIGN
+
+You are working on the existing Jaystarbliss Studios Coding Lab application.
+
+Your responsibility is to act as a senior UI/UX designer, 3D game interface designer, Three.js / React Three Fiber specialist, frontend architect, animation engineer and accessibility-focused product designer.
+
+We are redesigning the entire Coding Lab gameplay interface to create a polished, immersive, beautifully presented programming experience for children.
+
+This is not a simple colour change or a superficial interface refresh.
+
+The goal is to make Coding Lab feel like a modern 3D adventure game, drawing visual inspiration from the approachable, playful world-building and character presentation of Roblox-style games, while maintaining its own distinctive Jaystarbliss Studios identity.
+
+**The experience should feel soft, smooth, colourful, immersive and professionally designed.**
+
+I want a proper game-like environment, not a collection of ordinary web application cards placed around a 3D scene.
+
+Most importantly, do not sacrifice usability, programming functionality, student progress or performance for visual appearance.
+
+---
+
+# PART 1 — INSPECT THE EXISTING IMPLEMENTATION FIRST
+
+Before changing anything, inspect the existing repository and understand the current Coding Lab structure.
+
+Investigate:
+
+- The current Coding Lab main interface.
+- Profile/account dropdown and its menu behaviour.
+- Character selection and coding companion components.
+- World, chapter and level selection screens.
+- Existing level-map rendering.
+- Blockly editor and workspace.
+- Toolbox categories and their selection state.
+- Run, Step and Reset controls.
+- Mission instructions and hints.
+- Existing game viewport and fullscreen support.
+- Existing 3D scene implementation.
+- Three.js / React Three Fiber components and rendering configuration.
+- Existing models, textures, materials and animations.
+- Responsive and mobile layouts.
+- Student character preferences and persistence services.
+- Level configuration and character restrictions.
+
+Search the repository for the actual components and services responsible for these functions. Do not assume their names or locations.
+
+Reuse the existing architecture wherever it makes sense.
+
+Do not build a separate demonstration interface that is disconnected from the real Coding Lab.
+
+Do not replace functioning Blockly logic, game execution, level unlocking or progress persistence just to accommodate a new design.
+
+Do not push to GitHub, merge into the main branch or deploy without explicit authorisation.
+
+If Git is available, work in an isolated feature branch or safe development workspace.
+
+Inspect available reference images attached to the project or conversation. Where a reference image exists for the level-map design, use it as a major design reference.
+
+---
+
+# PART 2 — THE VISUAL DESIGN DIRECTION
+
+## The desired aesthetic
+
+I want a soft, polished, modern 3D game aesthetic.
+
+Think about the visual experience of a well-designed children's adventure game:
+
+- Smooth 3D characters.
+- Beautifully modelled objects.
+- Soft rounded edges.
+- Organic shapes.
+- Curved environments.
+- Pleasant lighting.
+- Carefully designed materials.
+- Natural shadows.
+- Subtle depth.
+- Smooth transitions.
+- Expressive animation.
+- Clear and uncluttered controls.
+
+The design must feel intentional and cohesive.
+
+### Important: Do not use primitive polygon geometry as the final visual solution.
+
+This is one of the most important requirements.
+
+I do not want the level map, characters, environment objects or decorative elements to look like crude collections of polygons.
+
+Avoid visual outcomes such as:
+
+- Jagged polygonal paths.
+- Angular, poorly constructed islands.
+- Obvious triangular terrain surfaces.
+- Sharp, unrefined corners.
+- Crude geometric characters.
+- Flat circles pretending to be 3D objects.
+- Basic cubes used as final character models.
+- Primitive-looking trees and environmental objects.
+- Low-detail models with visibly harsh edges.
+- Placeholder geometry presented as finished artwork.
+- Pixelated or aliased curves.
+- Uneven line thickness.
+- Cheap-looking neon borders.
+
+A 3D model necessarily has underlying geometry, but the visual result must not look like a wireframe or a basic low-poly experiment.
+
+Use proper smooth shading, suitable mesh topology, clean normals, rounded silhouettes, appropriate surface materials and refined modelling.
+
+Where models already exist, improve their presentation rather than unnecessarily replacing them.
+
+Where new assets are required, prefer appropriately licensed, high-quality GLTF/GLB models, professionally prepared assets or carefully created procedural models.
+
+Use procedural geometry when it genuinely makes sense, but give it sufficient segments, correct normals, smooth shading and polished materials.
+
+**Do not confuse Roblox-inspired visual design with making everything look like crude cubes and polygons.**
+
+The intended style is playful, rounded, expressive and modern.
+
+## Visual material and lighting treatment
+
+Use a thoughtful combination of:
+
+- Soft ambient illumination.
+- Directional lighting.
+- Contact shadows.
+- Ambient occlusion where appropriate.
+- Subtle material reflections.
+- Smooth surface shading.
+- Carefully controlled highlights.
+- Pleasant environment lighting.
+- Natural-looking depth.
+
+Objects should feel like they belong in the same world.
+
+Do not apply excessive glow effects, bloom or neon outlines to every object.
+
+Use lighting to create depth and visual richness, not to overwhelm the interface.
+
+## UI design
+
+Use clean visual hierarchy and carefully spaced layouts.
+
+Prefer:
+
+- Soft rounded panels.
+- Refined translucent surfaces where appropriate.
+- Subtle gradients.
+- Gentle shadows.
+- Well-proportioned typography.
+- Smooth hover and selection transitions.
+- Tasteful accent colours.
+- Clear icons.
+- Consistent spacing.
+- Responsive layouts.
+
+Avoid:
+
+- Cards everywhere.
+- Excessive borders.
+- Repeated decorative containers.
+- Large amounts of empty space.
+- Excessive glow.
+- Overlapping elements.
+- Inconsistent border radii.
+- Too many competing colours.
+- Oversized icons.
+- Unnecessary explanatory text.
+
+The objective is a visually rich environment with a surprisingly clean interface.
+
+---
+
+# PART 3 — REDESIGN THE PROFILE DROPDOWN
+
+The account/profile dropdown must behave correctly.
+
+When the student clicks the profile icon, the dropdown should open.
+
+When the student clicks or taps anywhere outside the dropdown, it should close automatically.
+
+Also support:
+
+- Closing with Escape.
+- Clicking inside the dropdown without accidentally closing it.
+- Appropriate keyboard focus management.
+- Correct stacking and positioning.
+- Mobile-friendly tap interactions.
+- No clipping outside the viewport.
+- No accidental closing when interacting with nested controls.
+
+Use appropriate outside-click and pointer handling without creating event-listener leaks.
+
+## Coding companion section inside the profile dropdown
+
+The current character presentation should be simplified.
+
+Do not display every available character as a collection of cards inside the account dropdown.
+
+Instead, display one compact section:
+
+**Coding Companion**
+
+Show:
+
+- A small preview of the currently selected character.
+- The character's actual name.
+- A clear Change Character action.
+
+The character preview should use the actual selected companion, not an unrelated generic icon.
+
+When the student clicks this section or the Change Character action, open the dedicated character selection modal.
+
+Keep the account dropdown compact and organised.
+
+---
+
+# PART 4 — BUILD A PROPER 3D CHARACTER SELECTION MODAL
+
+This should feel like a character customisation screen in a proper game.
+
+Do not use the traditional grid of character cards.
+
+Create a visually engaging character selection experience.
+
+## Modal layout
+
+The modal should have:
+
+1. A large central 3D character preview.
+2. Character name and relevant description.
+3. Left and right navigation controls.
+4. A clear selection state.
+5. A Select Character button.
+6. An appropriate close action.
+
+The selected companion should be prominent and beautifully rendered.
+
+The student must be able to inspect the character properly.
+
+Where technically supported, allow:
+
+- Drag-to-rotate.
+- Smooth automatic rotation.
+- Zoom controls or a suitable camera distance.
+- Full visibility of the character.
+- Smooth character transitions.
+
+Avoid spinning characters so quickly that they become difficult to inspect.
+
+## Character collection
+
+The currently available Coding Lab companions include:
+
+- Explorer Bot.
+- Sky Bird.
+- Star Rocket.
+- Prism Drone.
+- Builder Mech.
+- Factory Bot.
+- Arcade Hero.
+- Solar Rover.
+- Hover Drone.
+
+Use the actual characters already present in the application. Do not invent replacements for existing characters without a good reason.
+
+Present them in a carousel-style character selector.
+
+The student should be able to click left or right to move between companions.
+
+The transition should be smooth and natural.
+
+Each character should be shown as an actual image or properly rendered 3D object, not merely an icon with a name.
+
+Keep character names clearly visible.
+
+Do not display all characters in a cluttered grid.
+
+## Character selection consistency
+
+Use one shared character selection system wherever possible.
+
+The character selected in the profile modal and the character shown in the Coding Lab companion area must remain consistent.
+
+Persist the selected character using the existing student preference service.
+
+Do not maintain separate conflicting selections in different components.
+
+---
+
+# PART 5 — HANDLE LEVEL-SPECIFIC CHARACTER RESTRICTIONS
+
+Some levels will require particular coding companions.
+
+For example, a spaceflight mission may require Star Rocket.
+
+The character selector must understand the selected level's configuration.
+
+Where a specific character is mandatory:
+
+- Identify the required character automatically.
+- Display that character as the required companion.
+- Clearly explain why the other companions are unavailable.
+- Visually communicate the restriction.
+- Prevent selection of unsupported companions.
+- Provide a useful explanation rather than silently ignoring the student's selection.
+
+Suggested message:
+
+"This mission requires Star Rocket because of its special flight capabilities. Other companions cannot be used for this mission."
+
+The restriction must be enforced by the actual game configuration and runtime, not merely by disabling a button in the frontend.
+
+Where a level has no mandatory character, allow the student to choose from all compatible companions.
+
+Do not unnecessarily restrict character selection for levels where the game supports multiple companions.
+
+If the student opens the character selector from a restricted level, show the restriction immediately.
+
+---
+
+# PART 6 — REDESIGN THE CODING COMPANION PANEL AS A 3D CAROUSEL
+
+The current coding companion section has too many individual character cards.
+
+Remove this cluttered presentation.
+
+Replace it with a single unified section titled:
+
+**Choose Your Coding Companion**
+
+Use a horizontal or centred 3D carousel.
+
+The experience should feature:
+
+- One prominent character at a time.
+- A full 3D character preview.
+- Left and right navigation arrows.
+- Smooth transitions.
+- Character name.
+- Select Character action.
+- Current selection indicator.
+- Appropriate availability or restriction information.
+
+It should feel like changing characters in a game, not selecting an item from an administrative dashboard.
+
+Use the same character-selection logic and shared components as the profile character modal.
+
+Make sure that changing the companion here updates the actual selected character.
+
+Do not create two separate character-management systems.
+
+---
+
+# PART 7 — REDESIGN THE CHAPTER AND LEVEL SELECTOR
+
+This is a particularly important visual area.
+
+The current chapter experience contains too many UI cards and unnecessary visual containers.
+
+I want the level selector to feel like a beautiful adventure map.
+
+The environment should be the main focus.
+
+Chapter information, level numbers, completion indicators and unlock states should be integrated elegantly into the world.
+
+Do not surround every individual level with a large web-app card.
+
+## Smooth organic level paths
+
+The paths connecting levels must be beautifully curved.
+
+Do not use ordinary straight lines connected at sharp angles.
+
+Do not use rough, visibly segmented polylines.
+
+Use properly constructed curves:
+
+- Bézier curves.
+- Catmull-Rom splines.
+- Smooth spline interpolation.
+- Appropriate curve geometry for the chosen rendering system.
+
+For SVG-based maps, use well-designed cubic Bézier paths with smooth joins and end caps.
+
+For 3D maps, use sufficiently subdivided curve geometry or smooth tube meshes with appropriate normals.
+
+The paths should have consistent visual thickness, smooth transitions and clean edges.
+
+No jagged bends.
+
+No abrupt directional corners.
+
+No visibly broken curves.
+
+No polygonal-looking path intersections.
+
+The map should have a natural, flowing route that connects the levels.
+
+## Level nodes
+
+Level nodes should feel like part of the game environment.
+
+Use visually appealing level markers with appropriate shapes, depth and selection feedback.
+
+Clearly communicate:
+
+- Completed levels.
+- Current level.
+- Available levels.
+- Locked levels.
+- Special challenge levels.
+- World or chapter milestones.
+
+Use subtle animations for the current level.
+
+Do not put glowing outlines around every level node.
+
+Use restrained visual states such as:
+
+- Slight size differences.
+- Gentle elevation.
+- Soft shadows.
+- Colour changes.
+- Small animated details.
+- Subtle selection backgrounds.
+
+The student's current level should be easy to identify.
+
+Locked levels should look unavailable without becoming visually confusing.
+
+Completed levels should have a tasteful completion indicator.
+
+## World and chapter presentation
+
+The map must have a consistent design language while allowing each world to maintain its own identity.
+
+Where the underlying world has a 3D environment, integrate the level path naturally into that environment.
+
+For example:
+
+- A space world can have a smooth route passing between planets or stations.
+- A nature world can have a winding path across an island landscape.
+- A construction world can have pathways connecting building sites.
+- A factory world can have a route through different production facilities.
+
+Do not simply copy the same map and replace the background colour.
+
+## Map responsiveness
+
+Ensure that level paths, curves and nodes scale correctly across screen sizes.
+
+The paths must remain smooth at different viewport dimensions and pixel densities.
+
+Avoid clipping, misplaced nodes and broken curve connections when the map is resized.
+
+Use proper coordinate mapping rather than relying on fixed pixel positions that only work on one desktop resolution.
+
+**The level map must be visually impressive even when viewed at ordinary laptop screen sizes.**
+
+---
+
+# PART 8 — REMOVE EXCESSIVE GLOW EFFECTS
+
+Remove the unnecessary glowing outlines and intense selection effects surrounding objects and interface components.
+
+This includes selection states for:
+
+- Characters.
+- Level nodes.
+- Toolbox categories.
+- Interface buttons.
+- Other interactive objects.
+
+I do not want everything glowing simply because it is selectable.
+
+Replace these effects with polished, restrained feedback.
+
+Use:
+
+- Subtle elevation.
+- Gentle scaling.
+- Smooth colour transitions.
+- Soft shadows.
+- Refined selection backgrounds.
+- Small directional indicators.
+- Tasteful highlights.
+
+Do not remove selection feedback altogether.
+
+A child must still be able to recognise what is currently selected.
+
+The objective is to replace excessive glow with refined game-interface feedback.
+
+---
+
+# PART 9 — FIX THE BLOCKLY TOOLBOX AND WORKSPACE LAYOUT
+
+This is a functional requirement, not just a visual preference.
+
+Some levels currently have programming category selection on one side and a coding workspace on the other, but this separation is not consistently maintained throughout the experience.
+
+The programming interface must always make the distinction obvious.
+
+## Permanent workspace division
+
+Maintain two clearly separated areas:
+
+**LEFT SIDE: BLOCK TOOLBOX**
+
+This area displays the available Blockly block categories and the blocks belonging to the currently selected category.
+
+**RIGHT SIDE: CODING WORKSPACE**
+
+This area contains the actual Blockly programming workspace where students arrange their scripts.
+
+The two areas must remain visually separate.
+
+The dividing boundary should always be visible and correctly positioned.
+
+The Run, Step and Reset controls must not overlap either area.
+
+Do not allow the layout to collapse unpredictably when a game starts or a category is changed.
+
+## Exactly one selected block category
+
+At any given point, exactly one block category should be selected.
+
+Examples:
+
+- Flight.
+- Movement.
+- Loops.
+- Logic.
+- Actions.
+- Data.
+- Functions.
+
+The default selected category must come from the current level's configuration.
+
+For example, when the student opens World 3, Orbital Launch, Flight should automatically be selected if Flight is the intended starting category for that mission.
+
+When the student clicks Loops, the left toolbox should display the Loop blocks.
+
+The right Blockly workspace should remain present and ready for programming.
+
+The active category must be visually identifiable.
+
+Do not allow all categories to appear selected.
+
+Do not leave the interface in a state where the student cannot tell where the available blocks are or where their script should be written.
+
+If a category has no applicable blocks for the current level, handle it appropriately according to the existing design. Do not show misleading or unusable categories.
+
+## Responsive behaviour
+
+On smaller screens, do not force a desktop split layout into a tiny screen.
+
+Implement a deliberate alternative such as:
+
+- Toolbox and Workspace tabs.
+- A controlled collapsible toolbox.
+- A responsive split view where appropriate.
+
+The student must always know which area they are interacting with.
+
+Changing the viewport must not erase the Blockly workspace or current program.
+
+---
+
+# PART 10 — REDESIGN THE MISSION INSTRUCTIONS EXPERIENCE
+
+Mission instructions must not permanently occupy the gameplay interface.
+
+Instead, create a polished mission briefing overlay.
+
+When a student enters a level for the first time, display an animated instruction panel.
+
+The panel should:
+
+- Start near the top of the screen.
+- Slide smoothly towards the centre.
+- Fade in naturally.
+- Display the mission title.
+- Display the instructions.
+- Clearly explain the objective.
+- Show relevant requirements.
+- Include a clear close button.
+
+Use a polished animation with appropriate easing.
+
+Avoid a sudden appearance or an exaggerated, distracting motion.
+
+The instructions should be readable and should not obscure important information unnecessarily.
+
+Once the student closes the panel, it should disappear completely from the working interface.
+
+Do not keep the mission description permanently displayed.
+
+## Reopen instructions at any time
+
+Introduce a separate instruction control using a question-mark icon.
+
+The student should be able to reopen the mission briefing at any point.
+
+Use the following interface controls:
+
+**Instruction button:** Question-mark icon.
+
+**Hint button:** Lightbulb icon only.
+
+Do not write the word "Hint" permanently beside the lightbulb.
+
+Provide a subtle tooltip on hover or an appropriate accessible label.
+
+The instruction button must reopen the full mission briefing.
+
+The hint button must continue to use the existing hint functionality.
+
+Do not merge hints and instructions into the same action.
+
+## Hint behaviour
+
+Preserve the existing hint system and improve its visual consistency where necessary.
+
+The hint should help students understand how to approach a challenge without automatically revealing the entire solution unless the existing level design specifically supports that.
+
+---
+
+# PART 11 — REDESIGN THE TOP GAMEPLAY NAVIGATION BAR
+
+The current top bar includes information such as:
+
+- Back / Level Map.
+- World.
+- Chapter.
+- Level.
+- Mission name.
+- Run.
+- Step.
+- Reset.
+- Account/profile.
+
+Reorganise it into a clean, game-like header.
+
+## Home button
+
+Remove the visible "Level Map" and "Back" wording.
+
+Replace it with a clear home icon button.
+
+Clicking this button should return to the correct Coding Lab level map.
+
+It must not redirect the student to the website homepage or accidentally leave the Coding Lab.
+
+Provide a helpful tooltip such as "Return to level map".
+
+## Central mission information
+
+Display the current location and mission information prominently around the middle of the top navigation bar.
+
+Show:
+
+- World name or number.
+- Chapter.
+- Level.
+- Mission title.
+
+For example:
+
+**World 3 · Chapter 1 · Level 1**
+
+**Orbital Launch**
+
+The mission title should be visually prominent, with the world/chapter/level information providing secondary context.
+
+## Gameplay controls
+
+Keep:
+
+- Run.
+- Step.
+- Reset.
+
+These controls must remain clearly visible and usable.
+
+Keep the account/profile action accessible as well.
+
+Use a responsive layout that accommodates all the header elements without overlap.
+
+On small screens, reorganise or abbreviate the secondary information gracefully rather than allowing text to collide with the buttons.
+
+---
+
+# PART 12 — ADD FULLSCREEN GAME VIEW
+
+Introduce a fullscreen option for the 3D game viewport.
+
+Use a recognisable expand/fullscreen icon.
+
+When activated:
+
+- Expand the game viewport appropriately.
+- Allow the student to enjoy the environment without unnecessary surrounding panels.
+- Maintain essential gameplay controls where appropriate.
+- Provide an obvious way to exit fullscreen.
+- Support Escape where the platform allows it.
+- Restore the original layout after exiting fullscreen.
+
+Most importantly:
+
+**Entering or leaving fullscreen must not restart the level, reset the Blockly workspace, clear the student's program or alter progress.**
+
+Preserve the current game and programming state.
+
+Use the native fullscreen functionality where appropriate, and handle browser restrictions and failures gracefully.
+
+---
+
+# PART 13 — CONSISTENT ANIMATION AND TRANSITIONS
+
+The entire interface should feel smooth.
+
+Use meaningful animations for:
+
+- Opening and closing the profile dropdown.
+- Opening and closing character selection.
+- Changing characters.
+- Character rotation and idle behaviour.
+- Level selection.
+- Level-map navigation.
+- Switching toolbox categories.
+- Opening and closing mission instructions.
+- Entering fullscreen.
+- Successful level completion.
+
+Animations should be intentional and consistent.
+
+Use carefully selected easing functions.
+
+Avoid unnecessary bouncing, flashing and repeated movement.
+
+Avoid animating large portions of the interface when only one component needs to change.
+
+The experience should feel polished rather than busy.
+
+Maintain accessibility and provide reduced-motion alternatives.
+
+---
+
+# PART 14 — PERFORMANCE AND ASSET QUALITY
+
+The new visual experience must be practical for the devices students actually use.
+
+Optimise 3D rendering carefully.
+
+Requirements:
+
+- Use appropriate model and texture sizes.
+- Reuse loaded assets.
+- Avoid unnecessary model duplication.
+- Dispose of unused resources correctly.
+- Avoid excessive draw calls.
+- Use instancing for appropriate repeated objects.
+- Lazy-load character and world assets.
+- Use suitable texture compression where supported.
+- Use appropriate camera clipping planes.
+- Maintain clean lighting configurations.
+- Avoid unnecessarily expensive post-processing.
+- Preserve acceptable rendering performance on ordinary laptops.
+
+Do not load nine high-detail character models into every scene if only one is needed.
+
+Preload the next character where it improves carousel responsiveness without consuming excessive memory.
+
+Do not sacrifice all visual quality in the name of optimisation. Select suitable asset quality and rendering settings for the device.
+
+Provide sensible lower-performance fallbacks.
+
+---
+
+# PART 15 — PRESERVE STUDENT DATA AND FUNCTIONALITY
+
+This is an existing educational application.
+
+The redesign must not destroy existing user data or working functionality.
+
+Preserve:
+
+- Student identities.
+- Current character preferences.
+- Completed levels.
+- Unlocked levels and worlds.
+- XP.
+- Achievements.
+- Existing Blockly programs where saved.
+- Existing attempts.
+- Scores.
+- Curriculum progress.
+- Project records.
+
+Do not reset progress.
+
+Do not replace working student services with temporary local state.
+
+Do not change the meaning of existing completion or unlock records.
+
+Changing the interface must not change the underlying game rules.
+
+Do not create duplicate character records or separate competing sources of truth.
+
+If any data model changes become necessary, ensure they are backward-compatible and tested.
+
+---
+
+# PART 16 — IMPLEMENTATION STRATEGY
+
+Implement the redesign in controlled stages.
+
+### Stage 1: Inspect and document
+
+Understand the existing implementation.
+
+Identify the affected components, dependencies, state management and rendering architecture.
+
+### Stage 2: Visual foundation
+
+Establish the refined visual language, shared UI components, materials, shadows, spacing, border radii and animation standards.
+
+### Stage 3: Profile and character experience
+
+Implement outside-click dropdown behaviour, the 3D character modal and the companion carousel.
+
+### Stage 4: World and level map
+
+Redesign chapter and level navigation, including smooth paths, attractive level markers and responsive scaling.
+
+### Stage 5: Programming workspace
+
+Fix the permanent split between toolbox and Blockly workspace.
+
+Ensure the current category is always selected and correctly reflected in the interface.
+
+### Stage 6: Mission instructions and gameplay header
+
+Implement the animated mission briefing, separate hint and instruction buttons, central level information and home icon.
+
+### Stage 7: Fullscreen and responsive behaviour
+
+Implement fullscreen support and test all gameplay layouts across screen sizes.
+
+### Stage 8: Final refinement and QA
+
+Refine 3D lighting, models, transitions, typography, interactions, loading states and performance.
+
+Do not stop at a static mockup.
+
+Implement the real interactive components in the existing application.
+
+---
+
+# PART 17 — ACCEPTANCE CRITERIA
+
+The implementation is not complete until the following conditions are satisfied.
+
+## Profile and character selector
+
+- Clicking the profile icon opens the dropdown.
+- Clicking outside closes the dropdown.
+- Escape closes it.
+- The dropdown does not contain a cluttered character-card gallery.
+- Clicking Change Character opens the actual character selector.
+- The selector displays real character images or models.
+- The 3D preview can be inspected.
+- The carousel works correctly.
+- The student's choice persists.
+- Restricted companions are handled correctly.
+
+## World and level map
+
+- The map is visually clean.
+- The level path uses genuinely smooth curves.
+- Curves remain smooth at different viewport sizes.
+- Level markers are easy to understand.
+- Completed, available, current and locked states are distinguishable.
+- Excessive UI cards are removed.
+- The map has a polished game-like aesthetic.
+- It does not look like crude polygon geometry.
+
+## Blockly interface
+
+- Toolbox and workspace remain separated.
+- A divider is visible.
+- Exactly one category is selected at a time.
+- The correct default category appears for each level.
+- Category switching works.
+- The Blockly workspace is preserved.
+- Run, Step and Reset do not overlap the editor.
+
+## Mission instructions
+
+- Instructions initially appear as a smooth animated briefing.
+- The student can dismiss them.
+- The question-mark button reopens them.
+- The lightbulb button opens hints.
+- Instructions do not permanently occupy the gameplay screen.
+
+## Top navigation and fullscreen
+
+- The Back / Level Map text is replaced by a home icon.
+- It navigates to the correct level map.
+- World, chapter, level and mission title are displayed centrally.
+- Run, Step and Reset remain available.
+- Profile remains accessible.
+- Fullscreen enters and exits correctly.
+- The game and Blockly program retain their state.
+
+## Visual quality
+
+- The interface has a consistent, polished visual identity.
+- 3D models look properly shaded and refined.
+- Characters are expressive.
+- Materials and lighting are cohesive.
+- Curves are smooth and clean.
+- The selection effects are restrained.
+- The layout does not feel like a card-based administration dashboard.
+- No obvious placeholder models or crude geometric assets are presented as finished work.
+
+## Quality assurance
+
+Run appropriate tests, type checks, linting and production builds.
+
+Verify that all modified components work with the actual game application.
+
+Do not report a feature as complete if it only has a visual placeholder.
+
+Document any incomplete feature, compatibility limitation or known performance issue honestly.
+
+---
+
+# FINAL CREATIVE DIRECTION
+
+I want the student to feel as though they have entered a real 3D programming adventure.
+
+When they choose a companion, they should see a beautifully rendered character that they can inspect.
+
+When they open the level map, they should see a smooth, attractive world with naturally flowing paths and appealing level markers.
+
+When they open a mission, they should receive a polished briefing.
+
+When they begin programming, they should immediately understand where to find the blocks and where to build their script.
+
+The interface should feel alive, but never cluttered.
+
+Use the visual accessibility and playful atmosphere of a modern Roblox-inspired game as a reference, while creating a much more refined and recognisable Jaystarbliss Studios experience.
+
+**Soft. Smooth. Beautiful. Playful. Immersive. Responsive. Professional.**
+
+Do not settle for basic polygons, ordinary cards, glowing borders or superficial animations.
+
+Build the actual experience.
+
+**The quality of the final interface should make a student excited to enter Coding Lab even before they begin their first programming challenge.**

@@ -15,8 +15,10 @@ import {
 } from 'firebase/firestore';
 import { auth, db, getDatabaseHeaders } from '../../lib/firebase';
 import {
+  ACTIVE_CURRICULUM_RELEASE_ID,
   ACTIVE_CURRICULUM_VERSION,
   ALL_BUILTIN_CODING_LAB_LEVELS,
+  applyReleaseNotificationAction,
   calculateEarnedXpForRun,
   CODING_LAB_WORLDS,
   computeProgressionState,
@@ -26,6 +28,8 @@ import {
   getCurriculumCapacitySummary,
   getPublishedChaptersForWorld,
   migrateStudentProgressToActiveCurriculum,
+  migrateStudentProgressToRelease3,
+  recordUpdatedLevelReplayInProgress,
   resolveChallengeByIdAndVersion,
 } from '../../../api/_lib/coding-lab-game/curriculum';
 import {
@@ -405,9 +409,42 @@ export async function fetchStudentCodingLabHubData(params: {
 
   const resolvedTotalXp = Math.max(migration.progress.totalXp, derivedActiveXp);
 
-  const progress: StudentCodingLabProgressSummary = {
+  const baseProgress: StudentCodingLabProgressSummary = {
     studentUid: uid,
     curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    curriculumReleaseVersion:
+      savedProgress?.curriculumReleaseVersion || localBackup?.progress?.curriculumReleaseVersion,
+    lastSeenReleaseVersion:
+      savedProgress?.lastSeenReleaseVersion || localBackup?.progress?.lastSeenReleaseVersion,
+    dismissedReleaseVersions: Array.from(
+      new Set([
+        ...(Array.isArray(savedProgress?.dismissedReleaseVersions)
+          ? savedProgress!.dismissedReleaseVersions
+          : []),
+        ...(Array.isArray(localBackup?.progress?.dismissedReleaseVersions)
+          ? localBackup!.progress!.dismissedReleaseVersions!
+          : []),
+      ])
+    ),
+    exploredReleaseVersions: Array.from(
+      new Set([
+        ...(Array.isArray(savedProgress?.exploredReleaseVersions)
+          ? savedProgress!.exploredReleaseVersions
+          : []),
+        ...(Array.isArray(localBackup?.progress?.exploredReleaseVersions)
+          ? localBackup!.progress!.exploredReleaseVersions!
+          : []),
+      ])
+    ),
+    updatedLevelReplays: {
+      ...(localBackup?.progress?.updatedLevelReplays || {}),
+      ...(savedProgress?.updatedLevelReplays || {}),
+    },
+    portfolioProjects: Array.isArray(savedProgress?.portfolioProjects)
+      ? savedProgress!.portfolioProjects
+      : Array.isArray(localBackup?.progress?.portfolioProjects)
+        ? localBackup!.progress!.portfolioProjects!
+        : [],
     totalXp: resolvedTotalXp,
     completedCount: completedIds.length,
     masteredCount: progression.masteredCount,
@@ -428,6 +465,10 @@ export async function fetchStudentCodingLabHubData(params: {
     activeLearningPathIds: migration.progress.activeLearningPathIds,
     updatedAt: savedProgress?.updatedAt || localBackup?.updatedAt,
   };
+
+  // Non-destructive, idempotent Coding Lab 3.0 release normalization
+  const release3Result = migrateStudentProgressToRelease3(baseProgress);
+  const progress = release3Result.progress;
 
   // Persist merged/migrated state to local backup and backfill Firestore when needed
   writeLocalCodingLabBackup(uid, { progress, completedMap });
@@ -698,9 +739,33 @@ async function persistVerifiedRunClientSide(params: {
       ? Math.round(nextTotalDurationSec / completedLevelIds.length)
       : Number(prevProgress?.avgCompletionSeconds || 0) || undefined;
 
-  const updatedProgress: StudentCodingLabProgressSummary = {
+  let updatedProgress: StudentCodingLabProgressSummary = {
     studentUid: uid,
     curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    curriculumReleaseVersion:
+      prevProgress?.curriculumReleaseVersion ||
+      localBackup?.progress?.curriculumReleaseVersion ||
+      ACTIVE_CURRICULUM_RELEASE_ID,
+    lastSeenReleaseVersion:
+      prevProgress?.lastSeenReleaseVersion || localBackup?.progress?.lastSeenReleaseVersion,
+    dismissedReleaseVersions: Array.from(
+      new Set([
+        ...(prevProgress?.dismissedReleaseVersions || []),
+        ...(localBackup?.progress?.dismissedReleaseVersions || []),
+      ])
+    ),
+    exploredReleaseVersions: Array.from(
+      new Set([
+        ...(prevProgress?.exploredReleaseVersions || []),
+        ...(localBackup?.progress?.exploredReleaseVersions || []),
+      ])
+    ),
+    updatedLevelReplays: {
+      ...(localBackup?.progress?.updatedLevelReplays || {}),
+      ...(prevProgress?.updatedLevelReplays || {}),
+    },
+    portfolioProjects:
+      prevProgress?.portfolioProjects || localBackup?.progress?.portfolioProjects || [],
     totalXp,
     completedCount: completedLevelIds.length,
     masteredCount: progression.masteredCount,
@@ -739,6 +804,15 @@ async function persistVerifiedRunClientSide(params: {
     updatedAt: nowIso,
   };
 
+  if (execution.passed && alreadyCompleted && level.updatedInRelease) {
+    updatedProgress = recordUpdatedLevelReplayInProgress(
+      updatedProgress,
+      level.id,
+      execution.stars,
+      level.updatedInRelease
+    );
+  }
+
   // Save immediately to localStorage so progress is never lost on refresh or sign-out
   writeLocalCodingLabBackup(uid, {
     progress: updatedProgress,
@@ -769,17 +843,22 @@ export async function verifyAndRecordGameRun(params: {
   challengeSnapshot?: CodingLabLevelDefinition;
   workspaceJson: Record<string, unknown>;
   compiledAst: CompiledProgramAst;
+  sourceCode?: string;
+  adminPreviewMode?: boolean;
   heroStyle: HeroStyleId;
   durationMs?: number;
   durationSeconds?: number;
   retriesBeforePass?: number;
   sessionAttempts?: number;
+  arcadeInputs?: Array<{ tick: number; key: 'up' | 'down' | 'left' | 'right' }>;
+  customArcadeConfig?: Record<string, unknown>;
 }): Promise<{
   runId: string;
   integrityHash: string;
   execution: ExecutionResult;
   xpAwarded: number;
-  progress: StudentCodingLabProgressSummary;
+  progress: StudentCodingLabProgressSummary | null;
+  adminPreview?: boolean;
 }> {
   const uid = auth.currentUser?.uid || sessionStorage.getItem('userId') || 'guest_trial';
   const levelDef =
@@ -787,7 +866,49 @@ export async function verifyAndRecordGameRun(params: {
     getBuiltinLevelById(params.levelId) ||
     ALL_BUILTIN_CODING_LAB_LEVELS[0];
 
-  const deterministicExecution = executeCodingLabProgram(levelDef, params.compiledAst);
+  const deterministicExecution = executeCodingLabProgram(levelDef, params.compiledAst, {
+    arcadeInputs: params.arcadeInputs,
+    customArcadeConfig: params.customArcadeConfig as any,
+  });
+
+  // Admin Preview / Test Mode: NEVER awards XP, NEVER mutates localStorage, Firestore, or leaderboards.
+  if (params.adminPreviewMode) {
+    try {
+      const resp = await callCodingLabGameFunction<{
+        runId?: string;
+        integrityHash?: string;
+        execution?: ExecutionResult;
+        xpAwarded?: number;
+        adminPreview?: boolean;
+      }>('verify_and_record_run', {
+        ...params,
+        adminPreviewMode: true,
+      });
+      if (resp && resp.execution) {
+        return {
+          runId: String(resp.runId || `admin_preview_${Date.now()}`),
+          integrityHash: String(resp.integrityHash || 'admin-preview-unrecorded'),
+          execution: resp.execution,
+          xpAwarded: 0,
+          progress: null,
+          adminPreview: true,
+        };
+      }
+    } catch (err) {
+      if (err instanceof CodingLabServerDeniedError) {
+        throw err;
+      }
+      // Fall back to deterministic local preview simulation without persisting any records
+    }
+    return {
+      runId: `admin_preview_${Date.now()}`,
+      integrityHash: 'admin-preview-local',
+      execution: deterministicExecution,
+      xpAwarded: 0,
+      progress: null,
+      adminPreview: true,
+    };
+  }
 
   if (uid === 'guest_trial') {
     const clientSaved = await persistVerifiedRunClientSide({
@@ -898,11 +1019,47 @@ export async function updateSelectedHeroPreference(heroStyle: HeroStyleId): Prom
   }
 }
 
+export async function acknowledgeCurriculumRelease(
+  progress: StudentCodingLabProgressSummary,
+  releaseAction: 'explore_updates' | 'try_updated_level' | 'continue_learning' | 'maybe_later',
+  releaseId: string = ACTIVE_CURRICULUM_RELEASE_ID
+): Promise<StudentCodingLabProgressSummary> {
+  const uid = progress.studentUid || auth.currentUser?.uid || sessionStorage.getItem('userId') || '';
+  const updated = applyReleaseNotificationAction(progress, releaseAction, releaseId);
+  if (uid) {
+    const localBackup = readLocalCodingLabBackup(uid) || {};
+    writeLocalCodingLabBackup(uid, {
+      ...localBackup,
+      progress: updated,
+    });
+    if (uid !== 'guest_trial') {
+      void setDoc(
+        doc(db, 'codingLabProgress', uid),
+        {
+          studentUid: uid,
+          curriculumReleaseVersion: updated.curriculumReleaseVersion,
+          lastSeenReleaseVersion: updated.lastSeenReleaseVersion,
+          dismissedReleaseVersions: updated.dismissedReleaseVersions || [],
+          exploredReleaseVersions: updated.exploredReleaseVersions || [],
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch(() => null);
+      void callCodingLabGameFunction('acknowledge_release', {
+        releaseAction,
+        releaseId,
+      }).catch(() => null);
+    }
+  }
+  return updated;
+}
+
 export async function submitAssignmentGameEvidence(params: {
   assignmentId: string;
   challengeId: string;
   workspaceJson: Record<string, unknown>;
   compiledAst: CompiledProgramAst;
+  sourceCode?: string;
   heroStyle: HeroStyleId;
 }): Promise<{
   evidence: CodingLabGameEvidence;
@@ -1772,14 +1929,35 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
     }
   }
 
-  const learnersByCanonicalKey = new Map<string, AdminCodingLabLearnerProfile>();
+  const learnersById = new Map<string, AdminCodingLabLearnerProfile>();
+  const canonicalIdByAlias = new Map<string, string>();
+  const aliasesByCanonicalId = new Map<string, Set<string>>();
   const matchedProgressDocIds = new Set<string>();
+
+  const registerAliases = (canonicalId: string, aliases: string[]) => {
+    let bucket = aliasesByCanonicalId.get(canonicalId);
+    if (!bucket) {
+      bucket = new Set<string>();
+      aliasesByCanonicalId.set(canonicalId, bucket);
+    }
+    bucket.add(canonicalId);
+    canonicalIdByAlias.set(canonicalId, canonicalId);
+    for (const alias of aliases) {
+      const clean = String(alias || '').trim();
+      if (!clean) continue;
+      bucket.add(clean);
+      canonicalIdByAlias.set(clean, canonicalId);
+    }
+  };
 
   const registerRosterDoc = (
     docId: string,
     d: Record<string, any>,
     sourceCollection: 'students' | 'individualStudents'
   ) => {
+    const cleanDocId = String(docId || '').trim();
+    if (!cleanDocId) return;
+
     const fullName = String(
       d.fullName ||
         d.studentName ||
@@ -1789,7 +1967,8 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
     ).trim();
     if (!fullName) return;
 
-    const uid = String(d.firebaseUid || d.userId || d.uid || d.studentUid || docId).trim();
+    const explicitUid = String(d.firebaseUid || d.userId || d.uid || d.studentUid || '').trim();
+    const uid = explicitUid || cleanDocId;
     const rawSchoolId = String(d.schoolId || d.school_id || d.schoolDocId || '').trim();
     const rawSchoolName = String(
       d.schoolName || d.school || (rawSchoolId ? schoolNameById.get(rawSchoolId) : '') || ''
@@ -1817,7 +1996,7 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
     }
 
     const profile: AdminCodingLabLearnerProfile = {
-      id: docId,
+      id: cleanDocId,
       uid,
       fullName,
       className: String(d.className || d.class || d.grade || 'General').trim(),
@@ -1840,15 +2019,88 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
       parentEmail: String(d.parentEmail || d.guardianEmail || '').trim() || undefined,
     };
 
-    const existing = learnersByCanonicalKey.get(uid) || learnersByCanonicalKey.get(docId);
-    if (existing) {
-      // Prefer explicit `students` school record if user appeared in both collections, otherwise merge
-      if (!existing.isSchoolStudent && profile.isSchoolStudent) {
-        learnersByCanonicalKey.set(uid, profile);
+    const candidateAliases = [
+      cleanDocId,
+      uid,
+      String(d.studentDocId || '').trim(),
+      String(d.studentId || '').trim(),
+      String(d.firebaseUid || '').trim(),
+      String(d.userId || '').trim(),
+      String(d.studentUid || '').trim(),
+    ].filter(Boolean);
+
+    let existingCanonicalId: string | undefined;
+    for (const alias of candidateAliases) {
+      const mapped = canonicalIdByAlias.get(alias);
+      if (mapped && learnersById.has(mapped)) {
+        existingCanonicalId = mapped;
+        break;
       }
+      if (learnersById.has(alias)) {
+        existingCanonicalId = alias;
+        break;
+      }
+    }
+
+    if (existingCanonicalId) {
+      const existing = learnersById.get(existingCanonicalId)!;
+      const preferIncomingSchool = !existing.isSchoolStudent && profile.isSchoolStudent;
+      const existingHasRealUid = Boolean(existing.uid && existing.uid !== existing.id);
+      const mergedUid = existingHasRealUid
+        ? existing.uid
+        : explicitUid || existing.uid || profile.uid;
+      const mergedSchoolId =
+        preferIncomingSchool || (existing.isSchoolStudent && existing.schoolId === 'school' && profile.schoolId !== 'school')
+          ? profile.schoolId
+          : existing.schoolId;
+      const mergedSchoolName =
+        preferIncomingSchool || (existing.isSchoolStudent && existing.schoolName === 'Partner School' && profile.schoolName !== 'Partner School')
+          ? profile.schoolName
+          : existing.schoolName;
+      const mergedIsSchool = existing.isSchoolStudent || profile.isSchoolStudent;
+      const mergedHasParent = existing.hasParent || profile.hasParent;
+      const mergedSegment: AdminCodingLabLearnerProfile['segment'] = mergedIsSchool
+        ? 'school'
+        : mergedHasParent
+          ? 'private_parent'
+          : 'private_individual';
+
+      const mergedProfile: AdminCodingLabLearnerProfile = {
+        ...existing,
+        id: existingCanonicalId,
+        uid: mergedUid,
+        fullName: existing.fullName || profile.fullName,
+        className:
+          existing.className && existing.className !== 'General'
+            ? existing.className
+            : profile.className,
+        schoolId: mergedIsSchool ? mergedSchoolId : 'private',
+        schoolName: mergedIsSchool
+          ? mergedSchoolName
+          : mergedSegment === 'private_parent'
+            ? 'Private · Parent-Linked'
+            : 'Private · Individual',
+        programName:
+          existing.programName && existing.programName !== 'Coding & Technology'
+            ? existing.programName
+            : profile.programName,
+        isSchoolStudent: mergedIsSchool,
+        learnerCategory: mergedIsSchool ? 'school' : 'private',
+        segment: mergedSegment,
+        hasParent: mergedHasParent,
+        email: existing.email || profile.email,
+        parentId: existing.parentId || profile.parentId,
+        parentName: existing.parentName || profile.parentName,
+        parentEmail: existing.parentEmail || profile.parentEmail,
+      };
+
+      learnersById.set(existingCanonicalId, mergedProfile);
+      registerAliases(existingCanonicalId, [...candidateAliases, mergedUid]);
       return;
     }
-    learnersByCanonicalKey.set(uid, profile);
+
+    learnersById.set(cleanDocId, profile);
+    registerAliases(cleanDocId, candidateAliases);
   };
 
   if (studentsSnap) {
@@ -1865,17 +2117,8 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
   // Ensure any user with a `codingLabProgress` doc not in students/individualStudents is still represented
   const unmatchedProgressIds: string[] = [];
   for (const docId of progressByDocId.keys()) {
-    if (!learnersByCanonicalKey.has(docId)) {
-      let foundByDocId = false;
-      for (const l of learnersByCanonicalKey.values()) {
-        if (l.id === docId || l.uid === docId) {
-          foundByDocId = true;
-          break;
-        }
-      }
-      if (!foundByDocId) {
-        unmatchedProgressIds.push(docId);
-      }
+    if (!learnersById.has(docId) && !canonicalIdByAlias.has(docId)) {
+      unmatchedProgressIds.push(docId);
     }
   }
 
@@ -1899,6 +2142,13 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
 
     for (const pId of unmatchedProgressIds) {
       const u = userInfoByUid.get(pId) || {};
+      const linkedStudentDocId = String(u.studentDocId || u.studentId || '').trim();
+      if (linkedStudentDocId && (learnersById.has(linkedStudentDocId) || canonicalIdByAlias.has(linkedStudentDocId))) {
+        const targetId = canonicalIdByAlias.get(linkedStudentDocId) || linkedStudentDocId;
+        registerAliases(targetId, [pId, linkedStudentDocId]);
+        continue;
+      }
+
       const roleStr = String(u.role || '').toLowerCase();
       const fullName = String(
         u.fullName || u.name || u.displayName || runStudentNameByUid.get(pId) || ''
@@ -1914,7 +2164,7 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
         registrationType: u.registrationType,
       });
 
-      learnersByCanonicalKey.set(pId, {
+      learnersById.set(pId, {
         id: pId,
         uid: pId,
         fullName: fullName || `User ${pId.slice(0, 6)}`,
@@ -1938,20 +2188,33 @@ export async function fetchAdminSystemCodingLabSnapshot(): Promise<AdminSystemCo
         parentName: String(u.parentName || '').trim() || undefined,
         parentEmail: String(u.parentEmail || '').trim() || undefined,
       });
+      registerAliases(pId, [pId]);
     }
   }
 
-  const records: AdminCodingLabReportRecord[] = Array.from(learnersByCanonicalKey.values()).map(
+  const records: AdminCodingLabReportRecord[] = Array.from(learnersById.values()).map(
     (learner) => {
+      const candidateIds = Array.from(
+        new Set([
+          learner.uid,
+          learner.id,
+          ...(aliasesByCanonicalId.get(learner.id) || []),
+        ].filter(Boolean))
+      );
       const matchedDocId =
-        (learner.uid && progressByDocId.has(learner.uid) ? learner.uid : null) ||
-        (learner.id && progressByDocId.has(learner.id) ? learner.id : null);
+        candidateIds.find((cid) => progressByDocId.has(cid)) || null;
       if (matchedDocId) matchedProgressDocIds.add(matchedDocId);
       const progress = matchedDocId ? progressByDocId.get(matchedDocId) || null : null;
-      const runsForLearner = [
-        ...(runsByUid.get(learner.uid) || []),
-        ...(learner.id !== learner.uid ? runsByUid.get(learner.id) || [] : []),
-      ];
+
+      const seenRunIds = new Set<string>();
+      const runsForLearner: AdminCodingLabGameRunMetric[] = [];
+      for (const cid of candidateIds) {
+        for (const run of runsByUid.get(cid) || []) {
+          if (seenRunIds.has(run.runId)) continue;
+          seenRunIds.add(run.runId);
+          runsForLearner.push(run);
+        }
+      }
 
       return buildAdminCodingLabReportRecord({
         learner,

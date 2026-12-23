@@ -31,6 +31,9 @@ import AdminImpersonationBanner from "./components/common/AdminImpersonationBann
 import { FloatingWhatsApp } from "./components/ui/FloatingWhatsApp";
 import { CookieConsentProvider } from "./contexts/CookieConsentContext";
 import CookieConsentManager from "./components/legal/CookieConsentManager";
+import { AtmosphereProvider, useAtmosphere } from "./contexts/AtmosphereContext";
+
+const AtmosphereLayer = lazy(() => import("./components/atmosphere/AtmosphereLayer"));
 
 const About = lazy(() => import("./pages/About"));
 const Programs = lazy(() => import("./pages/Programs"));
@@ -590,16 +593,33 @@ function AnimatedRoutes() {
   );
 }
 
+function AtmosphereGate() {
+  const { resolved, isPreviewActive } = useAtmosphere();
+  if (!resolved.enabled && !isPreviewActive) return null;
+  return (
+    <Suspense fallback={null}>
+      <AtmosphereLayer />
+    </Suspense>
+  );
+}
+
 function AppContent() {
   const isStandalone = useStandalonePWA();
   const location = useLocation();
+  const pathnameLower = location.pathname.toLowerCase();
   const isCodingLabRoute =
-    location.pathname === "/coding-lab" || location.pathname.startsWith("/coding-lab/");
-  const isStudentAssessmentRoute = location.pathname.startsWith("/portal/student/exams/");
+    pathnameLower === "/coding-lab" ||
+    pathnameLower.startsWith("/coding-lab/") ||
+    pathnameLower.endsWith("/coding-lab") ||
+    pathnameLower.includes("/coding-lab/") ||
+    pathnameLower === "/coding-game" ||
+    pathnameLower.startsWith("/coding-game/");
+  const isStudentAssessmentRoute = pathnameLower.startsWith("/portal/student/exams/");
   const isDistractionFreeRoute = isCodingLabRoute || isStudentAssessmentRoute;
 
   return (
     <>
+      <AtmosphereGate />
       <AdminImpersonationBanner />
       <PageLoader />
       <ScrollToTop />
@@ -623,15 +643,17 @@ function App() {
         <ToastProvider>
           <SessionTimeoutProvider>
             <CookieConsentProvider>
-              <Router>
-                <NotificationProvider>
-                  <MetaTagsProvider>
-                    <SearchProvider>
-                      <AppContent />
-                    </SearchProvider>
-                  </MetaTagsProvider>
-                </NotificationProvider>
-              </Router>
+              <AtmosphereProvider>
+                <Router>
+                  <NotificationProvider>
+                    <MetaTagsProvider>
+                      <SearchProvider>
+                        <AppContent />
+                      </SearchProvider>
+                    </MetaTagsProvider>
+                  </NotificationProvider>
+                </Router>
+              </AtmosphereProvider>
             </CookieConsentProvider>
           </SessionTimeoutProvider>
         </ToastProvider>

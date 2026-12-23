@@ -1819,6 +1819,39 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
+    // Global Coding Lab Student Leaderboard & 14-Game Arcade Bonus System (Server-Authoritative Only)
+    match /codingLabLeaderboard/{studentUid} {
+      allow get, list: if isAuth() && resource.data.get('accountType', '') == 'student';
+      allow write: if false;
+    }
+
+    match /codingLabArcadeRecords/{recordId} {
+      allow get, list: if isAuth() && (
+        resource.data.get('accountType', '') == 'student' ||
+        resource.data.get('userId', '') == request.auth.uid ||
+        isAnyAdmin()
+      );
+      allow write: if false;
+    }
+
+    match /codingLabArcadeBonusUnlocks/{unlockId} {
+      allow get, list: if isAuth() && (
+        resource.data.get('userId', '') == request.auth.uid ||
+        isAnyAdmin() ||
+        isStaffOrTutor()
+      );
+      allow write: if false;
+    }
+
+    match /codingLabArcadeRuns/{runId} {
+      allow get: if isAuth() && (
+        resource.data.get('userId', '') == request.auth.uid ||
+        isAnyAdmin()
+      );
+      allow list: if isAnyAdmin();
+      allow write: if false;
+    }
+
     // =========================================================================
     // LEGAL, PRIVACY & NDPA / GAID COMPLIANCE COLLECTIONS
     // =========================================================================

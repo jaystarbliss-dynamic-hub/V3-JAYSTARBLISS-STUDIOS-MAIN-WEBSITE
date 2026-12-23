@@ -113,6 +113,28 @@ class ProceduralAudioEngine {
         break;
     }
   }
+
+  /**
+   * Short crystalline magical sparkle synchronized with each star slot impact
+   * in the Mission Completion Modal. Respects mute and locked browser audio policies.
+   */
+  public playStarImpactSparkle(starIndex: 1 | 2 | 3) {
+    if (this.muted) return;
+    const baseFrequencies: Record<1 | 2 | 3, [number, number, number]> = {
+      1: [987.77, 1479.98, 1975.53], // B5 -> F#6 -> B6
+      2: [1174.66, 1760.0, 2349.32], // D6 -> A6 -> D7
+      3: [1318.51, 1975.53, 2637.02], // E6 -> B6 -> E7
+    };
+    const [primary, fifth, shimmer] = baseFrequencies[starIndex] || baseFrequencies[1];
+
+    // Primary crystalline chime attack
+    this.playTone(primary, primary * 1.015, 0.22, 'sine', 0.11, 0);
+    // Warm harmonic fifth
+    this.playTone(fifth, fifth * 1.01, 0.18, 'triangle', 0.065, 0.028);
+    // Delicate high sparkle tail
+    this.playTone(shimmer, shimmer * 1.03, 0.16, 'sine', 0.045, 0.062);
+  }
 }
 
 export const gameAudio = new ProceduralAudioEngine();
+

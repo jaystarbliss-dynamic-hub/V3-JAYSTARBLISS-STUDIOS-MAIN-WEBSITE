@@ -11,15 +11,25 @@ import {
   Volume2,
   VolumeX,
   Gauge,
+  Move3d,
 } from 'lucide-react';
 import type {
   CardinalDirection,
   CodingLabLevelDefinition,
+  ConstructionPartSpec,
   ExecutionStep,
+  FactoryItemColor,
   HeroStyleId,
   MazeLevelObject,
+  PatternCellSpec,
   WorldThemeId,
 } from '../../../../api/_lib/coding-lab-game/types';
+import { CharacterRig3D, isSpecializedHeroStyle } from './three/CharacterRig3D';
+import { resolveEffectiveHeroForLevel } from './companions';
+import { EngineSceneLayers3D } from './three/EngineSceneLayers3D';
+import { WorldEnvironment3D } from './three/WorldEnvironment3D';
+import { WorldStageSurface3D } from './three/WorldStageSurface3D';
+import { getWorldTheme3D } from './three/worldThemes';
 
 export type CameraViewMode = 'isometric' | 'chase' | 'top';
 
@@ -42,6 +52,19 @@ export interface SceneLiveState {
   stepDurationMs?: number;
   /** Hint whether previous/next steps are consecutive forward moves for continuous walk momentum */
   continuousWalk?: boolean;
+  /** True when the current step is moving backward (move_backward) */
+  isBackward?: boolean;
+  /** Multi-engine 3D stage telemetry fields */
+  altitude?: number;
+  fuel?: number;
+  carryingItem?: string | null;
+  placedTiles?: PatternCellSpec[];
+  placedParts?: ConstructionPartSpec[];
+  loadTestPassed?: boolean;
+  beltItemColor?: FactoryItemColor | null;
+  diverterOpen?: boolean;
+  arcadeScore?: number;
+  arcadeLives?: number;
 }
 
 interface MazeScene3DProps {
@@ -59,6 +82,8 @@ interface MazeScene3DProps {
   onToggleFocusMode?: () => void;
   /** Hide speed/mute/focus buttons from canvas corner when consolidated into header Settings */
   hideUtilityDock?: boolean;
+  /** When true (mobile Split View), keeps touch scrolling smooth by default with an Orbit toggle */
+  mobileScrollSafe?: boolean;
   compact?: boolean;
 }
 
@@ -367,52 +392,21 @@ function supportsWebGL(): boolean {
   }
 }
 
-function createTileCanvasTexture(
-  baseHex: string,
-  borderHex: string,
-  speckleHex: string
-): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, size, size);
-
-  ctx.strokeStyle = borderHex;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, size - 6, size - 6);
-
-  ctx.fillStyle = speckleHex;
-  for (let i = 0; i < 36; i++) {
-    const px = ((i * 37) % (size - 16)) + 8;
-    const py = ((i * 53) % (size - 16)) + 8;
-    ctx.fillRect(px, py, 3, 3);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
- * Configures procedural RoomEnvironment IBL reflections and tone mapping cleanly.
+ * Configures procedural RoomEnvironment IBL reflections, ACES tone mapping, and horizon-matched fog.
  */
 const StudioEnvironmentRig: React.FC<{
   fogColor: string;
+  fogNear: number;
+  fogFar: number;
   isSoftwareGl: boolean;
   isDark: boolean;
-}> = ({ fogColor, isSoftwareGl, isDark }) => {
+}> = ({ fogColor, fogNear, fogFar, isSoftwareGl, isDark }) => {
   const { gl, scene } = useThree();
 
   useEffect(() => {
     gl.toneMapping = THREE.ACESFilmicToneMapping;
-    gl.toneMappingExposure = isDark ? 0.98 : 1.08;
+    gl.toneMappingExposure = isDark ? 1.02 : 1.12;
     gl.outputColorSpace = THREE.SRGBColorSpace;
 
     if (isSoftwareGl) {
@@ -424,7 +418,7 @@ const StudioEnvironmentRig: React.FC<{
     const roomEnv = new RoomEnvironment();
     const envTarget = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = isDark ? 0.65 : 1.0;
+    scene.environmentIntensity = isDark ? 0.72 : 1.05;
 
     return () => {
       scene.environment = null;
@@ -434,7 +428,7 @@ const StudioEnvironmentRig: React.FC<{
     };
   }, [gl, scene, isSoftwareGl, isDark]);
 
-  return <fog attach="fog" args={[fogColor, 18, 42]} />;
+  return <fog attach="fog" args={[fogColor, fogNear, fogFar]} />;
 };
 
 /**
@@ -452,6 +446,7 @@ const PlayableHero3D: React.FC<{
   stepSeq?: number;
   stepDurationMs?: number;
   continuousWalk?: boolean;
+  isBackward?: boolean;
   reducedMotion: boolean;
 }> = ({
   heroStyle,
@@ -464,6 +459,7 @@ const PlayableHero3D: React.FC<{
   stepSeq = 0,
   stepDurationMs,
   continuousWalk = false,
+  isBackward = false,
   reducedMotion,
 }) => {
   const rootRef = useRef<THREE.Group>(null);
@@ -494,6 +490,7 @@ const PlayableHero3D: React.FC<{
   const segDurationRef = useRef(0.32);
   const segKindRef = useRef<'idle' | 'walk' | 'jump'>('idle');
   const segContinuousRef = useRef(false);
+  const segBackwardRef = useRef(false);
 
   const jumpRingTimerRef = useRef(0);
   const collideTimerRef = useRef(0);
@@ -547,11 +544,12 @@ const PlayableHero3D: React.FC<{
       );
       segKindRef.current = isJumping ? 'jump' : 'walk';
       segContinuousRef.current = Boolean(continuousWalk);
+      segBackwardRef.current = Boolean(isBackward);
       if (isJumping) {
         jumpRingTimerRef.current = 1;
       }
     }
-  }, [targetX, targetZ, isJumping, stepSeq, stepDurationMs, continuousWalk]);
+  }, [targetX, targetZ, isJumping, isBackward, stepSeq, stepDurationMs, continuousWalk]);
 
   useEffect(() => {
     if (isColliding) collideTimerRef.current = 1;
@@ -622,8 +620,9 @@ const PlayableHero3D: React.FC<{
     const gait = gaitBlendRef.current;
 
     // Advance walk phase in lockstep with traveled tile distance (~1.25 full gait cycles per tile)
+    const travelSign = segBackwardRef.current ? -1 : 1;
     if (!reducedMotion && segKind !== 'jump') {
-      walkPhaseRef.current += moveDist * Math.PI * 2.2;
+      walkPhaseRef.current += moveDist * Math.PI * 2.2 * travelSign;
     }
     const walkSin = Math.sin(walkPhaseRef.current);
     const walkCos = Math.cos(walkPhaseRef.current);
@@ -673,20 +672,21 @@ const PlayableHero3D: React.FC<{
       }
     } else if (!reducedMotion) {
       if (heroStyle === 'hover_drone') {
-        yOffset += 0.24 + Math.sin(t * 3.4) * 0.055 + gait * 0.04;
-        pitch = gait * 0.24;
+        yOffset += 0.24 + Math.sin(t * 3.4) * 0.055 + gait * 0.045;
+        pitch = gait * 0.26 * travelSign;
       } else if (goalReached) {
         yOffset += Math.abs(Math.sin(t * 6.0)) * 0.24;
         scaleY = 1 + Math.sin(t * 12) * 0.04;
       } else if (heroStyle === 'explorer_bot') {
-        const strideBob = Math.abs(walkCos) * 0.055 * gait;
+        const strideBob = Math.abs(walkCos) * 0.058 * gait;
         const idleBreath = Math.sin(t * 2.8) * 0.014 * (1 - gait);
         yOffset += strideBob + idleBreath;
-        pitch = gait * 0.13;
+        pitch = gait * 0.13 * travelSign;
       } else {
-        // Solar Rover subtle tire rumble & pitch
-        yOffset += Math.abs(walkSin) * 0.018 * gait + Math.sin(t * 2.6) * 0.01;
-        pitch = gait * 0.07;
+        // Solar Rover suspension rumble, acceleration pitch, and tire bounce
+        const suspensionBounce = Math.abs(walkSin) * 0.024 * gait + Math.sin(t * 2.6) * 0.008;
+        yOffset += suspensionBounce;
+        pitch = gait * 0.095 * travelSign;
       }
     } else if (heroStyle === 'hover_drone') {
       yOffset = 0.22;
@@ -706,7 +706,8 @@ const PlayableHero3D: React.FC<{
       roll = Math.sin(collideTimerRef.current * Math.PI * 4) * 0.24;
       body.rotation.z = roll;
     } else {
-      const turnBank = !reducedMotion ? THREE.MathUtils.clamp(-yawDiff * 0.26, -0.22, 0.22) : 0;
+      const bankGain = heroStyle === 'hover_drone' ? 0.36 : heroStyle === 'autonomous_rover' ? 0.18 : 0.26;
+      const turnBank = !reducedMotion ? THREE.MathUtils.clamp(-yawDiff * bankGain, -0.32, 0.32) : 0;
       const strideSway =
         !reducedMotion && heroStyle === 'explorer_bot' && segKind !== 'jump'
           ? walkCos * 0.045 * gait
@@ -827,17 +828,18 @@ const PlayableHero3D: React.FC<{
 
     // 6. Rotors, Wheels & Drone Thruster
     if (!reducedMotion) {
-      const boostFactor = segKind === 'jump' ? 1.8 : 1;
+      const boostFactor = segKind === 'jump' ? 1.85 : 1;
       for (const r of rotorRefs.current) {
-        if (r) r.rotation.y += delta * (18 + gait * 12) * boostFactor;
+        if (r) r.rotation.y += delta * (18 + gait * 14) * boostFactor;
       }
       if (gait > 0.02 || segKind === 'jump') {
+        const wheelSpinDir = segKind === 'jump' ? -1 : -travelSign;
         for (const w of wheelRefs.current) {
-          if (w) w.rotation.x -= delta * (9 + gait * 15) * boostFactor;
+          if (w) w.rotation.x += wheelSpinDir * delta * (9.5 + gait * 16) * boostFactor;
         }
       }
       if (thrusterRef.current) {
-        const thrustScale = segKind === 'jump' ? 1.45 : 0.95 + gait * 0.25 + Math.sin(t * 16) * 0.08;
+        const thrustScale = segKind === 'jump' ? 1.48 : 0.95 + gait * 0.28 + Math.sin(t * 16) * 0.08;
         thrusterRef.current.scale.set(thrustScale, thrustScale, thrustScale);
       }
     }
@@ -1375,16 +1377,20 @@ const CameraRig: React.FC<{
   heroX: number;
   heroZ: number;
   resetCounter: number;
-}> = ({ mode, boardSpan, heroX, heroZ, resetCounter }) => {
+  orbitEnabled: boolean;
+}> = ({ mode, boardSpan, heroX, heroZ, resetCounter, orbitEnabled }) => {
   const controlsRef = useRef<any>(null);
   const { camera } = useThree();
 
   useEffect(() => {
-    const dist = Math.max(6.8, boardSpan * 1.38);
+    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 640;
+    const mobileScaleFactor = isNarrowMobile ? 1.52 : 1;
+    const dist = Math.max(6.8, boardSpan * 1.32) * mobileScaleFactor;
     if (mode === 'isometric') {
-      camera.position.set(dist * 0.72, dist * 0.82, dist * 0.76);
+      // Lower, cinematic 3D adventure camera angle showcasing the surrounding living world & horizon
+      camera.position.set(dist * 0.72, dist * 0.56, dist * 0.86);
       if (controlsRef.current) {
-        controlsRef.current.target.set(0, 0.2, 0);
+        controlsRef.current.target.set(0, 0.35, 0);
         controlsRef.current.update();
       }
     } else if (mode === 'top') {
@@ -1394,9 +1400,13 @@ const CameraRig: React.FC<{
         controlsRef.current.update();
       }
     } else if (mode === 'chase') {
-      camera.position.set(heroX + 3.2, 4.4, heroZ + 3.8);
+      camera.position.set(
+        heroX + 2.8 * mobileScaleFactor,
+        3.2 * mobileScaleFactor,
+        heroZ + 3.9 * mobileScaleFactor
+      );
       if (controlsRef.current) {
-        controlsRef.current.target.set(heroX, 0.4, heroZ);
+        controlsRef.current.target.set(heroX, 0.45, heroZ);
         controlsRef.current.update();
       }
     }
@@ -1405,10 +1415,21 @@ const CameraRig: React.FC<{
   useFrame((_, rawDelta) => {
     if (mode !== 'chase' || !controlsRef.current) return;
     const delta = Math.min(rawDelta, 0.05);
+    const mobileScaleFactor = typeof window !== 'undefined' && window.innerWidth < 640 ? 1.52 : 1;
     controlsRef.current.target.x = THREE.MathUtils.damp(controlsRef.current.target.x, heroX, 6, delta);
     controlsRef.current.target.z = THREE.MathUtils.damp(controlsRef.current.target.z, heroZ, 6, delta);
-    camera.position.x = THREE.MathUtils.damp(camera.position.x, heroX + 3.2, 4, delta);
-    camera.position.z = THREE.MathUtils.damp(camera.position.z, heroZ + 3.8, 4, delta);
+    camera.position.x = THREE.MathUtils.damp(
+      camera.position.x,
+      heroX + 2.8 * mobileScaleFactor,
+      4,
+      delta
+    );
+    camera.position.z = THREE.MathUtils.damp(
+      camera.position.z,
+      heroZ + 3.9 * mobileScaleFactor,
+      4,
+      delta
+    );
     controlsRef.current.update();
   });
 
@@ -1416,11 +1437,12 @@ const CameraRig: React.FC<{
     <OrbitControls
       ref={controlsRef}
       makeDefault
+      enabled={orbitEnabled}
       enableDamping
       dampingFactor={0.08}
       minDistance={4}
-      maxDistance={26}
-      maxPolarAngle={Math.PI / 2.15}
+      maxDistance={28}
+      maxPolarAngle={Math.PI / 2.08}
     />
   );
 };
@@ -1565,12 +1587,33 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   focusMode = false,
   onToggleFocusMode,
   hideUtilityDock = false,
+  mobileScrollSafe = false,
   compact = false,
 }) => {
   const [internalCameraMode, setInternalCameraMode] = useState<CameraViewMode>('isometric');
   const [resetCounter, setResetCounter] = useState(0);
   const [contextLost, setContextLost] = useState(false);
+  const [mobileOrbitUnlocked, setMobileOrbitUnlocked] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleResize = () => {
+      setIsMobileViewport(window.innerWidth < 1024);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileScrollSafe) {
+      setMobileOrbitUnlocked(false);
+    }
+  }, [mobileScrollSafe]);
+
+  const effectiveScrollSafe = mobileScrollSafe && isMobileViewport && !mobileOrbitUnlocked;
   const cameraMode = controlledCameraMode ?? internalCameraMode;
 
   const webglAvailable = useMemo(() => supportsWebGL(), []);
@@ -1583,40 +1626,15 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   );
 
   const palette = WORLD_PALETTES[level.theme] || WORLD_PALETTES.command_garden;
+  const worldTheme3D = getWorldTheme3D(level.theme);
   const offsetX = (level.gridWidth - 1) / 2;
   const offsetZ = (level.gridHeight - 1) / 2;
   const boardSpan = Math.max(level.gridWidth, level.gridHeight);
-
-  const pathTextures = useMemo(() => {
-    const border = isDark ? 'rgba(15,23,42,0.34)' : 'rgba(255,255,255,0.22)';
-    const speckle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.14)';
-    const texA = createTileCanvasTexture(palette.pathTop, border, speckle);
-    const texB = createTileCanvasTexture(palette.pathChecker, border, speckle);
-    return { texA, texB };
-  }, [palette.pathTop, palette.pathChecker, isDark]);
-
-  useEffect(() => {
-    return () => {
-      pathTextures.texA?.dispose();
-      pathTextures.texB?.dispose();
-    };
-  }, [pathTextures]);
+  const isFlightStage = level.engineType === 'flight';
+  const isConstructionStage = level.engineType === 'construction';
 
   const heroWorldX = liveState.x - offsetX;
   const heroWorldZ = liveState.y - offsetZ;
-
-  // Decorative low-poly trees/crystals placed cleanly on select wall corners
-  const decorativeProps = useMemo(() => {
-    const props: { x: number; z: number; variant: number }[] = [];
-    for (let y = 0; y < level.gridHeight; y++) {
-      for (let x = 0; x < level.gridWidth; x++) {
-        if (level.tiles[y]?.[x] === 'wall' && (x * 7 + y * 13) % 4 === 0) {
-          props.push({ x: x - offsetX, z: y - offsetZ, variant: (x + y) % 2 });
-        }
-      }
-    }
-    return props.slice(0, 8);
-  }, [level.tiles, level.gridWidth, level.gridHeight, offsetX, offsetZ]);
 
   const doorRotations = useMemo(() => {
     const map = new Map<string, number>();
@@ -1635,29 +1653,43 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
     else setInternalCameraMode(next);
   };
 
-  const activeSkyTop = isDark ? palette.nightSkyTop : palette.skyTop;
-  const activeSkyBottom = isDark ? palette.nightSkyBottom : palette.skyBottom;
-  const activeFog = isDark ? palette.nightFog : palette.fog;
+  const activeSkyTop = isFlightStage
+    ? '#020617'
+    : isDark
+      ? palette.nightSkyTop
+      : worldTheme3D.skyBg;
+  const activeSkyBottom = isFlightStage
+    ? '#0F173A'
+    : isDark
+      ? palette.nightSkyBottom
+      : worldTheme3D.fogColor;
+  const activeFog = isFlightStage
+    ? '#0B1330'
+    : isDark
+      ? palette.nightFog
+      : worldTheme3D.fogColor;
 
   return (
     <div
-      className={`relative w-full h-full min-h-[260px] overflow-hidden rounded-2xl border select-none transition-colors ${
+      className={`relative w-full h-full min-h-[155px] sm:min-h-[220px] overflow-hidden rounded-2xl border select-none transition-colors ${
         isDark ? 'border-slate-800' : 'border-sky-200/80'
       }`}
       style={{
         background: `linear-gradient(180deg, ${activeSkyTop} 0%, ${activeSkyBottom} 100%)`,
+        touchAction: effectiveScrollSafe ? 'pan-y' : 'none',
       }}
     >
       {webglAvailable && !contextLost ? (
         <Canvas
           shadows={!isSoftwareGl}
           dpr={isSoftwareGl ? [1, 1] : [1, 2]}
+          style={{ touchAction: effectiveScrollSafe ? 'pan-y' : 'none' }}
           gl={{
             antialias: !isSoftwareGl,
             powerPreference: 'high-performance',
             alpha: true,
           }}
-          camera={{ fov: 38, near: 0.1, far: 100, position: [6.5, 7.6, 6.8] }}
+          camera={{ fov: 42, near: 0.1, far: 130, position: [6.8, 5.4, 8.2] }}
           onCreated={({ gl }) => {
             const canvas = gl.domElement;
             const handleLost = (e: Event) => {
@@ -1671,205 +1703,142 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             canvas.addEventListener('webglcontextrestored', handleRestored, false);
           }}
         >
-          <StudioEnvironmentRig fogColor={activeFog} isSoftwareGl={isSoftwareGl} isDark={isDark} />
+          <StudioEnvironmentRig
+            fogColor={activeFog}
+            fogNear={worldTheme3D.fogNear}
+            fogFar={worldTheme3D.fogFar}
+            isSoftwareGl={isSoftwareGl}
+            isDark={isDark}
+          />
 
-          {/* 3-point sunlit or nocturnal moonlight studio lighting */}
+          {/* Balanced 3-point warm/cool outdoor & cosmic lighting rig */}
           <hemisphereLight
-            args={[isDark ? '#BAE6FD' : '#FFFFFF', palette.pathSide, isDark ? 0.65 : 0.85]}
+            args={[
+              isFlightStage ? '#93C5FD' : isDark ? '#BAE6FD' : '#FFFFFF',
+              worldTheme3D.groundSecondary,
+              isDark ? 0.72 : worldTheme3D.ambientIntensity,
+            ]}
           />
           <directionalLight
-            position={[9, 14, 7]}
-            intensity={isDark ? 1.2 : 1.55}
-            color={isDark ? '#E0F2FE' : '#FFF7ED'}
+            position={[11, 16, 9]}
+            intensity={isDark ? 1.25 : worldTheme3D.keyLightIntensity}
+            color={isDark ? '#E0F2FE' : worldTheme3D.keyLightColor}
             castShadow={!isSoftwareGl}
             shadow-mapSize-width={1024}
             shadow-mapSize-height={1024}
-            shadow-bias={-0.0004}
+            shadow-camera-left={-10}
+            shadow-camera-right={10}
+            shadow-camera-top={10}
+            shadow-camera-bottom={-10}
+            shadow-bias={-0.0005}
+            shadow-normalBias={0.02}
           />
           <directionalLight
-            position={[-8, 6, -6]}
-            intensity={isDark ? 0.55 : 0.45}
-            color={isDark ? '#38BDF8' : '#BAE6FD'}
+            position={[-9, 7, -8]}
+            intensity={isDark ? 0.65 : 0.55}
+            color={worldTheme3D.rimLightColor}
           />
 
-          {/* Floating Island Base Plinth */}
-          <mesh position={[0, -0.58, 0]} receiveShadow>
-            <boxGeometry args={[level.gridWidth + 0.9, 0.52, level.gridHeight + 0.9]} />
-            <meshStandardMaterial
-              color={palette.water}
-              roughness={0.22}
-              metalness={0.18}
-              transparent
-              opacity={isDark ? 0.68 : 0.86}
+          {/* Complete 360° Living 3D World Environment (Sky Dome, Ocean/Terrain, Mountains, Planets, Skylines, Clouds) */}
+          <WorldEnvironment3D
+            theme={worldTheme3D}
+            gridWidth={level.gridWidth}
+            gridHeight={level.gridHeight}
+            isDark={isDark}
+            isFlightStage={isFlightStage}
+            isConstructionStage={isConstructionStage}
+            reducedMotion={reducedMotion}
+          />
+
+          {/* Organic Continuous Stage Surface & Natural World Obstacles (No clunky grid tiles!) */}
+          <WorldStageSurface3D
+            level={level}
+            theme={worldTheme3D}
+            offsetX={offsetX}
+            offsetZ={offsetZ}
+            bridgesActive={liveState.bridgesActive}
+            isDark={isDark}
+          />
+
+          {/* Goal Beacon (for standard navigation missions without a specialized 3D goal) */}
+          {(!level.engineType || level.engineType === 'navigation') && !level.birdRescueConfig && (
+            <GoalBeacon3D
+              x={level.goal.x - offsetX}
+              z={level.goal.y - offsetZ}
+              reached={Boolean(liveState.goalReached)}
+              reducedMotion={reducedMotion}
             />
-          </mesh>
-          <mesh position={[0, -0.96, 0]}>
-            <boxGeometry args={[level.gridWidth + 0.5, 0.28, level.gridHeight + 0.5]} />
-            <meshStandardMaterial color={palette.wallSide} roughness={0.85} metalness={0.1} />
-          </mesh>
-
-          {/* Maze Tile Grid */}
-          {level.tiles.map((row, y) =>
-            row.map((tile, x) => {
-              if (tile === 'void') return null;
-              const wx = x - offsetX;
-              const wz = y - offsetZ;
-              const isChecker = (x + y) % 2 === 1;
-
-              if (tile === 'water') {
-                return (
-                  <mesh key={`${x}-${y}`} position={[wx, -0.14, wz]} receiveShadow>
-                    <boxGeometry args={[0.98, 0.44, 0.98]} />
-                    <meshStandardMaterial
-                      color={palette.water}
-                      roughness={0.15}
-                      metalness={0.2}
-                      transparent
-                      opacity={0.85}
-                    />
-                  </mesh>
-                );
-              }
-
-              if (tile === 'bridge') {
-                return (
-                  <group key={`${x}-${y}`} position={[wx, 0, wz]}>
-                    <mesh position={[0, -0.18, 0]}>
-                      <boxGeometry args={[0.98, 0.36, 0.98]} />
-                      <meshStandardMaterial
-                        color={palette.water}
-                        roughness={0.18}
-                        transparent
-                        opacity={0.82}
-                      />
-                    </mesh>
-                    {liveState.bridgesActive && (
-                      <mesh position={[0, 0.14, 0]} castShadow receiveShadow>
-                        <boxGeometry args={[0.92, 0.18, 0.92]} />
-                        <meshStandardMaterial
-                          color={palette.bridge}
-                          emissive={palette.bridge}
-                          emissiveIntensity={0.25}
-                          roughness={0.35}
-                          metalness={0.4}
-                        />
-                      </mesh>
-                    )}
-                  </group>
-                );
-              }
-
-              if (tile === 'wall') {
-                return (
-                  <group key={`${x}-${y}`} position={[wx, 0, wz]}>
-                    <mesh position={[0, 0.25, 0]} castShadow receiveShadow>
-                      <boxGeometry args={[0.96, 1.0, 0.96]} />
-                      <meshStandardMaterial color={palette.wallSide} roughness={0.78} metalness={0.12} />
-                    </mesh>
-                    <mesh position={[0, 0.78, 0]} castShadow receiveShadow>
-                      <boxGeometry args={[0.98, 0.1, 0.98]} />
-                      <meshStandardMaterial color={palette.wallTop} roughness={0.65} metalness={0.18} />
-                    </mesh>
-                  </group>
-                );
-              }
-
-              if (tile === 'hazard') {
-                return (
-                  <group key={`${x}-${y}`} position={[wx, 0, wz]}>
-                    <mesh position={[0, 0, 0]} receiveShadow>
-                      <boxGeometry args={[0.96, 0.5, 0.96]} />
-                      <meshStandardMaterial color="#1E293B" roughness={0.5} metalness={0.4} />
-                    </mesh>
-                    <mesh position={[0, 0.27, 0]}>
-                      <boxGeometry args={[0.72, 0.06, 0.72]} />
-                      <meshStandardMaterial
-                        color={palette.hazard}
-                        emissive={palette.hazard}
-                        emissiveIntensity={1.15}
-                        roughness={0.2}
-                      />
-                    </mesh>
-                  </group>
-                );
-              }
-
-              // Walkable path or goal tile
-              return (
-                <group key={`${x}-${y}`} position={[wx, 0, wz]}>
-                  <mesh position={[0, -0.05, 0]} receiveShadow>
-                    <boxGeometry args={[0.96, 0.42, 0.96]} />
-                    <meshStandardMaterial color={palette.pathSide} roughness={0.85} metalness={0.05} />
-                  </mesh>
-                  <mesh position={[0, 0.2, 0]} receiveShadow>
-                    <boxGeometry args={[0.96, 0.12, 0.96]} />
-                    <meshStandardMaterial
-                      map={isChecker ? pathTextures.texB : pathTextures.texA}
-                      color={isDark ? '#E2E8F0' : '#FFFFFF'}
-                      roughness={0.62}
-                      metalness={0.06}
-                    />
-                  </mesh>
-                </group>
-              );
-            })
           )}
 
-          {/* Stylized low-poly flora / crystal props on select wall tops */}
-          {decorativeProps.map((prop, idx) => (
-            <group key={idx} position={[prop.x, 0.84, prop.z]}>
-              <mesh position={[0, 0.14, 0]} castShadow>
-                <cylinderGeometry args={[0.07, 0.1, 0.28, 8]} />
-                <meshStandardMaterial color="#78350F" roughness={0.9} />
-              </mesh>
-              <mesh position={[0, 0.44, 0]} castShadow>
-                <dodecahedronGeometry args={[0.26, 0]} />
-                <meshStandardMaterial
-                  color={prop.variant === 0 ? palette.foliageA : palette.foliageB}
-                  roughness={0.55}
-                  metalness={0.08}
-                />
-              </mesh>
-            </group>
-          ))}
-
-          {/* Goal Beacon */}
-          <GoalBeacon3D
-            x={level.goal.x - offsetX}
-            z={level.goal.y - offsetZ}
-            reached={Boolean(liveState.goalReached)}
+          {/* Specialized Multi-Engine 3D Stage Layer (Bird Rescue, Flight, Pattern, Construction, Factory, Arcade/Creator) */}
+          <EngineSceneLayers3D
+            level={level}
+            offsetX={offsetX}
+            offsetZ={offsetZ}
+            collectedIds={liveState.collectedIds}
+            placedTiles={liveState.placedTiles}
+            placedParts={liveState.placedParts}
+            loadTestPassed={liveState.loadTestPassed}
+            beltItemColor={liveState.beltItemColor}
+            diverterOpen={liveState.diverterOpen}
+            heroGridX={liveState.x}
             reducedMotion={reducedMotion}
           />
 
           {/* Interactive Objects (with corridor-aligned Gates) */}
-          {level.objects.map((obj) => (
-            <LevelObject3D
-              key={obj.id}
-              obj={obj}
-              doorRotationY={doorRotations.get(obj.id) ?? 0}
-              offsetX={offsetX}
-              offsetZ={offsetZ}
-              isCollected={liveState.collectedIds.includes(obj.id)}
-              isDoorOpen={liveState.openedDoorIds.includes(obj.id)}
-              isSwitchActive={liveState.activatedSwitchIds.includes(obj.id)}
-              reducedMotion={reducedMotion}
-            />
-          ))}
+          {level.objects
+            .filter((obj) => obj.type !== 'twig' && obj.type !== 'chick' && obj.type !== 'nest')
+            .map((obj) => (
+              <LevelObject3D
+                key={obj.id}
+                obj={obj}
+                doorRotationY={doorRotations.get(obj.id) ?? 0}
+                offsetX={offsetX}
+                offsetZ={offsetZ}
+                isCollected={liveState.collectedIds.includes(obj.id)}
+                isDoorOpen={liveState.openedDoorIds.includes(obj.id)}
+                isSwitchActive={liveState.activatedSwitchIds.includes(obj.id)}
+                reducedMotion={reducedMotion}
+              />
+            ))}
 
-          {/* Smooth Walking & Parabolic Jumping Hero */}
-          <PlayableHero3D
-            heroStyle={heroStyle}
-            targetX={heroWorldX}
-            targetZ={heroWorldZ}
-            dir={liveState.dir}
-            isJumping={Boolean(liveState.isJumping)}
-            isColliding={Boolean(liveState.isColliding)}
-            goalReached={Boolean(liveState.goalReached)}
-            stepSeq={liveState.stepSeq}
-            stepDurationMs={liveState.stepDurationMs}
-            continuousWalk={liveState.continuousWalk}
-            reducedMotion={reducedMotion}
-          />
+          {/* Playable Composite 3D Character — enforces mandatory mission companion or student preference */}
+          {(() => {
+            const effectiveHero: HeroStyleId = resolveEffectiveHeroForLevel(level, heroStyle);
+            if (isSpecializedHeroStyle(effectiveHero)) {
+              return (
+                <CharacterRig3D
+                  heroStyle={effectiveHero}
+                  targetX={heroWorldX}
+                  targetZ={heroWorldZ}
+                  altitude={liveState.altitude ?? (level.flightConfig?.startAltitude ?? 0)}
+                  dir={liveState.dir}
+                  stepAction={liveState.stepAction}
+                  isJumping={Boolean(liveState.isJumping)}
+                  isColliding={Boolean(liveState.isColliding)}
+                  goalReached={Boolean(liveState.goalReached)}
+                  carryingItem={liveState.carryingItem}
+                  reducedMotion={reducedMotion}
+                />
+              );
+            }
+            return (
+              <PlayableHero3D
+                heroStyle={effectiveHero}
+                targetX={heroWorldX}
+                targetZ={heroWorldZ}
+                dir={liveState.dir}
+                isJumping={Boolean(liveState.isJumping)}
+                isColliding={Boolean(liveState.isColliding)}
+                goalReached={Boolean(liveState.goalReached)}
+                stepSeq={liveState.stepSeq}
+                stepDurationMs={liveState.stepDurationMs}
+                continuousWalk={liveState.continuousWalk}
+                isBackward={Boolean(liveState.isBackward)}
+                reducedMotion={reducedMotion}
+              />
+            );
+          })()}
 
           <CameraRig
             mode={cameraMode}
@@ -1877,6 +1846,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             heroX={heroWorldX}
             heroZ={heroWorldZ}
             resetCounter={resetCounter}
+            orbitEnabled={!effectiveScrollSafe}
           />
         </Canvas>
       ) : (
@@ -1915,6 +1885,28 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
               <RotateCcw className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isDark ? 'text-slate-300' : 'text-slate-600'}`} />
             </button>
           </div>
+
+          {mobileScrollSafe && isMobileViewport && (
+            <button
+              type="button"
+              onClick={() => setMobileOrbitUnlocked((prev) => !prev)}
+              className={`pointer-events-auto inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold shadow-sm transition-colors cursor-pointer ${
+                mobileOrbitUnlocked
+                  ? 'bg-sky-600 border-sky-500 text-white'
+                  : isDark
+                    ? 'bg-slate-900/92 border-slate-700 text-slate-200'
+                    : 'bg-white/92 border-sky-200 text-slate-700'
+              }`}
+              title={
+                mobileOrbitUnlocked
+                  ? 'Lock camera to scroll page smoothly'
+                  : 'Unlock 3D drag to rotate camera'
+              }
+            >
+              <Move3d className="w-3 h-3" />
+              <span>{mobileOrbitUnlocked ? 'Done Orbiting' : 'Orbit 3D'}</span>
+            </button>
+          )}
 
           {!hideUtilityDock && (onToggleSpeed || onToggleMute || onToggleFocusMode) && (
             <div

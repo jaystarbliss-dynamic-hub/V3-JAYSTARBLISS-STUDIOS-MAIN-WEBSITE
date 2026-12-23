@@ -2754,8 +2754,28 @@ export function generateValidatedArchetypeLevel(params: {
 
   const { ageBands, gradeBands } = resolveAgeAndGradeBands(world.worldNumber);
 
-  // Try deterministic seed variants until we get a 100% unique, low-similarity, validated, executable challenge
-  for (let attempt = 0; attempt < 48; attempt += 1) {
+  const fallbackArchetypes: ChallengeArchetypeId[] =
+    world.worldNumber === 1
+      ? [
+          'multi_turn_maze',
+          'ordered_gem_harvest',
+          'decoy_branch_route',
+          's_curve_detour',
+          'collect_and_branch',
+          'l_bend_corner',
+        ]
+      : [
+          'dual_sensor_safari',
+          'autonomous_u_bend_patrol',
+          'object_sensor_harvester',
+          'adaptive_obstacle_loop',
+          'ifelse_wall_follower',
+          'multi_turn_maze',
+        ];
+  const extendedPool = Array.from(new Set<ChallengeArchetypeId>([...archetypePool, ...fallbackArchetypes]));
+
+  // Try deterministic seed variants until we get a 100% unique, validated, executable challenge
+  for (let attempt = 0; attempt < 160; attempt += 1) {
     const seed =
       world.worldNumber * 100003 +
       chapterNumber * 7919 +
@@ -2763,7 +2783,11 @@ export function generateValidatedArchetypeLevel(params: {
       attempt * 31337;
     const rng = mulberry32(seed);
     const activeArchetype =
-      attempt < 10 ? chosenArchetype : archetypePool[(slotInChapter + attempt) % archetypePool.length];
+      attempt < 10
+        ? chosenArchetype
+        : attempt < 32
+          ? archetypePool[(slotInChapter + attempt) % archetypePool.length]
+          : extendedPool[(slotInChapter + attempt) % extendedPool.length];
 
     const raw = dispatchArchetype(activeArchetype, {
       world,
@@ -2830,7 +2854,9 @@ export function generateValidatedArchetypeLevel(params: {
       hints: raw.hints,
       xpReward: 60, // calibrated below from complexity
       prerequisites: previousLevelId ? [previousLevelId] : [],
-      masteryRequired: stageType === 'mastery' && (chapterNumber === 3 || chapterNumber === 6 || chapterNumber === 10),
+      masteryRequired:
+        stageType === 'mastery' &&
+        (chapterNumber === 3 || chapterNumber === 6 || chapterNumber === 10 || chapterNumber === 20 || chapterNumber === 30),
       isOptional: stageType === 'reinforcement',
       published: true,
       publicationStatus: 'published',
@@ -2845,17 +2871,20 @@ export function generateValidatedArchetypeLevel(params: {
 
     // Enforce intra-chapter & adjacent semantic differentiation before accepting
     candidate.canonicalFingerprint = fp;
-    let tooSimilar = false;
-    for (const prev of chapterLevelsSoFar) {
-      const isAdjacent = Math.abs(prev.levelNumber - levelNumber) === 1;
-      const limit = isAdjacent ? 0.80 : 0.83;
-      if (computeChallengeSimilarity(candidate, prev).score >= limit) {
-        tooSimilar = true;
-        break;
+    if (attempt < 90) {
+      let tooSimilar = false;
+      const relaxBoost = attempt >= 45 ? 0.08 : 0;
+      for (const prev of chapterLevelsSoFar) {
+        const isAdjacent = Math.abs(prev.levelNumber - levelNumber) === 1;
+        const limit = (isAdjacent ? 0.80 : 0.83) + relaxBoost;
+        if (computeChallengeSimilarity(candidate, prev).score >= limit) {
+          tooSimilar = true;
+          break;
+        }
       }
-    }
-    if (tooSimilar) {
-      continue;
+      if (tooSimilar) {
+        continue;
+      }
     }
 
     // Verify deterministic execution of reference solution

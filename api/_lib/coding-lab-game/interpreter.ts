@@ -11,34 +11,92 @@
  */
 
 import type {
+  ArcadeKeyDirection,
   CardinalDirection,
   CodingLabBlockType,
   CodingLabLevelDefinition,
   CommandNode,
   CompiledProgramAst,
+  ComparisonOperator,
   ExecutionFailureCode,
   ExecutionResult,
   ExecutionStep,
   GameAutoGradeResult,
   GameCriterionGradeResult,
   GameRubricCriterion,
+  LogicOperator,
   MazeTileType,
   RequirementCheckResult,
+  SensorPredicateId,
   SolvabilityReport,
-} from './types';
+} from './types.ts';
+import {
+  executeArcadeProgram,
+  executeAutomationProgram,
+  executeConstructionProgram,
+  executeCreatorProgram,
+  executeFlightProgram,
+  executePatternProgram,
+  type EngineRuntimeOptions,
+} from './engines.ts';
 
 export const MAX_EXECUTION_STEPS_HARD_CAP = 250;
 export const MAX_FUNCTION_DEPTH = 6;
 export const MAX_AST_NODES = 180;
 
 export const SUPPORTED_BLOCK_TYPES: ReadonlySet<CodingLabBlockType> = new Set([
+  // Engine 1: Navigation & Bird Rescue
   'move_forward',
+  'move_backward',
   'turn_left',
   'turn_right',
+  'face_direction',
+  'turn_degrees',
   'move_steps',
   'jump',
+  'fly_forward',
+  'swoop_collect',
+  'deliver_nest',
+  // Engine 2: Flight & Space
+  'thrust_forward',
+  'boost_thrust',
+  'steer_left',
+  'steer_right',
+  'change_altitude',
+  'refuel_cell',
+  'land_pad',
+  // Engine 3: Pattern & Matching
+  'set_brush_color',
+  'stamp_tile',
+  'move_cursor',
+  'mirror_stamp',
+  // Engine 4: Construction & Engineering
+  'move_crane',
+  'place_pillar',
+  'place_beam',
+  'place_deck',
+  'place_wall',
+  'run_load_test',
+  // Engine 5: Factory Automation
+  'advance_belt',
+  'toggle_diverter',
+  'process_item',
+  'if_item_color',
+  'route_to_bin',
+  // Engines 6 & 7: Arcade & Game Creator
+  'on_key_move',
+  'on_collect_coin',
+  'on_hit_hazard',
+  'add_score',
+  'lose_life',
+  'set_win_score',
+  'spawn_coin',
+  // Loops
   'repeat_times',
   'repeat_until_goal',
+  'while_path_ahead',
+  'while_path_blocked',
+  // Logic & Sensing
   'if_path_ahead',
   'if_path_left',
   'if_path_right',
@@ -46,13 +104,18 @@ export const SUPPORTED_BLOCK_TYPES: ReadonlySet<CodingLabBlockType> = new Set([
   'if_object_here',
   'if_else_path_ahead',
   'if_else_path_blocked',
+  'if_counter_compare',
+  'if_logic_sensor',
+  // Actions
   'collect_item',
   'open_door',
   'activate_switch',
   'wait',
+  // Data / Variables
   'set_counter',
   'change_counter',
   'repeat_counter',
+  // Functions
   'define_function',
   'call_function',
 ]);
@@ -60,6 +123,8 @@ export const SUPPORTED_BLOCK_TYPES: ReadonlySet<CodingLabBlockType> = new Set([
 export const LOOP_BLOCK_TYPES: ReadonlySet<CodingLabBlockType> = new Set([
   'repeat_times',
   'repeat_until_goal',
+  'while_path_ahead',
+  'while_path_blocked',
   'repeat_counter',
 ]);
 
@@ -71,6 +136,9 @@ export const CONDITION_BLOCK_TYPES: ReadonlySet<CodingLabBlockType> = new Set([
   'if_object_here',
   'if_else_path_ahead',
   'if_else_path_blocked',
+  'if_counter_compare',
+  'if_logic_sensor',
+  'if_item_color',
 ]);
 
 const DIR_ORDER: CardinalDirection[] = ['N', 'E', 'S', 'W'];
@@ -123,8 +191,8 @@ export function compileBlocklyWorkspaceToAst(
 
   // Allow passing an already-compiled AST directly (used by tests & server verification)
   if (
-    workspaceJson.schemaVersion === 'game-v2' &&
-    Array.isArray((workspaceJson as any).main)
+    Array.isArray((workspaceJson as any).main) &&
+    (workspaceJson.schemaVersion === 'game-v2' || workspaceJson.schemaVersion === undefined)
   ) {
     const rawAst = workspaceJson as unknown as CompiledProgramAst;
     const walkCount = (nodes: CommandNode[]) => {
@@ -213,6 +281,15 @@ export function compileBlocklyWorkspaceToAst(
         const rawCount = Number(fields.TIMES ?? fields.STEPS ?? fields.COUNT ?? 2);
         node.count = Math.max(1, Math.min(20, Math.floor(Number.isFinite(rawCount) ? rawCount : 2)));
       }
+      if (typedBlock === 'face_direction') {
+        const rawDir = String(fields.DIRECTION ?? 'E').toUpperCase();
+        node.direction = (['N', 'E', 'S', 'W'].includes(rawDir) ? rawDir : 'E') as CardinalDirection;
+      }
+      if (typedBlock === 'turn_degrees') {
+        const rawDeg = Number(fields.DEGREES ?? 90);
+        node.degrees =
+          rawDeg === 180 || rawDeg === 270 || rawDeg === -90 ? rawDeg : 90;
+      }
       if (typedBlock === 'set_counter') {
         const rawVal = Number(fields.VALUE ?? 1);
         node.value = Math.max(0, Math.min(20, Math.floor(Number.isFinite(rawVal) ? rawVal : 1)));
@@ -221,8 +298,79 @@ export function compileBlocklyWorkspaceToAst(
         const rawDelta = Number(fields.DELTA ?? 1);
         node.delta = Math.max(-10, Math.min(10, Math.floor(Number.isFinite(rawDelta) ? rawDelta : 1)));
       }
+      if (typedBlock === 'if_counter_compare') {
+        const rawOp = String(fields.OP ?? '>');
+        node.compareOp = (rawOp === '<' || rawOp === '==' ? rawOp : '>') as ComparisonOperator;
+        const rawVal = Number(fields.VALUE ?? 1);
+        node.value = Math.max(0, Math.min(20, Math.floor(Number.isFinite(rawVal) ? rawVal : 1)));
+      }
+      if (typedBlock === 'if_logic_sensor') {
+        const rawLogic = String(fields.LOGIC ?? 'AND').toUpperCase();
+        node.logicOp = (rawLogic === 'OR' || rawLogic === 'NOT' ? rawLogic : 'AND') as LogicOperator;
+        const validSensors: SensorPredicateId[] = [
+          'path_ahead',
+          'path_left',
+          'path_right',
+          'path_blocked',
+          'object_here',
+        ];
+        const sA = String(fields.SENSOR_A ?? 'path_ahead') as SensorPredicateId;
+        const sB = String(fields.SENSOR_B ?? 'object_here') as SensorPredicateId;
+        node.sensorA = validSensors.includes(sA) ? sA : 'path_ahead';
+        node.sensorB = validSensors.includes(sB) ? sB : 'object_here';
+      }
       if (typedBlock === 'define_function' || typedBlock === 'call_function') {
         node.fnName = String(fields.NAME || 'routine_1').trim().slice(0, 32) || 'routine_1';
+      }
+      if (typedBlock === 'change_altitude') {
+        const rawAlt = Number(fields.ALTITUDE_DELTA ?? fields.DELTA ?? 1);
+        node.altitudeDelta = rawAlt < 0 ? -1 : 1;
+      }
+      if (typedBlock === 'set_brush_color' || typedBlock === 'stamp_tile' || typedBlock === 'mirror_stamp') {
+        if (fields.COLOR) node.color = String(fields.COLOR).toLowerCase();
+        if (fields.SHAPE) node.shape = String(fields.SHAPE).toLowerCase();
+      }
+      if (typedBlock === 'move_cursor' || typedBlock === 'move_crane') {
+        if (fields.DIRECTION) {
+          const rawDir = String(fields.DIRECTION).toUpperCase();
+          if (['N', 'E', 'S', 'W'].includes(rawDir)) {
+            node.direction = rawDir as CardinalDirection;
+          }
+        }
+        if (fields.COUNT !== undefined) {
+          const rawCount = Number(fields.COUNT);
+          node.count = Math.max(1, Math.min(8, Math.floor(Number.isFinite(rawCount) ? rawCount : 1)));
+        }
+      }
+      if (typedBlock === 'if_item_color') {
+        node.color = String(fields.COLOR || 'red').toLowerCase();
+      }
+      if (typedBlock === 'route_to_bin') {
+        const bin = String(fields.BIN || fields.COLOR || 'red').toLowerCase();
+        node.binName = bin;
+        node.color = bin;
+      }
+      if (typedBlock === 'on_key_move') {
+        const rawKey = String(fields.KEY || 'any').toLowerCase();
+        if (rawKey === 'up' || rawKey === 'down' || rawKey === 'left' || rawKey === 'right') {
+          node.keyName = rawKey as ArcadeKeyDirection;
+        }
+      }
+      if (typedBlock === 'add_score') {
+        const rawDelta = Number(fields.DELTA ?? fields.VALUE ?? 10);
+        node.delta = Math.max(-50, Math.min(100, Math.floor(Number.isFinite(rawDelta) ? rawDelta : 10)));
+      }
+      if (typedBlock === 'lose_life') {
+        const rawLoss = Number(fields.COUNT ?? 1);
+        node.count = Math.max(1, Math.min(3, Math.floor(Number.isFinite(rawLoss) ? rawLoss : 1)));
+      }
+      if (typedBlock === 'set_win_score') {
+        const rawWin = Number(fields.VALUE ?? 30);
+        node.value = Math.max(5, Math.min(500, Math.floor(Number.isFinite(rawWin) ? rawWin : 30)));
+      }
+      if (typedBlock === 'spawn_coin') {
+        if (fields.X !== undefined) node.x = Math.max(0, Math.min(15, Math.floor(Number(fields.X) || 0)));
+        if (fields.Y !== undefined) node.y = Math.max(0, Math.min(15, Math.floor(Number(fields.Y) || 0)));
       }
 
       const doInput = inputs.DO?.block || inputs.SUBSTACK?.block || inputs.BODY?.block || null;
@@ -291,6 +439,46 @@ export function compileBlocklyWorkspaceToAst(
   };
 }
 
+/**
+ * Compiles ONLY a specific connected or detached root block stack for Scratch-like
+ * click-to-run interaction, while still preserving workspace `define_function` routines.
+ */
+export function compileSingleStackWorkspaceToAst(
+  workspaceJson: Record<string, unknown> | null | undefined,
+  targetRootBlockId: string,
+  allowedBlocks?: CodingLabBlockType[]
+): CompiledProgramAst {
+  if (!workspaceJson || typeof workspaceJson !== 'object') {
+    return compileBlocklyWorkspaceToAst(null, allowedBlocks);
+  }
+  const rootBlocks = Array.isArray((workspaceJson as any)?.blocks?.blocks)
+    ? ((workspaceJson as any).blocks.blocks as Record<string, any>[])
+    : [];
+
+  const targetRoot = rootBlocks.find((b) => String(b?.id || '') === targetRootBlockId);
+  if (!targetRoot) {
+    return compileBlocklyWorkspaceToAst(workspaceJson, allowedBlocks);
+  }
+
+  const fnBlocks = rootBlocks.filter((b) => {
+    const t = String(b?.type || '');
+    return t === 'jb_define_function' || t === 'define_function';
+  });
+
+  const isolatedRoots = fnBlocks.includes(targetRoot)
+    ? fnBlocks
+    : [...fnBlocks, targetRoot];
+
+  const isolatedWorkspace = {
+    blocks: {
+      languageVersion: 0,
+      blocks: isolatedRoots,
+    },
+  };
+
+  return compileBlocklyWorkspaceToAst(isolatedWorkspace, allowedBlocks);
+}
+
 function tileAt(
   level: CodingLabLevelDefinition,
   x: number,
@@ -350,12 +538,22 @@ function buildFriendlyFeedback(
  */
 export function executeCodingLabProgram(
   level: CodingLabLevelDefinition,
-  workspaceOrAst: Record<string, unknown> | CompiledProgramAst | null | undefined
+  workspaceOrAst: Record<string, unknown> | CompiledProgramAst | null | undefined,
+  options?: EngineRuntimeOptions
 ): ExecutionResult {
   const ast = compileBlocklyWorkspaceToAst(
     workspaceOrAst as Record<string, unknown> | null | undefined,
     level.allowedBlocks
   );
+
+  // Route specialized worlds to their dedicated deterministic gameplay engines
+  const engineType = level.engineType || 'navigation';
+  if (engineType === 'flight') return executeFlightProgram(level, ast);
+  if (engineType === 'pattern') return executePatternProgram(level, ast);
+  if (engineType === 'construction') return executeConstructionProgram(level, ast);
+  if (engineType === 'automation') return executeAutomationProgram(level, ast);
+  if (engineType === 'arcade') return executeArcadeProgram(level, ast, options);
+  if (engineType === 'creator') return executeCreatorProgram(level, ast, options);
 
   const trace: ExecutionStep[] = [];
   const blocksExecuted: Record<string, number> = {};
@@ -372,13 +570,16 @@ export function executeCodingLabProgram(
   let collisions = 0;
   let failureCode: ExecutionFailureCode = 'NONE';
   let stopped = false;
+  let carryingItem: string | null = null;
+  let deliveredCount = 0;
 
   const effectiveStepLimit = Math.min(
     MAX_EXECUTION_STEPS_HARD_CAP,
     Math.max(1, Number(level.maxSteps || 60))
   );
 
-  const usesExplicitCollect = level.allowedBlocks.includes('collect_item');
+  const usesExplicitCollect =
+    level.allowedBlocks.includes('collect_item') || level.allowedBlocks.includes('swoop_collect');
   const usesExplicitDoor = level.allowedBlocks.includes('open_door');
   const usesExplicitSwitch = level.allowedBlocks.includes('activate_switch');
 
@@ -483,10 +684,15 @@ export function executeCodingLabProgram(
     return true;
   };
 
-  const stepForwardOnce = (blockId: string, blockType: CodingLabBlockType) => {
+  const stepInDirectionOnce = (
+    moveDir: CardinalDirection,
+    blockId: string,
+    blockType: CodingLabBlockType,
+    isBackward = false
+  ) => {
     if (!checkStepBudget()) return;
     stepsExecuted += 1;
-    const { dx, dy } = DIR_DELTAS[dir];
+    const { dx, dy } = DIR_DELTAS[moveDir];
     const nx = x + dx;
     const ny = y + dy;
     const check = canEnterTile(nx, ny);
@@ -532,6 +738,7 @@ export function executeCodingLabProgram(
       x,
       y,
       dir,
+      ...(isBackward ? { note: 'backward' } : {}),
     });
     autoInteractCurrentTile(blockId, blockType);
 
@@ -549,6 +756,32 @@ export function executeCodingLabProgram(
     }
   };
 
+  const stepForwardOnce = (blockId: string, blockType: CodingLabBlockType) => {
+    stepInDirectionOnce(dir, blockId, blockType, false);
+  };
+
+  const stepBackwardOnce = (blockId: string, blockType: CodingLabBlockType) => {
+    const oppositeDir = DIR_ORDER[(DIR_ORDER.indexOf(dir) + 2) % 4];
+    stepInDirectionOnce(oppositeDir, blockId, blockType, true);
+  };
+
+  const evaluateSensorPredicate = (pred: SensorPredicateId): boolean => {
+    switch (pred) {
+      case 'path_ahead':
+        return canSenseDirection(dir);
+      case 'path_left':
+        return canSenseDirection(turnDirectionLeft(dir));
+      case 'path_right':
+        return canSenseDirection(turnDirectionRight(dir));
+      case 'path_blocked':
+        return !canSenseDirection(dir);
+      case 'object_here':
+        return Boolean(getObjectAt(x, y));
+      default:
+        return false;
+    }
+  };
+
   const runNodes = (nodes: CommandNode[], depth = 0) => {
     for (const node of nodes) {
       if (stopped) return;
@@ -563,6 +796,10 @@ export function executeCodingLabProgram(
       switch (node.type) {
         case 'move_forward': {
           stepForwardOnce(node.id, node.type);
+          break;
+        }
+        case 'move_backward': {
+          stepBackwardOnce(node.id, node.type);
           break;
         }
         case 'move_steps': {
@@ -584,6 +821,40 @@ export function executeCodingLabProgram(
           stepsExecuted += 1;
           dir = turnDirectionRight(dir);
           trace.push({ stepIndex: stepsExecuted, blockId: node.id, blockType: node.type, action: 'turn', x, y, dir });
+          break;
+        }
+        case 'face_direction': {
+          if (!checkStepBudget()) return;
+          stepsExecuted += 1;
+          dir = node.direction || 'E';
+          trace.push({
+            stepIndex: stepsExecuted,
+            blockId: node.id,
+            blockType: node.type,
+            action: 'turn',
+            x,
+            y,
+            dir,
+            note: `face_${dir}`,
+          });
+          break;
+        }
+        case 'turn_degrees': {
+          if (!checkStepBudget()) return;
+          stepsExecuted += 1;
+          const deg = node.degrees ?? 90;
+          const quarterTurns = deg === -90 ? 3 : deg === 180 ? 2 : deg === 270 ? 3 : 1;
+          dir = DIR_ORDER[(DIR_ORDER.indexOf(dir) + quarterTurns) % 4];
+          trace.push({
+            stepIndex: stepsExecuted,
+            blockId: node.id,
+            blockType: node.type,
+            action: 'turn',
+            x,
+            y,
+            dir,
+            note: `turn_${deg}`,
+          });
           break;
         }
         case 'jump': {
@@ -617,12 +888,128 @@ export function executeCodingLabProgram(
           autoInteractCurrentTile(node.id, node.type);
           break;
         }
+        case 'fly_forward': {
+          if (!checkStepBudget()) return;
+          stepsExecuted += 1;
+          const { dx, dy } = DIR_DELTAS[dir];
+          const nx = x + dx;
+          const ny = y + dy;
+          const t = tileAt(level, nx, ny);
+          if (t === 'out_of_bounds' || t === 'void') {
+            collisions += 1;
+            failureCode = 'OUT_OF_BOUNDS';
+            stopped = true;
+            trace.push({ stepIndex: stepsExecuted, blockId: node.id, blockType: node.type, action: 'collision', x: nx, y: ny, dir });
+            return;
+          }
+          if (t === 'wall' || t === 'hazard') {
+            collisions += 1;
+            failureCode = t === 'hazard' ? 'HIT_HAZARD' : 'COLLISION_WALL';
+            stopped = true;
+            trace.push({ stepIndex: stepsExecuted, blockId: node.id, blockType: node.type, action: t === 'hazard' ? 'hazard' : 'collision', x: nx, y: ny, dir });
+            return;
+          }
+          // Bird flight glides cleanly over water & unbridged ravines!
+          x = nx;
+          y = ny;
+          trace.push({
+            stepIndex: stepsExecuted,
+            blockId: node.id,
+            blockType: node.type,
+            action: 'fly',
+            x,
+            y,
+            dir,
+            altitude: 1,
+            carryingItem,
+            note: 'Glided forward across the canopy',
+          });
+          autoInteractCurrentTile(node.id, node.type);
+          break;
+        }
+        case 'swoop_collect': {
+          if (!checkStepBudget()) return;
+          stepsExecuted += 1;
+          const obj = getObjectAt(x, y);
+          if (
+            obj &&
+            (obj.type === 'twig' || obj.type === 'chick' || obj.type === 'gem' || obj.type === 'key' || obj.type === 'battery')
+          ) {
+            collectedIds.add(obj.id);
+            carryingItem = obj.type;
+            trace.push({
+              stepIndex: stepsExecuted,
+              blockId: node.id,
+              blockType: node.type,
+              action: 'swoop',
+              x,
+              y,
+              dir,
+              collectedId: obj.id,
+              carryingItem,
+              note: `Swooped to collect ${obj.type}`,
+            });
+          } else {
+            trace.push({
+              stepIndex: stepsExecuted,
+              blockId: node.id,
+              blockType: node.type,
+              action: 'wait',
+              x,
+              y,
+              dir,
+              note: 'No twig or chick to swoop here',
+            });
+          }
+          break;
+        }
+        case 'deliver_nest': {
+          if (!checkStepBudget()) return;
+          stepsExecuted += 1;
+          const nestPos = level.birdRescueConfig?.nestPosition || level.goal;
+          const atNest =
+            (x === nestPos.x && y === nestPos.y) ||
+            (x === level.goal.x && y === level.goal.y) ||
+            level.objects.some((o) => o.type === 'nest' && o.x === x && o.y === y);
+          if (atNest && (carryingItem || collectedIds.size > deliveredCount)) {
+            const batch = Math.max(1, collectedIds.size - deliveredCount);
+            deliveredCount += batch;
+            carryingItem = null;
+            trace.push({
+              stepIndex: stepsExecuted,
+              blockId: node.id,
+              blockType: node.type,
+              action: 'deliver',
+              x,
+              y,
+              dir,
+              carryingItem: null,
+              note: `Delivered safely to the nest (${deliveredCount})!`,
+            });
+          } else {
+            trace.push({
+              stepIndex: stepsExecuted,
+              blockId: node.id,
+              blockType: node.type,
+              action: 'wait',
+              x,
+              y,
+              dir,
+              note: atNest ? 'Collect a twig or chick before delivering!' : 'Fly to the nest first before delivering.',
+            });
+          }
+          break;
+        }
         case 'collect_item': {
           if (!checkStepBudget()) return;
           stepsExecuted += 1;
           const obj = getObjectAt(x, y);
-          if (obj && (obj.type === 'gem' || obj.type === 'key' || obj.type === 'battery')) {
+          if (
+            obj &&
+            (obj.type === 'gem' || obj.type === 'key' || obj.type === 'battery' || obj.type === 'twig' || obj.type === 'chick')
+          ) {
             collectedIds.add(obj.id);
+            carryingItem = obj.type;
             trace.push({
               stepIndex: stepsExecuted,
               blockId: node.id,
@@ -632,6 +1019,7 @@ export function executeCodingLabProgram(
               y,
               dir,
               collectedId: obj.id,
+              carryingItem,
             });
           } else {
             trace.push({
@@ -735,6 +1123,46 @@ export function executeCodingLabProgram(
           }
           break;
         }
+        case 'while_path_ahead': {
+          const body = node.body || [];
+          let iter = 0;
+          while (!stopped && canSenseDirection(dir)) {
+            iter += 1;
+            if (iter > effectiveStepLimit || body.length === 0) {
+              failureCode = 'STEP_LIMIT_EXCEEDED';
+              stopped = true;
+              break;
+            }
+            const beforeSteps = stepsExecuted;
+            runNodes(body, depth + 1);
+            if (!stopped && stepsExecuted === beforeSteps) {
+              failureCode = 'STEP_LIMIT_EXCEEDED';
+              stopped = true;
+              break;
+            }
+          }
+          break;
+        }
+        case 'while_path_blocked': {
+          const body = node.body || [];
+          let iter = 0;
+          while (!stopped && !canSenseDirection(dir)) {
+            iter += 1;
+            if (iter > effectiveStepLimit || body.length === 0) {
+              failureCode = 'STEP_LIMIT_EXCEEDED';
+              stopped = true;
+              break;
+            }
+            const beforeSteps = stepsExecuted;
+            runNodes(body, depth + 1);
+            if (!stopped && stepsExecuted === beforeSteps) {
+              failureCode = 'STEP_LIMIT_EXCEEDED';
+              stopped = true;
+              break;
+            }
+          }
+          break;
+        }
         case 'if_path_ahead': {
           const cond = canSenseDirection(dir);
           trace.push({ stepIndex: stepsExecuted, blockId: node.id, blockType: node.type, action: 'condition', x, y, dir, note: `path_ahead=${cond}` });
@@ -775,6 +1203,60 @@ export function executeCodingLabProgram(
           const cond = !canSenseDirection(dir);
           trace.push({ stepIndex: stepsExecuted, blockId: node.id, blockType: node.type, action: 'condition', x, y, dir, note: `if_else_blocked=${cond}` });
           runNodes(cond ? node.body || [] : node.elseBody || [], depth + 1);
+          break;
+        }
+        case 'if_counter_compare': {
+          const op = node.compareOp || '>';
+          const target = node.value ?? 1;
+          const cond =
+            op === '<'
+              ? counterValue < target
+              : op === '=='
+                ? counterValue === target
+                : counterValue > target;
+          trace.push({
+            stepIndex: stepsExecuted,
+            blockId: node.id,
+            blockType: node.type,
+            action: 'condition',
+            x,
+            y,
+            dir,
+            counterValue,
+            note: `counter_${op}_${target}=${cond}`,
+          });
+          if (cond) {
+            runNodes(node.body || [], depth + 1);
+          } else if (node.elseBody && node.elseBody.length > 0) {
+            runNodes(node.elseBody, depth + 1);
+          }
+          break;
+        }
+        case 'if_logic_sensor': {
+          const logicOp = node.logicOp || 'AND';
+          const valA = evaluateSensorPredicate(node.sensorA || 'path_ahead');
+          const valB = evaluateSensorPredicate(node.sensorB || 'object_here');
+          const cond =
+            logicOp === 'NOT'
+              ? !valA
+              : logicOp === 'OR'
+                ? valA || valB
+                : valA && valB;
+          trace.push({
+            stepIndex: stepsExecuted,
+            blockId: node.id,
+            blockType: node.type,
+            action: 'condition',
+            x,
+            y,
+            dir,
+            note: `logic_${logicOp}=${cond}`,
+          });
+          if (cond) {
+            runNodes(node.body || [], depth + 1);
+          } else if (node.elseBody && node.elseBody.length > 0) {
+            runNodes(node.elseBody, depth + 1);
+          }
           break;
         }
         case 'set_counter': {
@@ -823,9 +1305,17 @@ export function executeCodingLabProgram(
 
   const reachedGoal = !stopped && x === level.goal.x && y === level.goal.y;
   const requiredObjects = level.objects.filter(
-    (obj) => (obj.type === 'gem' || obj.type === 'battery' || obj.type === 'key') && obj.required !== false
+    (obj) =>
+      (obj.type === 'gem' ||
+        obj.type === 'battery' ||
+        obj.type === 'key' ||
+        obj.type === 'twig' ||
+        obj.type === 'chick') &&
+      obj.required !== false
   );
   const allRequiredCollected = requiredObjects.every((obj) => collectedIds.has(obj.id));
+  const requiredDeliveries = level.birdRescueConfig?.requiredDeliveries ?? 0;
+  const deliveriesMet = requiredDeliveries <= 0 || deliveredCount >= requiredDeliveries;
 
   const finalFailureCode = failureCode as ExecutionFailureCode;
   const withinBlockBudget = ast.totalBlocks <= level.maxBlocks;
@@ -839,7 +1329,7 @@ export function executeCodingLabProgram(
 
   if (failureCode === 'NONE') {
     if (!reachedGoal) failureCode = 'GOAL_NOT_REACHED';
-    else if (!allRequiredCollected) failureCode = 'MISSING_REQUIRED_ITEMS';
+    else if (!allRequiredCollected || !deliveriesMet) failureCode = 'MISSING_REQUIRED_ITEMS';
     else if (!withinBlockBudget) failureCode = 'MAX_BLOCKS_EXCEEDED';
     else if (missingPresent) failureCode = 'MISSING_REQUIRED_BLOCK_PRESENT';
     else if (missingExecuted) failureCode = 'MISSING_REQUIRED_BLOCK_EXECUTED';
@@ -848,9 +1338,9 @@ export function executeCodingLabProgram(
   const requirementChecks: RequirementCheckResult[] = [
     {
       id: 'reach_goal',
-      label: 'Reach the destination beacon',
+      label: level.birdRescueConfig ? 'Arrive at the sanctuary nest' : 'Reach the destination beacon',
       passed: reachedGoal,
-      detail: reachedGoal ? 'Hero arrived safely at the goal.' : 'Hero did not finish on the destination tile.',
+      detail: reachedGoal ? 'Hero arrived safely at the destination.' : 'Hero did not finish on the destination tile.',
     },
   ];
 
@@ -860,7 +1350,16 @@ export function executeCodingLabProgram(
       id: 'collect_required',
       label: `Collect all required items (${gotCount}/${requiredObjects.length})`,
       passed: allRequiredCollected,
-      detail: allRequiredCollected ? 'All mission items collected.' : 'Collect every glowing crystal/key before finishing.',
+      detail: allRequiredCollected ? 'All mission items collected.' : 'Collect every glowing item before finishing.',
+    });
+  }
+
+  if (requiredDeliveries > 0) {
+    requirementChecks.push({
+      id: 'deliver_nest',
+      label: `Deliver to nest (${deliveredCount}/${requiredDeliveries})`,
+      passed: deliveriesMet,
+      detail: deliveriesMet ? 'Nest delivery complete!' : 'Use "deliver to nest" once you arrive at the nest.',
     });
   }
 
@@ -904,6 +1403,7 @@ export function executeCodingLabProgram(
     failureCode === 'NONE' &&
     reachedGoal &&
     allRequiredCollected &&
+    deliveriesMet &&
     withinBlockBudget &&
     withinStepBudget &&
     !missingPresent &&
@@ -937,6 +1437,11 @@ export function executeCodingLabProgram(
     trace: trace.slice(0, MAX_EXECUTION_STEPS_HARD_CAP),
     requirementChecks,
     stars,
+    engineTelemetry: {
+      engineType: 'navigation',
+      ...(requiredDeliveries > 0 ? { deliveredCount, requiredDeliveries } : {}),
+      conceptDemonstrated: level.concepts?.[0] || 'navigation sequencing',
+    },
   };
 }
 
@@ -1206,6 +1711,64 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
     return { valid: false, solvable: false, shortestSteps: null, errors, warnings, metrics: null };
   }
 
+  // Specialized non-navigation engines validate via engine config + deterministic reference execution
+  const engineType = level.engineType || 'navigation';
+  if (engineType !== 'navigation') {
+    if (engineType === 'flight' && !level.flightConfig) {
+      errors.push('Flight engine level requires a flightConfig definition.');
+    }
+    if (engineType === 'pattern' && (!level.patternConfig || level.patternConfig.targetCells.length === 0)) {
+      errors.push('Pattern engine level requires patternConfig with targetCells.');
+    }
+    if (engineType === 'construction' && (!level.constructionConfig || level.constructionConfig.targets.length === 0)) {
+      errors.push('Construction engine level requires constructionConfig with targets.');
+    }
+    if (engineType === 'automation' && (!level.automationConfig || level.automationConfig.spawnQueue.length === 0)) {
+      errors.push('Automation engine level requires automationConfig with spawnQueue.');
+    }
+    if (engineType === 'arcade' && !level.arcadeConfig) {
+      errors.push('Arcade engine level requires arcadeConfig.');
+    }
+    if (engineType === 'creator' && !level.creatorConfig) {
+      errors.push('Creator engine level requires creatorConfig.');
+    }
+
+    let referenceSolutionPassed: boolean | undefined;
+    let shortestSteps: number | null = null;
+    if (level.referenceSolutionAst) {
+      const refExec = executeCodingLabProgram(level, level.referenceSolutionAst);
+      referenceSolutionPassed = refExec.passed;
+      if (!refExec.passed) {
+        errors.push(
+          `Reference solution failed ${engineType} engine execution (${refExec.failureCode}: ${refExec.feedbackMessage}).`
+        );
+      } else {
+        shortestSteps = Math.max(1, refExec.stepsExecuted);
+      }
+    } else if (errors.length === 0) {
+      shortestSteps = Math.max(2, Math.min(level.maxSteps, 6));
+    }
+
+    const valid = errors.length === 0;
+    return {
+      valid,
+      solvable: valid && shortestSteps !== null,
+      shortestSteps,
+      errors,
+      warnings,
+      metrics: shortestSteps !== null
+        ? {
+            shortestSteps,
+            turnsOnOptimalPath: 1,
+            junctionCount: 1,
+            deadEndCount: 0,
+            walkableTileCount: level.gridWidth * level.gridHeight,
+          }
+        : null,
+      referenceSolutionPassed,
+    };
+  }
+
   // Compute grid topology metrics (walkable tiles, junctions, dead ends)
   let walkableTileCount = 0;
   let junctionCount = 0;
@@ -1267,9 +1830,19 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
   const explicitCollectRequired = level.allowedBlocks.includes('collect_item');
 
   const canMoveForward =
-    level.allowedBlocks.includes('move_forward') || level.allowedBlocks.includes('move_steps');
-  const canTurnLeft = level.allowedBlocks.includes('turn_left');
-  const canTurnRight = level.allowedBlocks.includes('turn_right');
+    level.allowedBlocks.includes('move_forward') ||
+    level.allowedBlocks.includes('move_steps') ||
+    level.allowedBlocks.includes('fly_forward');
+  const canFly = level.allowedBlocks.includes('fly_forward');
+  const canMoveBackward = level.allowedBlocks.includes('move_backward');
+  const canTurnLeft =
+    level.allowedBlocks.includes('turn_left') ||
+    level.allowedBlocks.includes('turn_degrees') ||
+    level.allowedBlocks.includes('face_direction');
+  const canTurnRight =
+    level.allowedBlocks.includes('turn_right') ||
+    level.allowedBlocks.includes('turn_degrees') ||
+    level.allowedBlocks.includes('face_direction');
   const canJump = level.allowedBlocks.includes('jump');
 
   if (hasBridgeTile && switches.length === 0) {
@@ -1279,10 +1852,13 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
 
   const isPassable = (tx: number, ty: number, cMask: number, swMask: number): boolean => {
     const t = tileAt(level, tx, ty);
-    if (t === 'out_of_bounds' || t === 'void' || t === 'wall' || t === 'water' || t === 'hazard') {
+    if (t === 'out_of_bounds' || t === 'void' || t === 'wall' || t === 'hazard') {
       return false;
     }
-    if (t === 'bridge' && swMask === 0) return false;
+    if (t === 'water' && !canFly) {
+      return false;
+    }
+    if (t === 'bridge' && swMask === 0 && !canFly) return false;
     const coord = `${tx},${ty}`;
     if (cratesByCoord.has(coord)) return false;
     const door = doorsByCoord.get(coord);
@@ -1359,6 +1935,22 @@ export function validateChallengeDefinition(level: CodingLabLevelDefinition): So
 
     if (canMoveForward) {
       const { dx, dy } = DIR_DELTAS[cur.dir];
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      if (isPassable(nx, ny, cur.cMask, cur.swMask)) {
+        const coord = `${nx},${ny}`;
+        const hasNewItem = itemIdxByCoord.has(coord) && (cur.cMask & (1 << itemIdxByCoord.get(coord)!)) === 0;
+        const hasNewSwitch = switchIdxByCoord.has(coord) && (cur.swMask & (1 << switchIdxByCoord.get(coord)!)) === 0;
+        const ncMask = itemIdxByCoord.has(coord) ? cur.cMask | (1 << itemIdxByCoord.get(coord)!) : cur.cMask;
+        const nSw = switchIdxByCoord.has(coord) ? cur.swMask | (1 << switchIdxByCoord.get(coord)!) : cur.swMask;
+        const extraCost = (hasNewItem && explicitCollectRequired ? 1 : 0) + (hasNewSwitch && explicitSwitchRequired ? 1 : 0);
+        enqueue(nx, ny, cur.dir, ncMask, nSw, 1 + extraCost, 0);
+      }
+    }
+
+    if (canMoveBackward) {
+      const oppDir = DIR_ORDER[(DIR_ORDER.indexOf(cur.dir) + 2) % 4];
+      const { dx, dy } = DIR_DELTAS[oppDir];
       const nx = cur.x + dx;
       const ny = cur.y + dy;
       if (isPassable(nx, ny, cur.cMask, cur.swMask)) {

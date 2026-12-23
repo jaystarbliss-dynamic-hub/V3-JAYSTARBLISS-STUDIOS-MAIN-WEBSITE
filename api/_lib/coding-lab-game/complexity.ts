@@ -60,18 +60,29 @@ const CONDITIONAL_BLOCKS = new Set<CodingLabBlockType>([
   'if_object_here',
   'if_else_path_ahead',
   'if_else_path_blocked',
+  'if_logic_sensor',
+  'if_counter_compare',
+  'if_item_color',
+  'on_key_move',
+  'on_collect_coin',
+  'on_hit_hazard',
 ]);
 
 const LOOP_BLOCKS = new Set<CodingLabBlockType>([
   'repeat_times',
   'repeat_until_goal',
   'repeat_counter',
+  'while_path_ahead',
+  'while_path_blocked',
 ]);
 
 const VARIABLE_BLOCKS = new Set<CodingLabBlockType>([
   'set_counter',
   'change_counter',
   'repeat_counter',
+  'add_score',
+  'lose_life',
+  'set_win_score',
 ]);
 
 const FUNCTION_BLOCKS = new Set<CodingLabBlockType>([
@@ -158,7 +169,9 @@ export function evaluateChallengeComplexity(
   const keys = objects.filter((o) => o.type === 'key');
   const doors = objects.filter((o) => o.type === 'door');
   const switches = objects.filter((o) => o.type === 'switch');
-  const collectibles = objects.filter((o) => o.type === 'gem' || o.type === 'battery');
+  const collectibles = objects.filter(
+    (o) => o.type === 'gem' || o.type === 'battery' || o.type === 'twig' || o.type === 'chick'
+  );
   const distinctKeyColors = new Set(keys.map((k) => k.color || 'gold')).size;
 
   let hazardCount = 0;
@@ -191,7 +204,30 @@ export function evaluateChallengeComplexity(
   const nonLinearFactor = turns * 8.5 + junctions * 10 + deadEnds * 8;
   const routeDistanceFactor =
     turns > 0 || junctions > 0 ? Math.min(24, optimalSteps * 0.8) : Math.min(8, optimalSteps * 0.45);
-  const spatial = clamp100(nonLinearFactor + routeDistanceFactor);
+  let engineSpatialBonus = 0;
+  if (level.flightConfig) {
+    engineSpatialBonus +=
+      Math.min(36, level.flightConfig.asteroids.length * 7 + level.flightConfig.boostRings.length * 6 + level.flightConfig.fuelCells.length * 5);
+  }
+  if (level.patternConfig) {
+    engineSpatialBonus += Math.min(44, level.patternConfig.targetCells.length * 3.5 + (level.patternConfig.symmetryRule && level.patternConfig.symmetryRule !== 'none' ? 14 : 0));
+  }
+  if (level.constructionConfig) {
+    engineSpatialBonus += Math.min(
+      52,
+      level.constructionConfig.targets.length * 6 + level.constructionConfig.requiredSpan * 8
+    );
+  }
+  if (level.automationConfig) {
+    engineSpatialBonus += Math.min(48, level.automationConfig.spawnQueue.length * 8 + level.automationConfig.stations.length * 5);
+  }
+  if (level.arcadeConfig) {
+    engineSpatialBonus += Math.min(54, level.arcadeConfig.coins.length * 8 + level.arcadeConfig.hazards.length * 10);
+  }
+  if (level.creatorConfig) {
+    engineSpatialBonus += 24;
+  }
+  const spatial = clamp100(nonLinearFactor + routeDistanceFactor + engineSpatialBonus);
 
   // -------------------------------------------------------------------------
   // B. Logical Complexity (0–100): conditionals, branching, state triggers
@@ -212,6 +248,10 @@ export function evaluateChallengeComplexity(
   logicalRaw += Math.min(26, condDepth * 14 + condTotal * 6);
   if (switches.length > 0 && bridgeCount > 0) logicalRaw += 14 + Math.min(16, (switches.length - 1) * 10);
   if (doors.length > 0 && keys.length > 0) logicalRaw += 10 + Math.min(18, (distinctKeyColors - 1) * 12);
+  if (level.constructionConfig?.requireLoadTest) logicalRaw += 22;
+  if (level.automationConfig) logicalRaw += Math.min(34, level.automationConfig.spawnQueue.length * 9);
+  if (level.arcadeConfig) logicalRaw += 32;
+  if (level.creatorConfig) logicalRaw += 36;
   const logical = clamp100(logicalRaw);
 
   // -------------------------------------------------------------------------
@@ -243,6 +283,11 @@ export function evaluateChallengeComplexity(
     if (fnInnerVars > 0) algoRaw += 10;
     if ((mainStats?.fnCalls || 0) >= 2) algoRaw += 8;
   }
+  if (level.creatorConfig) {
+    algoRaw += 26;
+  } else if (level.arcadeConfig) {
+    algoRaw += 20;
+  }
   // Multi-paradigm synthesis bonus (combining 3+ programming paradigms)
   const paradigmCount =
     (reqLoops.length > 0 || (mainStats?.loopCount || 0) > 0 ? 1 : 0) +
@@ -263,6 +308,30 @@ export function evaluateChallengeComplexity(
   if (reqExec.has('collect_item') || reqExec.has('open_door') || reqExec.has('activate_switch')) {
     objectiveRaw += 10;
   }
+  if (level.birdRescueConfig) {
+    objectiveRaw += Math.min(24, ((level.birdRescueConfig.twigsRequired ?? level.birdRescueConfig.requiredDeliveries ?? 1) + (level.birdRescueConfig.chicksRequired || 0)) * 9);
+  }
+  if (level.flightConfig) {
+    objectiveRaw += Math.min(34, level.flightConfig.fuelCells.length * 10 + level.flightConfig.asteroids.length * 6);
+  }
+  if (level.patternConfig) {
+    objectiveRaw += Math.min(38, level.patternConfig.targetCells.length * 3.5 + (level.patternConfig.symmetryRule && level.patternConfig.symmetryRule !== 'none' ? 14 : 0));
+  }
+  if (level.constructionConfig) {
+    objectiveRaw += Math.min(48, level.constructionConfig.targets.length * 7 + (level.constructionConfig.requireLoadTest ? 14 : 0));
+  }
+  if (level.automationConfig) {
+    objectiveRaw += Math.min(
+      52,
+      level.automationConfig.spawnQueue.length * 9 + (level.automationConfig.requireProcessing ? 16 : 0)
+    );
+  }
+  if (level.arcadeConfig) {
+    objectiveRaw += Math.min(60, 26 + level.arcadeConfig.coins.length * 7 + level.arcadeConfig.hazards.length * 9);
+  }
+  if (level.creatorConfig) {
+    objectiveRaw += 32;
+  }
   const mechanicFlags = [
     collectibles.length > 0,
     keys.length > 0 && doors.length > 0,
@@ -270,6 +339,7 @@ export function evaluateChallengeComplexity(
     hazardCount > 0,
     level.tiles.some((r) => r.includes('water')) && allowed.has('jump'),
     Boolean(level.starterWorkspace),
+    Boolean(level.flightConfig || level.patternConfig || level.constructionConfig || level.automationConfig || level.arcadeConfig || level.creatorConfig),
   ];
   const mechanicCount = mechanicFlags.filter(Boolean).length;
   if (mechanicCount >= 3) objectiveRaw += (mechanicCount - 2) * 10;

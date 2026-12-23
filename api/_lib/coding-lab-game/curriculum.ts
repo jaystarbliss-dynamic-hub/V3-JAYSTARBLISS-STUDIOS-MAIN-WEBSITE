@@ -26,15 +26,18 @@ import type {
   HeroStyleId,
   MazeLevelObject,
   MazeTileType,
+  ProgrammingMode,
   StageType,
   StudentCodingLabProgressSummary,
   StudentLevelCompletionRecord,
+  TextChallengeConfig,
   WorldThemeId,
 } from './types.ts';
 import { generateValidatedArchetypeLevel } from './archetypes.ts';
 import {
   ACTIVE_CURRICULUM_VERSION,
   CURRICULUM_CHAPTERS,
+  getActsForWorld,
   getChapterForSlot,
   getPublishedChaptersForWorld,
   LEGACY_CURRICULUM_VERSION,
@@ -43,18 +46,48 @@ import {
   PUBLISHED_LEVELS_PER_WORLD,
 } from './chapters.ts';
 import {
+  BLOCK_METADATA_REGISTRY,
+  generatePythonLikeCodeFromAst,
+  parsePythonLikeCodeToAst,
+  tokenizePythonLikeLine,
+} from './codeTranspiler.ts';
+import {
   calculateCalibratedXpReward,
   DIFFICULTY_TIER_META,
   evaluateChallengeComplexity,
   scoreToDifficultyTier,
 } from './complexity.ts';
-import { validateChallengeDefinition } from './interpreter.ts';
+import { executeCodingLabProgram, validateChallengeDefinition } from './interpreter.ts';
+import {
+  generateSpecializedWorldLevel,
+  isSpecializedEngineWorld,
+  resolveActAndMilestone,
+  WORLD_ACT_TITLES,
+} from './multiEngineLevels.ts';
 import {
   calculateEarnedXpForRun,
   type ComputedProgressionState,
   computeProgressionStateFromCatalog,
+  getContinuousGlobalLevelNumber,
+  getLevelUnlockRequirementMessage,
+  getWorldUnlockRequirementMessage,
+  isLevelSequentiallyUnlocked,
+  isWorldUnlockedForStudent,
   migrateLegacyStudentProgress,
+  resolveCurrentAdventureLevel,
 } from './progression.ts';
+import {
+  ACTIVE_CURRICULUM_RELEASE_ID,
+  ACTIVE_CURRICULUM_RELEASE_MANIFEST,
+  applyReleaseNotificationAction,
+  comparePortfolioVersions,
+  dryRunProgressMigration,
+  getRelevantReleaseUpdatesForStudent,
+  hasUnseenCurriculumRelease,
+  LEGACY_LEVEL_EQUIVALENCE_MAP,
+  migrateStudentProgressToRelease3,
+  recordUpdatedLevelReplayInProgress,
+} from './releases.ts';
 import {
   type BulkImportValidationReport,
   computeCanonicalGameplayFingerprint,
@@ -67,14 +100,21 @@ import {
 
 export const TOTAL_CURRICULUM_LEVEL_CAPACITY = 3000;
 export const LEVELS_PER_WORLD_CAPACITY = 300;
+export const PROGRESSIVE_TEXT_MILESTONE_START = 100;
 export const CURRICULUM_SCHEMA_VERSION = 'game-v2' as const;
 
 export {
   ACTIVE_CURRICULUM_VERSION,
+  ACTIVE_CURRICULUM_RELEASE_ID,
+  ACTIVE_CURRICULUM_RELEASE_MANIFEST,
   LEGACY_CURRICULUM_VERSION,
+  LEGACY_LEVEL_EQUIVALENCE_MAP,
   CURRICULUM_CHAPTERS,
+  WORLD_ACT_TITLES,
+  getActsForWorld,
   getPublishedChaptersForWorld,
   getChapterForSlot,
+  resolveActAndMilestone,
   LEVELS_PER_CHAPTER,
   PUBLISHED_CHAPTERS_PER_WORLD,
   PUBLISHED_LEVELS_PER_WORLD,
@@ -87,66 +127,100 @@ export {
   computeChallengeSimilarity,
   findMostSimilarChallenges,
   DEFAULT_SIMILARITY_THRESHOLD,
+  BLOCK_METADATA_REGISTRY,
+  generatePythonLikeCodeFromAst,
+  parsePythonLikeCodeToAst,
+  tokenizePythonLikeLine,
+  isWorldUnlockedForStudent,
+  getWorldUnlockRequirementMessage,
+  isLevelSequentiallyUnlocked,
+  getLevelUnlockRequirementMessage,
+  getContinuousGlobalLevelNumber,
+  resolveCurrentAdventureLevel,
+  hasUnseenCurriculumRelease,
+  getRelevantReleaseUpdatesForStudent,
+  applyReleaseNotificationAction,
+  comparePortfolioVersions,
+  recordUpdatedLevelReplayInProgress,
+  migrateStudentProgressToRelease3,
+  dryRunProgressMigration,
 };
 
 export const CODING_LAB_GAME_REGISTRY: CodingLabGameRegistryEntry[] = [
   {
     id: 'maze_adventures',
-    title: 'Maze Adventures',
-    tagline: 'Guide 3D heroes through sunlit floating mazes using visual logic.',
-    conceptsSummary: 'Sequencing, orientation, loops, switches, keys & conditional paths',
-    primaryWorldNumbers: [1, 2, 3, 5, 6],
-    featuredHero: 'explorer_bot',
-    accentHex: '#10B981',
-    status: 'live',
-  },
-  {
-    id: 'pattern_planet',
-    title: 'Pattern Planet',
-    tagline: 'Discover repeating structures and master nested loop efficiency.',
-    conceptsSummary: 'Nested loops, geometric patterns & compact algorithms',
-    primaryWorldNumbers: [4],
-    featuredHero: 'hover_drone',
-    accentHex: '#F59E0B',
+    engineType: 'navigation',
+    title: 'Exploration & Skybound Rescue',
+    tagline: 'Guide Explorer Bot and Sky Bird across 3D sunlit terraces, canopy nests, and reactive sensor trails.',
+    conceptsSummary: 'Sequencing, flight rescue, nest delivery, conditionals & autonomous sensors',
+    primaryWorldNumbers: [1, 2, 6],
+    featuredHero: 'sky_bird',
+    accentHex: '#0284C7',
     status: 'live',
   },
   {
     id: 'space_explorer',
-    title: 'Space Explorer',
-    tagline: 'Navigate orbital pads with dynamic counters and sensor branches.',
-    conceptsSummary: 'Variables, counters, coordinate navigation & adaptive sensors',
-    primaryWorldNumbers: [7],
-    featuredHero: 'autonomous_rover',
+    engineType: 'flight',
+    title: 'Rocket Frontier',
+    tagline: 'Pilot Star Rocket through asteroid fields using thrust, boost rings, altitude bands, and fuel cells.',
+    conceptsSummary: 'Flight loops, heading, altitude control & fuel management',
+    primaryWorldNumbers: [3],
+    featuredHero: 'star_rocket',
     accentHex: '#0EA5E9',
     status: 'live',
   },
   {
+    id: 'pattern_planet',
+    engineType: 'pattern',
+    title: 'Pattern Planet',
+    tagline: 'Stamp radiant 3D mosaics using color brushes, shape rules, mirror symmetry, and repeating loops.',
+    conceptsSummary: 'Pattern recognition, symmetry rules & nested repetition',
+    primaryWorldNumbers: [4],
+    featuredHero: 'prism_drone',
+    accentHex: '#F59E0B',
+    status: 'live',
+  },
+  {
+    id: 'builders_bay',
+    engineType: 'construction',
+    title: "Builder's Bay",
+    tagline: 'Command Builder Mech to ground pillars, span canyon bridges, and certify structures with load tests.',
+    conceptsSummary: 'Structural sequencing, grounded supports, loops & load verification',
+    primaryWorldNumbers: [5],
+    featuredHero: 'builder_mech',
+    accentHex: '#14B8A6',
+    status: 'live',
+  },
+  {
     id: 'robot_factory',
-    title: 'Robot Factory',
-    tagline: 'Design reusable procedures to automate complex assembly runs.',
-    conceptsSummary: 'Functions, modular routines & clean abstraction',
-    primaryWorldNumbers: [8],
-    featuredHero: 'explorer_bot',
+    engineType: 'automation',
+    title: 'Factory Frontier & Function City',
+    tagline: 'Automate high-speed conveyor lines with color sensors, assembly arms, counters, and reusable functions.',
+    conceptsSummary: 'Conveyor automation, sensor branching, counters & modular functions',
+    primaryWorldNumbers: [7, 8],
+    featuredHero: 'factory_bot',
     accentHex: '#8B5CF6',
     status: 'live',
   },
   {
     id: 'debugging_arena',
-    title: 'Debugging Arena',
-    tagline: 'Inspect broken programs, trace mistakes, and repair mission logic.',
-    conceptsSummary: 'Error tracing, logic repair & step optimisation',
-    primaryWorldNumbers: [9],
-    featuredHero: 'hover_drone',
+    engineType: 'arcade',
+    title: 'Debugging District & Arcade Studio',
+    tagline: 'Repair multi-engine starter bugs and wire live event-driven arcade games with coins, hazards, and lives.',
+    conceptsSummary: 'Multi-engine debugging, event handlers, score & win conditions',
+    primaryWorldNumbers: [9, 10],
+    featuredHero: 'arcade_hero',
     accentHex: '#EF4444',
     status: 'live',
   },
   {
     id: 'creator_universe',
-    title: 'Creator Universe',
-    tagline: 'Combine every programming concept in multi-mechanic capstones.',
-    conceptsSummary: 'Full-stack algorithmic reasoning & capstone problem solving',
+    engineType: 'creator',
+    title: 'Game Creator Studio',
+    tagline: 'Design, customize, playtest, and save versioned original 3D arcade games to your Student Portfolio.',
+    conceptsSummary: 'Game design briefs, interactive playtesting & iterative versioning',
     primaryWorldNumbers: [10],
-    featuredHero: 'autonomous_rover',
+    featuredHero: 'arcade_hero',
     accentHex: '#B91C1C',
     status: 'live',
   },
@@ -156,11 +230,14 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
   {
     id: 'world-1',
     worldNumber: 1,
-    name: 'Command Centre',
+    name: "Explorer's Launchpad",
     subtitle: 'Sequencing & First Algorithms',
     gameType: 'maze_adventures',
+    engineType: 'navigation',
     theme: 'command_garden',
     defaultHero: 'explorer_bot',
+    characterLabel: 'Explorer Bot',
+    environmentSummary: 'Sunlit floating sky terraces, garden bridges & glowing energy crystals',
     concepts: ['Sequencing', 'Basic instructions', 'Execution order', 'Simple movement'],
     description: 'Master step-by-step instructions and guide Explorer Bot through sunlit garden terraces.',
     levelSlotStart: 1,
@@ -175,13 +252,16 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
   {
     id: 'world-2',
     worldNumber: 2,
-    name: 'Navigation World',
-    subtitle: 'Direction, Keys & Path Planning',
+    name: 'Skybound Rescue',
+    subtitle: 'Canopy Flight, Swooping & Nest Delivery',
     gameType: 'maze_adventures',
+    engineType: 'navigation',
     theme: 'navigation_canyon',
-    defaultHero: 'autonomous_rover',
-    concepts: ['Orientation', 'Path planning', 'Keys & gates', 'Jumping obstacles'],
-    description: 'Plan multi-turn routes across sandstone ridges, collect keys, and unlock sealed gates.',
+    defaultHero: 'sky_bird',
+    characterLabel: 'Sky Bird',
+    environmentSummary: 'Lush canopy islands, sunlit rivers, twigs, lost chicks & woven sanctuary nests',
+    concepts: ['Flight sequencing', 'Orientation', 'Swoop collection', 'Nest delivery'],
+    description: 'Soar over canopy rivers with Sky Bird, swoop down for twigs and chicks, and deliver them safely home.',
     levelSlotStart: 301,
     levelSlotEnd: 600,
     totalLevelSlots: 300,
@@ -194,19 +274,22 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
   {
     id: 'world-3',
     worldNumber: 3,
-    name: 'Loop Kingdom',
-    subtitle: 'Counted Loops & Efficiency',
-    gameType: 'maze_adventures',
+    name: 'Rocket Frontier',
+    subtitle: 'Spaceflight, Fuel & Orbital Loops',
+    gameType: 'space_explorer',
+    engineType: 'flight',
     theme: 'loop_citadel',
-    defaultHero: 'explorer_bot',
-    concepts: ['Repetition', 'Repeat blocks', 'Counted loops', 'Block efficiency'],
-    description: 'Replace long repetitive stacks with crisp repeat loops inside an emerald citadel.',
+    defaultHero: 'star_rocket',
+    characterLabel: 'Star Rocket',
+    environmentSummary: 'Deep starfield sectors, drifting asteroid belts, fuel cells, boost rings & docking pads',
+    concepts: ['Flight loops', 'Altitude bands', 'Fuel management', 'Orbital docking'],
+    description: 'Launch Star Rocket through asteroid sectors using thrust loops, altitude shifts, and fuel cells.',
     levelSlotStart: 601,
     levelSlotEnd: 900,
     totalLevelSlots: 300,
     requiredMasteredFromPrevWorld: 3,
     accentHex: '#0EA5E9',
-    skyTopHex: '#2563EB',
+    skyTopHex: '#1D4ED8',
     skyBottomHex: '#DBEAFE',
     published: true,
   },
@@ -214,31 +297,37 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
     id: 'world-4',
     worldNumber: 4,
     name: 'Pattern Planet',
-    subtitle: 'Nested Loops & Geometric Patterns',
+    subtitle: 'Mosaic Patterns, Symmetry & Nested Loops',
     gameType: 'pattern_planet',
+    engineType: 'pattern',
     theme: 'pattern_archipelago',
-    defaultHero: 'hover_drone',
-    concepts: ['Nested loops', 'Pattern recognition', 'Combined iteration'],
-    description: 'Spot repeating island geometry and nest loops to harvest crystal chains cleanly.',
+    defaultHero: 'prism_drone',
+    characterLabel: 'Prism Drone',
+    environmentSummary: 'Crystalline prism studio boards, glowing symmetry axes & vibrant 3D mosaic tiles',
+    concepts: ['Pattern recognition', 'Mirror symmetry', 'Brush state', 'Repeating loops'],
+    description: 'Program Prism Drone to paint vibrant 3D color-and-shape mosaics with symmetry and compact loops.',
     levelSlotStart: 901,
     levelSlotEnd: 1200,
     totalLevelSlots: 300,
     requiredMasteredFromPrevWorld: 3,
     accentHex: '#F97316',
-    skyTopHex: '#0369A1',
+    skyTopHex: '#7C3AED',
     skyBottomHex: '#FFEDD5',
     published: true,
   },
   {
     id: 'world-5',
     worldNumber: 5,
-    name: 'Logic Island',
-    subtitle: 'Conditionals & Bridge Switches',
-    gameType: 'maze_adventures',
+    name: "Builder's Bay",
+    subtitle: 'Bridge Construction & Structural Load Tests',
+    gameType: 'builders_bay',
+    engineType: 'construction',
     theme: 'logic_island',
-    defaultHero: 'explorer_bot',
-    concepts: ['Conditions', 'Boolean logic', 'Switches & bridges', 'Conditional turns'],
-    description: 'Use path sensors and trigger mechanical drawbridges with smart if-statements.',
+    defaultHero: 'builder_mech',
+    characterLabel: 'Builder Mech',
+    environmentSummary: 'Coastal harbor cliffs, water chasms, steel beams, bridge decks & live load tests',
+    concepts: ['Structural sequencing', 'Grounded pillars', 'Span geometry', 'Load testing'],
+    description: 'Operate Builder Mech to ground pillars, span coastal canyons with steel decks, and pass live load tests.',
     levelSlotStart: 1201,
     levelSlotEnd: 1500,
     totalLevelSlots: 300,
@@ -251,13 +340,16 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
   {
     id: 'world-6',
     worldNumber: 6,
-    name: 'Sensor Safari',
-    subtitle: 'If/Else Branching & Obstacle Detection',
+    name: 'Logic Wilds',
+    subtitle: 'If/Else Sensing & Autonomous Trails',
     gameType: 'maze_adventures',
+    engineType: 'navigation',
     theme: 'sensor_safari',
-    defaultHero: 'autonomous_rover',
-    concepts: ['If/else branching', 'Obstacle sensing', 'Autonomous navigation'],
-    description: 'Program autonomous decision trees that react smoothly to barriers and junctions.',
+    defaultHero: 'hover_drone',
+    characterLabel: 'Hover Drone',
+    environmentSummary: 'Sun-dappled emerald safari trails, ancient switches & reactive path junctions',
+    concepts: ['If/else branching', 'Obstacle sensing', 'Object detection', 'Autonomous navigation'],
+    description: 'Program autonomous decision trees that sense obstacles, items, and branching trails on the fly.',
     levelSlotStart: 1501,
     levelSlotEnd: 1800,
     totalLevelSlots: 300,
@@ -270,32 +362,38 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
   {
     id: 'world-7',
     worldNumber: 7,
-    name: 'Variable City',
-    subtitle: 'Counters & Dynamic Iteration',
-    gameType: 'space_explorer',
+    name: 'Factory Frontier',
+    subtitle: 'Conveyor Belts, Color Sensors & Counters',
+    gameType: 'robot_factory',
+    engineType: 'automation',
     theme: 'variable_city',
-    defaultHero: 'autonomous_rover',
-    concepts: ['Variables', 'Counters', 'Updating values', 'Variable loops'],
-    description: 'Control growing paths and orbital docks by updating numeric counters on the fly.',
+    defaultHero: 'factory_bot',
+    characterLabel: 'Factory Bot',
+    environmentSummary: 'Automated conveyor tracks, laser color scanners, assembly arms & color sorting bins',
+    concepts: ['Factory automation', 'Color sensors', 'Counter loops', 'Zero-misroute sorting'],
+    description: 'Automate busy conveyor belts with color sensors, assembly processing, and counter-controlled batches.',
     levelSlotStart: 1801,
     levelSlotEnd: 2100,
     totalLevelSlots: 300,
     requiredMasteredFromPrevWorld: 2,
     accentHex: '#38BDF8',
-    skyTopHex: '#1D4ED8',
+    skyTopHex: '#0369A1',
     skyBottomHex: '#E0F2FE',
     published: true,
   },
   {
     id: 'world-8',
     worldNumber: 8,
-    name: 'Function Factory',
-    subtitle: 'Reusable Procedures & Modularity',
+    name: 'Function City',
+    subtitle: 'Reusable Subroutines & Modular Pipelines',
     gameType: 'robot_factory',
+    engineType: 'automation',
     theme: 'function_factory',
-    defaultHero: 'explorer_bot',
-    concepts: ['Functions', 'Procedures', 'Reusable routines', 'Abstraction'],
-    description: 'Build reusable robot subroutines once and invoke them across factory corridors.',
+    defaultHero: 'factory_bot',
+    characterLabel: 'Factory Bot',
+    environmentSummary: 'High-tech modular assembly hubs powered by clean reusable function routines',
+    concepts: ['Functions', 'Procedures', 'Reusable sorting', 'Modular pipelines'],
+    description: 'Encapsulate complex factory inspection and sorting cycles into reusable functions across Function City.',
     levelSlotStart: 2101,
     levelSlotEnd: 2400,
     totalLevelSlots: 300,
@@ -309,12 +407,15 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
     id: 'world-9',
     worldNumber: 9,
     name: 'Debugging District',
-    subtitle: 'Tracing Errors & Repairing Programs',
+    subtitle: 'Multi-Engine Diagnostics & Logic Repair',
     gameType: 'debugging_arena',
+    engineType: 'flight',
     theme: 'debugging_district',
-    defaultHero: 'hover_drone',
-    concepts: ['Debugging', 'Tracing execution', 'Fixing broken logic', 'Optimisation'],
-    description: 'Inspect pre-built buggy programs, pinpoint the faulty turn or loop, and ship the fix.',
+    defaultHero: 'autonomous_rover',
+    characterLabel: 'Diagnostic Rover',
+    environmentSummary: 'Cyber diagnostic arena repairing broken flight, mosaic, bridge, and factory code',
+    concepts: ['Debugging', 'Execution tracing', 'Multi-engine repair', 'Optimisation'],
+    description: 'Inspect real broken programs across rockets, mosaics, bridges, and factories to pinpoint and ship clean fixes.',
     levelSlotStart: 2401,
     levelSlotEnd: 2700,
     totalLevelSlots: 300,
@@ -328,18 +429,21 @@ export const CODING_LAB_WORLDS: CodingLabWorldDefinition[] = [
     id: 'world-10',
     worldNumber: 10,
     name: 'Creator Universe',
-    subtitle: 'Capstone Multi-Mechanic Missions',
+    subtitle: 'Interactive Arcade & Game Creator Studio',
     gameType: 'creator_universe',
+    engineType: 'arcade',
     theme: 'creator_universe',
-    defaultHero: 'autonomous_rover',
-    concepts: ['Combined concepts', 'Complex puzzles', 'Capstone algorithms'],
-    description: 'Unite keys, switches, loops, sensors, and functions in flagship studio missions.',
+    defaultHero: 'arcade_hero',
+    characterLabel: 'Arcade Hero',
+    environmentSummary: 'Playable 3D neon arcade arenas & customizable Game Creator Studio with Student Portfolio',
+    concepts: ['Event-driven games', 'Score & lives', 'Game design briefs', 'Portfolio creation'],
+    description: 'Code playable event-driven arcade games, customize arenas, playtest live, and publish projects to your Portfolio.',
     levelSlotStart: 2701,
     levelSlotEnd: 3000,
     totalLevelSlots: 300,
     requiredMasteredFromPrevWorld: 1,
     accentHex: '#B91C1C',
-    skyTopHex: '#1E293B',
+    skyTopHex: '#1E1B4B',
     skyBottomHex: '#DBEAFE',
     published: true,
   },
@@ -2239,14 +2343,17 @@ function buildValidatedProgressiveCurriculum(
 
   for (const lvl of handcrafted) {
     byWorldAndNum.set(`${lvl.worldNumber}:${lvl.levelNumber}`, lvl);
-    const fp = lvl.canonicalFingerprint || computeCanonicalGameplayFingerprint(lvl);
-    globalFingerprints.add(fp);
+    if (!isSpecializedEngineWorld(lvl.worldNumber)) {
+      const fp = lvl.canonicalFingerprint || computeCanonicalGameplayFingerprint(lvl);
+      globalFingerprints.add(fp);
+    }
   }
 
   const publishedLevels: CodingLabLevelDefinition[] = [];
 
   for (const world of CODING_LAB_WORLDS) {
     const wNum = world.worldNumber;
+    const isSpecialized = isSpecializedEngineWorld(wNum);
     let prevId: string | undefined =
       wNum > 1 ? publishedLevels[publishedLevels.length - 1]?.id : undefined;
     let prevArchetype: ChallengeArchetypeId | undefined;
@@ -2256,12 +2363,43 @@ function buildValidatedProgressiveCurriculum(
       const chNum = Math.ceil(lvlNum / LEVELS_PER_CHAPTER);
       const chList = chapterBuckets.get(chNum) || [];
       const existing = byWorldAndNum.get(`${wNum}:${lvlNum}`);
-      if (existing) {
-        publishedLevels.push(existing);
-        chList.push(existing);
+
+      if (isSpecialized) {
+        const levelId = existing ? existing.id : `v2-w${wNum}-c${chNum}-l${lvlNum}`;
+        const specialized = generateSpecializedWorldLevel({
+          world,
+          levelNumber: lvlNum,
+          id: levelId,
+          authoringMethod: existing ? 'handcrafted' : 'procedural_archetype',
+          previousLevelId: prevId,
+        });
+        globalFingerprints.add(
+          specialized.canonicalFingerprint || computeCanonicalGameplayFingerprint(specialized)
+        );
+        publishedLevels.push(specialized);
+        chList.push(specialized);
         chapterBuckets.set(chNum, chList);
-        prevId = existing.id;
-        prevArchetype = existing.archetype;
+        prevId = specialized.id;
+        prevArchetype = specialized.archetype;
+        continue;
+      }
+
+      if (existing) {
+        const actMeta = resolveActAndMilestone(wNum, lvlNum);
+        const enriched: CodingLabLevelDefinition = {
+          ...existing,
+          engineType: existing.engineType || 'navigation',
+          actNumber: actMeta.actNumber,
+          actTitle: actMeta.actTitle,
+          actPhase: actMeta.actPhase,
+          milestoneKind: actMeta.milestoneKind,
+          updatedInRelease: ACTIVE_CURRICULUM_RELEASE_ID,
+        };
+        publishedLevels.push(enriched);
+        chList.push(enriched);
+        chapterBuckets.set(chNum, chList);
+        prevId = enriched.id;
+        prevArchetype = enriched.archetype;
         continue;
       }
 
@@ -2273,20 +2411,261 @@ function buildValidatedProgressiveCurriculum(
         previousArchetype: prevArchetype,
         chapterLevelsSoFar: chList,
       });
+      const actMeta = resolveActAndMilestone(wNum, lvlNum);
+      const enrichedGenerated: CodingLabLevelDefinition = {
+        ...generated,
+        engineType: generated.engineType || 'navigation',
+        actNumber: actMeta.actNumber,
+        actTitle: actMeta.actTitle,
+        actPhase: actMeta.actPhase,
+        milestoneKind: actMeta.milestoneKind,
+        updatedInRelease: ACTIVE_CURRICULUM_RELEASE_ID,
+      };
 
-      publishedLevels.push(generated);
-      chList.push(generated);
+      publishedLevels.push(enrichedGenerated);
+      chList.push(enrichedGenerated);
       chapterBuckets.set(chNum, chList);
-      prevId = generated.id;
-      prevArchetype = generated.archetype;
+      prevId = enrichedGenerated.id;
+      prevArchetype = enrichedGenerated.archetype;
     }
   }
 
   return publishedLevels.sort((a, b) => a.globalLevelNumber - b.globalLevelNumber);
 }
 
+function buildTextChallengeConfigForLevel(
+  level: CodingLabLevelDefinition,
+  mode: ProgrammingMode,
+  referenceCode: string
+): TextChallengeConfig {
+  const refLines = referenceCode.split('\n').filter((l) => l.trim().length > 0);
+  const helperCommands = Array.from(
+    new Set(
+      (level.allowedBlocks || [])
+        .map((bt) => BLOCK_METADATA_REGISTRY[bt]?.codeSignature)
+        .filter((sig): sig is string => Boolean(sig))
+    )
+  ).slice(0, 8);
+
+  const hasLoop = refLines.some((l) => /^(for |while )/.test(l.trim()));
+
+  if (mode === 'text_challenge') {
+    return {
+      scaffoldKind: 'independent_script',
+      prompt: `Write a clean Python-style program to complete "${level.title}". Use only the allowed commands below.`,
+      starterCode: `# ${level.title}\n# Write your commands below (indent loops & conditions by 2 spaces)\n`,
+      helperCommands,
+      patternNote: 'Remember how visual blocks map to clean lines and 2-space indentation.',
+      referenceCode,
+    };
+  }
+
+  if (mode === 'text_transfer') {
+    const firstLine = refLines[0] || 'move_forward()';
+    return {
+      scaffoldKind: 'fill_blank',
+      prompt: `Translate the pattern you mastered in visual blocks into code for "${level.title}". Complete the remaining lines.`,
+      starterCode: `# Complete this program to reach the goal\n${firstLine}\n# Add the next commands below:\n`,
+      helperCommands,
+      patternNote: 'Each visual block you used earlier matches one clean line of code here.',
+      referenceCode,
+    };
+  }
+
+  // guided_text
+  if (hasLoop && refLines.length >= 2) {
+    const loopLineIdx = refLines.findIndex((l) => /^(for |while )/.test(l.trim()));
+    const beforeLoop = refLines.slice(0, loopLineIdx + 1);
+    return {
+      scaffoldKind: 'complete_loop',
+      prompt: `Complete the indented steps inside the loop so your hero finishes "${level.title}".`,
+      starterCode: `${beforeLoop.join('\n')}\n  # Add the indented steps inside this loop\n`,
+      helperCommands,
+      patternNote: 'Notice the colon ":" at the end of the loop line and 2 spaces of indentation underneath.',
+      referenceCode,
+    };
+  }
+
+  // Fill in the final 1-2 lines of a working script
+  const keepCount = Math.max(1, refLines.length - Math.min(2, Math.max(1, Math.floor(refLines.length / 2))));
+  const prefixLines = refLines.slice(0, keepCount);
+  return {
+    scaffoldKind: 'fill_blank',
+    prompt: `This starter code gets your hero partway there. Add the final lines to complete "${level.title}".`,
+    starterCode: `${prefixLines.join('\n')}\n# Finish the remaining steps below:\n`,
+    helperCommands,
+    patternNote: 'Remember this pattern: one command per line, executed from top to bottom.',
+    referenceCode,
+  };
+}
+
+function resolveProgressiveProgrammingMode(
+  seqNum: number,
+  worldNumber: number,
+  levelInChapter: number
+): ProgrammingMode {
+  // Levels 1..99 (World 1 Levels 1-99) stay 100% visual-only so young & current learners
+  // experience zero disruption (highest-performing students are around Level 38).
+  if (seqNum < PROGRESSIVE_TEXT_MILESTONE_START) {
+    return 'visual_only';
+  }
+  // Milestone 100 (World 1, Level 100): first code reveal bridge!
+  if (seqNum === PROGRESSIVE_TEXT_MILESTONE_START) {
+    return 'visual_with_code_reveal';
+  }
+
+  // Worlds 2–3 (Milestones 101–300): frequent code reveals + gentle guided text + alternating visual mastery
+  if (worldNumber <= 3) {
+    const pattern: ProgrammingMode[] = [
+      'visual_with_code_reveal', // 1
+      'visual_mastery',          // 2
+      'guided_text',             // 3
+      'visual_with_code_reveal', // 4
+      'guided_text',             // 5
+      'visual_mastery',          // 6
+      'guided_text',             // 7
+      'visual_with_code_reveal', // 8
+      'text_transfer',           // 9
+      'visual_with_code_reveal', // 10 (Chapter Mastery)
+    ];
+    return pattern[(levelInChapter - 1) % pattern.length];
+  }
+
+  // Worlds 4–6 (Milestones 301–600): balanced visual mastery, code reveal, guided text, transfer, and early text challenges
+  if (worldNumber <= 6) {
+    const pattern: ProgrammingMode[] = [
+      'visual_with_code_reveal', // 1
+      'guided_text',             // 2
+      'visual_mastery',          // 3
+      'text_transfer',           // 4
+      'visual_with_code_reveal', // 5
+      'guided_text',             // 6
+      'text_challenge',          // 7
+      'visual_mastery',          // 8
+      'text_transfer',           // 9
+      'visual_with_code_reveal', // 10
+    ];
+    return pattern[(levelInChapter - 1) % pattern.length];
+  }
+
+  // Worlds 7–10 (Milestones 601–1000): stronger independent text fluency while retaining visual mastery & code-reveal capstones
+  const pattern: ProgrammingMode[] = [
+    'visual_with_code_reveal', // 1
+    'text_transfer',           // 2
+    'text_challenge',          // 3
+    'visual_mastery',          // 4
+    'guided_text',             // 5
+    'text_challenge',          // 6
+    'visual_with_code_reveal', // 7
+    'text_transfer',           // 8
+    'text_challenge',          // 9
+    'visual_with_code_reveal', // 10
+  ];
+  return pattern[(levelInChapter - 1) % pattern.length];
+}
+
+function expandAllowedBlocksForProgressiveWorld(
+  lvl: CodingLabLevelDefinition
+): CodingLabBlockType[] {
+  // Never mutate handcrafted foundation levels, early World 1 beginner toolboxes, or specialized non-maze engines
+  if (
+    lvl.authoringMethod === 'handcrafted' ||
+    lvl.worldNumber === 1 ||
+    (lvl.engineType && lvl.engineType !== 'navigation') ||
+    Boolean(lvl.birdRescueConfig)
+  ) {
+    return lvl.allowedBlocks;
+  }
+  const extra: CodingLabBlockType[] = [];
+  if (lvl.worldNumber >= 2) {
+    extra.push('move_backward', 'face_direction', 'turn_degrees');
+  }
+  if (lvl.worldNumber >= 5) {
+    extra.push('while_path_ahead', 'while_path_blocked');
+  }
+  if (lvl.worldNumber >= 6) {
+    extra.push('if_logic_sensor');
+  }
+  if (lvl.worldNumber >= 7 && lvl.allowedBlocks.includes('set_counter')) {
+    extra.push('if_counter_compare');
+  }
+  return Array.from(new Set([...lvl.allowedBlocks, ...extra]));
+}
+
+function enrichProgressiveTextMetadata(
+  sortedLevels: CodingLabLevelDefinition[]
+): CodingLabLevelDefinition[] {
+  return sortedLevels.map((rawLvl, idx) => {
+    const seqNum = idx + 1;
+    const levelInChapter = ((rawLvl.levelNumber - 1) % LEVELS_PER_CHAPTER) + 1;
+    const allowedBlocks = expandAllowedBlocksForProgressiveWorld(rawLvl);
+    const lvl: CodingLabLevelDefinition =
+      allowedBlocks === rawLvl.allowedBlocks
+        ? rawLvl
+        : {
+            ...rawLvl,
+            allowedBlocks,
+            canonicalFingerprint: computeCanonicalGameplayFingerprint({
+              ...rawLvl,
+              allowedBlocks,
+            }),
+          };
+
+    let mode = resolveProgressiveProgrammingMode(seqNum, lvl.worldNumber, levelInChapter);
+    const primaryConcept =
+      lvl.concepts?.[0] || lvl.conceptsTaught?.[0] || lvl.stageGroup || 'Algorithmic Thinking';
+
+    const isInteractiveText =
+      mode === 'guided_text' || mode === 'text_transfer' || mode === 'text_challenge';
+
+    let textChallengeConfig: TextChallengeConfig | undefined;
+    if (isInteractiveText) {
+      if (lvl.referenceSolutionAst) {
+        const generated = generatePythonLikeCodeFromAst(lvl.referenceSolutionAst);
+        const parsed = parsePythonLikeCodeToAst(generated.code, lvl.allowedBlocks);
+        const exec = parsed.ok ? executeCodingLabProgram(lvl, parsed.ast) : null;
+        if (parsed.ok && exec?.passed) {
+          textChallengeConfig = buildTextChallengeConfigForLevel(lvl, mode, generated.code);
+        } else {
+          // Safe fallback: never publish a text challenge whose reference code cannot pass
+          mode = 'visual_with_code_reveal';
+        }
+      } else {
+        // Handcrafted levels without stored referenceSolutionAst remain visual with code reveal
+        mode = 'visual_with_code_reveal';
+      }
+    }
+
+    const transitionNote =
+      seqNum === PROGRESSIVE_TEXT_MILESTONE_START
+        ? 'Milestone 100 unlocked: completing this mission reveals how your visual blocks translate into real Python-inspired code.'
+        : mode === 'visual_with_code_reveal'
+          ? 'Solve with visual blocks, then inspect the real Python-style code your program generated.'
+          : mode === 'guided_text'
+            ? 'Guided Text Mode: edit and complete the starter Python-style code.'
+            : mode === 'text_transfer'
+              ? 'Code Transfer: turn the visual pattern you practiced into clean text commands.'
+              : mode === 'text_challenge'
+                ? 'Independent Text Challenge: write clean Python-style commands to solve the maze.'
+                : mode === 'visual_mastery'
+                  ? 'Visual Mastery: strengthen algorithmic structure with blocks before the next text challenge.'
+                  : undefined;
+
+    return {
+      ...lvl,
+      curriculumSequenceNumber: seqNum,
+      programmingMode: mode,
+      programmingConcept: primaryConcept,
+      transitionNote,
+      ...(textChallengeConfig ? { textChallengeConfig } : {}),
+    };
+  });
+}
+
 export const ALL_BUILTIN_CODING_LAB_LEVELS: CodingLabLevelDefinition[] =
-  buildValidatedProgressiveCurriculum(CORE_HANDCRAFTED_CODING_LAB_LEVELS);
+  enrichProgressiveTextMetadata(
+    buildValidatedProgressiveCurriculum(CORE_HANDCRAFTED_CODING_LAB_LEVELS)
+  );
 
 const BUILTIN_LEVEL_BY_ID_MAP = new Map<string, CodingLabLevelDefinition>(
   ALL_BUILTIN_CODING_LAB_LEVELS.map((lvl) => [lvl.id, lvl])

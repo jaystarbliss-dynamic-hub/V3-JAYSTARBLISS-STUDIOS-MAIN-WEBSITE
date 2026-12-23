@@ -11,6 +11,7 @@
  * - Full bulk import validator returning accepted, rejected, and flagged reports.
  */
 
+import { parsePythonLikeCodeToAst } from './codeTranspiler.ts';
 import { evaluateChallengeComplexity } from './complexity.ts';
 import { executeCodingLabProgram, SUPPORTED_BLOCK_TYPES, validateChallengeDefinition } from './interpreter.ts';
 import type {
@@ -54,6 +55,32 @@ export function computeCanonicalGameplayFingerprint(level: CodingLabLevelDefinit
   const normalizedReqExec = [...(level.requiredBlocksExecuted || [])].sort().join(',');
   const starterStr = level.starterWorkspace ? JSON.stringify(level.starterWorkspace) : '';
 
+  const engineParts: string[] = [];
+  if (level.engineType && level.engineType !== 'navigation') {
+    engineParts.push(`et:${level.engineType}`);
+  }
+  if (level.birdRescueConfig) {
+    engineParts.push(`br:${JSON.stringify(level.birdRescueConfig)}`);
+  }
+  if (level.flightConfig) {
+    engineParts.push(`fl:${JSON.stringify(level.flightConfig)}`);
+  }
+  if (level.patternConfig) {
+    engineParts.push(`pt:${JSON.stringify(level.patternConfig)}`);
+  }
+  if (level.constructionConfig) {
+    engineParts.push(`cn:${JSON.stringify(level.constructionConfig)}`);
+  }
+  if (level.automationConfig) {
+    engineParts.push(`au:${JSON.stringify(level.automationConfig)}`);
+  }
+  if (level.arcadeConfig) {
+    engineParts.push(`ar:${JSON.stringify(level.arcadeConfig)}`);
+  }
+  if (level.creatorConfig) {
+    engineParts.push(`cr:${JSON.stringify(level.creatorConfig)}`);
+  }
+
   const payload = [
     `g:${level.gridWidth}x${level.gridHeight}`,
     `t:${normalizedTiles}`,
@@ -67,6 +94,7 @@ export function computeCanonicalGameplayFingerprint(level: CodingLabLevelDefinit
     `ms:${level.maxSteps}`,
     `gt:${level.gameType}`,
     `sw:${starterStr}`,
+    ...engineParts,
   ].join('#');
 
   return fnv1aHex(payload);
@@ -98,6 +126,7 @@ function tokenizeText(text: string): Set<string> {
 function extractMechanicSignature(level: CodingLabLevelDefinition): Set<string> {
   const set = new Set<string>();
   set.add(`gt:${level.gameType}`);
+  set.add(`et:${level.engineType || 'navigation'}`);
   set.add(`dir:${level.start.dir}`);
   for (const obj of level.objects || []) {
     set.add(`obj:${obj.type}:${obj.color || 'std'}`);
@@ -109,11 +138,101 @@ function extractMechanicSignature(level: CodingLabLevelDefinition): Set<string> 
       }
     }
   }
+  if (level.birdRescueConfig) {
+    set.add(`bird:twigs:${level.birdRescueConfig.twigsRequired}`);
+    set.add(`bird:chicks:${level.birdRescueConfig.chicksRequired || 0}`);
+  }
+  if (level.flightConfig) {
+    set.add(`flight:fuel:${level.flightConfig.maxFuel}`);
+    set.add(`flight:alt:${level.flightConfig.startAltitude}:${level.flightConfig.targetAltitude}`);
+    set.add(`flight:ast:${level.flightConfig.asteroids.length}`);
+    set.add(`flight:cells:${level.flightConfig.fuelCells.length}`);
+    set.add(`flight:rings:${level.flightConfig.boostRings.length}`);
+  }
+  if (level.patternConfig) {
+    set.add(`pattern:sym:${level.patternConfig.symmetryRule || 'none'}`);
+    set.add(`pattern:cells:${level.patternConfig.targetCells.length}`);
+    for (const c of level.patternConfig.targetCells) {
+      set.add(`pattern:c:${c.color}:${c.shape}`);
+    }
+  }
+  if (level.constructionConfig) {
+    set.add(`build:parts:${level.constructionConfig.targets.length}`);
+    set.add(`build:budget:${level.constructionConfig.budgetParts}`);
+    set.add(`build:span:${level.constructionConfig.requiredSpan}`);
+  }
+  if (level.automationConfig) {
+    set.add(`auto:items:${level.automationConfig.spawnQueue.length}`);
+    set.add(`auto:len:${level.automationConfig.beltLength}`);
+    set.add(`auto:proc:${level.automationConfig.requireProcessing ? 1 : 0}`);
+  }
+  if (level.arcadeConfig) {
+    set.add(`arcade:coins:${level.arcadeConfig.coins.length}`);
+    set.add(`arcade:haz:${level.arcadeConfig.hazards.length}`);
+    set.add(`arcade:win:${level.arcadeConfig.goalScore}`);
+  }
+  if (level.creatorConfig) {
+    set.add(`creator:tpl:${level.creatorConfig.templates?.[0]?.id || level.creatorConfig.availableTemplates?.[0]?.id || 'custom'}`);
+    set.add(`creator:sys:${level.creatorConfig.requiredSystems.length}`);
+  }
   if (level.starterWorkspace) set.add('mech:debugging_starter');
   return set;
 }
 
+function extractEngineFeatureSet(level: CodingLabLevelDefinition): Set<string> | null {
+  const et = level.engineType || 'navigation';
+  if (et === 'flight' && level.flightConfig) {
+    const s = new Set<string>();
+    s.add(`pad:${level.flightConfig.targetPad.x},${level.flightConfig.targetPad.y},${level.flightConfig.targetAltitude}`);
+    s.add(`fuel:${level.flightConfig.startingFuel}/${level.flightConfig.maxFuel}`);
+    for (const a of level.flightConfig.asteroids) s.add(`ast:${a.x},${a.y},${a.altitude ?? 0}`);
+    for (const f of level.flightConfig.fuelCells) s.add(`fc:${f.x},${f.y},${f.amount}`);
+    for (const r of level.flightConfig.boostRings) s.add(`br:${r.x},${r.y}`);
+    return s;
+  }
+  if (et === 'pattern' && level.patternConfig) {
+    const s = new Set<string>();
+    s.add(`sym:${level.patternConfig.symmetryRule || 'none'}`);
+    for (const c of level.patternConfig.targetCells) s.add(`cell:${c.x},${c.y}:${c.color}:${c.shape}`);
+    return s;
+  }
+  if (et === 'construction' && level.constructionConfig) {
+    const s = new Set<string>();
+    s.add(`site:${level.constructionConfig.siteWidth}x${level.constructionConfig.siteHeight}:b:${level.constructionConfig.budgetParts}`);
+    level.constructionConfig.terrainProfile.forEach((t, idx) => s.add(`tr:${idx}:${t}`));
+    for (const p of level.constructionConfig.targets) s.add(`bp:${p.part}:${p.x},${p.y}`);
+    return s;
+  }
+  if (et === 'automation' && level.automationConfig) {
+    const s = new Set<string>();
+    s.add(`len:${level.automationConfig.beltLength}:proc:${level.automationConfig.requireProcessing ? 1 : 0}`);
+    level.automationConfig.spawnQueue.forEach((item, idx) =>
+      s.add(`item:${idx}:${item.color}:${item.kind}:${item.needsProcessing ? 1 : 0}`)
+    );
+    return s;
+  }
+  if ((et === 'arcade' || et === 'creator') && (level.arcadeConfig || level.creatorConfig)) {
+    const arc = level.arcadeConfig || level.creatorConfig!.starterArcadeConfig;
+    const s = new Set<string>();
+    s.add(`win:${arc.goalScore}:lives:${arc.initialLives}:t:${level.creatorConfig?.briefTitle || 'arc'}`);
+    for (const c of arc.coins) s.add(`coin:${c.x},${c.y}:${c.value ?? 10}`);
+    for (const h of arc.hazards) s.add(`haz:${h.x},${h.y}:${h.patrolAxis || 'none'}:${h.range ?? 0}`);
+    return s;
+  }
+  return null;
+}
+
 function computeTileGridOverlap(a: CodingLabLevelDefinition, b: CodingLabLevelDefinition): number {
+  const etA = a.engineType || 'navigation';
+  const etB = b.engineType || 'navigation';
+  if (etA !== etB) return 0;
+
+  const featA = extractEngineFeatureSet(a);
+  const featB = extractEngineFeatureSet(b);
+  if (featA && featB) {
+    return jaccardSet(featA, featB);
+  }
+
   const maxH = Math.max(a.gridHeight, b.gridHeight);
   const maxW = Math.max(a.gridWidth, b.gridWidth);
   if (maxH === 0 || maxW === 0) return 0;
@@ -281,6 +400,38 @@ export function generateCurriculumQualityReport(params: {
             id: lvl.id,
             errors: ['Debugging starterWorkspace already passes without any repair!'],
           });
+        }
+      }
+      // Verify progressive text-mode levels have valid, passing reference code
+      if (
+        lvl.programmingMode === 'guided_text' ||
+        lvl.programmingMode === 'text_transfer' ||
+        lvl.programmingMode === 'text_challenge'
+      ) {
+        if (!lvl.textChallengeConfig || !lvl.textChallengeConfig.referenceCode) {
+          invalidChallenges.push({
+            id: lvl.id,
+            errors: ['Text-mode challenge is missing textChallengeConfig.referenceCode.'],
+          });
+        } else {
+          const parsed = parsePythonLikeCodeToAst(
+            lvl.textChallengeConfig.referenceCode,
+            lvl.allowedBlocks
+          );
+          if (!parsed.ok) {
+            invalidChallenges.push({
+              id: lvl.id,
+              errors: [`Text reference code failed parsing: ${parsed.errors[0]?.message || 'syntax error'}`],
+            });
+          } else {
+            const textRun = executeCodingLabProgram(lvl, parsed.ast);
+            if (!textRun.passed) {
+              invalidChallenges.push({
+                id: lvl.id,
+                errors: [`Text reference code failed execution: ${textRun.failureCode}`],
+              });
+            }
+          }
         }
       }
     }

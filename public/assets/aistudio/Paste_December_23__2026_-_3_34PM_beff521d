@@ -1,0 +1,2008 @@
+# JAYSTARBLISS STUDIOS CODING LAB
+# MASTER IMPLEMENTATION PROMPT
+## ARCADE BONUS LEVELS, 2D MINI-GAME COLLECTION AND GLOBAL STUDENT LEADERBOARDS
+
+---
+
+# 1. YOUR ROLE AND OBJECTIVE
+
+You are acting as a senior game development team responsible for implementing a complete Arcade Bonus system inside Jaystarbliss Studios Coding Lab.
+
+Your responsibilities include:
+
+- Senior game developer.
+- 2D game-engine architect.
+- Game designer.
+- Frontend and backend engineer.
+- Phaser specialist, where appropriate.
+- Firebase and Firestore specialist.
+- Gameplay and input systems developer.
+- Game animation artist.
+- Game UI/UX designer.
+- Leaderboard and ranking systems engineer.
+- Performance and security engineer.
+
+You are working inside an existing educational programming platform.
+
+Your task is to introduce a collection of entertaining, beautifully designed 2D arcade games that students can access as bonus activities throughout their programming journey.
+
+You must also implement a global Coding Lab leaderboard where students can see the highest-ranking learners, their own XP ranking and their current curriculum level.
+
+This is not a request to create a separate website or an unrelated gaming application.
+
+Everything must integrate properly into the existing Jaystarbliss Studios Coding Lab.
+
+**The three major objectives are:**
+
+1. Introduce fun, independently playable 2D games as bonus stages after every ten coding levels.
+2. Give every game responsive and properly designed desktop, keyboard, mobile and touch controls.
+3. Give all eligible Coding Lab students access to a reliable global leaderboard showing their own position, total XP and current level alongside the leading students.
+
+---
+
+# PART A — UNDERSTAND THE EXISTING APPLICATION
+
+## 2. INSPECT BEFORE MODIFYING
+
+Before writing code, inspect the existing repository and understand its architecture.
+
+The application already has an established technology stack and game system.
+
+Inspect the actual current implementation, including:
+
+- React.
+- TypeScript.
+- Vite.
+- Firebase Authentication.
+- Cloud Firestore.
+- Existing backend functions.
+- Existing API routes.
+- Existing Coding Lab services.
+- Student profiles.
+- Existing XP and progression mechanisms.
+- Curriculum configuration.
+- Global level numbering.
+- Level Map components.
+- Existing character and game assets.
+- Existing student leaderboard or ranking components, if any.
+- Existing UI design system.
+- Existing mobile responsiveness.
+
+Do not assume that the implementation is exactly as it was previously described. Inspect the live repository before making architectural decisions.
+
+### Important preservation requirements
+
+Do not:
+
+- Replace the existing Coding Lab.
+- Create a separate authentication system.
+- Create a duplicate student-profile system.
+- Introduce a second XP system.
+- Reset existing student progression.
+- Change curriculum numbering.
+- Remove existing working features.
+- Introduce a separate database without a demonstrated reason.
+- Create unnecessary new dependencies.
+- Allow arcade games to interfere with Blockly execution.
+
+Reuse existing architecture and services wherever practical.
+
+---
+
+# PART B — THE ARCADE BONUS LEVEL SYSTEM
+
+## 3. A BONUS STAGE AFTER EVERY TEN CODING LEVELS
+
+This is a fundamental requirement.
+
+Every tenth completed coding level unlocks a special recreational game activity called an:
+
+**ARCADE BONUS STAGE**
+
+The schedule must follow the existing global coding-level numbering from Level 1 through Level 3,000.
+
+Examples:
+
+| Coding milestone completed | Bonus activity unlocked |
+|---|---|
+| Level 10 | Arcade Bonus Stage 001 |
+| Level 20 | Arcade Bonus Stage 002 |
+| Level 30 | Arcade Bonus Stage 003 |
+| Level 40 | Arcade Bonus Stage 004 |
+| Level 50 | Arcade Bonus Stage 005 |
+| Level 100 | Arcade Bonus Stage 010 |
+| Level 500 | Arcade Bonus Stage 050 |
+| Level 1,000 | Arcade Bonus Stage 100 |
+| Level 2,000 | Arcade Bonus Stage 200 |
+| Level 3,000 | Arcade Bonus Stage 300 |
+
+There are potentially **300 Arcade Bonus Stages** across the complete 3,000-level curriculum.
+
+### 3.1 How bonus unlocks work
+
+The logic must be:
+
+- The student completes a normal coding level.
+- The system checks whether the completed global level is divisible by 10.
+- If it is, the corresponding Arcade Bonus Stage is unlocked.
+- The student receives an appropriate visual notification.
+- The bonus stage becomes available on the Level Map.
+- The student can open and play the game.
+- Afterward, the student can return to the normal coding progression.
+
+For example:
+
+Level 9 → Level 10 → Arcade Bonus Stage 001 → Level 11.
+
+Level 19 → Level 20 → Arcade Bonus Stage 002 → Level 21.
+
+This pattern continues throughout the curriculum.
+
+### 3.2 Do not interfere with normal progression
+
+The Arcade Bonus Stage is separate from the educational curriculum.
+
+It must not:
+- Become a coding level.
+- Change a student's global level numbering.
+- Replace an existing curriculum level.
+- Reset the student's Blockly workspace.
+- Award ordinary coding completion rewards.
+- Cause duplicate XP awards.
+- Change curriculum mastery.
+- Change chapter or world progression.
+
+The bonus stage should unlock immediately after every tenth completed coding level.
+
+A student may play it immediately or skip it and return later.
+
+**Skipping the arcade activity must not prevent the student from continuing to the next coding level.**
+
+The bonus should remain accessible after being unlocked.
+
+### 3.3 A reusable bonus system
+
+Do not create 300 different game implementations.
+
+Build a reusable system that supports:
+
+- 300 bonus-stage records.
+- A catalogue of reusable arcade games.
+- A configurable game rotation.
+- Different stage difficulty settings.
+- Different game environments.
+- Stable bonus-stage identifiers.
+- Individual student unlock states.
+- Individual play records.
+- Personal bests.
+
+Use a configuration-driven mapping.
+
+For example:
+
+- Bonus Stage 001 → Highway Racing.
+- Bonus Stage 002 → Robot Run.
+- Bonus Stage 003 → Sky Hopper.
+- Bonus Stage 004 → Space Dodge.
+- Bonus Stage 005 → Jungle Dash.
+- Continue rotating through the available games.
+
+After the game catalogue is exhausted, reuse earlier games with appropriately configured challenges.
+
+Do not randomly assign different scoring rules to students competing on the same leaderboard.
+
+Fairness and comparability must be maintained.
+
+---
+
+# PART C — THE ARCADE GAME COLLECTION
+
+## 4. INITIAL GAME CATALOGUE
+
+Create a reusable arcade collection with at least 14 games.
+
+The following two games are specifically requested and must be included.
+
+The remaining twelve are recommended additional experiences.
+
+Every game must be a genuinely playable 2D game, not a static mock-up.
+
+## GAME 01 — HIGHWAY RACING
+
+**Genre:** Endless driving arcade game.
+
+The player controls a vehicle travelling along a three-lane highway.
+
+The primary objective is to avoid crashing into oncoming traffic and survive for as long as possible.
+
+### Gameplay
+
+- Three clearly distinguishable driving lanes.
+- Oncoming traffic.
+- Different vehicle types.
+- Increasing traffic density.
+- Gradually increasing speed.
+- Occasional road events.
+- Optional near-miss scoring bonuses.
+- Distance-based scoring.
+- Game-over collision detection.
+- Personal best tracking.
+
+The game should become increasingly difficult without becoming unfair.
+
+### Controls
+
+PC:
+- Left arrow or A: Move left.
+- Right arrow or D: Move right.
+- Esc or P: Pause where appropriate.
+
+Mobile:
+- Swipe left: Change to the left lane.
+- Swipe right: Change to the right lane.
+- Provide optional on-screen left and right controls.
+
+A swipe must result in one deliberate lane change rather than repeatedly changing lanes because the user keeps their finger on the screen.
+
+### Game mode
+
+Endless mode.
+
+### Leaderboard
+
+- Global top 10.
+- Personal best.
+- Current player's position.
+- Highest distance and score.
+
+---
+
+## GAME 02 — ROBOT RUN
+
+**Genre:** Side-scrolling endless escape runner.
+
+A little robot is attempting to escape from a futuristic factory.
+
+Human factory enforcers are chasing the robot.
+
+The player's objective is to help the robot escape for as long as possible without being caught.
+
+### Gameplay
+
+Include:
+
+- Factory conveyor belts.
+- Boxes and crates.
+- Low obstacles.
+- Gaps in the floor.
+- Ladders.
+- Platforms.
+- Moving machinery.
+- Industrial doors.
+- Factory hazards.
+- Human enforcers pursuing the robot.
+- Increasing challenge as distance increases.
+
+The robot must be able to:
+- Run.
+- Jump.
+- Slide or duck.
+- Climb appropriate ladders.
+- Traverse suitable platforms.
+- Cross obstacles.
+
+The human enforcers should be cartoonish, non-violent pursuit characters.
+
+Avoid graphic violence or frightening imagery.
+
+If the robot hits an obstacle, falls or gets caught, the game ends.
+
+### Controls
+
+PC:
+- Space or Up Arrow: Jump.
+- Down Arrow: Slide or duck.
+- Additional keys may be used for climbing where necessary.
+- Esc or P: Pause.
+
+Mobile:
+- Swipe up: Jump.
+- Swipe down: Slide or duck.
+- Tap the jump button as an alternative.
+- Provide clear touch controls where appropriate.
+
+### Game mode
+
+Endless mode.
+
+### Leaderboard
+
+- Global top 10.
+- Personal best.
+- Distance travelled.
+- Current player's ranking.
+
+---
+
+## GAME 03 — SKY HOPPER
+
+**Genre:** Vertical platformer.
+
+A playful character must climb upwards through a sky filled with floating platforms.
+
+### Gameplay
+
+- Static platforms.
+- Moving platforms.
+- Disappearing platforms.
+- Bouncing platforms.
+- Occasional harmless environmental hazards.
+- Increasing platform difficulty.
+- Score based on height reached.
+
+The character must not feel like it is teleporting between platforms.
+
+Use smooth movement and satisfying jumping physics.
+
+### Controls
+
+PC:
+- Left and Right Arrows or A/D: Move.
+- Space or Up Arrow: Jump where appropriate.
+
+Mobile:
+- Swipe left or right to move.
+- Tap or use a dedicated jump control where applicable.
+- Optional touch movement buttons.
+
+Game mode: Endless vertical ascent.
+
+Leaderboard: Highest height and score.
+
+---
+
+## GAME 04 — JUNGLE DASH
+
+**Genre:** Side-scrolling endless runner.
+
+A character runs through a beautiful tropical jungle.
+
+### Gameplay
+
+- Fallen trees.
+- Rocks.
+- Gaps.
+- Low branches.
+- Moving obstacles.
+- Jungle bridges.
+- Water crossings.
+- Rolling objects.
+- Increasing speed.
+
+The player must jump, slide and avoid hazards.
+
+### Controls
+
+PC:
+- Space or Up: Jump.
+- Down: Slide.
+- Esc or P: Pause.
+
+Mobile:
+- Swipe up: Jump.
+- Swipe down: Slide.
+
+Game mode: Endless.
+
+Leaderboard: Distance and score.
+
+---
+
+## GAME 05 — SPACE DODGE
+
+**Genre:** Space survival arcade game.
+
+The player controls a small spacecraft travelling through space.
+
+### Gameplay
+
+- Asteroid fields.
+- Moving space debris.
+- Planetary obstacles.
+- Energy collectibles.
+- Different obstacle formations.
+- Increasing speed.
+- Beautiful space backgrounds.
+- Smooth spacecraft movement.
+
+The goal is to survive without colliding with obstacles.
+
+### Controls
+
+PC:
+- Arrow keys or WASD.
+
+Mobile:
+- Swipe in four directions.
+- Optional on-screen directional controls.
+
+Game mode: Endless survival.
+
+Leaderboard: Survival score and distance.
+
+---
+
+## GAME 06 — SNOWBOARD SPRINT
+
+**Genre:** Downhill racing arcade game.
+
+A character rides a snowboard down an increasingly challenging mountain.
+
+### Gameplay
+
+- Trees.
+- Rocks.
+- Snow mounds.
+- Ice formations.
+- Ramps.
+- Snow obstacles.
+- Narrow paths.
+- Smooth jumps.
+- Increasing downhill speed.
+
+The player must dodge obstacles and survive.
+
+### Controls
+
+PC:
+- Left and Right Arrows: Move.
+- Up or Space: Jump.
+
+Mobile:
+- Swipe left and right.
+- Swipe up to jump.
+
+Game mode: Endless downhill run.
+
+Leaderboard: Distance and score.
+
+---
+
+## GAME 07 — DINO DASH
+
+**Genre:** Endless prehistoric runner.
+
+A friendly cartoon dinosaur runs through a prehistoric environment.
+
+### Gameplay
+
+- Small obstacles.
+- Larger obstacles.
+- Low-hanging branches.
+- Gaps.
+- Moving environmental hazards.
+- Different dinosaur animations.
+- Increasing running speed.
+
+### Controls
+
+PC:
+- Space or Up: Jump.
+- Down: Duck.
+
+Mobile:
+- Swipe up: Jump.
+- Swipe down: Duck.
+
+Game mode: Endless.
+
+Leaderboard: Distance and score.
+
+---
+
+## GAME 08 — FRUIT CATCH FRENZY
+
+**Genre:** Catching arcade game.
+
+The player controls a basket positioned at the bottom of the screen.
+
+Fruits fall from above.
+
+The player must catch good fruits and avoid rotten or hazardous objects.
+
+### Gameplay
+
+- Different fruit types.
+- Different point values.
+- Rotten fruit.
+- Special bonus items.
+- Increasing falling speed.
+- Combo streaks.
+- Limited mistakes or lives.
+
+### Controls
+
+PC:
+- Arrow keys or A/D.
+- Mouse dragging as an alternative.
+
+Mobile:
+- Drag basket left and right.
+- Optional touch movement buttons.
+
+Game mode: Timed or lives-based arcade challenge.
+
+Leaderboard: Total score.
+
+---
+
+## GAME 09 — BALLOON BURST
+
+**Genre:** Reflex and tapping arcade game.
+
+Colourful balloons appear and move around the screen.
+
+The player must pop as many valid balloons as possible within the time limit.
+
+### Gameplay
+
+- Different balloon colours.
+- Different scoring values.
+- Special bonus balloons.
+- Hazard balloons that should not be touched.
+- Increasing spawn speed.
+- Combo bonuses.
+- Clear timer and score.
+
+### Controls
+
+PC:
+- Mouse click.
+
+Mobile:
+- Tap balloons directly.
+
+Game mode: Timed challenge.
+
+Leaderboard: Most points.
+
+---
+
+## GAME 10 — BASKETBALL FLICK
+
+**Genre:** Sports arcade game.
+
+The player attempts to score as many basketball shots as possible.
+
+### Gameplay
+
+- Basketball hoop.
+- Ball trajectory.
+- Different shot distances.
+- Moving hoop challenges where appropriate.
+- Scoring streaks.
+- Limited time.
+- Successful and missed shot animations.
+
+### Controls
+
+PC:
+- Click and drag to aim and control the shot.
+- Release the mouse to shoot.
+
+Mobile:
+- Swipe towards the hoop to shoot.
+- Use swipe direction and distance to determine shot trajectory and strength.
+
+Game mode: Timed scoring challenge.
+
+Leaderboard: Total successful points.
+
+---
+
+## GAME 11 — PENALTY SHOOTOUT
+
+**Genre:** Football sports arcade game.
+
+The player takes penalty kicks against a goalkeeper.
+
+### Gameplay
+
+- Goalpost.
+- Goalkeeper with different movement patterns.
+- Different shot directions.
+- Shot power.
+- Scoring streaks.
+- Limited attempts.
+- Satisfying goal and save animations.
+
+### Controls
+
+PC:
+- Mouse click and drag to aim.
+- Release to shoot.
+
+Mobile:
+- Swipe towards the desired direction.
+- Swipe distance controls power.
+
+Game mode: Fixed number of attempts or timed challenge.
+
+Leaderboard: Goals scored and accuracy.
+
+---
+
+## GAME 12 — TREASURE SUB
+
+**Genre:** Underwater arcade survival.
+
+The player controls a small submarine exploring the ocean.
+
+### Gameplay
+
+- Underwater rocks.
+- Coral formations.
+- Moving sea creatures.
+- Underwater gaps.
+- Treasure objects.
+- Dangerous obstacles.
+- Air or energy management where appropriate.
+- Increasing difficulty.
+
+The objective is to survive, collect treasure and reach the highest score.
+
+### Controls
+
+PC:
+- Arrow keys or WASD.
+
+Mobile:
+- Four-direction swiping.
+- A simple virtual directional controller where needed.
+
+Game mode: Endless.
+
+Leaderboard: Score and distance.
+
+---
+
+## GAME 13 — STACK TOWER
+
+**Genre:** Precision timing arcade.
+
+Blocks move across the screen.
+
+The player must drop each block at the correct moment to build a tall tower.
+
+### Gameplay
+
+- Moving blocks.
+- Increasing movement speed.
+- Alignment precision.
+- Tower instability.
+- Clear visual feedback for accurate placement.
+- Increasing challenge.
+
+### Controls
+
+PC:
+- Space or Enter to drop.
+- Mouse click as an alternative.
+
+Mobile:
+- Tap to drop.
+
+Game mode: Endless stacking.
+
+Leaderboard: Highest tower and score.
+
+---
+
+## GAME 14 — MINI GOLF
+
+**Genre:** Casual sports arcade.
+
+The player attempts to putt a golf ball into a hole using as few strokes as possible.
+
+### Gameplay
+
+- Colourful miniature courses.
+- Hills.
+- Slopes.
+- Sand traps.
+- Water hazards.
+- Moving obstacles.
+- Different hole designs.
+- Limited strokes or a score based on performance.
+
+The courses should become progressively more challenging.
+
+They should be fun and visually attractive, not educational logic puzzles.
+
+### Controls
+
+PC:
+- Click and drag backwards to aim and set power.
+- Release to hit the ball.
+
+Mobile:
+- Touch and drag backwards.
+- Release to hit the ball.
+
+Game mode: Course-based arcade challenge.
+
+Leaderboard: Lowest total strokes or the highest defined performance score. Do not mix these scoring systems.
+
+---
+
+# PART D — ADDITIONAL GAME CATALOGUE RULES
+
+## 5. CONSISTENT GAME QUALITY
+
+All games must be complete playable experiences.
+
+Do not display unfinished games as available.
+
+Do not create fourteen menu buttons where only two games actually work.
+
+Every game must have:
+
+- A proper title screen.
+- A short instruction presentation.
+- A ready/start sequence.
+- A working gameplay loop.
+- Responsive controls.
+- Score calculation.
+- Difficulty progression.
+- Pause behaviour.
+- Game-over state.
+- Restart.
+- Personal best.
+- Leaderboard integration where applicable.
+- An exit or return-to-map action.
+
+All games should have original visual assets or properly licensed assets.
+
+Do not use copyrighted characters, music, sprites or copied game artwork.
+
+Use an attractive and consistent 2D cartoon art direction.
+
+The mini-games should feel like part of Jaystarbliss Coding Lab while maintaining their own individual identities.
+
+### 5.1 No educational coding mechanics
+
+These games are recreational bonus activities.
+
+They must not require:
+- Blockly programming.
+- Writing code.
+- Solving programming puzzles.
+- Understanding variables.
+- Writing instructions.
+- Solving coding logic challenges.
+- Completing academic exercises.
+
+They should be instantly understandable through playing.
+
+The objective is fun, reaction, timing, movement, sports, competition and entertainment.
+
+Do not turn these bonus stages into additional programming lessons.
+
+---
+
+# PART E — DESKTOP AND MOBILE CONTROL SYSTEM
+
+## 6. BOTH PC AND MOBILE MUST BE FIRST-CLASS PLATFORMS
+
+This is non-negotiable.
+
+Do not build the game assuming that every player has a keyboard.
+
+Do not build the game assuming that every player has a touchscreen.
+
+Every game must provide appropriate controls for the player's actual device.
+
+### 6.1 Desktop controls
+
+Support:
+- Arrow keys.
+- WASD where appropriate.
+- Space.
+- Enter.
+- Mouse movement.
+- Mouse clicks.
+- Mouse dragging.
+- Keyboard shortcuts appropriate to the game.
+
+Show a small control instruction panel before the game starts.
+
+Do not display large mobile touch buttons on desktop unnecessarily.
+
+### 6.2 Mobile controls
+
+Support:
+- Touch.
+- Swipe left.
+- Swipe right.
+- Swipe up.
+- Swipe down.
+- Tap.
+- Drag.
+- Release gestures.
+- On-screen directional controls where needed.
+
+Do not assume that swipe controls are suitable for every game.
+
+For games requiring continuous movement, use a simple virtual joystick or directional touch controls.
+
+For games requiring precise action, use appropriately sized on-screen buttons where necessary.
+
+### 6.3 Touch responsiveness
+
+Mobile controls must be immediate and reliable.
+
+Avoid:
+- Delayed touch reactions.
+- Accidental double actions.
+- Unresponsive touch areas.
+- Gestures being interpreted incorrectly.
+- Multiple lane changes from one swipe.
+- The page scrolling when the user is trying to control the game.
+- Buttons that are too small to tap.
+
+Use a suitable pointer/touch event system.
+
+Scope `touch-action` restrictions to the actual game surface rather than disabling normal page interaction throughout the application.
+
+Distinguish horizontal and vertical gestures using appropriate thresholds.
+
+### 6.4 Device-aware controls
+
+Detect the available input capabilities rather than relying exclusively on user-agent detection.
+
+When an appropriate input device is available:
+- Show keyboard instructions on desktop.
+- Show touch instructions on mobile.
+- Allow mouse and touch as appropriate.
+- Support keyboard and touch simultaneously on hybrid devices.
+
+Game instructions should change according to the available controls.
+
+### 6.5 Orientation and screen scaling
+
+Design every game responsively.
+
+Support:
+- Desktop landscape displays.
+- Laptop displays.
+- Tablets.
+- Mobile portrait.
+- Mobile landscape.
+
+Choose an appropriate orientation for each game.
+
+Where landscape is strongly preferred, display a clear, non-blocking orientation suggestion on mobile rather than leaving the player with a squeezed interface.
+
+The game canvas must scale proportionally.
+
+Never stretch artwork unnaturally to fill the screen.
+
+Use responsive layout rules and the available viewport dimensions.
+
+### 6.6 Pause and focus behaviour
+
+When the browser tab becomes hidden, pause the game appropriately.
+
+When the student leaves a game, clean up its running animation loop and input listeners.
+
+Do not allow keyboard controls from an inactive game to affect the rest of the website.
+
+Escape or the pause button should open a suitable pause menu.
+
+---
+
+# PART F — THE ARCADE VISUAL DESIGN SYSTEM
+
+## 7. CREATE A BEAUTIFUL ARCADE EXPERIENCE
+
+The Arcade should have its own attractive interface.
+
+It should feel like a polished game collection rather than a list of ordinary website cards.
+
+Use:
+- Soft, playful colours.
+- Beautiful 2D illustrations.
+- Distinct game artwork.
+- Friendly typography.
+- Rounded but restrained UI elements.
+- Attractive game previews.
+- Smooth transitions.
+- Responsive layouts.
+- Clear game categories.
+- Consistent button styling.
+
+Maintain the broader visual identity of Jaystarbliss Coding Lab.
+
+Avoid:
+- Clutter.
+- Excessively glowing outlines.
+- Oversized empty panels.
+- Unnecessary green UI elements.
+- Yellow-coloured text.
+- Excessive badges.
+- Repetitive generic cards.
+- Emojis used as substitutes for proper game artwork.
+
+### 7.1 Arcade entry experience
+
+When a student opens an unlocked Arcade Bonus Stage, display a suitable introduction.
+
+It should show:
+
+- Arcade Bonus Stage number.
+- The coding milestone that unlocked it.
+- The game title.
+- A small game preview.
+- The game objective.
+- Device-specific controls.
+- A Play button.
+- A Back to Level Map action.
+
+Keep it concise and attractive.
+
+### 7.2 Game presentation
+
+When a student launches a game:
+
+- Provide a dedicated gameplay area.
+- Make the game the central visual focus.
+- Keep unnecessary interface panels out of the gameplay.
+- Display score and remaining time or lives where applicable.
+- Provide pause and exit controls.
+- Make it easy to restart.
+
+Use a suitable fullscreen mode where supported, but never assume fullscreen permission is available.
+
+The student must be able to exit and return to Coding Lab safely.
+
+### 7.3 End-of-game presentation
+
+When a game ends, display:
+
+- Final score.
+- Personal best.
+- Whether a new record was achieved.
+- Current ranking in that game's leaderboard.
+- Play Again.
+- View Leaderboard.
+- Return to Level Map.
+
+Use a satisfying result animation.
+
+Do not make the student wait through unnecessarily long animations.
+
+---
+
+# PART G — THE GLOBAL CODING LAB LEADERBOARD
+
+## 8. A LEADERBOARD FOR ALL ELIGIBLE CODING LAB STUDENTS
+
+This is a separate and important feature.
+
+All student users of Jaystarbliss Coding Lab must be able to access and view a common global student leaderboard.
+
+It must not be restricted to:
+- One world.
+- One chapter.
+- One class.
+- One school.
+- One tutor group.
+
+Unless the student deliberately chooses a separate optional school or class view, the default leaderboard should include eligible learners across the entire Coding Lab.
+
+The leaderboard must allow students to:
+
+1. See who is currently at the top.
+2. See the global top 10 learners.
+3. See their own current XP.
+4. See their current global coding level.
+5. See their current global rank.
+6. Understand how far they are from the student immediately above them.
+7. View other students' public leaderboard identities.
+
+**A student must be able to see their own ranking even when they are not in the top 10.**
+
+This is essential.
+
+Do not build a leaderboard that only displays the first ten students and leaves everyone else wondering where they stand.
+
+---
+
+## 9. TWO GLOBAL RANKING VIEWS
+
+Provide two main ranking views.
+
+### 9.1 XP LEADERBOARD — PRIMARY
+
+This is the default global leaderboard.
+
+Students are ranked by their total legitimate Coding Lab XP.
+
+Ranking order:
+
+1. Total coding XP — highest first.
+2. Highest completed global level — highest first, as the first tie-breaker.
+3. Total completed coding levels — highest first, as the second tie-breaker.
+4. A deterministic stable tie-breaker.
+
+The main row must show:
+
+- Rank number.
+- Avatar.
+- Public display name.
+- Total XP.
+- Current global level.
+- Highest completed level, where useful.
+
+Example:
+
+| Rank | Student | XP | Current level |
+|---|---|---:|---:|
+| 1 | StarExplorer | 12,450 | 86 |
+| 2 | RoboMaster | 11,900 | 79 |
+| 3 | SkyRunner | 10,850 | 74 |
+| 4 | PixelPilot | 9,400 | 68 |
+
+These are illustrative entries, not real student data.
+
+The ranking must be calculated from the authoritative backend records.
+
+### 9.2 LEVEL PROGRESS LEADERBOARD
+
+Provide a secondary ranking view based on actual curriculum progression.
+
+Ranking order:
+
+1. Highest completed global coding level.
+2. Total coding XP as a tie-breaker.
+3. Total completed coding levels as a further tie-breaker.
+
+This allows students to compare their learning progress rather than XP alone.
+
+Use actual completed-level data.
+
+Do not rank a student as having completed Level 50 merely because Level 50 is unlocked or currently available.
+
+Distinguish:
+
+- Highest completed level.
+- Current or next playable level.
+- Total completed levels.
+
+These values are not necessarily identical.
+
+### 9.3 The student's current level
+
+Display current level clearly.
+
+For example:
+
+- Completed through Level 20.
+- Current playable level: Level 21.
+
+For a new student:
+
+- Completed through Level 0.
+- Current playable level: Level 1.
+
+Derive these from the trusted progression service.
+
+Do not invent level progress from XP.
+
+---
+
+# PART H — ALWAYS SHOW THE CURRENT STUDENT'S POSITION
+
+## 10. PERSONAL RANK PANEL
+
+This is a particularly important user-experience requirement.
+
+Every student should see their own position even if they are ranked far below the top ten.
+
+For example, suppose a student is ranked #148.
+
+The interface should show:
+
+**YOUR POSITION**
+
+- Rank: #148.
+- Display name: Student's approved public name.
+- XP: 1,250.
+- Current playable level: 27.
+- Completed through: Level 26.
+- XP needed to reach the next rank: Calculate from the ranking immediately above.
+
+The panel must be visible even when the student is not in the current top 10 list.
+
+It may be placed as a pinned section below the top 10 or in a clear, persistent leaderboard panel.
+
+Do not force students to scroll through hundreds or thousands of accounts just to find their own position.
+
+### 10.1 Rank changes
+
+When a student's XP changes:
+
+- Recalculate their ranking.
+- Update their own position.
+- Reflect their current XP.
+- Update their current level if progression changes.
+- Show a suitable small notification when they move up a position or reach a milestone.
+
+Use near-real-time or appropriately refreshed updates.
+
+Do not create unnecessary expensive database listeners.
+
+### 10.2 Show the gap to the next rank
+
+Where possible, show how many additional XP points are needed to overtake the student immediately above.
+
+For example:
+
+"You are 35 XP away from position #147."
+
+Make sure this calculation accounts for the actual tie-breaking rules.
+
+Do not display misleading rank gaps.
+
+---
+
+# PART I — ARCADE GAME LEADERBOARDS
+
+## 11. SEPARATE LEADERBOARDS FOR EACH MINI-GAME
+
+Each arcade game needs its own high-score leaderboard.
+
+Examples:
+
+- Highway Racing leaderboard.
+- Robot Run leaderboard.
+- Sky Hopper leaderboard.
+- Jungle Dash leaderboard.
+- Space Dodge leaderboard.
+- Snowboard Sprint leaderboard.
+- Dino Dash leaderboard.
+- Fruit Catch Frenzy leaderboard.
+- Balloon Burst leaderboard.
+- Basketball Flick leaderboard.
+- Penalty Shootout leaderboard.
+- Treasure Sub leaderboard.
+- Stack Tower leaderboard.
+- Mini Golf leaderboard.
+
+### 11.1 Each game must show
+
+- Global top 10.
+- Student avatar.
+- Approved display name.
+- Best score.
+- Rank.
+- The current student's own best score.
+- The current student's own rank.
+- The current game mode or difficulty, where relevant.
+
+### 11.2 Personal bests
+
+Maintain each student's personal best separately for each game.
+
+For example:
+
+| Game | Personal best |
+|---|---:|
+| Highway Racing | 8,450 |
+| Robot Run | 5,200 |
+| Space Dodge | 7,800 |
+
+Submitting a lower score must never replace a higher personal best.
+
+Maintain a history of validated attempts where appropriate.
+
+### 11.3 Optional leaderboard periods
+
+The initial implementation should prioritise all-time rankings.
+
+If practical within the existing architecture, support:
+- All-time.
+- This week.
+
+Weekly rankings must use a clearly defined server-side time boundary.
+
+Do not reset all-time personal bests when a weekly leaderboard changes.
+
+### 11.4 Fair comparisons
+
+Only compare scores obtained under the same game, mode and scoring rules.
+
+Do not compare:
+- A different game.
+- A different scoring mode.
+- An incompatible difficulty setting.
+- An unfinished or invalid run.
+
+Where the game has different challenge variants, identify the variant clearly.
+
+---
+
+# PART J — STUDENT IDENTITY AND PRIVACY
+
+## 12. USE AUTHENTICATED STUDENT IDENTITIES SAFELY
+
+Every student should be identified internally through their authenticated account.
+
+Use the existing Firebase Authentication identity as the reliable account reference.
+
+However, public leaderboard information must not expose private sign-in details.
+
+Do not display:
+- Email addresses.
+- Phone numbers.
+- Authentication IDs.
+- Private account IDs.
+- Password information.
+- Other sensitive student information.
+
+Display only appropriate public information, such as:
+
+- Approved display name or nickname.
+- Approved avatar.
+- XP.
+- Ranking.
+- Public curriculum progression.
+
+For younger students, use a child-safe display-name policy. Where a suitable approved nickname is not available, generate a non-identifying default username.
+
+Do not assume that a student's legal name is appropriate for a public leaderboard.
+
+### 12.1 Account eligibility
+
+The global competitive leaderboard should include eligible student accounts.
+
+Do not accidentally rank administrative, tutor or parent accounts as though they were learners.
+
+All student users should be included in the same global learner leaderboard unless they have been explicitly excluded under an existing privacy or account policy.
+
+Students must not need to join a special group before they can see their global ranking.
+
+### 12.2 Profile visibility
+
+Make the leaderboard read-only.
+
+Students should not be able to:
+- Edit their XP.
+- Edit their rank.
+- Change their completed level.
+- Submit arbitrary academic progress.
+- Modify another student's profile.
+
+Use existing profile settings and privacy controls where available.
+
+---
+
+# PART K — XP OWNERSHIP AND ACADEMIC FAIRNESS
+
+## 13. KEEP CODING XP SEPARATE FROM ARCADE SCORES
+
+This distinction is essential.
+
+The main Coding Lab leaderboard measures learning progression and legitimately earned coding XP.
+
+Arcade scores measure performance in recreational games.
+
+They must not be mixed.
+
+Examples:
+
+- Highway Racing score does not increase coding XP.
+- Robot Run distance does not increase coding XP.
+- Basketball score does not increase coding XP.
+- Balloon Burst score does not increase coding XP.
+
+Do not award ordinary coding mastery or academic XP merely for achieving a high arcade score.
+
+Arcade activities may award separate:
+- Arcade trophies.
+- Arcade achievements.
+- Personal-best records.
+- Cosmetic rewards.
+- Arcade participation badges.
+
+Keep those rewards independent from the Coding Lab's academic XP and curriculum mastery.
+
+This ensures that students are ranked fairly according to their actual Coding Lab progress.
+
+### 13.1 XP must be authoritative
+
+The browser must never be trusted to decide a student's total XP.
+
+XP must be awarded and recorded through existing trusted progression services.
+
+Preserve existing XP-awarding rules.
+
+Use idempotent event handling so that retrying a request cannot award the same completion XP twice.
+
+The leaderboard reads authoritative XP values; it does not create its own independent XP balance.
+
+---
+
+# PART L — TECHNICAL ARCHITECTURE
+
+## 14. 2D GAME ENGINE
+
+Inspect the existing project before choosing a framework.
+
+If the project already contains a suitable, maintained 2D game engine, evaluate whether it can be extended.
+
+If no suitable engine exists, evaluate the current supported Phaser release.
+
+Phaser is a suitable candidate because it supports:
+- Keyboard input.
+- Mouse input.
+- Touch input.
+- Game scenes.
+- Responsive game canvases.
+- Sprite animations.
+- Independent game-loop management.
+
+Verify the current official documentation and installed package version before implementing.
+
+Official documentation:
+
+https://docs.phaser.io/phaser/concepts/input
+
+https://docs.phaser.io/phaser/concepts/scenes
+
+https://docs.phaser.io/
+
+Do not copy outdated API examples without checking their compatibility with the installed version.
+
+### 14.1 Shared arcade framework
+
+Create a reusable arcade architecture.
+
+Separate responsibilities such as:
+
+- Arcade game registry.
+- Game configuration.
+- Game loading.
+- Asset preloading.
+- Input management.
+- Game scenes.
+- Gameplay state.
+- Score calculation.
+- Difficulty progression.
+- Audio management.
+- Animation management.
+- Pause and restart.
+- Game-over flow.
+- Leaderboard submission.
+- React integration.
+
+Do not place fourteen complete games inside one enormous component.
+
+Each game should be modular.
+
+### 14.2 Engine reuse
+
+Where suitable, use one appropriately managed Phaser game instance with reusable scenes or an equally sound architecture.
+
+Do not create unnecessary simultaneous canvas instances.
+
+Load only the active game's assets.
+
+Dispose of resources when the arcade session ends.
+
+Avoid:
+- Multiple duplicate game loops.
+- Memory leaks.
+- Duplicate keyboard listeners.
+- Duplicate touch listeners.
+- Multiple active game canvases.
+- Stale React references.
+- Unnecessary state updates every animation frame.
+
+Integrate the game engine cleanly with React and the existing application routing.
+
+### 14.3 Keep the 2D games independent
+
+The 2D arcade engine must not interfere with:
+
+- Three.js game scenes.
+- React Three Fiber.
+- Blockly workspace.
+- Coding Lab game execution.
+- Existing level map interactions.
+- Application-wide keyboard shortcuts.
+
+Only the active game should capture its appropriate input.
+
+---
+
+# PART M — FIREBASE AND LEADERBOARD DATA
+
+## 15. USE THE EXISTING DATABASE AND BACKEND
+
+Inspect the existing Firebase and backend architecture.
+
+Reuse the existing:
+- Firebase Authentication.
+- Firestore.
+- Backend API.
+- Trusted progression services.
+- Student profile records.
+
+Do not introduce Excel or another database for the arcade system.
+
+Do not migrate existing student records unnecessarily.
+
+### 15.1 Suggested data structures
+
+Adapt these conceptual structures to the existing schema rather than creating duplicate records.
+
+**Student leaderboard projection**
+
+A safe, minimal leaderboard document could contain:
+
+- userId or internal account reference.
+- displayName.
+- avatarId.
+- totalCodingXP.
+- highestCompletedGlobalLevel.
+- currentGlobalLevel.
+- totalCompletedLevels.
+- accountType or eligibility information.
+- updatedAt.
+
+Do not expose private user-profile documents directly to other students.
+
+**Arcade personal records**
+
+A student's arcade record could contain:
+
+- userId.
+- gameId.
+- bestScore.
+- bestDistance where relevant.
+- bestTime where relevant.
+- gamesPlayed.
+- lastPlayedAt.
+- updatedAt.
+
+**Arcade bonus progression**
+
+Record:
+
+- userId.
+- bonusStageId.
+- milestoneLevel.
+- gameId.
+- unlockedAt.
+- playedAt.
+- completed state.
+- bestResult reference where relevant.
+
+Use stable document identifiers and prevent duplicates.
+
+### 15.2 Authoritative writes
+
+Clients may request:
+- Start game.
+- Pause game.
+- Submit completed run.
+- View scores.
+- View leaderboards.
+
+Clients must not be allowed to directly write:
+- Coding XP.
+- Student rank.
+- Highest completed level.
+- Arcade personal best.
+- Another student's score.
+- Bonus unlock status.
+- Trusted completion records.
+
+All important updates must pass through authenticated backend logic.
+
+Use the existing backend architecture, which may include Netlify Functions or Firebase Functions depending on the actual deployed application.
+
+Do not create a second backend simply because it is convenient.
+
+### 15.3 Security
+
+Protect leaderboard and score submission endpoints.
+
+Where compatible, use:
+- Firebase Authentication verification.
+- Firebase App Check.
+- Server-side validation.
+- Rate limiting.
+- Idempotency keys.
+- Valid game-session identifiers.
+- Score plausibility checks.
+- Appropriate Firestore security rules.
+
+App Check is an additional layer, not a complete anti-cheat solution.
+
+Official documentation:
+
+https://firebase.google.com/docs/app-check
+
+### 15.4 Prevent arcade score manipulation
+
+Do not blindly accept the score supplied by the browser.
+
+A competitive run should have:
+- A unique run identifier.
+- An authenticated player.
+- A server-issued session or validation token where appropriate.
+- A start time.
+- An end time.
+- Valid score data.
+- Plausibility checks.
+- Duplicate-submission protection.
+- Rate limits.
+
+For suitable games, use deterministic seeds or validated gameplay events to help verify the result.
+
+Reject impossible scores, implausible durations, malformed requests and repeated submissions.
+
+Do not falsely claim that client-side score calculation is secure.
+
+For very competitive games, assess whether more extensive authoritative simulation is justified.
+
+---
+
+# PART N — LEADERBOARD PERFORMANCE
+
+## 16. DO NOT DOWNLOAD EVERY STUDENT RECORD TO CALCULATE RANK
+
+The leaderboard must remain performant as the student population grows.
+
+Do not retrieve the entire student collection in the browser just to calculate rankings.
+
+Use efficient backend-backed queries.
+
+### 16.1 Top 10 retrieval
+
+Retrieve the leading ten students through an appropriately indexed query or backend endpoint.
+
+Use a deterministic ordering.
+
+### 16.2 Personal rank retrieval
+
+The current student must receive their actual rank even if they are not in the top 10.
+
+Calculate it through an appropriate backend method.
+
+Do not approximate the rank using the visible top-ten list.
+
+### 16.3 Scaling
+
+Choose the rank-calculation strategy based on the actual expected number of learners.
+
+Possible approaches include:
+- Indexed ordered queries.
+- Server-side count/aggregation queries where suitable.
+- Materialised ranking records.
+- Periodically updated rank projections for larger populations.
+
+Do not build an unnecessarily complicated ranking engine for a small population.
+
+However, do not create a system that requires downloading every student record on every leaderboard visit.
+
+### 16.4 Pagination
+
+Provide pagination or a load-more mechanism for the extended leaderboard.
+
+Use cursor-based pagination where appropriate.
+
+Do not use large offset-based queries or load hundreds of records unnecessarily.
+
+Keep the current user's personal rank available independently of pagination.
+
+Useful references:
+
+https://firebase.google.com/docs/firestore/query-data/order-limit-data
+
+https://firebase.google.com/docs/firestore/query-data/query-cursors
+
+https://firebase.google.com/docs/firestore/solutions/aggregation
+
+https://firebase.google.com/codelabs/build-leaderboards-with-firestore
+
+---
+
+# PART O — MAIN CODING LAB LEADERBOARD UI
+
+## 17. WHERE THE GLOBAL LEADERBOARD SHOULD APPEAR
+
+The global Coding Lab leaderboard must be accessible independently of the arcade games.
+
+Students should be able to open it from the main Coding Lab navigation.
+
+Do not hide the global leaderboard inside an individual mini-game.
+
+The interface should provide clear entry points to:
+- Global XP ranking.
+- Level Progress ranking.
+- Arcade game rankings.
+
+### 17.1 Leaderboard visual layout
+
+Use an attractive, clean, student-friendly layout.
+
+Include:
+
+- A clear page title: "Leaderboard".
+- A visible XP ranking tab.
+- A visible Level Progress tab.
+- A top-ten list.
+- A pinned personal ranking section.
+- Student avatar and display name.
+- XP and level information.
+- Loading and error states.
+- Empty states where appropriate.
+
+The top three students may receive distinctive podium treatments.
+
+Do not make the remaining students look unimportant.
+
+Avoid excessive cards, oversized decorations and distracting animation.
+
+### 17.2 Current-user emphasis
+
+The student's own position should be easy to recognise.
+
+Use a subtle but clear highlight.
+
+If the student is #148, display:
+
+"Your global position: #148"
+
+Do not make them search manually through the top 100.
+
+### 17.3 The leaderboards must be genuine
+
+Never use:
+- Hardcoded student names.
+- Fake scores.
+- Demonstration records in production.
+- Randomly generated rank positions.
+- Placeholder top-ten entries.
+- Mock XP values.
+
+Testing data must be clearly separated from production records.
+
+Only display actual authenticated student records.
+
+---
+
+# PART P — PROGRESSION AND DATA PRESERVATION
+
+## 18. PROTECT EXISTING STUDENT PROGRESS
+
+This addition must not damage the existing Coding Lab.
+
+Preserve:
+- Student identities.
+- XP.
+- Completed levels.
+- Current level.
+- Achievements.
+- Saved projects.
+- Attempts.
+- Historical records.
+- Unlocks.
+- Existing level IDs.
+- Existing curriculum rules.
+
+The arcade system must use the existing coding-level progression as its source of truth.
+
+Do not create a second definition of the student's current level.
+
+### 18.1 Idempotent bonus unlocking
+
+When a student completes Level 10, the system should unlock Arcade Bonus Stage 001 once.
+
+Repeating a completion event must not unlock duplicates.
+
+The same must apply to Levels 20, 30, 40 and all subsequent tenth-level milestones.
+
+Use a deterministic bonus-stage identifier tied to its milestone.
+
+Do not award multiple copies of the same unlock.
+
+---
+
+# PART Q — TESTING AND ACCEPTANCE CRITERIA
+
+## 19. GAMEPLAY TESTING
+
+Test every game separately.
+
+For each game:
+
+- Start successfully.
+- Display its instructions.
+- Accept the required desktop controls.
+- Accept the required mobile controls.
+- Respond immediately.
+- Calculate score correctly.
+- Increase difficulty appropriately.
+- Detect collisions and failure conditions.
+- Pause.
+- Resume.
+- Restart.
+- End correctly.
+- Save valid records.
+- Display the correct leaderboard.
+- Preserve personal bests.
+- Exit back to Coding Lab without affecting other systems.
+
+Do not report a game as completed just because the menu opens.
+
+### 19.1 Desktop testing
+
+Test with:
+- Keyboard.
+- Mouse.
+- Different desktop viewport sizes.
+- Different browser window sizes.
+- Tab visibility changes.
+- Repeated game restarts.
+
+### 19.2 Mobile testing
+
+Test with:
+- Touchscreen controls.
+- Swipe gestures.
+- Tapping.
+- Dragging.
+- Different screen widths.
+- Portrait mode.
+- Landscape mode.
+- Touch-target sizing.
+- Safe areas.
+- Browser address-bar viewport changes.
+
+Ensure the web page does not scroll unexpectedly during gameplay gestures.
+
+### 19.3 Leaderboard testing
+
+Test with multiple student accounts.
+
+Confirm:
+- XP ranking works.
+- Level ranking works.
+- The top 10 are correct.
+- Students outside the top 10 can see their own rank.
+- Ties are handled consistently.
+- Current levels are correct.
+- Highest completed levels are correct.
+- Private account information is not exposed.
+- Arcade scores do not alter coding XP.
+- Unauthorized clients cannot change scores or XP.
+- Duplicate submissions do not create duplicate records.
+- Rank updates correctly after valid progress.
+
+### 19.4 Bonus progression testing
+
+Test:
+
+- Student completes Level 9: no bonus stage yet.
+- Student completes Level 10: Bonus Stage 001 unlocks.
+- Student completes Level 11: normal coding progression continues.
+- Student completes Level 20: Bonus Stage 002 unlocks.
+- Student replays Level 10: Bonus Stage 001 is not duplicated.
+- Student skips Bonus Stage 001: Level 11 remains accessible.
+- Student revisits the map: the bonus remains available.
+- Student signs out and returns: the unlocked bonus remains recorded.
+
+Test multiple students independently.
+
+### 19.5 Performance testing
+
+Test on:
+- A modest Windows laptop.
+- A typical student laptop.
+- A tablet.
+- A smaller mobile device.
+
+Avoid unnecessary GPU effects, large textures, huge sprite atlases and excessive game-loop work.
+
+Aim for smooth gameplay on ordinary devices.
+
+Use efficient asset loading and resource cleanup.
+
+---
+
+# PART R — IMPLEMENTATION WORKFLOW
+
+## 20. IMPLEMENT IN PLAYABLE MILESTONES
+
+Do not attempt to write the entire system as one giant component.
+
+Use a structured implementation process.
+
+### Phase 1: Existing-system audit
+
+Inspect the current repository.
+
+Identify:
+- Current student XP system.
+- Existing progression rules.
+- Current backend.
+- Current database schema.
+- Existing leaderboard facilities.
+- Existing UI.
+- Existing responsive behaviour.
+
+Report relevant findings and identify reusable systems.
+
+### Phase 2: Arcade architecture
+
+Design and implement:
+- Arcade game registry.
+- Reusable game lifecycle.
+- Device-aware input architecture.
+- Scoring system.
+- Bonus progression integration.
+- Arcade result handling.
+- Game-specific leaderboards.
+
+Create the foundation so that adding new games later is straightforward.
+
+### Phase 3: First playable games
+
+Implement and test:
+1. Highway Racing.
+2. Robot Run.
+3. Sky Hopper.
+4. Space Dodge.
+
+These four should establish the core quality and technical standard.
+
+### Phase 4: Complete game catalogue
+
+Implement the remaining games:
+
+5. Jungle Dash.
+6. Snowboard Sprint.
+7. Dino Dash.
+8. Fruit Catch Frenzy.
+9. Balloon Burst.
+10. Basketball Flick.
+11. Penalty Shootout.
+12. Treasure Sub.
+13. Stack Tower.
+14. Mini Golf.
+
+Continue until every advertised game is genuinely playable.
+
+Do not present an unfinished game as a working release.
+
+### Phase 5: Bonus-stage integration
+
+Connect the arcade catalogue to the existing 3,000-level curriculum.
+
+Verify all tenth-level milestones.
+
+Ensure that bonus unlocking is idempotent and does not interfere with normal progression.
+
+### Phase 6: Global Coding Lab leaderboard
+
+Implement:
+- XP ranking.
+- Level Progress ranking.
+- Top 10.
+- Current-user rank.
+- Current-level display.
+- Personal XP summary.
+- Efficient pagination.
+- Secure backend rank retrieval.
+
+### Phase 7: Arcade leaderboards
+
+Implement a separate leaderboard for every game.
+
+Include:
+- Top 10.
+- Personal best.
+- Current-user rank.
+- Validated score submission.
+
+### Phase 8: Visual refinement and device testing
+
+Polish the game artwork, user interface, animations and controls.
+
+Test on actual desktop and mobile viewports.
+
+### Phase 9: Full QA
+
+Run the appropriate:
+- Tests.
+- Type checks.
+- Production build.
+- Security checks.
+- Responsive checks.
+- Progression tests.
+- Multiplayer-account tests.
+- Leaderboard tests.
+
+Fix meaningful errors before declaring completion.
+
+---
+
+# PART S — NON-NEGOTIABLE RULES
+
+## 21. FINAL REQUIREMENTS
+
+1. An Arcade Bonus Stage must unlock after every ten completed coding levels.
+2. There must be no bonus before Level 10.
+3. The bonus stages must remain separate from the normal 1–3,000 coding-level numbering.
+4. There must be no requirement to write code to play arcade games.
+5. All games must support suitable desktop and mobile controls.
+6. Highway Racing must have three lanes.
+7. Robot Run must have a genuine factory-escape endless-runner experience.
+8. Build the full catalogue of 14 games, not just its menu.
+9. Every game must have its own independent high-score leaderboard.
+10. Every eligible student must be able to see the Coding Lab global leaderboard.
+11. Every student must be able to find their own global position even outside the top 10.
+12. The Coding Lab XP leaderboard must use legitimate coding XP.
+13. Arcade scores must not inflate academic XP.
+14. Current global level must be displayed accurately.
+15. Highest completed level must not be confused with current playable level.
+16. Private sign-in information must never appear on public leaderboards.
+17. Student XP and ranking must be calculated through trusted backend services.
+18. Students must not be able to modify another student's records.
+19. Existing student progress must remain intact.
+20. Do not introduce fake scores, fake student profiles or fake game results.
+21. Do not claim anything has been tested unless it has actually been tested.
+22. Do not replace unrelated parts of the website.
+23. Do not introduce unnecessary libraries or duplicate backend services.
+24. Do not leave broken, placeholder or nonfunctional controls.
+25. The final product must work properly on both desktop and mobile devices.
+
+---
+
+# PART T — FINAL PRODUCT VISION
+
+The student opens Jaystarbliss Coding Lab.
+
+They progress through the normal programming curriculum, explore the beautifully designed 3D worlds, solve coding challenges and earn legitimate XP.
+
+After completing Level 10, a special Arcade Bonus Stage becomes available.
+
+They can enter Highway Racing and enjoy a quick three-lane driving challenge.
+
+After Level 20, another bonus activity appears.
+
+Perhaps they enter Robot Run and help a little robot escape a factory.
+
+As they progress, they discover other enjoyable 2D games.
+
+They can replay games, improve their personal records and compete for the top ten positions in individual arcade games.
+
+Outside the arcade, they can visit the main Coding Lab leaderboard.
+
+They can see the top-performing students across the entire platform.
+
+They can see their own global position, their coding XP and their current curriculum level.
+
+They can compare their progress with others and see how far they have come.
+
+The experience becomes more than a collection of coding exercises.
+
+It becomes an engaging learning platform with exploration, recreational gaming, personal achievement and healthy competition.
+
+**Jaystarbliss Coding Lab should combine three experiences: LEARN, EXPLORE and PLAY.**
+
+Build the system to this standard, integrate it with the actual existing application, preserve all existing student records and verify the complete experience before declaring it ready.

@@ -1,0 +1,1085 @@
+# JAYSTARBLISS CODING LAB
+# LEVEL MAP — MASTER DESIGN AND IMPLEMENTATION SPECIFICATION
+## Full-Page 3D Adventure Progression Map | Levels 1–3,000
+
+### 1. YOUR ROLE
+
+You are redesigning the student-facing Level Map inside Jaystarbliss Studios Coding Lab.
+
+Act as a professional game-world designer, creative director, 3D environment artist, UI/UX designer, character animator and frontend engineer.
+
+The objective is to transform the existing Level Map into a beautiful, playful, visually immersive and highly engaging level-progression experience.
+
+Take inspiration from the level-progression design of Candy Crush Saga and other successful adventure games, but develop a completely original visual identity.
+
+The map should feel like a journey through a huge imaginative universe.
+
+A student should be excited to explore what lies ahead, discover new landscapes, encounter interesting characters and reach special checkpoints.
+
+**This is a LEVEL MAP, not an Adventure Map.**
+
+Use the exact page title:
+
+**Level Map**
+
+Remove all student-facing references to "Adventure Map". Do not use "Game World Champion" or other unnecessary promotional labels.
+
+---
+
+# PART A — FULL-PAGE LEVEL MAP LAYOUT
+
+### 2. THE MAP MUST BE THE MAIN PAGE
+
+The Level Map must exist directly on its main page.
+
+Do not place the map inside:
+- Another card.
+- A rounded rectangular container.
+- A bordered panel.
+- A dashboard widget.
+- A floating box.
+- A secondary scrollable frame.
+- A decorative container that makes the map look like a small component inside the page.
+
+The map itself is the main content of the page.
+
+Its environment and background should extend naturally across the available page area.
+
+The page should feel like an actual game-world level selector, not a dashboard displaying a map preview.
+
+Use the full available content width and an appropriately designed vertical layout.
+
+Remove unnecessary margins, cards and surrounding visual elements that make the actual map appear squeezed or secondary.
+
+The page may retain necessary application navigation, but the map must be the dominant visual feature.
+
+### 2.1 Remove unnecessary interface elements
+
+Remove the following elements completely:
+
+- The text "Game World Champion".
+- The rounded badge/pill displaying "Active: Arcade Hero".
+- All unnecessary green boxes.
+- All green status cards.
+- Green progress panels.
+- Green interface outlines.
+- Yellow-coloured text.
+- Decorative labels that do not provide useful information.
+- Unnecessary promotional badges.
+- Excessively large headings that reduce space available for the map.
+
+Do not replace removed elements with equally unnecessary elements.
+
+Keep the interface clean, playful and focused on the actual level progression.
+
+### 2.2 Text and colour restrictions
+
+**Do not use yellow for any text.**
+
+Use suitable readable alternatives:
+- White.
+- Off-white.
+- Dark navy.
+- Deep charcoal.
+- Light grey.
+- Other colours with sufficient contrast against the background.
+
+**Do not use green interface treatments.**
+
+Remove green:
+- Text.
+- Status badges.
+- Cards.
+- Buttons.
+- Progress indicators.
+- Borders.
+- Selection states.
+- Completion panels.
+- Decorative UI boxes.
+
+Use alternative colours for successful states, such as blue, cyan, lavender, coral or carefully coordinated purple tones.
+
+Natural green foliage may be used where appropriate in a natural environment, but green must not become a UI accent or the dominant colour system.
+
+---
+
+# PART B — GLOBAL LEVEL PROGRESSION
+
+### 3. THE COMPLETE CURRICULUM MUST HAVE ONE CONTINUOUS NUMBERING SYSTEM
+
+The Level Map represents one continuous progression through **3,000 levels**.
+
+The numbering is global and must never restart when a new chapter or world begins.
+
+The complete sequence is:
+
+<escape>Level 1 → Level 2 → Level 3 → Level 4 → ... → Level 2,998 → Level 2,999 → Level 3,000.</escape>
+
+This is extremely important.
+
+Do not restart at Level 1 when:
+- A new chapter begins.
+- A student enters a new world.
+- A new environment is loaded.
+- A new curriculum section begins.
+- A milestone is reached.
+
+The visible number attached to each level must always represent its position in the global 3,000-level journey.
+
+For example, if the first chapter ends at Level 30, the next chapter begins at Level 31, not Level 1.
+
+If a world transition occurs at Level 301, the next world must continue with Level 302.
+
+These are examples of continuous numbering, not instructions to impose arbitrary chapter boundaries. Use the actual curriculum configuration to determine the correct boundaries.
+
+### 3.1 Authoritative numbering and data mapping
+
+Before changing the map, inspect the existing:
+- World definitions.
+- Chapter definitions.
+- Level configurations.
+- Curriculum builder.
+- Level IDs.
+- Progression system.
+- Student progress records.
+- Backend level availability.
+- Existing level-generation logic.
+
+Build a reliable mapping between:
+
+- Global level number.
+- Stable internal level ID.
+- World.
+- Chapter.
+- Chapter-relative position.
+- Level title.
+- Level description.
+- Gameplay type.
+- Completion state.
+- Unlock state.
+- Milestone classification.
+
+The global level number must be derived from an authoritative curriculum mapping, not randomly generated by the visual component.
+
+Do not calculate visible numbering independently in different parts of the frontend.
+
+There must be one reliable source of truth.
+
+### 3.2 Important: distinguish the complete map from playable content
+
+The target Level Map must support the complete 1–3,000 progression.
+
+However, do not invent playable missions, descriptions, objectives or curriculum content for levels that do not yet exist in the application.
+
+If some level content has not yet been authored:
+- Preserve its intended position in the 1–3,000 sequence.
+- Display it as a locked future level where appropriate.
+- Do not allow students to enter it.
+- Do not fabricate gameplay or completion rewards.
+- Do not pretend that the content has been published.
+- Preserve the distinction between published, available, locked and planned content.
+
+The map must be architecturally ready for all 3,000 levels without creating fake achievements or false progress.
+
+If the existing application currently contains fewer than 3,000 playable levels, identify and report that discrepancy rather than silently altering the curriculum.
+
+---
+
+# PART C — THE STARTING POSITION AND SCROLL DIRECTION
+
+### 4. LEVEL 1 MUST BE AT THE BOTTOM
+
+The progression map must be designed from **bottom to top**.
+
+A new student enters the Level Map and begins at the bottom of the environment.
+
+The first visible progression point is Level 1.
+
+The direction of progression is upwards.
+
+The student moves through the map by scrolling upwards, travelling from lower levels towards higher levels.
+
+On mobile devices, swiping upwards should naturally move the student further into the world.
+
+On desktop, the mouse wheel or vertical scrollbar should allow the same experience.
+
+Conceptually:
+
+<escape>
+BOTTOM OF MAP
+    Level 1
+    Level 2
+    Level 3
+    Level 4
+    ...
+    Chapter transition
+    ...
+    World transition
+    ...
+    Higher levels
+    ...
+    Level 2,998
+    Level 2,999
+    Level 3,000
+TOP / FINAL DESTINATION
+</escape>
+
+Do not reverse this order.
+
+Do not place Level 1 at the top and make the student scroll down to progress.
+
+### 4.1 What a new student should see
+
+A new student has not completed any levels.
+
+When the map opens for the first time:
+- Position the viewport at the bottom starting region.
+- Display Level 1 as the starting level.
+- Show the next few levels in the correct ascending order.
+- Show the beginning of the first chapter and first world.
+- Keep distant future sections outside the initial viewport.
+
+Do not zoom out to display the entire 3,000-level map at once.
+
+Do not show the final destination immediately.
+
+Do not show Level 100, Level 500, Level 1,000 or another distant level beside Level 1 simply because the layout is trying to fit the entire map onto one screen.
+
+A student starting Level 1 should not be visually presented with the end of the game as though it were immediately adjacent to the beginning.
+
+The journey should unfold progressively as the student explores the map.
+
+### 4.2 What happens as students progress
+
+The map should remember the student's actual progression.
+
+Examples:
+
+- A new student opens around Level 1.
+- A student who has completed Level 14 opens around Level 15, the next available level.
+- A student who has completed Level 100 opens around Level 101, subject to the existing progression rules.
+- A student who has completed a chapter sees the appropriate next chapter and its transition.
+- A student who has reached a new world opens around the next available level in that world.
+
+The exact next available level must come from the existing trusted progression system.
+
+Do not independently invent a second progression system.
+
+### 4.3 Previously completed levels
+
+Students must still be able to scroll backwards and revisit completed levels.
+
+Completed levels should remain visually identifiable.
+
+Replaying a completed level must not award duplicate first-completion rewards or reset existing progress.
+
+The map must support both:
+- Looking backwards at previous accomplishments.
+- Exploring forwards towards future challenges.
+
+---
+
+# PART D — A WORLD THAT FEELS LIKE AN ADVENTURE
+
+### 5. THE MAP MUST NOT BE ONE BORING WAVY LINE
+
+This is one of the most important visual requirements.
+
+The current map's path must not look like a simple, repetitive S-shaped line that winds from side to side across an otherwise empty background.
+
+A basic repeated wavy path is not sufficient.
+
+The progression route should feel like a carefully designed journey through an imaginative 3D universe.
+
+The terrain, background, path and level positions should work together to create an exciting experience.
+
+The map should feel like an entire world built around level progression.
+
+### 5.1 A varied, winding path
+
+Create an organic progression route that changes direction and structure throughout the journey.
+
+The path may:
+- Wind around hills.
+- Curve between mountains.
+- Cross elevated bridges.
+- Travel along cliff edges.
+- Pass through tunnels.
+- Spiral around towers.
+- Twist around floating islands.
+- Climb towards clouds.
+- Extend into a starry sky.
+- Travel through outer space.
+- Pass around planets.
+- Cross futuristic space stations.
+- Wind through industrial facilities.
+- Pass between factory structures.
+- Travel across mechanical bridges.
+- Spiral around enormous landmarks.
+- Enter imaginative portal structures.
+
+These are examples of visual possibilities, not a checklist that must be forced into every level.
+
+The route must evolve organically with the environment.
+
+### 5.2 The path should have different structures
+
+Do not use exactly the same curve throughout the entire map.
+
+Different regions may contain:
+
+- Wide curved trails.
+- Narrow winding paths.
+- Circular routes.
+- Spiral stairways.
+- Suspended bridges.
+- Elevated skyways.
+- Mountain passes.
+- Floating platforms.
+- Curved tunnels.
+- Planetary orbital routes.
+- Industrial walkways.
+- Twisting mechanical structures.
+- Multilevel environmental pathways.
+
+Use appropriate geometry for each situation.
+
+A bridge should look like a bridge.
+
+A mountain trail should follow the terrain naturally.
+
+A space route should feel like a journey through the universe.
+
+A factory path should interact visually with the surrounding machinery and structures.
+
+### 5.3 Smooth path construction
+
+The route must be beautifully constructed.
+
+Use appropriate:
+- Bezier curves.
+- Catmull-Rom splines.
+- Smooth tubular meshes.
+- Curved road geometry.
+- Properly connected bridge segments.
+- Smooth transitions between terrain sections.
+
+Avoid:
+- Angular polygonal paths.
+- Abrupt direction changes.
+- Jagged turns.
+- Disconnected track segments.
+- Sharp visual corners where a flowing path is intended.
+- Level nodes that appear randomly scattered.
+
+The route must remain easy to follow even when it twists and spirals.
+
+Where paths cross visually, use clear elevation separation, bridges or intentional tunnel structures to prevent confusion about progression order.
+
+---
+
+# PART E — CHANGING LANDSCAPES AND ENVIRONMENTS
+
+### 6. THE LANDSCAPE MUST CHANGE AS THE STUDENT PROGRESSES
+
+The map should not use one background for all 3,000 levels.
+
+The landscape must change as the student progresses through different chapters and worlds.
+
+This is essential.
+
+The student should be able to recognise that they have entered a new environment.
+
+A chapter transition should introduce a meaningful visual evolution.
+
+A world transition should introduce a more distinctive environmental change.
+
+### 6.1 Chapter transitions
+
+As students enter a new chapter:
+- The environment should begin changing.
+- The colour palette may evolve.
+- Terrain formations should vary.
+- The path structure should change.
+- New environmental objects should appear.
+- The visual atmosphere should evolve.
+- A checkpoint or chapter entrance should communicate the transition.
+
+Do not abruptly replace the entire scene with an unrelated background.
+
+Use gradual and visually interesting transitions where appropriate.
+
+### 6.2 World transitions
+
+At major world transitions, create a stronger environmental transformation.
+
+For example:
+
+**Adventure landscape to mountain region**
+
+The path climbs through increasingly elevated terrain, eventually reaching a scenic mountain crossing.
+
+**Mountain region to sky world**
+
+The route continues onto suspended bridges and floating platforms among clouds.
+
+**Sky world to space**
+
+The environment gradually transitions into a darker star-filled atmosphere, with distant planets and futuristic structures.
+
+**Space to planetary environment**
+
+The route passes around large planets, orbital structures and floating stations.
+
+**Planetary environment to industrial world**
+
+The visual environment transitions towards mechanical structures, factory buildings and interconnected production facilities.
+
+**Industrial world to creator environment**
+
+The journey eventually opens into a larger, more imaginative environment that combines visual elements from earlier worlds.
+
+These are illustrative transitions. Use the actual curriculum world order and themes.
+
+### 6.3 Chapter and world gateways
+
+Use beautiful transition structures such as:
+- Large gateways.
+- Portals.
+- Bridges.
+- Tunnels.
+- Space stations.
+- Mountain passes.
+- Floating platforms.
+- Themed entrance structures.
+
+A gateway should communicate that the student has entered a new part of the game.
+
+It should feel like an accomplishment, not simply another decorative object.
+
+### 6.4 Colour evolution
+
+Allow colours to change naturally as the environment changes.
+
+Use a soft, playful, multicoloured aesthetic.
+
+Possible colours include:
+- Sky blue.
+- Deep blue.
+- Cyan.
+- Lavender.
+- Purple.
+- Periwinkle.
+- Coral.
+- Soft pink.
+- Peach.
+- Turquoise.
+- Plum.
+- Warm orange.
+- Cream.
+- White.
+- Carefully balanced neutral colours.
+
+Avoid a repetitive colour scheme throughout the entire journey.
+
+Avoid using yellow text or green UI accents.
+
+The colours must look harmonious and deliberately art-directed.
+
+---
+
+# PART F — LEVEL NODE DESIGN
+
+### 7. LEVEL NODES MUST BE BEAUTIFUL AND CLEAR
+
+Each level must have its own identifiable level node.
+
+The nodes should feel like part of a colourful game experience rather than basic circles placed along a line.
+
+Use varied, playful visual treatments while maintaining a consistent design language.
+
+Possible designs include:
+- Rounded platforms.
+- Beautifully designed circular level markers.
+- Floating discs.
+- Small themed structures.
+- Decorative platforms.
+- Special challenge monuments.
+- Themed checkpoint stations.
+
+Avoid creating 3,000 visually identical nodes with no environmental variation.
+
+### 7.1 Global numbering on every node
+
+Every level node must display its correct global number.
+
+Examples:
+
+- 1
+- 2
+- 3
+- 14
+- 31
+- 100
+- 301
+- 1,000
+- 2,500
+- 3,000
+
+The displayed number must correspond to the actual level's global position.
+
+Do not reset numbering at chapter boundaries.
+
+Do not duplicate a number.
+
+Do not skip a number accidentally.
+
+Do not make the first chapter display numbers from a later chapter.
+
+### 7.2 Visual level states
+
+Use clearly distinguishable node states.
+
+**Completed**
+
+A finished level should look successfully completed.
+
+Use a subtle completion indicator, tasteful decoration or a small star treatment.
+
+**Current level**
+
+The next available level should receive the strongest appropriate emphasis.
+
+Use a gentle animation, a subtle highlight or a distinctive platform treatment.
+
+Do not surround it with an oversized neon glow.
+
+**Available level**
+
+Levels that are unlocked but not yet completed should remain attractive and inviting.
+
+**Locked level**
+
+Locked levels should look visibly unavailable without becoming ugly or visually overwhelming.
+
+**Special milestone level**
+
+Checkpoint and major challenge levels should have a more distinctive design.
+
+Use visual hierarchy to distinguish these states without relying on green or yellow UI elements.
+
+### 7.3 Node spacing and path readability
+
+Ensure that nodes:
+- Have sufficient space.
+- Do not overlap.
+- Remain readable on smaller screens.
+- Follow the actual route.
+- Maintain an understandable progression order.
+- Are positioned naturally within the environment.
+
+Do not compress hundreds of levels into a tiny space.
+
+Do not make nodes so large that they overwhelm the landscape.
+
+Create an appropriate balance between exploration, readability and visual beauty.
+
+---
+
+# PART G — CLICKABLE CHARACTERS AND EMOTIONAL REACTIONS
+
+### 8. CHARACTERS MUST BE INTERACTIVE
+
+The characters displayed around the Level Map must not simply be static decorations.
+
+Make them clickable and interactive.
+
+When a student clicks or taps a character, it should respond with a suitable animation and emotional expression.
+
+The reactions should vary by character.
+
+Do not apply the same generic bounce animation to every character.
+
+### 8.1 Distinct emotional personalities
+
+Each character should have its own personality and reaction style.
+
+Examples:
+
+**Explorer Bot**
+- Looks towards the student.
+- Blinks.
+- Waves.
+- Gives a friendly greeting.
+- Shows curiosity.
+
+**Sky Bird**
+- Flaps its wings.
+- Tilts its head.
+- Looks curious.
+- Performs a short happy flight or hop.
+
+**Star Rocket**
+- Wobbles enthusiastically.
+- Lights up.
+- Performs a brief excited animation.
+- Celebrates with a controlled burst of movement.
+
+**Prism Drone**
+- Rotates elegantly.
+- Changes its expression or eye-light pattern.
+- Performs a playful hovering movement.
+- Displays curiosity.
+
+**Builder Mech**
+- Gives a friendly mechanical wave.
+- Turns its head.
+- Makes a small celebratory movement.
+- Displays a proud or happy reaction.
+
+**Factory Bot**
+- Moves its mechanical components.
+- Looks surprised.
+- Performs a playful mechanical gesture.
+
+**Arcade Hero**
+- Performs a cheerful celebration.
+- Gives a confident pose.
+- Shows excitement.
+
+**Solar Rover**
+- Moves its body or wheels slightly.
+- Displays curiosity.
+- Performs a happy exploration reaction.
+
+**Hover Drone**
+- Changes its hovering position.
+- Tilts and rotates.
+- Displays a playful reaction.
+
+These are examples. Use the actual character definitions and capabilities in the application.
+
+### 8.2 Emotional expression
+
+Use different emotions where appropriate:
+- Happy.
+- Excited.
+- Curious.
+- Surprised.
+- Playful.
+- Proud.
+- Encouraging.
+- Sleepy.
+- Confident.
+
+The emotional reactions should feel natural and consistent with the character's design.
+
+### 8.3 Interaction rules
+
+When a character is clicked:
+1. Trigger its unique reaction.
+2. Display an appropriate facial or visual expression where possible.
+3. Play a short character-specific animation.
+4. Optionally display a very brief speech bubble or playful reaction.
+5. Return smoothly to the normal idle state.
+
+Make the interaction responsive without interrupting the student's level-map navigation.
+
+Characters must have appropriate pointer feedback and accessible interaction behaviour.
+
+Do not make clicking a decorative character unexpectedly start a level, reset progress or change the selected gameplay character.
+
+Character interaction and gameplay selection must remain separate unless the interface explicitly provides a character-selection action.
+
+---
+
+# PART H — CHECKPOINTS AND MILESTONES
+
+### 9. CHECKPOINTS MUST FEEL SPECIAL
+
+The Level Map should contain visually memorable milestone points.
+
+These should be distributed according to the actual curriculum structure.
+
+Possible milestone types include:
+- Chapter checkpoints.
+- Mini Builds.
+- Major Builds.
+- World Challenges.
+- World Finales.
+- Special achievement levels.
+
+If the curriculum uses a milestone every 20 or 40 levels, reflect those actual boundaries. Do not arbitrarily impose milestones that conflict with the real level data.
+
+### 9.1 Checkpoint appearance
+
+Checkpoints should be visually distinct from normal level nodes.
+
+Use structures such as:
+- Beautifully designed gates.
+- Special platforms.
+- Small monuments.
+- Themed portals.
+- Floating structures.
+- Distinctive towers.
+- Checkpoint stations.
+
+They should feel like important destinations.
+
+### 9.2 Checkpoint animations
+
+When a student reaches and completes a checkpoint, use a satisfying sequence.
+
+Examples:
+- A gate opens.
+- A portal activates.
+- A structure lights up.
+- A bridge extends.
+- Floating particles appear.
+- The environment changes subtly.
+- The character celebrates.
+- A new route becomes visible.
+
+Animations must be attractive and appropriately timed.
+
+Do not overuse confetti or excessive screen effects.
+
+### 9.3 World-finale celebrations
+
+A world finale should be more memorable than an ordinary level completion.
+
+Use:
+- A distinctive environment landmark.
+- A special completion animation.
+- A suitable character reaction.
+- A clear result presentation.
+- A visual transition into the next world.
+
+The celebration should feel earned.
+
+---
+
+# PART I — LEVEL PREVIEW AND INTERACTION
+
+### 10. CLICKING A LEVEL NODE
+
+When a student clicks an available level node, show an appropriately designed level preview.
+
+The preview should contain:
+- Global level number.
+- Level title.
+- Short mission description.
+- Chapter and world identification.
+- Completion or availability state.
+- Stars or achievements if supported by existing data.
+- An appropriate Start or Continue action.
+
+Keep the preview compact and visually integrated with the map.
+
+Do not display a large dashboard-like panel that hides most of the environment.
+
+The student should easily return to the map.
+
+Locked levels should provide clear information about their availability and unlocking requirements, using the real progression rules.
+
+Do not allow students to bypass the backend progression system by interacting with the visual map.
+
+### 10.1 Hover and selection feedback
+
+On desktop:
+- Use subtle hover effects.
+- Slightly emphasise the selected node.
+- Provide clear pointer feedback.
+- Avoid excessive movement.
+
+On touch devices:
+- Tapping should provide immediate visual feedback.
+- The preview should be appropriately sized.
+- Controls should be comfortably accessible.
+
+Never make important information available only through hover.
+
+---
+
+# PART J — RESPONSIVE DESIGN
+
+### 11. MOBILE MUST NOT LOOK LIKE A SQUEEZED DESKTOP MAP
+
+The current mobile presentation appears compressed.
+
+Correct this.
+
+Do not simply scale down the complete desktop map until everything becomes tiny.
+
+Design an appropriately responsive map.
+
+The mobile experience should feel intentionally designed for a smaller screen.
+
+### 11.1 Mobile requirements
+
+On mobile:
+- Use the available screen width effectively.
+- Maintain readable level numbers.
+- Keep nodes large enough to tap.
+- Preserve appropriate distance between nodes.
+- Scale the environment intelligently.
+- Keep the path visible.
+- Avoid clipping important structures.
+- Avoid horizontal scrolling.
+- Avoid overlapping level nodes.
+- Preserve chapter and world transition visibility.
+- Keep character interactions usable.
+
+The path may adapt its horizontal arrangement for mobile, but the global bottom-to-top progression must remain unchanged.
+
+### 11.2 Responsive world layout
+
+The desktop layout may use wider landscape compositions.
+
+The mobile layout may:
+- Use a more compact landscape width.
+- Adjust the path's horizontal bends.
+- Reduce non-essential environmental details.
+- Reposition distant background objects.
+- Reduce the size of decorative structures.
+- Preserve the visual identity of each environment.
+
+Do not shrink important gameplay indicators below readable sizes.
+
+Do not reduce level nodes until they become difficult to tap.
+
+### 11.3 Tablet and intermediate screens
+
+Do not design only for desktop and mobile extremes.
+
+Test intermediate tablet widths as well.
+
+The map should adapt continuously without abrupt layout failures.
+
+---
+
+# PART K — SCROLLING AND RENDERING PERFORMANCE
+
+### 12. THE MAP MUST SUPPORT A VERY LONG JOURNEY
+
+A 3,000-level map is a substantial visual experience.
+
+Do not attempt to render every detailed environment, model, effect and animation simultaneously.
+
+Use a suitable rendering and loading strategy.
+
+Possible techniques include:
+- Section-based world loading.
+- Lazy loading.
+- Asset preloading.
+- Level-of-detail.
+- Viewport-based rendering.
+- Reusable geometry.
+- Instancing.
+- Efficient background composition.
+- Shared materials.
+- Resource management.
+
+Keep nearby and visible areas detailed.
+
+Distant and off-screen areas may use simplified representations.
+
+As the student scrolls into a new region, load its appropriate assets smoothly.
+
+Avoid visible blank spaces during transitions.
+
+### 12.1 Smooth scrolling
+
+Scrolling must feel natural.
+
+Avoid:
+- Sudden jumps.
+- Unexpected snapping.
+- Freezing.
+- Stuttering.
+- Excessive overscroll.
+- Accidental horizontal movement.
+- Unwanted scroll resets.
+
+Preserve the student's position when returning to the Level Map from a level.
+
+When the map opens, position it around the student's next available level.
+
+Do not unexpectedly teleport the student to Level 1 after every visit if they have already progressed further.
+
+### 12.2 No misleading overview
+
+Do not initially render a zoomed-out overview that visually compresses all 3,000 levels into one screen.
+
+Do not place an overview graphic that makes Level 3,000 appear beside Level 1.
+
+The main experience is progressive exploration.
+
+The student should discover the journey by scrolling through the world.
+
+---
+
+# PART L — TECHNICAL INTEGRATION AND DATA SAFETY
+
+### 13. PRESERVE THE EXISTING PROGRESSION SYSTEM
+
+The Level Map must use the existing Coding Lab services and trusted progression logic.
+
+Do not create a separate map-only level system.
+
+Do not invent new student completion records.
+
+Do not change:
+- Student IDs.
+- Stable level IDs.
+- Completion history.
+- XP.
+- Scores.
+- Achievements.
+- Attempts.
+- Unlocks.
+- Saved projects.
+- Existing progression rules.
+
+Do not reset student progress.
+
+Do not award duplicate first-completion XP or achievements when a student revisits a level.
+
+### 13.1 Reliable map architecture
+
+Use a clear separation between:
+
+1. Curriculum and level data.
+2. Global level-number mapping.
+3. Student progression state.
+4. World and chapter presentation.
+5. Path geometry.
+6. Level-node rendering.
+7. Character interactions.
+8. Checkpoint animations.
+9. Responsive layout.
+10. Scroll-position management.
+
+Keep the map visual system separate from the authoritative gameplay and progression logic.
+
+The visual map may show locked levels, but unlocking must always be validated by the existing trusted service.
+
+### 13.2 Correct sequence validation
+
+Add checks to confirm:
+
+- Global level numbers are unique.
+- The sequence is continuous from 1 to 3,000.
+- Chapter transitions do not reset numbering.
+- World transitions do not reset numbering.
+- No level is accidentally positioned before Level 1.
+- No future level is incorrectly rendered as immediately adjacent to the first level.
+- The path order corresponds to ascending level numbers.
+- The displayed chapter and world match the actual curriculum mapping.
+- Student progress is reflected accurately.
+
+If the current curriculum data does not support the intended complete sequence, identify the missing mappings explicitly.
+
+Do not conceal data inconsistencies with visual tricks.
+
+---
+
+# PART M — VISUAL ACCEPTANCE TESTS
+
+### 14. BEFORE CONSIDERING THE LEVEL MAP COMPLETE
+
+Inspect the actual rendered result, not just the source code.
+
+The following conditions must be satisfied.
+
+**Page layout**
+- The map is directly on the Level Map main page.
+- No unnecessary outer container surrounds it.
+- The map uses the available page area effectively.
+- "Adventure Map" has been replaced with "Level Map".
+- "Game World Champion" is removed.
+- "Active: Arcade Hero" is removed.
+- Unnecessary green interface boxes are removed.
+- No yellow text remains.
+
+**Starting experience**
+- The student starts at Level 1.
+- Level 1 is physically at the bottom of the journey.
+- The progression direction is bottom to top.
+- Level 2, 3, 4 and subsequent levels follow correctly.
+- A new student does not see the final world compressed beside Level 1.
+- Level 100 does not appear in the initial viewport unless it is genuinely part of the student's current region.
+
+**Level sequence**
+- Global numbers run continuously from 1 to 3,000.
+- Numbering never resets between chapters or worlds.
+- Every node maps to the correct level record.
+- There are no duplicates or unexpected gaps.
+
+**World design**
+- The map contains diverse terrain and environmental structures.
+- The route is not just one repeated S-shaped line.
+- It winds around hills and mountains.
+- It uses elevated bridges where suitable.
+- It extends into the sky and space.
+- It passes through planetary and industrial environments where appropriate.
+- Chapter transitions introduce visual changes.
+- World transitions are clearly recognisable.
+- The art direction remains cohesive.
+
+**Characters**
+- Characters are clickable.
+- Characters show distinct emotional reactions.
+- Reactions differ according to character personality.
+- Character interactions do not accidentally change gameplay selection.
+
+**Checkpoints**
+- Major checkpoints look distinctive.
+- Checkpoint animations work.
+- Milestones correspond to actual curriculum structure.
+- World finales feel special.
+
+**Responsive layout**
+- Desktop layout is attractive.
+- Tablet layout is comfortable.
+- Mobile layout is not compressed.
+- Level numbers are readable.
+- Nodes are easy to tap.
+- Horizontal overflow is controlled.
+
+**Performance**
+- Scrolling remains smooth.
+- Assets load appropriately.
+- Off-screen environments are managed efficiently.
+- No unnecessary rendering or animation consumes resources.
+- Existing gameplay and progression remain functional.
+
+---
+
+# FINAL CREATIVE DIRECTION
+
+The Level Map should feel like an enormous imaginary world waiting to be explored.
+
+The student begins at the bottom of the first world.
+
+They follow a winding route through beautiful landscapes.
+
+The path passes through hills and mountains, crosses bridges, climbs into the sky, extends into space, winds around planets and eventually enters completely different environments such as futuristic cities and factories.
+
+The terrain, colours, path construction, architecture and atmosphere evolve as the student progresses through chapters and worlds.
+
+There are friendly characters that react when clicked, distinctive checkpoints that celebrate accomplishments and hundreds of interesting visual details to discover along the journey.
+
+The map should be playful, soft, colourful, imaginative and beautiful.
+
+It must not look like a generic wavy line with level numbers attached.
+
+It must not look like a dashboard.
+
+It must not look like a compressed overview of the entire curriculum.
+
+It must feel like a real game-world progression experience.
+
+**Level 1 is the beginning. Level 3,000 is the final destination. Every level between them is another step in one continuous, exciting journey.**
+
+Implement this as a dedicated Level Map experience while preserving the existing curriculum, stable level identifiers, student progress and trusted progression rules.

@@ -51,55 +51,109 @@ export const CodingLabComplianceModal: React.FC<CodingLabComplianceModalProps> =
         </div>
 
         <div className="p-6 space-y-5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-          {/* Required Independent Product Notice */}
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
-            <p className="font-semibold text-slate-900 dark:text-white">
-              {compliance.independentProductNotice}
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              {compliance.requiredScratchAttribution}
+          {/* Active Coding Lab V2.5 Engine Stack */}
+          <div className="space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Active Interactive Coding Engine (V2.5)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/60 space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white">
+                  Google Blockly
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Visual block-based programming editor powering interactive drag-and-drop coding
+                  and click-to-run stacks.
+                </div>
+                <div className="pt-1 flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-emerald-700 dark:text-emerald-400">Apache-2.0 Licence</span>
+                  <a
+                    href="https://github.com/google/blockly/blob/master/LICENSE"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    Licence <ExternalLink size={11} />
+                  </a>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/60 space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white">
+                  Three.js &amp; React Three Fiber
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Real-time 3D WebGL stage renderer with procedural character kinematics and 2D
+                  SVG fallback support.
+                </div>
+                <div className="pt-1 flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-emerald-700 dark:text-emerald-400">MIT Licence</span>
+                  <a
+                    href="https://github.com/mrdoob/three.js/blob/dev/LICENSE"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                  >
+                    Licence <ExternalLink size={11} />
+                  </a>
+                </div>
+              </div>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              All program execution runs inside Jaystarbliss Dynamic Institute&apos;s deterministic
+              command interpreter and allowlisted Python-style code parser without dynamic code
+              evaluation (<code className="font-mono">eval</code>).
             </p>
           </div>
 
-          {/* Upstream Source & Engine Revision */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
-              <div className="font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] mb-1">
-                Active Self-Hosted Engine
-              </div>
-              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                {CODING_LAB_CONFIG.engineRegistry[CODING_LAB_CONFIG.engine].label}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Licence: {compliance.licenseName}
-              </div>
+          {/* Clearly Separated Legacy Scratch / TurboWarp Archive Licensing */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3.5">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Legacy Scratch / TurboWarp Archive Compliance (Historical Projects)
             </div>
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
-              <div className="font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] mb-1">
-                Upstream Source &amp; Revision
-              </div>
-              <a
-                href={compliance.upstreamRepositoryUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium break-all"
-              >
-                {CODING_LAB_CONFIG.engine === 'turbowarp'
-                  ? 'TurboWarp/scratch-gui'
-                  : 'scratchfoundation/scratch-editor'}
-                <ExternalLink size={12} />
-              </a>
-              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-all">
-                v{compliance.upstreamVersion} • {compliance.upstreamCommitHash.slice(0, 12)}
-              </div>
-            </div>
-          </div>
 
-          {/* Licence & Modifications Links */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Licence &amp; Modification Documentation
-            </h3>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <p className="font-semibold text-slate-900 dark:text-white text-xs">
+                {compliance.independentProductNotice}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {compliance.requiredScratchAttribution}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
+                <div className="font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] mb-1">
+                  Legacy Archive Engine
+                </div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  {CODING_LAB_CONFIG.engineRegistry[CODING_LAB_CONFIG.engine].label}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Licence: {compliance.licenseName}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
+                <div className="font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider text-[10px] mb-1">
+                  Legacy Upstream Source &amp; Revision
+                </div>
+                <a
+                  href={compliance.upstreamRepositoryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium break-all"
+                >
+                  {CODING_LAB_CONFIG.engine === 'turbowarp'
+                    ? 'TurboWarp/scratch-gui'
+                    : 'scratchfoundation/scratch-editor'}
+                  <ExternalLink size={12} />
+                </a>
+                <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 break-all">
+                  v{compliance.upstreamVersion} • {compliance.upstreamCommitHash.slice(0, 12)}
+                </div>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <a
                 href={compliance.licenseTextUrl}
@@ -118,7 +172,7 @@ export const CodingLabComplianceModal: React.FC<CodingLabComplianceModalProps> =
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors"
               >
                 <FileText size={14} className="text-blue-600" />
-                Record of Editor Modifications
+                Record of Archive Modifications
                 <ExternalLink size={11} />
               </a>
               <a
@@ -132,44 +186,41 @@ export const CodingLabComplianceModal: React.FC<CodingLabComplianceModalProps> =
                 <ExternalLink size={11} />
               </a>
             </div>
-          </div>
 
-          {/* Corresponding Modified Source Offer (AGPL-3.0 Section 13) */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-              Modified Editor Corresponding Source (AGPL-3.0 §13)
-            </div>
-            {compliance.modifiedSourceDistributionUrl ? (
-              <p className="text-xs">
-                The corresponding modified Scratch editor source code is publicly available at:{' '}
-                <a
-                  href={compliance.modifiedSourceDistributionUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium break-all"
-                >
-                  {compliance.modifiedSourceDistributionUrl}
-                  <ExternalLink size={11} />
-                </a>
-              </p>
-            ) : (
-              <div className="flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg p-3">
-                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                <div>
-                  <span className="font-semibold">Pre-release compliance requirement:</span>{' '}
-                  All modified editor source files are tracked in{' '}
-                  <code className="font-mono">vendor/coding-lab-scratch/</code>, but a public
-                  source-code download URL (<code className="font-mono">VITE_CODING_LAB_SOURCE_REPO_URL</code>)
-                  has not yet been configured for public network distribution under AGPL-3.0 Section 13.
-                </div>
+            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                Legacy Archive Corresponding Source (AGPL-3.0 §13)
               </div>
-            )}
+              {compliance.modifiedSourceDistributionUrl ? (
+                <p className="text-xs">
+                  Corresponding modified archive source code is publicly available at:{' '}
+                  <a
+                    href={compliance.modifiedSourceDistributionUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium break-all"
+                  >
+                    {compliance.modifiedSourceDistributionUrl}
+                    <ExternalLink size={11} />
+                  </a>
+                </p>
+              ) : (
+                <div className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>
+                    Legacy modified files are tracked in{' '}
+                    <code className="font-mono">vendor/coding-lab-scratch/</code>. Configure{' '}
+                    <code className="font-mono">VITE_CODING_LAB_SOURCE_REPO_URL</code> before
+                    distributing legacy archive builds publicly.
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Audio Policy: Microphone recording and custom audio uploads are disabled in Coding Lab.
-            Approved built-in library sounds are self-hosted directly by this application without
-            runtime requests to external Scratch servers.
+            Audio Policy: All Coding Lab V2.5 sound effects are synthesized locally via Web Audio.
+            Microphone recording and external third-party audio requests are disabled.
           </div>
         </div>
 

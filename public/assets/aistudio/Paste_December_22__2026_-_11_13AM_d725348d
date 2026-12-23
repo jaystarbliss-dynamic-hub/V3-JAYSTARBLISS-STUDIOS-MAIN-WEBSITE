@@ -1,0 +1,1451 @@
+# MASTER IMPLEMENTATION PROMPT — JAYSTARBLISS STUDIOS CODING LAB EVOLUTION
+
+## PROJECT: CODING LAB V2.5 — INTERACTIVE PROGRAMMING, PROGRESSIVE TEXT CODING & GAMEPLAY EXPERIENCE REDESIGN
+
+You are working on the existing Jaystarbliss Studios repository:
+
+**Repository:** `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+Your task is to perform a comprehensive engineering upgrade of the existing Coding Lab, integrating the improvements described below directly into the current architecture.
+
+This is an existing, actively used educational platform. Students are already using the Coding Lab, with the highest-performing students having progressed to approximately Level 38.
+
+Therefore, this is NOT a request to rebuild the Coding Lab, replace its engine, or create a separate programming application.
+
+You must carefully improve the existing system while preserving student progress, existing functionality, curriculum records, assignments, assessments, saved projects, and the current 3D programming experience.
+
+**Do not start coding blindly. Inspect the actual repository, understand the implementation, identify the correct components, services, interfaces and database structures, and then implement the improvements.**
+
+Do not merely produce an audit report or a proposed implementation. Actually implement the changes in the existing codebase, test them, and report what has been completed.
+
+---
+
+# PART 1 — NON-NEGOTIABLE EXISTING SYSTEM PROTECTIONS
+
+Before making changes, establish the current architecture and inspect:
+
+- `src/components/coding-lab/`
+- `src/components/coding-lab/game/`
+- `src/pages/CodingLabPlaygroundPage.tsx`
+- `src/pages/portal/CodingLabStudioPage.tsx`
+- `src/config/codingLabConfig.ts`
+- `src/services/codingLab/`
+- `api/_lib/coding-lab-game/`
+- `netlify/functions/coding-lab-game.ts`
+- `netlify/functions/coding-lab-assessment.ts`
+- Existing curriculum, progression, challenge and leaderboard implementations.
+- Existing Coding Lab tests.
+- Existing mobile view and completion-modal components.
+
+Use the actual latest repository state as your source of truth.
+
+### Preserve the existing architecture
+
+The current primary game engine is `game-v2`.
+
+It uses:
+
+- Google Blockly 13.5.1.
+- Custom Jaystarbliss Blockly blocks.
+- A custom Blockly-to-AST compiler.
+- A deterministic game interpreter.
+- Three.js and React Three Fiber for the 3D environment.
+- Server-authoritative gameplay verification.
+- Firebase authentication and Firestore persistence.
+- Netlify Functions for trusted game operations.
+
+Keep this architecture.
+
+Do not clone or import the entire Raspberry Pi Foundation Blockly repository into this project.
+
+Do not install a second copy of Blockly.
+
+Do not unnecessarily upgrade the existing Blockly dependency.
+
+The repository already uses Blockly 13.5.1. Verify the installed version and work with it.
+
+You may selectively integrate compatible official Blockly plugins where genuinely beneficial, but avoid introducing unnecessary dependencies.
+
+### Protect existing students
+
+This is extremely important.
+
+Existing students have already completed missions and have saved progress.
+
+Implement these guarantees:
+
+1. Never reset existing student progress.
+2. Never delete existing workspace JSON.
+3. Never change existing student UIDs, level IDs, challenge IDs or submission identifiers.
+4. Never invalidate existing completed missions.
+5. Preserve historical submissions and assessment evidence.
+6. Preserve unfinished student attempts.
+7. Preserve student XP, stars, completion records and leaderboard history.
+8. Do not force students to restart their curriculum because of the new programming modes.
+
+When modifying existing challenges, use versioned, non-destructive updates where necessary.
+
+Existing attempts should continue to use their original challenge snapshots where applicable.
+
+Any data migration must be backward-compatible, idempotent and carefully tested.
+
+Do not silently change the meaning of an existing student's previously completed work.
+
+If a feature can be introduced without migrating existing records, prefer that approach.
+
+---
+
+# PART 2 — INTRODUCE PROGRESSIVE TEXT-BASED PROGRAMMING FROM LEVEL 100
+
+This is one of the most important educational improvements.
+
+We want the Coding Lab to gradually transition students from visual block programming into reading and writing actual code.
+
+However, the transition must be educationally progressive rather than sudden.
+
+Students currently use visual Blockly programming. Keep the existing visual programming experience for their earlier curriculum.
+
+The new transition should begin around **the 100th sequential learning milestone**.
+
+Important: inspect the actual curriculum ordering and level-numbering structure before implementing this. The repository has multiple worlds and level numbering may be local to each world. Do not assume a particular `levelNumber` field represents the global sequence.
+
+Establish a reliable curriculum sequence identifier or equivalent metadata.
+
+Keep the existing early student experience unchanged.
+
+## A. Introduce curriculum programming modes
+
+Create a flexible, data-driven programming-mode system.
+
+Each challenge should be able to define its learning modality.
+
+Suggested modes:
+
+- `visual_only`
+- `visual_with_code_reveal`
+- `guided_text`
+- `text_challenge`
+- `visual_mastery`
+- `text_transfer`
+
+Do not implement the entire progression using arbitrary hardcoded level-number conditions.
+
+The curriculum should explicitly define each level's programming mode, learning objective, programming concept, difficulty and transition behaviour.
+
+## B. First stage: Visual programming with code revelation
+
+When a learner completes a visual programming mission at or beyond the transition point:
+
+1. The learner constructs a programme using Blockly.
+2. They click Run.
+3. The game executes their programme in the 3D environment.
+4. The server verifies the result normally.
+5. If the mission is successfully completed, the mission-completion experience appears.
+6. A new code-learning panel reveals the equivalent written representation of the student's Blockly programme.
+
+The written code must be generated from the actual submitted Blockly programme, not from a generic example.
+
+The code panel should display the student's actual logic, including loops, conditions and supported operations.
+
+On larger screens, place the code panel beside the mission-completion content.
+
+On mobile screens, use a compact stacked layout that remains readable and does not make the completion experience excessively tall.
+
+Include:
+
+- Syntax highlighting.
+- Proper indentation.
+- Clear variable and function names.
+- A concise explanation of the programming concept.
+- A small educational reminder such as **"Remember this pattern."**
+- A short explanation of how the written code relates to the blocks the learner just used.
+
+The student should be able to understand that the blocks and written code express the same underlying instructions.
+
+The generated code should be read-only during this first learning stage.
+
+## C. Establish a consistent textual programming representation
+
+Introduce a beginner-friendly textual representation for the existing supported programming commands.
+
+A Python-inspired representation would be a good direction because it can eventually prepare students for conventional Python programming.
+
+For example:
+
+Visual blocks:
+
+```text
+Repeat 3 times
+    Move forward
+    Turn right
+```
+
+Written representation:
+
+```python
+for _ in range(3):
+    move_forward()
+    turn_right()
+```
+
+The rendered code must represent the actual Blockly programme accurately.
+
+Create a dedicated, deterministic code-generation adapter for the supported Jaystarbliss blocks.
+
+Every supported block must have a defined textual representation.
+
+Unsupported blocks must produce clear errors rather than silently generating incorrect code.
+
+Do not claim that this initial educational syntax is full Python unless the implementation genuinely supports Python semantics.
+
+Clearly distinguish a Python-inspired learning syntax from a full Python runtime.
+
+Do not execute the generated source code using `eval()` or `new Function()`.
+
+## D. Second stage: Guided text programming
+
+After students have seen the written representation of their visual programmes, introduce text-based challenges.
+
+These challenges should initially be simpler than the visual challenges they have just completed.
+
+For example:
+
+A student first completes a visual mission involving loops.
+
+They see the equivalent written code.
+
+The next challenge asks them to construct a simpler text-based programme using the same concept.
+
+Gradually introduce:
+
+- Selecting the correct command.
+- Completing missing instructions.
+- Rearranging lines of code.
+- Filling in numerical values.
+- Completing incomplete loops.
+- Correcting simple syntax mistakes.
+- Predicting the result of a short programme.
+- Writing short programmes using a restricted set of commands.
+
+Do not immediately demand that young learners write long programmes from an empty editor.
+
+Introduce an appropriate combination of guided prompts, code completion, structured input and independent text writing.
+
+## E. Alternate visual and text challenges
+
+The progression should alternate between visual and text-based learning.
+
+A recommended educational pattern is:
+
+| Stage | Learning experience |
+|---|---|
+| 1 | Visual Blockly mission |
+| 2 | View the equivalent written code |
+| 3 | Simpler guided text challenge using the same concept |
+| 4 | More challenging visual Blockly mission |
+| 5 | Simpler text-based transfer exercise |
+| 6 | Advanced visual programming challenge |
+| 7 | More independent text programming challenge |
+
+Repeat this pedagogical pattern throughout the subsequent curriculum.
+
+Do not make every text challenge artificially difficult.
+
+The purpose is to help learners recognise programming concepts in both visual and textual forms.
+
+Text challenges should reinforce the same underlying concepts as the preceding visual missions.
+
+Over time, gradually increase the complexity and independence expected of the learner.
+
+The curriculum should support:
+
+- Learning through visual construction.
+- Recognising equivalent written code.
+- Reading and understanding code.
+- Completing partial code.
+- Writing increasingly independent programmes.
+- Transferring skills between visual and textual programming.
+
+The student should eventually become comfortable using both forms of programming.
+
+## F. Text execution must remain secure
+
+Build a safe educational text-programming parser.
+
+Text-based programmes must be converted into the existing controlled AST or an appropriately versioned equivalent.
+
+The parser must:
+
+- Support only explicitly permitted syntax.
+- Reject arbitrary JavaScript or Python execution.
+- Validate commands against a strict allowlist.
+- Limit code length.
+- Limit AST node count.
+- Limit nesting depth.
+- Limit loop execution.
+- Reject malformed or unsupported syntax.
+- Produce understandable feedback for students.
+
+Never execute arbitrary learner-submitted source code in the browser or server.
+
+Maintain authoritative server-side verification for completed missions and assessments.
+
+The existing deterministic interpreter should remain the foundation wherever the new challenge semantics permit it.
+
+---
+
+# PART 3 — EXPAND THE PROGRAMMING CURRICULUM AND BLOCK CATEGORIES
+
+The existing Coding Lab has an interesting 3D programming environment, but its current range of commands is relatively limited compared with what the Blockly ecosystem can teach.
+
+We want a more substantial programming curriculum.
+
+Inspect the actual Blockly blocks, official documentation and compatible plugin ecosystem.
+
+Develop a carefully structured collection of new programming concepts.
+
+Do not simply expose every standard Blockly block to students.
+
+Each newly available block must have meaningful educational use, a defined compiler mapping, safe execution semantics, appropriate validation and corresponding curriculum coverage.
+
+## Programming concepts to introduce progressively
+
+### 1. Movement and navigation
+
+- Move forward.
+- Move backward.
+- Turn left.
+- Turn right.
+- Move a defined number of steps.
+- Face a specified direction.
+- Change heading.
+- Navigate using coordinates.
+- Compass directions.
+- Degrees and rotation.
+- Bearings.
+- Directional movement.
+
+Where appropriate, introduce concepts such as north, south, east and west, heading, angles and bearings.
+
+Do not make bearing a decorative block that has no actual mathematical or gameplay meaning.
+
+### 2. Control flow
+
+- Sequential execution.
+- Repeat loops.
+- Repeat until.
+- While-style conditions where safely supported.
+- Nested loops.
+- Conditional statements.
+- If/else structures.
+- Multiple conditions.
+
+### 3. Logic and operators
+
+- Comparisons.
+- Greater than.
+- Less than.
+- Equal to.
+- Boolean values.
+- AND.
+- OR.
+- NOT.
+- Simple expressions.
+
+### 4. Variables and data
+
+- Creating variables.
+- Assigning values.
+- Changing values.
+- Counters.
+- Tracking objects.
+- Using stored values in decisions.
+
+### 5. Functions and reusable instructions
+
+- Defining functions.
+- Calling functions.
+- Passing simple parameters when appropriate.
+- Reusing routines.
+- Understanding reusable programming structures.
+
+### 6. Additional concepts
+
+Progressively introduce sensing, mathematical operations, events, debugging, input/output and other relevant concepts as the game architecture supports them.
+
+These must form a coherent curriculum, not a random collection of available blocks.
+
+## Block implementation requirements
+
+Every new executable block must have:
+
+1. A unique block type.
+2. An appropriate toolbox category.
+3. A clear description.
+4. A suitable visual style.
+5. Correct block connections.
+6. Defined input fields.
+7. A corresponding AST representation.
+8. Safe interpreter behaviour.
+9. Curriculum availability rules.
+10. Assessment and validation support.
+11. Appropriate textual code-generation behaviour.
+
+Centralise block metadata wherever practical.
+
+Avoid maintaining inconsistent definitions between the frontend toolbox, shared types, AST compiler and server interpreter.
+
+Do not expose a block in the UI until its execution and validation semantics are properly implemented.
+
+---
+
+# PART 4 — BLOCK CLICK-TO-RUN INTERACTION, LIKE SCRATCH
+
+This is another major requested improvement.
+
+Currently, students sometimes construct a Blockly programme, click on a block to test it, and find that nothing happens until they press the separate Run button.
+
+We want a more natural Scratch-like interaction.
+
+## Expected behaviour
+
+### A. Clicking a connected script should execute the entire script
+
+When a student has connected several blocks together:
+
+- Clicking any executable block within that connected script should execute the entire connected programme.
+- Execution should start from the appropriate entry point.
+- The complete connected chain should run in the correct order.
+- Nested loops and conditions must execute normally.
+- The existing 3D character should respond to the complete programme.
+
+For example:
+
+```text
+When Run clicked
+    Move forward
+    Turn right
+    Move forward
+    Jump
+```
+
+Clicking the `Turn right` block should execute the entire attached programme, not only the turn instruction.
+
+### B. Clicking a detached block should test that block independently
+
+If a block is separate from the main programme, clicking it should execute only that independent block or detached block stack.
+
+For example:
+
+A detached `Move forward` block should make the character move forward once.
+
+A detached `Repeat 3 times` block should execute its enclosed instructions three times.
+
+A detached conditional structure should execute according to its actual condition.
+
+### C. Interaction requirements
+
+Inspect Blockly 13.5.1's supported event and block interaction APIs.
+
+Use an implementation compatible with the installed version.
+
+Do not implement this by blindly monkey-patching Blockly internals.
+
+Important:
+
+- Clicking must trigger execution.
+- Dragging blocks must continue to work.
+- Editing number fields must not accidentally run scripts.
+- Opening dropdowns must not trigger execution.
+- Long presses must not cause unintended execution.
+- Right-click and context-menu functionality must remain intact.
+- A single interaction must never trigger two executions.
+- Running a new script must safely stop or cancel an existing playback where appropriate.
+- Read-only review workspaces must not execute scripts.
+
+Use a shared execution handler so the new block-click interaction and the existing Run button always execute through the same compiler, interpreter and playback pipeline.
+
+Ensure that blocks nested inside a connected script correctly identify their parent execution stack.
+
+This behaviour should feel familiar to learners who have previously used Scratch.
+
+---
+
+# PART 5 — ADMIN MUST BE ABLE TO PLAY EVERY LEVEL
+
+The administrator must be able to access and play any level in the Coding Lab.
+
+At present, normal student progression restrictions should not unnecessarily restrict administrators.
+
+Implement an administrator-only progression bypass.
+
+Administrators should be able to:
+
+- Open any world.
+- Select any level.
+- Play previously locked levels.
+- Test later curriculum stages.
+- Preview newly introduced visual and text-based challenges.
+- Test levels that are not yet published where the existing administrative preview architecture permits it.
+
+However, maintain all security boundaries.
+
+**Never trust a client-side `isAdmin` flag.**
+
+Resolve administrator permissions using the existing trusted role verification architecture.
+
+An ordinary student must never obtain administrator access by manipulating local state, URLs or request parameters.
+
+### Keep administrator testing separate from student performance
+
+Prefer a dedicated preview or test mode.
+
+Administrator testing should not accidentally:
+
+- Award XP to unrelated student accounts.
+- Record administrative test runs as genuine student performances.
+- Alter student leaderboard positions.
+- Unlock worlds for students.
+- Pollute official assessment reports.
+
+Preserve normal administrator analytics and audit requirements.
+
+The administrator must be free to test the whole curriculum without weakening student progression enforcement.
+
+---
+
+# PART 6 — STRICT WORLD PROGRESSION
+
+This requirement is mandatory.
+
+The current game has multiple worlds, but students can access later worlds too early.
+
+We want a strict progression structure.
+
+## New student progression rules
+
+World 1 should be the only world initially accessible to an ordinary student.
+
+World 2 must remain locked until the student has completed every published playable level in World 1.
+
+World 3 must remain locked until every published playable level in World 2 has been completed.
+
+Continue this pattern through all subsequent worlds.
+
+The rule is:
+
+**A student must complete the entire preceding world before unlocking the next world.**
+
+Do not unlock World 2 merely because the student completed a few levels in World 1.
+
+Do not use the number of completed missions alone as a shortcut where the actual completed level IDs are needed.
+
+Use authoritative curriculum membership and completion records.
+
+If the current curriculum contains 300 playable levels in a world, all 300 must be completed before progression to the next world.
+
+Only genuinely published, playable curriculum levels should count towards the required completion total. Unpublished or empty curriculum slots must not create impossible progression requirements.
+
+## Student interface
+
+Locked worlds should:
+
+- Appear visibly locked.
+- Not allow students to launch their challenges.
+- Clearly communicate the prerequisite.
+- Show appropriate progress towards unlocking the next world.
+
+For example:
+
+"Complete all 300 missions in World 1 to unlock World 2."
+
+Use the actual published playable-level count rather than hardcoding 300.
+
+## Security
+
+Enforce world restrictions in both the UI and the authoritative backend.
+
+Direct navigation to a locked challenge must not bypass progression.
+
+Challenge submission endpoints must verify that the learner has satisfied the applicable progression requirements.
+
+The frontend must not be the sole authority.
+
+## Existing students
+
+Preserve their completed work.
+
+If a student previously accessed a later world, do not erase their saved missions.
+
+Apply the stricter progression requirement without deleting their previous records.
+
+If they have unfinished work in a later world, preserve the workspace and progress so it can be resumed when the relevant world unlocks.
+
+Do not manipulate leaderboard scores or historical completion records.
+
+Review leaderboard ranking and progression calculations to ensure they remain accurate and fair after introducing the new rules.
+
+---
+
+# PART 7 — FIX MOBILE SPLIT VIEW AND RESPONSIVENESS
+
+There is an existing mobile view with three display modes:
+
+1. Split View.
+2. 3D Stage.
+3. Code Blocks.
+
+The current implementation has a significant mobile interaction issue.
+
+When a student switches from Split View to 3D Stage and interacts with the 3D environment, returning to Split View does not reliably restore the original layout.
+
+Sometimes the stage captures touch interactions, making it difficult or impossible to scroll down to the Blockly programming area.
+
+Fix this properly.
+
+## Expected mobile behaviour
+
+### Split View
+
+On phones, use a sensible responsive vertical composition.
+
+The 3D stage should occupy a defined, usable portion of the screen.
+
+The Blockly workspace should remain accessible beneath it.
+
+The page should allow natural vertical scrolling.
+
+Students must be able to scroll from the 3D stage down to their programming blocks.
+
+Do not force a tiny side-by-side layout that makes both sections unusable.
+
+The 3D stage must remain interactive.
+
+The Blockly workspace must remain usable.
+
+### 3D Stage
+
+When selected, the stage should occupy the available game area without unnecessary distractions.
+
+### Code Blocks
+
+When selected, the Blockly workspace should receive sufficient available space for students to construct programmes.
+
+### Switching between views
+
+Students must be able to switch repeatedly between all three modes.
+
+After changing views:
+
+- Restore the correct layout.
+- Recalculate Blockly workspace dimensions.
+- Recalculate Three.js rendering dimensions.
+- Preserve workspace state.
+- Preserve the current programme.
+- Preserve game state where appropriate.
+- Restore scroll accessibility.
+- Avoid unexpected page jumps.
+- Avoid blank or incorrectly sized rendering areas.
+
+Use appropriate layout constraints, independent overflow handling and resize observation.
+
+Pay particular attention to:
+
+- `min-height: 0`.
+- Flex and grid sizing.
+- `overflow-y`.
+- Touch and pointer events.
+- `touch-action`.
+- Overscroll behaviour.
+- ResizeObserver lifecycle.
+- Blockly SVG resizing.
+- Three.js canvas resizing.
+
+Do not simply disable all stage interactions to make scrolling work.
+
+Find a solution that allows stage interaction and normal mobile scrolling to coexist.
+
+Test portrait and landscape layouts.
+
+---
+
+# PART 8 — REDUCE MOBILE INTERFACE CLUTTER
+
+The current mobile interface contains too much information and too many visible controls.
+
+Simplify it.
+
+The mobile experience should be clean, compact, readable and easy for children to operate.
+
+## Settings
+
+Move the main Coding Lab settings control into the learner's account/profile section.
+
+Do not leave a duplicate prominent settings icon in the main game toolbar.
+
+The profile area should provide access to the appropriate account and game preferences.
+
+## Restart and secondary actions
+
+Review the restart and other secondary toolbar controls.
+
+Consolidate them into a smaller, more organised control area or an appropriate overflow menu.
+
+Do not eliminate useful functionality.
+
+Retain easily accessible primary actions such as Run.
+
+## Typography and information density
+
+Reduce excessive text and unnecessary labels on mobile.
+
+Use:
+
+- Smaller, well-balanced labels.
+- Clear visual hierarchy.
+- Compact statistics.
+- Appropriate spacing.
+- Responsive icon controls.
+- Tooltips or secondary information where appropriate.
+
+Do not simply shrink every element.
+
+Redesign the mobile arrangement so the interface feels intentionally designed for phones.
+
+Preserve the desktop experience where it already works well.
+
+---
+
+# PART 9 — REDESIGN THE HINT EXPERIENCE
+
+Currently, clicking a hint causes content to appear within the game layout and pushes other elements down.
+
+That is not the desired behaviour.
+
+Implement hints as centred modal dialogs.
+
+## Expected behaviour
+
+When the learner clicks Hint:
+
+1. Display a subtle backdrop over the existing interface.
+2. Display the hint in a centred modal.
+3. Keep the underlying game layout in its original position.
+4. Do not push down the stage or Blockly workspace.
+5. Include a clear close button.
+6. Allow the learner to close it by clicking outside the modal.
+7. Allow Escape to close it on compatible devices.
+8. Restore focus appropriately.
+
+The modal should:
+
+- Work on desktop and mobile.
+- Use the existing theme.
+- Have readable typography.
+- Avoid excessive decorative elements.
+- Fit within the available mobile viewport.
+- Support longer hints through internal scrolling.
+
+Use accessible dialog semantics and proper focus management.
+
+---
+
+# PART 10 — IMPROVE 3D CHARACTER ANIMATIONS
+
+The current character movement can appear too instantaneous.
+
+We do not want characters simply appearing in a new tile whenever a movement command executes.
+
+We want genuine, visually satisfying movement animations.
+
+Inspect the existing procedural character models in `MazeScene3D.tsx`.
+
+Improve their animation using the existing Three.js architecture.
+
+Do not replace the models unnecessarily.
+
+## A. Walking animation
+
+For the Explorer Bot and other characters with legs:
+
+When a student executes:
+
+```text
+Move forward
+```
+
+The character should:
+
+1. Lean slightly in the direction of movement.
+2. Animate its legs alternately.
+3. Move smoothly towards the destination tile.
+4. Have natural body movement.
+5. Arrive at the correct destination.
+6. Settle naturally into its idle position.
+
+The animation should resemble walking, not teleportation.
+
+Animate relevant joints or procedural limb groups.
+
+Include subtle arm swing and body movement where appropriate.
+
+Do not allow animation to change the actual game outcome.
+
+## B. Jump animation
+
+When a learner executes a jump command:
+
+- Show the character preparing to jump.
+- Animate a smooth upward and forward arc.
+- Move across the obstacle.
+- Animate a natural landing.
+- Include subtle impact or landing compression.
+- Return to the appropriate idle state.
+
+Do not simply move the character from one tile to another.
+
+## C. Turning animation
+
+When the character turns:
+
+- Rotate smoothly.
+- Use eased movement.
+- Avoid sudden snapping between orientations.
+
+## D. Other characters
+
+Do not animate all characters identically.
+
+Inspect the existing heroes:
+
+- Explorer Bot.
+- Autonomous Rover.
+- Hover Drone.
+
+Use character-appropriate movement.
+
+For example:
+
+- Robots should show coordinated limb movement.
+- Rovers should animate their wheels and chassis.
+- Drones should use controlled hovering, subtle tilt and appropriate aerial movement.
+
+## E. Technical requirements
+
+Build animation behaviour around the existing execution trace.
+
+Use frame-based animation where appropriate, such as Three.js `useFrame`.
+
+Use interpolated movement, appropriate easing and animation timing.
+
+Avoid React state updates on every animation frame where direct object transforms or refs are more efficient.
+
+Ensure:
+
+- Playback remains synchronised with execution steps.
+- Pause and resume work.
+- Restart clears animations correctly.
+- Consecutive commands do not cause overlapping movement.
+- The final rendered position matches the interpreter result.
+- Failed movements and collisions are handled consistently.
+- Reduced-motion preferences are respected.
+
+The visual experience must remain smooth on ordinary student devices.
+
+---
+
+# PART 11 — REDESIGN THE MISSION COMPLETION EXPERIENCE
+
+This is a major visual redesign.
+
+The current mission-completion modal does not have the desired appearance.
+
+It should feel refined, softer, intentional and professionally designed.
+
+Avoid generic AI-generated-looking success cards.
+
+Do not introduce unnecessary illustrations, trophy graphics or excessive decorative UI.
+
+## A. Remove unnecessary elements
+
+Remove:
+
+- The "MISSION CLEARED" label.
+- The green rounded pill surrounding it.
+- The angled bracket decorations.
+- The trophy/cup illustration.
+- The champion picture or decorative champion graphic.
+- The small bottom subtitle displaying "3/3 stars, optimal block efficiency" or equivalent redundant information.
+
+Do not replace the trophy with another large decorative illustration.
+
+## B. New completion content
+
+The completion screen should focus on the actual achievement.
+
+Show the title of the completed mission.
+
+Under it, display:
+
+**Mission accomplished. Your program navigated every step cleanly.**
+
+This should be the main success message.
+
+Use appropriate typography and whitespace.
+
+The overall appearance should be soft, polished and understated.
+
+Keep the existing light and dark theme compatibility.
+
+## C. Redesign the star system
+
+This is particularly important.
+
+Remove the three blue rectangular boxes surrounding the stars.
+
+Instead, create three elegant star slots.
+
+The star slots should appear clean, subtle and properly integrated into the modal.
+
+When the student earns stars, animate them flying into their respective slots.
+
+### Star animation
+
+Each star should:
+
+1. Begin from a distinct position.
+2. Travel along a different curved trajectory.
+3. Have a subtle particle trail.
+4. Move with smooth acceleration.
+5. Approach its target slot.
+6. Hit the slot with a noticeable burst of energy.
+7. Produce a brief impact effect.
+8. Settle into the slot.
+
+The stars should not travel along identical paths.
+
+Their arrival should feel energetic, almost magical, but not childish or excessively flashy.
+
+Use restrained particle effects.
+
+When a star reaches its slot, provide a subtle impact animation such as a controlled scale bounce, glow and particle burst.
+
+Avoid excessive screen shake.
+
+### Sound
+
+Add a pleasant magical sparkle sound when the stars arrive.
+
+The sound should resemble a subtle combination of a magical spell and a crystalline sparkle.
+
+Use original synthesized audio through the Web Audio API or another properly licensed sound source.
+
+Make the audio:
+
+- Short.
+- Pleasant.
+- Distinct.
+- Synchronized with the star impact.
+- Respectful of user mute preferences.
+- Compatible with browser audio restrictions.
+
+Do not assume audio will always be available.
+
+## D. Preserve the useful statistics
+
+Keep the existing completion statistics:
+
+- Blocks used versus the allowed block count.
+- Steps executed.
+- XP reward earned.
+
+For example:
+
+```text
+Blocks       3 / 5
+Steps        3
+XP Reward    +65
+```
+
+Use actual dynamic values.
+
+We have not yet established an XP redemption system.
+
+Do not introduce an XP marketplace, store, currency redemption or unrelated reward mechanics.
+
+Preserve the existing XP calculation and display.
+
+## E. Preserve the main buttons
+
+Keep the existing Replay action.
+
+Keep the existing next-level action, displaying the appropriate next mission title.
+
+Do not unnecessarily change their underlying functionality.
+
+## F. Visual design direction
+
+Use a refined design that feels like a professionally developed educational game.
+
+Avoid:
+
+- Excessive gradients.
+- Unnecessary glow effects.
+- Multiple decorative cards.
+- Generic trophy illustrations.
+- Large empty spaces.
+- Redundant success badges.
+- Overly rounded containers everywhere.
+- Unnecessary microcopy.
+
+The star animation should be the main visual celebration.
+
+The rest of the modal should remain clean and restrained.
+
+Use the existing Coding Lab design language rather than introducing an unrelated visual system.
+
+---
+
+# PART 12 — OFFICIAL BLOCKLY PLUGINS AND EDITOR EXPERIENCE
+
+Inspect the available official Blockly plugins compatible with the current installed version.
+
+Selectively consider:
+
+- `@blockly/zoom-to-fit`
+- `@blockly/theme-highcontrast`
+- `@blockly/theme-deuteranopia`
+- `@blockly/toolbox-search`
+- `@blockly/workspace-minimap`
+- `@blockly/field-slider`
+
+These are potential enhancements, not mandatory dependencies.
+
+Prioritise features that improve actual learning.
+
+For example:
+
+- Zoom-to-fit for large programmes.
+- Better accessibility themes.
+- Better field controls.
+- Search when the toolbox becomes significantly larger.
+
+Do not overload the beginner toolbox.
+
+Maintain age-appropriate simplicity.
+
+All plugins must be compatible with the installed Blockly version and properly tested.
+
+Keep the current custom themes and visual identity.
+
+Update the Coding Lab licensing and attribution documentation to accurately reflect the current Blockly upstream repository and any additional plugins introduced.
+
+Keep the legacy Scratch and TurboWarp licence obligations separate from Blockly's Apache-2.0 licence.
+
+Do not misrepresent the platform as an official Scratch or Raspberry Pi Foundation product.
+
+---
+
+# PART 13 — CURRICULUM QUALITY AUDIT AND CORRECTIONS
+
+I am also concerned about some of the existing levels and challenges.
+
+Do not assume that every existing curriculum level is pedagogically or technically correct.
+
+Conduct a proper audit of the active curriculum.
+
+Inspect:
+
+- Level sequencing.
+- Difficulty progression.
+- Allowed blocks.
+- Required blocks.
+- Starter workspaces.
+- Expected solutions.
+- Number of permitted blocks.
+- Step limits.
+- Challenge instructions.
+- Hints.
+- World and chapter relationships.
+- Text and visual learning-mode assignments.
+- Duplicate or nearly identical challenges.
+- Unsolvable or incorrectly configured missions.
+- Missing or misleading curriculum metadata.
+
+Pay particular attention to challenges that existing learners have already started.
+
+### Correction rules
+
+Do not unnecessarily replace the curriculum.
+
+Preserve challenge identities and historical records.
+
+Where a correction changes gameplay semantics, create an appropriate new challenge version or another backward-compatible correction mechanism.
+
+Ensure unfinished work is not silently invalidated.
+
+Retain old attempts for historical review.
+
+New attempts must use the correct authoritative challenge version.
+
+### Quality assurance
+
+Run the existing solvability and curriculum validators.
+
+Extend them where necessary.
+
+Add validation for the new text-based programming levels.
+
+Make sure every published mission has:
+
+- A clear educational objective.
+- Appropriate permitted blocks or commands.
+- A valid execution path.
+- Correct difficulty metadata.
+- Appropriate hints.
+- A meaningful assessment outcome.
+- A suitable curriculum placement.
+
+Do not publish unfinished or invalid curriculum levels.
+
+---
+
+# PART 14 — LEADERBOARD AND STUDENT PROGRESSION INTEGRITY
+
+Review the leaderboard and high-score implementation.
+
+The purpose of strict world progression is to ensure learners progress through the curriculum in an orderly fashion.
+
+Make sure the leaderboard continues to use authoritative student performance data.
+
+Do not introduce artificial leaderboard advantages.
+
+Do not award points for administrator testing.
+
+Do not duplicate XP or completion events.
+
+Do not recalculate old scores destructively.
+
+Keep ranking calculations consistent with the existing scoring system unless a genuine bug is discovered.
+
+Any ranking changes must be justified, tested and backward-compatible.
+
+---
+
+# PART 15 — TESTING AND IMPLEMENTATION REQUIREMENTS
+
+This is a production-oriented educational platform.
+
+Do not consider the task complete merely because the application compiles.
+
+Extend the existing tests.
+
+## A. Programming progression tests
+
+Verify:
+
+- Existing earlier levels preserve their visual-only experience.
+- The code reveal starts at the intended curriculum transition point.
+- Code generation accurately represents the actual Blockly workspace.
+- Text challenges are presented at their correct curriculum stages.
+- Students can alternate between visual and text exercises.
+- Text challenges cannot execute arbitrary source code.
+- Incorrect syntax produces appropriate feedback.
+- Unsupported commands are rejected.
+
+## B. Blockly interaction tests
+
+Verify:
+
+- Clicking a connected block runs the whole connected script.
+- Clicking a detached block runs only that detached block or stack.
+- Clicking nested blocks correctly resolves the containing script.
+- Dragging remains functional.
+- Editing fields does not trigger execution.
+- One click does not result in multiple runs.
+- Read-only workspaces do not execute programmes.
+
+## C. Progression tests
+
+Verify:
+
+- A student initially has access only to World 1.
+- Completing only some World 1 levels does not unlock World 2.
+- Completing every published playable level in World 1 unlocks World 2.
+- World 3 remains locked until World 2 is completed.
+- The same rule works for every subsequent world.
+- Direct URL access cannot bypass the rules.
+- Backend verification enforces the same rules.
+- Administrator access works for every world and level.
+- Administrator preview runs do not alter student leaderboards.
+
+## D. Data preservation tests
+
+Verify:
+
+- Existing progress survives.
+- Existing student workspace data survives.
+- Existing completed missions remain completed.
+- In-progress attempts remain recoverable.
+- Historical assessment submissions remain readable.
+- New curriculum versions do not destroy historical evidence.
+- Migrations are safe to run more than once.
+
+## E. Mobile tests
+
+Test:
+
+- Switching from Split View to 3D Stage.
+- Returning from 3D Stage to Split View.
+- Switching to Code Blocks.
+- Returning to the other views repeatedly.
+- Scrolling down from the interactive stage to the blocks.
+- Portrait orientation.
+- Landscape orientation.
+- Different phone viewport sizes.
+- Blockly workspace resizing.
+- Three.js stage resizing.
+- Hint modal opening and closing.
+- Completion modal fitting within mobile screens.
+
+The stage and programming workspace must remain accessible.
+
+## F. Animation tests
+
+Verify:
+
+- Robot walking.
+- Rover movement.
+- Drone movement.
+- Smooth rotations.
+- Jump animation.
+- Landing animation.
+- Playback pause and resume.
+- Restart during playback.
+- Multiple consecutive commands.
+- Final character position matching the execution result.
+
+## G. Mission modal tests
+
+Verify:
+
+- Removed badge and trophy elements do not appear.
+- The correct mission title is displayed.
+- The correct subtitle is displayed.
+- Three star slots render correctly.
+- Stars animate into their slots.
+- Particle trails are visible.
+- Star arrival sounds play when permitted.
+- Mute settings are respected.
+- Existing statistics remain accurate.
+- Replay works.
+- Next-level navigation works.
+- Reduced-motion preferences are respected.
+
+---
+
+# PART 16 — PERFORMANCE AND RESOURCE MANAGEMENT
+
+The Coding Lab must remain usable on ordinary laptops and mobile phones.
+
+Do not introduce performance-heavy effects without optimisation.
+
+Pay attention to:
+
+- Three.js render performance.
+- Animation lifecycle cleanup.
+- Particle count.
+- Audio resource cleanup.
+- Blockly workspace disposal.
+- ResizeObserver disposal.
+- React rendering overhead.
+- Large workspace serialisation.
+- Mobile memory usage.
+- Excessive Firestore reads and writes.
+
+The new editor functionality must not cause unnecessary database activity.
+
+Keep editing local and use controlled persistence.
+
+Do not turn every Blockly click or workspace mutation into a Firestore write.
+
+Maintain the existing quota-conscious data architecture.
+
+---
+
+# PART 17 — IMPLEMENTATION STRATEGY
+
+Implement in carefully controlled phases.
+
+Do not make one giant, unverified replacement of the Coding Lab.
+
+Recommended implementation order:
+
+### Phase 1 — Repository audit and protection
+
+- Inspect the latest architecture.
+- Identify the correct implementation points.
+- Establish existing tests.
+- Map student progress and curriculum data.
+- Document compatibility requirements.
+
+### Phase 2 — Core Blockly and progression improvements
+
+- Improve block-click-to-run.
+- Add the curriculum modality system.
+- Implement the level-100 transition.
+- Build the deterministic code-generation layer.
+- Implement the secure text-programming parser.
+- Add the new curriculum concepts incrementally.
+
+### Phase 3 — Access and progression
+
+- Implement strict world unlocking.
+- Enforce administrator access.
+- Protect historical student records.
+- Verify leaderboard integrity.
+
+### Phase 4 — Mobile experience
+
+- Fix responsive Split View.
+- Fix stage touch and scrolling behaviour.
+- Simplify the mobile toolbar.
+- Move settings into the profile.
+- Convert hints into modal dialogs.
+
+### Phase 5 — Visual and animation improvements
+
+- Implement character walking.
+- Implement jump animations.
+- Improve turning animations.
+- Redesign the mission-completion experience.
+- Implement the star trajectories and impact effects.
+- Add the synchronized sparkle audio.
+
+### Phase 6 — Quality assurance
+
+- Extend automated tests.
+- Run type checking.
+- Run linting.
+- Run the existing test suite.
+- Run the production build.
+- Test the new mobile interactions.
+- Test old student progress compatibility.
+
+Fix regressions before declaring completion.
+
+---
+
+# PART 18 — FINAL ACCEPTANCE REQUIREMENTS
+
+The implementation is not complete until all the following are true:
+
+1. Existing students can continue their current Coding Lab progress.
+2. Existing Blockly programming still works.
+3. Students can run a connected script by clicking its blocks.
+4. Detached blocks can be tested independently.
+5. The new visual-to-text transition begins at the intended 100th curriculum milestone.
+6. Successful visual missions can reveal their actual equivalent written code.
+7. Students gradually encounter guided text-based challenges.
+8. Visual and text exercises alternate meaningfully.
+9. Additional Blockly concepts are introduced through a coherent curriculum.
+10. Every executable block has safe, validated semantics.
+11. Students cannot enter later worlds prematurely.
+12. Completing every published playable level in one world unlocks the next.
+13. Administrators can play and preview any level.
+14. Administrator testing does not pollute student records.
+15. Mobile Split View works consistently.
+16. Students can scroll between the interactive 3D stage and Blockly workspace.
+17. The mobile interface is less cluttered.
+18. Settings are accessible through the account/profile area.
+19. Hints appear in centred modal dialogs.
+20. Characters actually walk, turn and jump instead of teleporting.
+21. The mission-completion modal has the requested softer design.
+22. Stars fly along different paths with particle trails and satisfying impact animations.
+23. Sparkle sounds work with appropriate mute and browser-audio handling.
+24. Existing statistics and navigation actions remain functional.
+25. Historical submissions, progress and leaderboard records remain intact.
+26. All relevant automated tests pass.
+27. The application builds successfully.
+
+---
+
+# PART 19 — REQUIRED DELIVERY REPORT
+
+After implementation, provide a detailed report containing:
+
+**1. Repository assessment**
+
+Explain the architecture you found and which existing components you reused.
+
+**2. Files modified**
+
+List the actual files changed and explain the purpose of each significant change.
+
+**3. New functionality**
+
+Explain how the new programming modes, code generation, text parser, block-click interaction and progression system work.
+
+**4. Curriculum changes**
+
+Explain where the visual-to-text transition begins, how challenges alternate, and how new programming concepts are introduced.
+
+**5. Student-data protection**
+
+Explain how existing student progress, workspaces, submissions and historical records were preserved.
+
+**6. Admin access**
+
+Explain how administrator access is verified and how preview activity is kept separate from student performance.
+
+**7. Mobile and visual improvements**
+
+Explain the responsive fixes, hint modal and mission-completion redesign.
+
+**8. Animations**
+
+Explain the movement architecture and how walking, turning, jumping and the star animations work.
+
+**9. Testing**
+
+Provide the actual results of type checking, linting, tests and production build.
+
+Do not claim that a test passed unless you actually ran it.
+
+Identify any incomplete items honestly.
+
+**10. Remaining risks**
+
+List anything that requires manual browser testing, further curriculum authoring or additional validation.
+
+---
+
+# FINAL ENGINEERING INSTRUCTIONS
+
+Treat this as an evolution of an existing educational product, not an opportunity to replace working systems with a new architecture.
+
+Do not remove existing features merely because they are inconvenient to modify.
+
+Do not create duplicate game engines, duplicate Blockly installations, duplicate progress systems or competing curriculum registries.
+
+Reuse existing services, types, validators and authoritative backend functions wherever appropriate.
+
+Keep the code modular and maintainable.
+
+Do not introduce arbitrary shortcuts, hardcoded student identities, mock administrator permissions or fake curriculum completion.
+
+Do not silently change existing assessment semantics.
+
+Do not sacrifice the existing 3D experience to implement text programming.
+
+Do not introduce arbitrary code execution.
+
+Do not introduce unnecessary Firestore reads or writes.
+
+Do not deploy the changes to production, merge into the production branch or publish a release automatically. Work in an isolated feature branch or the existing development workspace, preserving the current production state.
+
+Where the repository has existing bugs, investigate their actual causes before fixing them.
+
+**The ultimate goal is to make Jaystarbliss Studios Coding Lab a progressively advanced visual and text-based programming learning environment where students can build programmes, understand the written code behind them, learn broader computer science concepts, develop genuine programming skills and enjoy a polished, interactive 3D experience.**
+
+Implement carefully, verify thoroughly and preserve everything that existing students have already achieved.
