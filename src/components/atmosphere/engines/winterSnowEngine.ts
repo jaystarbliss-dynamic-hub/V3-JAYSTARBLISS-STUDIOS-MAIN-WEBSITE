@@ -883,20 +883,27 @@ export class WinterSnowEngine {
         grad.addColorStop(0.7, 'rgba(241, 248, 255, 0.92)');
         grad.addColorStop(1, 'rgba(191, 219, 244, 0.85)');
         ctx.fillStyle = grad;
-        ctx.shadowColor = 'rgba(15, 23, 42, 0.16)';
-        ctx.shadowBlur = 3;
-        ctx.shadowOffsetY = 1;
         ctx.fill();
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 3. Rolling & falling snowballs (3D shaded irregular snow clumps)
+    // 3. Rolling & falling snowballs (3D shaded irregular snow clumps, zero GPU shadowBlur)
     for (let i = 0; i < this.snowballs.length; i += 1) {
       const b = this.snowballs[i];
       if (!b.active) continue;
       ctx.save();
       ctx.translate(b.x, b.y);
+
+      // Lightweight unblurred drop shadow underneath snowball
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(0.6, b.radius * 0.25 + 1.8, b.radius * 0.96, b.radius * 0.86, 0, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.rotate(b.rot);
       const grad = ctx.createRadialGradient(
         -b.radius * 0.28,
@@ -910,9 +917,6 @@ export class WinterSnowEngine {
       grad.addColorStop(0.65, '#EDF6FF');
       grad.addColorStop(1, '#BBD7F0');
       ctx.fillStyle = grad;
-      ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
-      ctx.shadowBlur = 5;
-      ctx.shadowOffsetY = 2;
       ctx.beginPath();
       // Slightly organic snowball perimeter
       for (let a = 0; a <= 8; a += 1) {

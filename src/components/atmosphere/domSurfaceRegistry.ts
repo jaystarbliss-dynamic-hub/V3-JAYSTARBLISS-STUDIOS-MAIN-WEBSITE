@@ -225,7 +225,7 @@ export class DomSurfaceRegistry {
             this.mutationTimer = window.setTimeout(() => {
               this.mutationTimer = 0;
               this.dirty = true;
-            }, 240);
+            }, 450);
           }
           break;
         }
@@ -261,7 +261,7 @@ export class DomSurfaceRegistry {
 
   getSurfaces(): RegisteredSurface[] {
     const now = performance.now();
-    if (this.dirty && now - this.lastScanMs >= 75) {
+    if (this.dirty && now - this.lastScanMs >= 180) {
       this.scanNow();
     }
     return this.surfaces;
@@ -287,7 +287,8 @@ export class DomSurfaceRegistry {
     const seenRectKeys = new Set<string>();
 
     const isEligibleElement = (el: HTMLElement): boolean => {
-      if (el.closest('[data-atmosphere-layer="true"]')) return false;
+      if (el.closest('[data-atmosphere-layer="true"], [data-atmosphere-ignore="true"]')) return false;
+      if (el.classList.contains('animate-ping')) return false;
       if (el.closest('input, textarea, select, [contenteditable="true"], .blocklyDiv')) return false;
       if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
       return true;

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
 import { useThree } from '@react-three/fiber';
-import * as THREE from 'three';
 import type { CodingLabLevelDefinition } from '../../../../../api/_lib/coding-lab-game/types';
 import type { WorldVisualTheme3D } from './worldThemes';
 import { createWorldSurfaceTexture, type SurfaceTextureKind } from './proceduralTextures';

@@ -38,7 +38,7 @@ const Hero: React.FC = () => {
               className="relative inline-flex overflow-hidden rounded-xl p-[2px] focus:outline-none hover:-translate-y-1 transition-transform shadow-[0_10px_20px_rgba(223,70,39,0.3)] group"
             >
               <span className="absolute inset-[-1000%] animate-[spin_3s_linear_infinite] bg-[conic-gradient(from_90deg_at_50%_50%,#df4627_0%,#F8FAFC_50%,#df4627_100%)]" />
-              <span className="inline-flex h-full w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#df4627] to-[#b3290e] px-6 sm:px-7 py-3 sm:py-3.5 text-xs sm:text-sm font-bold tracking-widest font-mono uppercase text-white backdrop-blur-3xl transition-colors group-hover:opacity-95 border border-transparent whitespace-nowrap">
+              <span className="inline-flex h-full w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-b from-[#df4627] to-[#b3290e] px-6 sm:px-7 py-3 sm:py-3.5 text-xs sm:text-sm font-bold tracking-widest font-mono uppercase text-white transition-colors group-hover:opacity-95 border border-transparent whitespace-nowrap">
                 {data.primaryCtaText || 'START LEARNING'}
               </span>
             </Link>
@@ -48,7 +48,7 @@ const Hero: React.FC = () => {
               className="relative inline-flex overflow-hidden rounded-xl p-[2px] focus:outline-none hover:-translate-y-1 transition-transform shadow-lg group"
             >
               <span className="absolute inset-[-1000%] animate-[spin_3s_linear_infinite] bg-[conic-gradient(from_90deg_at_50%_50%,#ffffff_0%,#475569_50%,#ffffff_100%)] opacity-30" />
-              <span className="inline-flex h-full w-full items-center justify-center gap-2 rounded-xl bg-brand-slate px-6 sm:px-7 py-3 sm:py-3.5 text-xs sm:text-sm font-bold tracking-widest font-mono uppercase text-white backdrop-blur-3xl transition-colors group-hover:bg-slate-800 border border-white/10 whitespace-nowrap">
+              <span className="inline-flex h-full w-full items-center justify-center gap-2 rounded-xl bg-brand-slate px-6 sm:px-7 py-3 sm:py-3.5 text-xs sm:text-sm font-bold tracking-widest font-mono uppercase text-white transition-colors group-hover:bg-slate-800 border border-white/10 whitespace-nowrap">
                 {data.secondaryCtaText || 'HIRE US'}
               </span>
             </Link>

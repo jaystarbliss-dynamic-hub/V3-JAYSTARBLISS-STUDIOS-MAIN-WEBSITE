@@ -441,7 +441,7 @@ export const handler: Handler = async (event) => {
 
     if (cfg.apiKey && cfg.apiSecret) {
       const timestamp = Math.floor(Date.now() / 1000);
-      const deliveryType: 'authenticated' = 'authenticated';
+      const deliveryType = 'authenticated' as const;
       const signature = signCloudinaryParams(
         {
           folder: FOLDER,

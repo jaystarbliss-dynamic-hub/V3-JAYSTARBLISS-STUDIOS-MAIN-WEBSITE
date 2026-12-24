@@ -15,6 +15,11 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { AtmosphereIntensity } from '../../../api/_lib/atmosphere';
+import {
+  createResilientWebGLRenderer,
+  disposeWebGLRenderer,
+  scheduleNextRenderFrame,
+} from '../../utils/webglManager';
 
 interface SummerBeachBall3DProps {
   intensity: AtmosphereIntensity;
@@ -80,23 +85,17 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
     const container = mountRef.current;
     if (!container || typeof window === 'undefined') return;
 
-    let renderer: THREE.WebGLRenderer | null = null;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: 'default',
-      });
-    } catch {
-      return; // Graceful fallback if WebGL is unavailable
-    }
+    const created = createResilientWebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preferredPower: 'low-power',
+    });
+    if (!created) return; // Graceful fallback if WebGL is unavailable
 
-    const gl = renderer.getContext();
-    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-    const gpuName = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-    const isSoftwareGl = /SwiftShader|llvmpipe|Software|Basic Render/i.test(gpuName);
+    const renderer = created.renderer;
+    const isSoftwareGl = created.isSoftwareGl;
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftwareGl ? 1 : 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isSoftwareGl ? 1 : 1.25));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
@@ -120,10 +119,15 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
     camera.lookAt(0, 0.2, 0);
 
     // Environment & warm summer key + cool sky hemisphere lighting
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmrem.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    if (!isSoftwareGl) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmrem.fromScene(roomEnv, 0.04);
+      roomEnv.dispose();
+      scene.environment = envTarget.texture;
+      pmrem.dispose();
+    }
 
     const hemiLight = new THREE.HemisphereLight(0xfffbeb, 0x93c5fd, 0.85);
     scene.add(hemiLight);
@@ -245,6 +249,7 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
       phase = 'active';
       ballGroup.visible = true;
       shadowMesh.visible = true;
+      if (renderer) renderer.domElement.style.display = 'block';
     };
 
     launchNewArc();
@@ -259,31 +264,30 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
     window.addEventListener('resize', onResize, { passive: true });
 
     let disposed = false;
+    let contextLost = false;
     let rafId = 0;
+    let timeoutId = 0;
     let lastMs = performance.now();
 
-    const gl2 = 'fenceSync' in gl ? (gl as WebGL2RenderingContext) : null;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      renderer.domElement.style.display = 'none';
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      if (phase === 'active') {
+        renderer.domElement.style.display = 'block';
+      }
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const afterDraw = (next: () => void) => {
-      if (!isSoftwareGl || !gl2) {
-        rafId = requestAnimationFrame(next);
-        return;
-      }
-      const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl2.flush();
-      const poll = () => {
-        if (disposed) {
-          if (sync) gl2.deleteSync(sync);
-          return;
-        }
-        if (sync && gl2.clientWaitSync(sync, 0, 0) === gl2.TIMEOUT_EXPIRED) {
-          rafId = requestAnimationFrame(poll);
-        } else {
-          if (sync) gl2.deleteSync(sync);
-          next();
-        }
-      };
-      rafId = requestAnimationFrame(poll);
+      scheduleNextRenderFrame(renderer, isSoftwareGl, next, (handle) => {
+        if (handle.rafId !== undefined) rafId = handle.rafId;
+        if (handle.timeoutId !== undefined) timeoutId = handle.timeoutId;
+      });
     };
 
     const tick = () => {
@@ -292,7 +296,7 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
       const dt = Math.min(0.05, Math.max(0.004, (now - lastMs) / 1000));
       lastMs = now;
 
-      if (document.hidden) {
+      if (document.hidden || contextLost || renderer.getContext().isContextLost()) {
         rafId = requestAnimationFrame(tick);
         return;
       }
@@ -301,10 +305,10 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
         restTimer -= dt;
         if (restTimer <= 0) {
           launchNewArc();
+        } else {
+          rafId = requestAnimationFrame(tick);
+          return;
         }
-        renderer.clear();
-        afterDraw(tick);
-        return;
       }
 
       // Natural beach-ball gravity (light airy vinyl feel!)
@@ -346,9 +350,11 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
         restTimer = restBase + Math.random() * 6;
         ballGroup.visible = false;
         shadowMesh.visible = false;
+        renderer.clear();
+        renderer.domElement.style.display = 'none';
+      } else {
+        renderer.render(scene, camera);
       }
-
-      renderer.render(scene, camera);
       afterDraw(tick);
     };
 
@@ -357,7 +363,10 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      window.clearTimeout(timeoutId);
       window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       sphereGeo.dispose();
       sphereMat.dispose();
@@ -371,14 +380,9 @@ export const SummerBeachBall3D: React.FC<SummerBeachBall3DProps> = ({ intensity 
       shadowMat.dispose();
       ballTexture.dispose();
       shadowTex.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
 
-      if (renderer) {
-        renderer.dispose();
-        if (renderer.domElement.parentNode === container) {
-          container.removeChild(renderer.domElement);
-        }
-      }
+      disposeWebGLRenderer(renderer, container);
     };
   }, [intensity]);
 

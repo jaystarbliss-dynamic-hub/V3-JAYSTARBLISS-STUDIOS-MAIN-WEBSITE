@@ -75,6 +75,10 @@ import {
   resolveLevelCompanionRestriction,
 } from './companions';
 import { gameAudio } from './proceduralAudio';
+import {
+  clearCodingLabActiveSessionDraft,
+  writeCodingLabActiveSessionDraft,
+} from '../../../services/skybirdLauncherService';
 
 const CAMERA_OPTIONS: Array<{ id: CameraViewMode; label: string }> = [
   { id: 'isometric', label: 'Iso' },
@@ -119,6 +123,12 @@ export interface CodingLabGamePlayerProps {
   studentName?: string;
   /** Optional saved portfolio project opened for playtest or editing. */
   initialPortfolioProject?: StudentPortfolioProject | null;
+  /** Optional saved unfinished session workspace restored via ?resume=1. */
+  initialDraftWorkspaceJson?: Record<string, unknown> | null;
+  /** Optional saved unfinished session text code restored via ?resume=1. */
+  initialDraftTextCode?: string | null;
+  /** True when the student has already completed this level (never records as an unfinished resumable draft). */
+  isCompletedLevel?: boolean;
   /** Callback invoked when a new version is saved to the student's portfolio. */
   onPortfolioSaved?: (
     project: StudentPortfolioProject,
@@ -258,19 +268,13 @@ function buildInitialSceneState(
 }
 
 class SceneErrorBoundary extends Component<
-  { children: React.ReactNode; resetKey: string; isDark?: boolean },
+  { children: React.ReactNode; isDark?: boolean },
   { hasError: boolean }
 > {
   state = { hasError: false };
 
   static getDerivedStateFromError() {
     return { hasError: true };
-  }
-
-  componentDidUpdate(prevProps: { resetKey: string }) {
-    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
-      this.setState({ hasError: false });
-    }
   }
 
   render() {
@@ -316,6 +320,9 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   studentUid,
   studentName,
   initialPortfolioProject = null,
+  initialDraftWorkspaceJson = null,
+  initialDraftTextCode = null,
+  isCompletedLevel = false,
   onPortfolioSaved,
   onVerifyPlaygroundRun,
   onSubmitOfficialWork,
@@ -642,10 +649,14 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       loadedVer?.customArcadeConfig || level.creatorConfig?.starterArcadeConfig || {};
     const nextWs =
       (loadedVer?.workspaceJson as Record<string, unknown>) ||
+      (initialDraftWorkspaceJson as Record<string, unknown>) ||
       (level.starterWorkspace as Record<string, unknown>) ||
       {};
     const starterCode =
       loadedVer?.sourceCode ||
+      (typeof initialDraftTextCode === 'string' && initialDraftTextCode.length > 0
+        ? initialDraftTextCode
+        : undefined) ||
       level.textChallengeConfig?.starterCode ||
       '# Write your commands below\n';
 
@@ -702,7 +713,14 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
     levelStartedAtRef.current = Date.now();
     failedRunsBeforePassRef.current = 0;
     sessionAttemptsRef.current = 0;
-  }, [level, initialPortfolioProject, initialHero, clearPlaybackTimer]);
+  }, [
+    level,
+    initialPortfolioProject,
+    initialDraftWorkspaceJson,
+    initialDraftTextCode,
+    initialHero,
+    clearPlaybackTimer,
+  ]);
 
   // Online connectivity listener
   useEffect(() => {
@@ -765,8 +783,29 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       setWorkspaceJson(saved);
       const ast = compileBlocklyWorkspaceToAst(saved, level.allowedBlocks);
       setCompiledAst(ast);
+      if (mode === 'playground' && !isAdminPreview && !isCompletedLevel && !initialPortfolioProject) {
+        const defaultSerialized = JSON.stringify(level.starterWorkspace || {});
+        const savedSerialized = JSON.stringify(saved || {});
+        if (savedSerialized !== defaultSerialized && ast.totalBlocks > 0) {
+          writeCodingLabActiveSessionDraft(
+            {
+              uid: studentUid || 'guest_trial',
+              levelId: level.id,
+              levelNumber: level.levelNumber,
+              globalLevelNumber: level.globalLevelNumber,
+              worldNumber: level.worldNumber,
+              levelTitle: level.title,
+              programmingMode: level.programmingMode,
+              workspaceJson: saved,
+              hasEdits: true,
+              updatedAt: new Date().toISOString(),
+            },
+            studentUid
+          );
+        }
+      }
     },
-    [level.allowedBlocks]
+    [level, mode, isAdminPreview, isCompletedLevel, initialPortfolioProject, studentUid]
   );
 
   const handleTextCodeChange = useCallback(
@@ -777,8 +816,29 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
       if (parsed.ok) {
         setTextParseError(null);
       }
+      if (mode === 'playground' && !isAdminPreview && !isCompletedLevel && !initialPortfolioProject) {
+        const baseStarter =
+          level.textChallengeConfig?.starterCode || '# Write your commands below\n';
+        if (nextCode.trim() && nextCode.trim() !== baseStarter.trim()) {
+          writeCodingLabActiveSessionDraft(
+            {
+              uid: studentUid || 'guest_trial',
+              levelId: level.id,
+              levelNumber: level.levelNumber,
+              globalLevelNumber: level.globalLevelNumber,
+              worldNumber: level.worldNumber,
+              levelTitle: level.title,
+              programmingMode: level.programmingMode,
+              textCode: nextCode,
+              hasEdits: true,
+              updatedAt: new Date().toISOString(),
+            },
+            studentUid
+          );
+        }
+      }
     },
-    [level.allowedBlocks]
+    [level, mode, isAdminPreview, isCompletedLevel, initialPortfolioProject, studentUid]
   );
 
   const compileActiveProgram = useCallback((): {
@@ -982,10 +1042,30 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
 
       if (!result.passed) {
         failedRunsBeforePassRef.current += 1;
+        if (mode === 'playground' && !isAdminPreview && !isCompletedLevel && !initialPortfolioProject) {
+          writeCodingLabActiveSessionDraft(
+            {
+              uid: studentUid || 'guest_trial',
+              levelId: level.id,
+              levelNumber: level.levelNumber,
+              globalLevelNumber: level.globalLevelNumber,
+              worldNumber: level.worldNumber,
+              levelTitle: level.title,
+              programmingMode: level.programmingMode,
+              workspaceJson: wsSnapshot,
+              textCode: sourceCodeSnapshot,
+              hasEdits: false,
+              hasFailedRun: true,
+              updatedAt: new Date().toISOString(),
+            },
+            studentUid
+          );
+        }
         return;
       }
 
       if (result.passed) {
+        clearCodingLabActiveSessionDraft(studentUid, level.id);
         const nowMs = Date.now();
         const rawDurationMs = Math.max(1000, nowMs - (levelStartedAtRef.current || nowMs));
         const durationSeconds = Math.max(1, Math.min(7200, Math.round(rawDurationMs / 1000)));
@@ -2295,7 +2375,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
             )}
 
             <div className="w-full h-full">
-              <SceneErrorBoundary resetKey={`${level.id}-${effectiveHero}`} isDark={isDark}>
+              <SceneErrorBoundary key={`${level.id}-${effectiveHero}`} isDark={isDark}>
                 <MazeScene3D
                   level={level}
                   heroStyle={effectiveHero}

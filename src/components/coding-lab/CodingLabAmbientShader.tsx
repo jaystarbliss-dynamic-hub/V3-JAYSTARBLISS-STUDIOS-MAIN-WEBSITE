@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import {
+  createResilientWebGLRenderer,
+  disposeWebGLRenderer,
+  getWebGLCapabilities,
+} from '../../utils/webglManager';
 
 /**
  * Lightweight ambient GLSL backdrop for Coding Lab Glass Effect Mode.
@@ -71,8 +76,6 @@ const FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-const SOFTWARE_RENDERER_REGEX = /swiftshader|llvmpipe|software|microsoft basic render|mesa offscreen/i;
-
 export const CodingLabAmbientShader: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [useStaticFallback, setUseStaticFallback] = useState(false);
@@ -89,6 +92,12 @@ export const CodingLabAmbientShader: React.FC = () => {
       return;
     }
 
+    const caps = getWebGLCapabilities();
+    if (!caps.supported || caps.isSoftwareGl) {
+      setUseStaticFallback(true);
+      return;
+    }
+
     const container = containerRef.current;
     if (!container) return;
 
@@ -99,25 +108,22 @@ export const CodingLabAmbientShader: React.FC = () => {
     let disposed = false;
 
     try {
-      renderer = new THREE.WebGLRenderer({
+      const created = createResilientWebGLRenderer({
         antialias: false,
         alpha: false,
         depth: false,
         stencil: false,
-        powerPreference: 'low-power',
+        preferredPower: 'low-power',
         preserveDrawingBuffer: false,
       });
 
-      const gl = renderer.getContext();
-      const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
-      if (debugInfo) {
-        const rendererName = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '');
-        if (SOFTWARE_RENDERER_REGEX.test(rendererName)) {
-          renderer.dispose();
-          setUseStaticFallback(true);
-          return;
-        }
+      if (!created || created.isSoftwareGl) {
+        if (created) disposeWebGLRenderer(created.renderer);
+        setUseStaticFallback(true);
+        return;
       }
+
+      renderer = created.renderer;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 1.25);
       renderer.setPixelRatio(dpr);
@@ -214,13 +220,13 @@ export const CodingLabAmbientShader: React.FC = () => {
         renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost);
         geometry?.dispose();
         material?.dispose();
-        renderer?.dispose();
+        disposeWebGLRenderer(renderer, container);
         if (container) container.innerHTML = '';
       };
     } catch {
       geometry?.dispose();
       material?.dispose();
-      renderer?.dispose();
+      disposeWebGLRenderer(renderer, container);
       setUseStaticFallback(true);
     }
   }, []);
