@@ -43,8 +43,6 @@ export function createBasketballFlickScene(): ArcadeScene {
 
   let particles: Particle[] = [];
   let texts: FloatingText[] = [];
-  let lastPtrDx = 0;
-  let lastPtrDy = 0;
 
   const resetBall = () => {
     inFlight = false;
@@ -247,8 +245,8 @@ export function createBasketballFlickScene(): ArcadeScene {
 
       // Aim dotted arc preview when dragging
       if (!inFlight && aiming) {
-        const dx = lastPtrDx;
-        const dy = lastPtrDy;
+        const dx = inputEndPreviewX();
+        const dy = inputEndPreviewY();
         if (Math.abs(dy) > 20) {
           const pvX = dy < 0 ? clamp(dx * 3.1, -360, 360) : clamp(-dx * 3.1, -360, 360);
           const pvY = dy < 0 ? clamp(dy * 4.4, -960, -560) : clamp(-dy * 4.4, -960, -560);
@@ -309,4 +307,16 @@ export function createBasketballFlickScene(): ArcadeScene {
       updateAndDrawFloatingTexts(ctx, texts, 0.016);
     },
   };
+
+  // Helper closures captured for preview rendering
+  let lastPtrDx = 0;
+  let lastPtrDy = 0;
+  const origUpdate = undefined;
+  void origUpdate;
+  function inputEndPreviewX() {
+    return lastPtrDx;
+  }
+  function inputEndPreviewY() {
+    return lastPtrDy;
+  }
 }

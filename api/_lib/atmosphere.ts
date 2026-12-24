@@ -272,21 +272,10 @@ export function sanitizeAtmosphereConfig(raw: unknown): AtmosphereConfig {
     const id = rawId && !seenIds.has(rawId) ? rawId : `sched_${schedules.length + 1}`;
     seenIds.add(id);
 
-    const stripControl = (val: string) => {
-      let out = '';
-      for (let idx = 0; idx < val.length; idx += 1) {
-        const code = val.charCodeAt(idx);
-        if ((code >= 0 && code <= 31) || code === 127) continue;
-        out += val[idx];
-      }
-      return out;
-    };
-
     schedules.push({
       id,
-      label: stripControl(
-        String(entry.label || (kind === 'season' ? SEASON_METADATA[season!].label : EVENT_METADATA[event!].label))
-      )
+      label: String(entry.label || (kind === 'season' ? SEASON_METADATA[season!].label : EVENT_METADATA[event!].label))
+        .replace(/[\u0000-\u001F\u007F]/g, '')
         .trim()
         .slice(0, 80),
       kind,
@@ -299,7 +288,8 @@ export function sanitizeAtmosphereConfig(raw: unknown): AtmosphereConfig {
         : 10,
       enabled: entry.enabled !== false,
       note: entry.note
-        ? stripControl(String(entry.note))
+        ? String(entry.note)
+            .replace(/[\u0000-\u001F\u007F]/g, '')
             .trim()
             .slice(0, 160)
         : undefined,

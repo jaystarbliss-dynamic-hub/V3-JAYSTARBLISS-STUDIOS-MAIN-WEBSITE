@@ -10,7 +10,7 @@
  * - Wrapped in an isolated silent ErrorBoundary so any runtime graphics error NEVER breaks the site.
  */
 
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Eye, Pause, Play, X } from 'lucide-react';
 import {
@@ -26,7 +26,6 @@ import { SpringEngine } from './engines/springEngine';
 import { SummerEngine } from './engines/summerEngine';
 import { AutumnEngine } from './engines/autumnEngine';
 import { EventEffectsEngine } from './engines/eventEffectsEngine';
-import { isPrimary3DSceneActive, subscribePrimary3DActive } from '../../utils/webglManager';
 
 const SummerBeachBall3D = lazy(() => import('./SummerBeachBall3D'));
 
@@ -79,15 +78,6 @@ const AtmosphereCanvasRunner: React.FC = () => {
   const summerRef = useRef<SummerEngine | null>(null);
   const autumnRef = useRef<AutumnEngine | null>(null);
   const eventRef = useRef<EventEffectsEngine | null>(null);
-  const [hasPrimary3D, setHasPrimary3D] = useState<boolean>(() => isPrimary3DSceneActive());
-  const primary3DActiveRef = useRef<boolean>(hasPrimary3D);
-
-  useEffect(() => {
-    return subscribePrimary3DActive((active) => {
-      primary3DActiveRef.current = active;
-      setHasPrimary3D(active);
-    });
-  }, []);
 
   const policy = useMemo(
     () => evaluateAtmosphereRoutePolicy(activeConfig, location.pathname, isPreviewActive),
@@ -122,8 +112,7 @@ const AtmosphereCanvasRunner: React.FC = () => {
     resolved.season === 'summer' &&
     budgets.enableBeachBall3D &&
     policy.allowInteractive3D &&
-    !effectiveReducedMotion &&
-    !hasPrimary3D;
+    !effectiveReducedMotion;
 
   // Mark DOM surface registry dirty on route changes so new page headings/cards register cleanly
   useEffect(() => {
@@ -177,29 +166,16 @@ const AtmosphereCanvasRunner: React.FC = () => {
 
     let vw = window.innerWidth;
     let vh = window.innerHeight;
-    const computeDpr = () =>
-      Math.min(
-        window.devicePixelRatio || 1,
-        deviceTier === 'low' || primary3DActiveRef.current ? 1 : 1.25
-      );
-    let dpr = computeDpr();
-
-    const applyCanvasSize = () => {
-      vw = Math.max(320, window.innerWidth);
-      vh = Math.max(320, window.innerHeight);
-      dpr = computeDpr();
-      const targetW = Math.round(vw * dpr);
-      const targetH = Math.round(vh * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-      canvas.style.width = `${vw}px`;
-      canvas.style.height = `${vh}px`;
-    };
+    let dpr = Math.min(window.devicePixelRatio || 1, deviceTier === 'low' ? 1 : 2);
 
     const configureEngines = () => {
-      applyCanvasSize();
+      vw = Math.max(320, window.innerWidth);
+      vh = Math.max(320, window.innerHeight);
+      dpr = Math.min(window.devicePixelRatio || 1, deviceTier === 'low' ? 1 : 2);
+      canvas.width = Math.round(vw * dpr);
+      canvas.height = Math.round(vh * dpr);
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
 
       if (resolved.season === 'winter') {
         winterRef.current?.configure({
@@ -247,9 +223,6 @@ const AtmosphereCanvasRunner: React.FC = () => {
 
     configureEngines();
     window.addEventListener('resize', configureEngines, { passive: true });
-    const unsubDpr = subscribePrimary3DActive(() => {
-      applyCanvasSize();
-    });
 
     // Passive cursor & touch disturbance for interactive Winter snow & Autumn maple leaves
     let lastPtrX = 0;
@@ -289,20 +262,11 @@ const AtmosphereCanvasRunner: React.FC = () => {
     let rafId = 0;
     let stopped = false;
     let lastMs = performance.now();
-    let lastPaintMs = 0;
 
     const frame = (nowMs: number) => {
       if (stopped) return;
-
-      // Yield GPU/compositor priority to active 3D scenes by pacing Atmosphere at ~30fps
-      if (primary3DActiveRef.current && !effectiveReducedMotion && lastPaintMs > 0 && nowMs - lastPaintMs < 32) {
-        rafId = requestAnimationFrame(frame);
-        return;
-      }
-
       const dt = Math.min(0.05, Math.max(0.004, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
-      lastPaintMs = nowMs;
 
       if (!document.hidden) {
         const surfaces = needsSurfaces ? registry.getSurfaces() : [];
@@ -348,7 +312,6 @@ const AtmosphereCanvasRunner: React.FC = () => {
       stopped = true;
       cancelAnimationFrame(rafId);
       window.clearTimeout(rafId);
-      unsubDpr();
       window.removeEventListener('resize', configureEngines);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('touchmove', onTouchMove);
@@ -446,7 +409,7 @@ const AtmosphereCanvasRunner: React.FC = () => {
           onClick={toggleUserReducedMotion}
           title={userReducedMotion ? 'Resume seasonal motion' : 'Reduce seasonal motion'}
           aria-label={userReducedMotion ? 'Resume seasonal motion' : 'Reduce seasonal motion'}
-          className="fixed bottom-4 left-4 z-[42] inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 hover:bg-white dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300 px-2.5 py-1.5 text-[11px] font-medium shadow-xs transition-colors cursor-pointer"
+          className="fixed bottom-4 left-4 z-[42] inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300 px-2.5 py-1.5 text-[11px] font-medium shadow-xs backdrop-blur-md transition-colors cursor-pointer"
         >
           {userReducedMotion ? <Play size={12} /> : <Pause size={12} />}
           <span className="hidden sm:inline">

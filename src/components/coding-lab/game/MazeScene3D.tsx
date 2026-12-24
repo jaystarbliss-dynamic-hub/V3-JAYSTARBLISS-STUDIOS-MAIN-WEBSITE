@@ -30,12 +30,6 @@ import { EngineSceneLayers3D } from './three/EngineSceneLayers3D';
 import { WorldEnvironment3D } from './three/WorldEnvironment3D';
 import { WorldStageSurface3D } from './three/WorldStageSurface3D';
 import { getWorldTheme3D } from './three/worldThemes';
-import {
-  getWebGLCapabilities,
-  invalidateWebGLCapabilitiesCache,
-  registerPrimary3DScene,
-  releaseR3FContext,
-} from '../../../utils/webglManager';
 
 export type CameraViewMode = 'isometric' | 'chase' | 'top';
 
@@ -368,22 +362,33 @@ function resolveDoorRotationY(level: CodingLabLevelDefinition, obj: MazeLevelObj
   return level.start.dir === 'E' || level.start.dir === 'W' ? Math.PI / 2 : 0;
 }
 
-class MazeWebGLBoundary extends React.Component<
-  { fallback: React.ReactNode; onError: () => void; children: React.ReactNode },
-  { hasError: boolean }
-> {
-  constructor(props: { fallback: React.ReactNode; onError: () => void; children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
+function detectSoftwareWebGL(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return false;
+    const renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+    return (
+      renderer.includes('swiftshader') ||
+      renderer.includes('llvmpipe') ||
+      renderer.includes('software') ||
+      (renderer.includes('angle') && renderer.includes('warp'))
+    );
+  } catch {
+    return true;
   }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch() {
-    this.props.onError();
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
+}
+
+function supportsWebGL(): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+  } catch {
+    return false;
   }
 }
 
@@ -1587,87 +1592,11 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
 }) => {
   const [internalCameraMode, setInternalCameraMode] = useState<CameraViewMode>('isometric');
   const [resetCounter, setResetCounter] = useState(0);
-  const [webglCaps, setWebglCaps] = useState(() => getWebGLCapabilities());
   const [contextLost, setContextLost] = useState(false);
-  const [recoveryKey, setRecoveryKey] = useState(0);
-  const [retryExhausted, setRetryExhausted] = useState(false);
   const [mobileOrbitUnlocked, setMobileOrbitUnlocked] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
   );
-
-  const retryCountRef = useRef(0);
-  const retryTimerRef = useRef<number | null>(null);
-  const glCleanupRef = useRef<(() => void) | null>(null);
-
-  const scheduleRecovery = React.useCallback(() => {
-    invalidateWebGLCapabilitiesCache();
-    setContextLost(true);
-    glCleanupRef.current?.();
-    glCleanupRef.current = null;
-    if (retryTimerRef.current) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    if (retryCountRef.current >= 3) {
-      setRetryExhausted(true);
-      return;
-    }
-    const delayMs = 700 + retryCountRef.current * 800;
-    retryCountRef.current += 1;
-    retryTimerRef.current = window.setTimeout(() => {
-      retryTimerRef.current = null;
-      const nextCaps = getWebGLCapabilities(true);
-      setWebglCaps(nextCaps);
-      if (nextCaps.supported) {
-        setContextLost(false);
-        setRetryExhausted(false);
-        setRecoveryKey((k) => k + 1);
-      } else if (retryCountRef.current >= 3) {
-        setRetryExhausted(true);
-      }
-    }, delayMs);
-  }, []);
-
-  const handleManualRestore3D = React.useCallback(() => {
-    retryCountRef.current = 0;
-    setRetryExhausted(false);
-    invalidateWebGLCapabilitiesCache();
-    const nextCaps = getWebGLCapabilities(true);
-    setWebglCaps(nextCaps);
-    if (nextCaps.supported) {
-      setContextLost(false);
-      setRecoveryKey((k) => k + 1);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!webglCaps.supported || contextLost) return;
-    return registerPrimary3DScene();
-  }, [webglCaps.supported, contextLost]);
-
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && (contextLost || !webglCaps.supported)) {
-        handleManualRestore3D();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [contextLost, webglCaps.supported, handleManualRestore3D]);
-
-  useEffect(() => {
-    return () => {
-      if (retryTimerRef.current) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-      glCleanupRef.current?.();
-      glCleanupRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1687,8 +1616,8 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   const effectiveScrollSafe = mobileScrollSafe && isMobileViewport && !mobileOrbitUnlocked;
   const cameraMode = controlledCameraMode ?? internalCameraMode;
 
-  const webglAvailable = webglCaps.supported;
-  const isSoftwareGl = webglCaps.isSoftwareGl;
+  const webglAvailable = useMemo(() => supportsWebGL(), []);
+  const isSoftwareGl = useMemo(() => detectSoftwareWebGL(), []);
   const reducedMotion = useMemo(
     () =>
       typeof window !== 'undefined' &&
@@ -1751,45 +1680,29 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
       }}
     >
       {webglAvailable && !contextLost ? (
-        <MazeWebGLBoundary
-          key={recoveryKey}
-          onError={scheduleRecovery}
-          fallback={<MazeFallback2D level={level} liveState={liveState} palette={palette} isDark={isDark} />}
+        <Canvas
+          shadows={!isSoftwareGl}
+          dpr={isSoftwareGl ? [1, 1] : [1, 2]}
+          style={{ touchAction: effectiveScrollSafe ? 'pan-y' : 'none' }}
+          gl={{
+            antialias: !isSoftwareGl,
+            powerPreference: 'high-performance',
+            alpha: true,
+          }}
+          camera={{ fov: 42, near: 0.1, far: 130, position: [6.8, 5.4, 8.2] }}
+          onCreated={({ gl }) => {
+            const canvas = gl.domElement;
+            const handleLost = (e: Event) => {
+              e.preventDefault();
+              setContextLost(true);
+            };
+            const handleRestored = () => {
+              setContextLost(false);
+            };
+            canvas.addEventListener('webglcontextlost', handleLost, false);
+            canvas.addEventListener('webglcontextrestored', handleRestored, false);
+          }}
         >
-          <Canvas
-            shadows={!isSoftwareGl}
-            dpr={isSoftwareGl ? 1 : [1, 1.75]}
-            style={{ touchAction: effectiveScrollSafe ? 'pan-y' : 'none' }}
-            gl={{
-              antialias: !isSoftwareGl,
-              powerPreference: 'default',
-              alpha: true,
-              failIfMajorPerformanceCaveat: false,
-            }}
-            camera={{ fov: 42, near: 0.1, far: 130, position: [6.8, 5.4, 8.2] }}
-            onCreated={({ gl }) => {
-              glCleanupRef.current?.();
-              retryCountRef.current = 0;
-              setRetryExhausted(false);
-              const canvas = gl.domElement;
-              const handleLost = (e: Event) => {
-                e.preventDefault();
-                scheduleRecovery();
-              };
-              const handleRestored = () => {
-                retryCountRef.current = 0;
-                setContextLost(false);
-                setRetryExhausted(false);
-              };
-              canvas.addEventListener('webglcontextlost', handleLost, false);
-              canvas.addEventListener('webglcontextrestored', handleRestored, false);
-              glCleanupRef.current = () => {
-                canvas.removeEventListener('webglcontextlost', handleLost);
-                canvas.removeEventListener('webglcontextrestored', handleRestored);
-                releaseR3FContext(gl);
-              };
-            }}
-          >
           <StudioEnvironmentRig
             fogColor={activeFog}
             fogNear={worldTheme3D.fogNear}
@@ -1935,26 +1848,9 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             resetCounter={resetCounter}
             orbitEnabled={!effectiveScrollSafe}
           />
-          </Canvas>
-        </MazeWebGLBoundary>
+        </Canvas>
       ) : (
-        <div className="relative w-full h-full">
-          <MazeFallback2D level={level} liveState={liveState} palette={palette} isDark={isDark} />
-          {retryExhausted && (
-            <button
-              type="button"
-              onClick={handleManualRestore3D}
-              className={`absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold shadow-sm transition-colors cursor-pointer ${
-                isDark
-                  ? 'bg-slate-900/95 border-slate-700 text-sky-300 hover:bg-slate-800'
-                  : 'bg-white/95 border-sky-200 text-sky-700 hover:bg-sky-50'
-              }`}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore 3D</span>
-            </button>
-          )}
-        </div>
+        <MazeFallback2D level={level} liveState={liveState} palette={palette} isDark={isDark} />
       )}
 
       {/* Minimal Camera Corner Pill (no backdrop-blur over WebGL canvas) */}

@@ -1022,29 +1022,15 @@ export const StudentDashboard: React.FC = () => {
 
       const personalResourceMap = new Map<string, ResourceItem>();
       personalResourceResults.forEach((snap) => {
-        if (Array.isArray(snap?.docs)) {
-          snap.docs.forEach((item: any) =>
-            personalResourceMap.set(item.id, { id: item.id, ...item.data() } as ResourceItem)
-          );
-        } else {
-          snap?.forEach?.((item: any) =>
-            personalResourceMap.set(item.id, { id: item.id, ...item.data() } as ResourceItem)
-          );
-        }
+        snap?.docs?.forEach?.((item: any) => personalResourceMap.set(item.id, { id: item.id, ...item.data() } as ResourceItem)) ||
+        snap?.forEach?.((item: any) => personalResourceMap.set(item.id, { id: item.id, ...item.data() } as ResourceItem));
       });
       setPersonalResources(Array.from(personalResourceMap.values()));
 
       const personalLinkMap = new Map<string, LinkItem>();
       personalLinkResults.forEach((snap) => {
-        if (Array.isArray(snap?.docs)) {
-          snap.docs.forEach((item: any) =>
-            personalLinkMap.set(item.id, { id: item.id, ...item.data() } as LinkItem)
-          );
-        } else {
-          snap?.forEach?.((item: any) =>
-            personalLinkMap.set(item.id, { id: item.id, ...item.data() } as LinkItem)
-          );
-        }
+        snap?.docs?.forEach?.((item: any) => personalLinkMap.set(item.id, { id: item.id, ...item.data() } as LinkItem)) ||
+        snap?.forEach?.((item: any) => personalLinkMap.set(item.id, { id: item.id, ...item.data() } as LinkItem));
       });
       setPersonalLinks(Array.from(personalLinkMap.values()));
 

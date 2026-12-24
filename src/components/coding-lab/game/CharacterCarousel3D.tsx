@@ -20,56 +20,43 @@ import { CompanionModel3D } from './three/CharacterRig3D';
 import {
   CODING_LAB_COMPANIONS,
   CompanionAvatarBadge,
+  type CompanionEmotionReaction,
   type CompanionReactionMotion,
   getCompanionById,
   getCompanionEmotionReaction,
   resolveLevelCompanionRestriction,
 } from './companions';
 import { gameAudio } from './proceduralAudio';
-import {
-  getWebGLCapabilities,
-  invalidateWebGLCapabilitiesCache,
-  registerPrimary3DScene,
-  releaseR3FContext,
-} from '../../../utils/webglManager';
 
-class CarouselWebGLBoundary extends React.Component<
-  { fallback: React.ReactNode; onError: () => void; children: React.ReactNode },
-  { hasError: boolean }
-> {
-  constructor(props: { fallback: React.ReactNode; onError: () => void; children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
-  }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch() {
-    this.props.onError();
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
+function detectSoftwareOrUnsupportedWebGL(): { supported: boolean; software: boolean } {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return { supported: false, software: false };
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    let software = false;
+    if (debugInfo) {
+      const renderer = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '');
+      software = /SwiftShader|llvmpipe|Software|Mesa OffScreen|Microsoft Basic/i.test(renderer);
+    }
+    return { supported: true, software };
+  } catch {
+    return { supported: false, software: false };
   }
 }
 
-const ShowcaseStudioEnv: React.FC<{ isSoftwareGl: boolean }> = ({ isSoftwareGl }) => {
+const ShowcaseStudioEnv: React.FC = () => {
   const { gl, scene } = useThree();
   useEffect(() => {
-    if (isSoftwareGl) {
-      scene.environment = null;
-      return;
-    }
     const pmrem = new THREE.PMREMGenerator(gl);
-    const roomEnv = new RoomEnvironment();
-    const rt = pmrem.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
+    const rt = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = rt.texture;
     return () => {
       scene.environment = null;
       rt.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, isSoftwareGl]);
+  }, [gl, scene]);
   return null;
 };
 
@@ -213,8 +200,10 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
   }, [effectiveActiveHero]);
 
   const [viewedIndex, setViewedIndex] = useState<number>(initialIdx);
-  const autoRotate = true;
+  const [autoRotate, setAutoRotate] = useState<boolean>(true);
+  const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
   const [emotionCycles, setEmotionCycles] = useState<Record<string, number>>({});
+  const [activeEmotion, setActiveEmotion] = useState<CompanionEmotionReaction | null>(null);
   const [reaction, setReaction] = useState<{
     motion: CompanionReactionMotion;
     triggeredAt: number;
@@ -241,83 +230,7 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
     []
   );
 
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(true);
-  const [webglCaps, setWebglCaps] = useState(() => getWebGLCapabilities());
-  const [contextLost, setContextLost] = useState(false);
-  const [recoveryKey, setRecoveryKey] = useState(0);
-  const retryCountRef = useRef(0);
-  const retryTimerRef = useRef<number | null>(null);
-  const glCleanupRef = useRef<(() => void) | null>(null);
-
-  const scheduleRecovery = React.useCallback(() => {
-    invalidateWebGLCapabilitiesCache();
-    setContextLost(true);
-    if (retryTimerRef.current) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    if (retryCountRef.current >= 3) return;
-    const delayMs = 700 + retryCountRef.current * 700;
-    retryCountRef.current += 1;
-    retryTimerRef.current = window.setTimeout(() => {
-      retryTimerRef.current = null;
-      const nextCaps = getWebGLCapabilities(true);
-      setWebglCaps(nextCaps);
-      if (nextCaps.supported) {
-        setContextLost(false);
-        setRecoveryKey((k) => k + 1);
-      }
-    }, delayMs);
-  }, []);
-
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) setInView(entry.isIntersecting);
-      },
-      { rootMargin: '120px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!inView || !webglCaps.supported || contextLost) return;
-    return registerPrimary3DScene();
-  }, [inView, webglCaps.supported, contextLost]);
-
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && (contextLost || !webglCaps.supported)) {
-        retryCountRef.current = 0;
-        const nextCaps = getWebGLCapabilities(true);
-        setWebglCaps(nextCaps);
-        if (nextCaps.supported) {
-          setContextLost(false);
-          setRecoveryKey((k) => k + 1);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [contextLost, webglCaps.supported]);
-
-  useEffect(() => {
-    return () => {
-      if (retryTimerRef.current) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-      glCleanupRef.current?.();
-      glCleanupRef.current = null;
-    };
-  }, []);
+  const webglStatus = useMemo(() => detectSoftwareOrUnsupportedWebGL(), []);
 
   const currentCompanion = CODING_LAB_COMPANIONS[viewedIndex] || CODING_LAB_COMPANIONS[0];
   const isCurrentAllowed = restriction.allowedHeroes.includes(currentCompanion.id);
@@ -329,20 +242,26 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
     const nextIdx = emotionCycles[currentCompanion.id] || 0;
     const nextEmotion = getCompanionEmotionReaction(currentCompanion.id, nextIdx);
     setEmotionCycles((prev) => ({ ...prev, [currentCompanion.id]: nextIdx + 1 }));
+    setActiveEmotion(nextEmotion);
     setReaction({ motion: nextEmotion.motion, triggeredAt: Date.now() });
     gameAudio.play('collect');
     if (emotionTimerRef.current) window.clearTimeout(emotionTimerRef.current);
     emotionTimerRef.current = window.setTimeout(() => {
+      setActiveEmotion(null);
       setReaction(null);
     }, 2400);
   };
 
   const handlePrev = () => {
+    setConfirmMessage(null);
+    setActiveEmotion(null);
     setReaction(null);
     setViewedIndex((i) => (i - 1 + CODING_LAB_COMPANIONS.length) % CODING_LAB_COMPANIONS.length);
   };
 
   const handleNext = () => {
+    setConfirmMessage(null);
+    setActiveEmotion(null);
     setReaction(null);
     setViewedIndex((i) => (i + 1) % CODING_LAB_COMPANIONS.length);
   };
@@ -350,6 +269,7 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
   const handleConfirmSelection = () => {
     if (!isCurrentAllowed) return;
     onSelectHero(currentCompanion.id);
+    setConfirmMessage(`${currentCompanion.name} is now your active Coding Companion!`);
     triggerCharacterReaction();
     onAfterSelect?.(currentCompanion.id);
   };
@@ -394,7 +314,6 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
       >
         {/* Stage Height — Tap character for 3D reaction animation, drag to rotate */}
         <div
-          ref={stageRef}
           className={`${isModal ? 'h-[300px] sm:h-[360px]' : 'h-[310px] sm:h-[370px]'} cursor-pointer`}
           onPointerDown={(e) => {
             pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
@@ -409,89 +328,44 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
             }
           }}
         >
-          {webglCaps.supported && !contextLost ? (
-            <CarouselWebGLBoundary
-              key={recoveryKey}
-              onError={scheduleRecovery}
-              fallback={
-                <button
-                  type="button"
-                  onClick={triggerCharacterReaction}
-                  className="w-full h-full flex items-center justify-center p-6 cursor-pointer"
-                  aria-label={currentCompanion.name}
-                >
-                  <CompanionAvatarBadge
-                    heroId={currentCompanion.id}
-                    size="lg"
-                    className={`scale-150 transition-transform ${reaction ? '-translate-y-2' : ''}`}
-                  />
-                </button>
-              }
+          {webglStatus.supported ? (
+            <Canvas
+              shadows={!webglStatus.software}
+              dpr={webglStatus.software ? 1 : [1, 2]}
+              camera={{ position: [0, 0.65, 3.25], fov: 36 }}
+              gl={{ antialias: !webglStatus.software, alpha: true }}
             >
-              <Canvas
-                frameloop={inView ? 'always' : 'demand'}
-                shadows={!webglCaps.isSoftwareGl}
-                dpr={webglCaps.isSoftwareGl ? 1 : [1, 1.75]}
-                camera={{ position: [0, 0.65, 3.25], fov: 36 }}
-                gl={{
-                  antialias: !webglCaps.isSoftwareGl,
-                  alpha: true,
-                  powerPreference: 'default',
-                  failIfMajorPerformanceCaveat: false,
-                }}
-                onCreated={({ gl }) => {
-                  glCleanupRef.current?.();
-                  retryCountRef.current = 0;
-                  const canvas = gl.domElement;
-                  const onLost = (e: Event) => {
-                    e.preventDefault();
-                    scheduleRecovery();
-                  };
-                  const onRestored = () => {
-                    retryCountRef.current = 0;
-                    setContextLost(false);
-                  };
-                  canvas.addEventListener('webglcontextlost', onLost, false);
-                  canvas.addEventListener('webglcontextrestored', onRestored, false);
-                  glCleanupRef.current = () => {
-                    canvas.removeEventListener('webglcontextlost', onLost);
-                    canvas.removeEventListener('webglcontextrestored', onRestored);
-                    releaseR3FContext(gl);
-                  };
-                }}
-              >
-                <ShowcaseStudioEnv isSoftwareGl={webglCaps.isSoftwareGl} />
-                <ambientLight intensity={isDark ? 0.55 : 0.72} />
-                <hemisphereLight args={['#F0F9FF', '#CBD5E1', isDark ? 0.55 : 0.85]} />
-                <directionalLight
-                  position={[3.5, 5.5, 4]}
-                  intensity={1.35}
-                  castShadow={!webglCaps.isSoftwareGl}
-                  shadow-mapSize={[512, 512]}
-                />
-                <directionalLight position={[-3.5, 2.2, -3]} intensity={0.45} color="#BAE6FD" />
+              <ShowcaseStudioEnv />
+              <ambientLight intensity={isDark ? 0.55 : 0.72} />
+              <hemisphereLight args={['#F0F9FF', '#CBD5E1', isDark ? 0.55 : 0.85]} />
+              <directionalLight
+                position={[3.5, 5.5, 4]}
+                intensity={1.35}
+                castShadow={!webglStatus.software}
+                shadow-mapSize={[512, 512]}
+              />
+              <directionalLight position={[-3.5, 2.2, -3]} intensity={0.45} color="#BAE6FD" />
 
-                <CompanionTurntableStage
-                  heroId={currentCompanion.id}
-                  pedestalColor={currentCompanion.pedestalColor}
-                  isDark={isDark}
-                  reducedMotion={reducedMotion}
-                  reaction={reaction}
-                />
+              <CompanionTurntableStage
+                heroId={currentCompanion.id}
+                pedestalColor={currentCompanion.pedestalColor}
+                isDark={isDark}
+                reducedMotion={reducedMotion}
+                reaction={reaction}
+              />
 
-                <OrbitControls
-                  enablePan={false}
-                  enableDamping
-                  dampingFactor={0.08}
-                  minDistance={2.35}
-                  maxDistance={4.35}
-                  minPolarAngle={Math.PI / 3.4}
-                  maxPolarAngle={Math.PI / 1.92}
-                  autoRotate={autoRotate && !reducedMotion && inView}
-                  autoRotateSpeed={1.25}
-                />
-              </Canvas>
-            </CarouselWebGLBoundary>
+              <OrbitControls
+                enablePan={false}
+                enableDamping
+                dampingFactor={0.08}
+                minDistance={2.35}
+                maxDistance={4.35}
+                minPolarAngle={Math.PI / 3.4}
+                maxPolarAngle={Math.PI / 1.92}
+                autoRotate={autoRotate && !reducedMotion}
+                autoRotateSpeed={1.25}
+              />
+            </Canvas>
           ) : (
             <button
               type="button"

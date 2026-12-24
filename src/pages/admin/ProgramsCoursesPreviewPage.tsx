@@ -274,7 +274,7 @@ export const ProgramsCoursesPreviewPage: React.FC<ProgramsCoursesWorkspaceProps>
   };
 
   const handleTogglePause = (prog: PreviewProgramRecord) => {
-    const nextPaused = !prog.isPaused;
+    const nextPaused = !Boolean(prog.isPaused);
     const nowIso = new Date().toISOString();
     setPrograms((prev) =>
       prev.map((p) => {

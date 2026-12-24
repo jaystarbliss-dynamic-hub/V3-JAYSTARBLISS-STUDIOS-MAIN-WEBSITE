@@ -2,6 +2,7 @@ import {
   clamp,
   type FloatingText,
   type Particle,
+  randInt,
   randRange,
   rectsOverlap,
   roundRectPath,

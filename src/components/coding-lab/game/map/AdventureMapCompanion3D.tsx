@@ -12,50 +12,36 @@ import {
   getCompanionEmotionReaction,
 } from '../companions';
 import { gameAudio } from '../proceduralAudio';
-import {
-  getWebGLCapabilities,
-  invalidateWebGLCapabilitiesCache,
-  registerPrimary3DScene,
-  releaseR3FContext,
-} from '../../../../utils/webglManager';
 
-class BeaconWebGLBoundary extends React.Component<
-  { fallback: React.ReactNode; onError: () => void; children: React.ReactNode },
-  { hasError: boolean }
-> {
-  constructor(props: { fallback: React.ReactNode; onError: () => void; children: React.ReactNode }) {
-    super(props);
-    this.state = { hasError: false };
-  }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch() {
-    this.props.onError();
-  }
-  render() {
-    return this.state.hasError ? this.props.fallback : this.props.children;
+function detectSoftwareWebGL(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr = String(
+      gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || ''
+    );
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
+  } catch {
+    return true;
   }
 }
 
-const StudioEnvSetup: React.FC<{ isSoftwareGl: boolean }> = ({ isSoftwareGl }) => {
+const StudioEnvSetup: React.FC = () => {
   const { gl, scene } = useThree();
   useEffect(() => {
-    if (isSoftwareGl) {
-      scene.environment = null;
-      return;
-    }
     const pmrem = new THREE.PMREMGenerator(gl);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmrem.fromScene(roomEnv, 0.04);
-    roomEnv.dispose();
-    scene.environment = envTarget.texture;
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
     return () => {
       scene.environment = null;
-      envTarget.dispose();
+      envTex.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, isSoftwareGl]);
+  }, [gl, scene]);
   return null;
 };
 
@@ -166,11 +152,7 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
   className = '',
   interactive = true,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [inView, setInView] = useState(true);
-  const [webglCaps, setWebglCaps] = useState(() => getWebGLCapabilities());
   const [webglFailed, setWebglFailed] = useState(false);
-  const [recoveryKey, setRecoveryKey] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [cycleIndex, setCycleIndex] = useState(0);
   const [activeEmotion, setActiveEmotion] = useState<CompanionEmotionReaction | null>(null);
@@ -179,55 +161,10 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
     triggeredAt: number;
   } | null>(null);
   const hideTimerRef = useRef<number | null>(null);
-  const retryCountRef = useRef(0);
-  const retryTimerRef = useRef<number | null>(null);
-  const glCleanupRef = useRef<(() => void) | null>(null);
 
-  const isSoftGl = webglCaps.isSoftwareGl;
+  const isSoftGl = useMemo(() => detectSoftwareWebGL(), []);
   const companion = getCompanionById(heroId);
   const effectiveAccent = accentHex || companion.accentHex;
-
-  const scheduleRecovery = React.useCallback(() => {
-    invalidateWebGLCapabilitiesCache();
-    setWebglFailed(true);
-    glCleanupRef.current?.();
-    glCleanupRef.current = null;
-    if (retryTimerRef.current) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    if (retryCountRef.current >= 3) return;
-    const delayMs = 800 + retryCountRef.current * 800;
-    retryCountRef.current += 1;
-    retryTimerRef.current = window.setTimeout(() => {
-      retryTimerRef.current = null;
-      const nextCaps = getWebGLCapabilities(true);
-      setWebglCaps(nextCaps);
-      if (nextCaps.supported) {
-        setWebglFailed(false);
-        setRecoveryKey((k) => k + 1);
-      }
-    }, delayMs);
-  }, []);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry) setInView(entry.isIntersecting);
-      },
-      { rootMargin: '120px' }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!inView || !webglCaps.supported || webglFailed) return;
-    return registerPrimary3DScene();
-  }, [inView, webglCaps.supported, webglFailed]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -239,29 +176,8 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
   }, []);
 
   useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && (webglFailed || !webglCaps.supported)) {
-        retryCountRef.current = 0;
-        const nextCaps = getWebGLCapabilities(true);
-        setWebglCaps(nextCaps);
-        if (nextCaps.supported) {
-          setWebglFailed(false);
-          setRecoveryKey((k) => k + 1);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [webglFailed, webglCaps.supported]);
-
-  useEffect(() => {
     return () => {
       if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-      if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
-      glCleanupRef.current?.();
-      glCleanupRef.current = null;
     };
   }, []);
 
@@ -281,20 +197,8 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
     }, 2400);
   };
 
-  const fallbackBadge = (
-    <div
-      className={`flex items-center justify-center rounded-full shadow-md border-2 border-white/90 transition-transform ${
-        activeEmotion ? '-translate-y-1.5 scale-110' : ''
-      }`}
-      style={{ width: size, height: size }}
-    >
-      <CompanionAvatarBadge heroId={heroId} size="lg" />
-    </div>
-  );
-
   return (
     <div
-      ref={containerRef}
       className={`relative select-none ${interactive ? 'pointer-events-auto' : 'pointer-events-none'} ${className}`}
       style={{ width: size, height: size }}
     >
@@ -307,61 +211,50 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
           interactive ? 'cursor-pointer hover:scale-108 active:scale-95' : ''
         }`}
       >
-        {webglFailed || !webglCaps.supported ? (
-          fallbackBadge
+        {webglFailed ? (
+          <div
+            className={`flex items-center justify-center rounded-full shadow-md border-2 border-white/90 transition-transform ${
+              activeEmotion ? '-translate-y-1.5 scale-110' : ''
+            }`}
+            style={{ width: size, height: size }}
+          >
+            <CompanionAvatarBadge heroId={heroId} size="lg" />
+          </div>
         ) : (
           <div className="w-full h-full pointer-events-none">
-            <BeaconWebGLBoundary
-              key={recoveryKey}
-              onError={scheduleRecovery}
-              fallback={fallbackBadge}
-            >
-              <Canvas
-                frameloop={inView ? 'always' : 'demand'}
-                dpr={isSoftGl ? 1 : [1, 1.5]}
-                gl={{
-                  antialias: !isSoftGl,
-                  alpha: true,
-                  powerPreference: 'default',
-                  failIfMajorPerformanceCaveat: false,
-                }}
-                camera={{ position: [0, 0.85, 2.35], fov: 36 }}
-                onCreated={({ gl }) => {
-                  glCleanupRef.current?.();
-                  retryCountRef.current = 0;
-                  gl.outputColorSpace = THREE.SRGBColorSpace;
-                  gl.toneMapping = THREE.ACESFilmicToneMapping;
-                  gl.toneMappingExposure = 1.08;
-                  const canvas = gl.domElement;
-                  const onLost = (e: Event) => {
+            <Canvas
+              dpr={isSoftGl ? 1 : [1, 1.75]}
+              gl={{
+                antialias: !isSoftGl,
+                alpha: true,
+                powerPreference: 'high-performance',
+              }}
+              camera={{ position: [0, 0.85, 2.35], fov: 36 }}
+              onCreated={({ gl }) => {
+                gl.outputColorSpace = THREE.SRGBColorSpace;
+                gl.toneMapping = THREE.ACESFilmicToneMapping;
+                gl.toneMappingExposure = 1.08;
+                gl.domElement.addEventListener(
+                  'webglcontextlost',
+                  (e) => {
                     e.preventDefault();
-                    scheduleRecovery();
-                  };
-                  const onRestored = () => {
-                    retryCountRef.current = 0;
-                    setWebglFailed(false);
-                  };
-                  canvas.addEventListener('webglcontextlost', onLost, false);
-                  canvas.addEventListener('webglcontextrestored', onRestored, false);
-                  glCleanupRef.current = () => {
-                    canvas.removeEventListener('webglcontextlost', onLost);
-                    canvas.removeEventListener('webglcontextrestored', onRestored);
-                    releaseR3FContext(gl);
-                  };
-                }}
-              >
-                <StudioEnvSetup isSoftwareGl={isSoftGl} />
-                <hemisphereLight args={['#e0f2fe', '#334155', 0.95]} />
-                <directionalLight position={[3, 5, 4]} intensity={1.35} color="#fff7ed" />
-                <directionalLight position={[-3, 2, -2]} intensity={0.45} color="#bae6fd" />
-                <BeaconRig
-                  heroId={heroId}
-                  accentHex={effectiveAccent}
-                  reducedMotion={reducedMotion}
-                  reaction={reaction}
-                />
-              </Canvas>
-            </BeaconWebGLBoundary>
+                    setWebglFailed(true);
+                  },
+                  { once: true }
+                );
+              }}
+            >
+              <StudioEnvSetup />
+              <hemisphereLight args={['#e0f2fe', '#334155', 0.95]} />
+              <directionalLight position={[3, 5, 4]} intensity={1.35} color="#fff7ed" />
+              <directionalLight position={[-3, 2, -2]} intensity={0.45} color="#bae6fd" />
+              <BeaconRig
+                heroId={heroId}
+                accentHex={effectiveAccent}
+                reducedMotion={reducedMotion || isSoftGl}
+                reaction={reaction}
+              />
+            </Canvas>
           </div>
         )}
       </button>

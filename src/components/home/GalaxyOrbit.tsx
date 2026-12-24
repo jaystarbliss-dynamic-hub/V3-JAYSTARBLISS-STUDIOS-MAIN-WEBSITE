@@ -2,7 +2,20 @@ import React, { Component, useEffect, useRef, Suspense, lazy } from 'react';
 import type { ReactNode } from 'react';
 import { Code, Monitor, Music, Paintbrush, Megaphone, Lightbulb } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { LogoGlobeFallback } from './LogoGlobeFallback';
+import heroWatermarkLogo from '../../assets/FINAL_LOGO_JDI-removebg-preview.png';
+
+const LogoGlobeFallback: React.FC = () => (
+  <div className="w-48 h-48 md:w-56 md:h-56 flex items-center justify-center relative">
+    <div className="absolute inset-0 rounded-full shadow-[0_0_60px_rgba(223,70,39,0.25)] bg-brand-red animate-ping opacity-15 pointer-events-none" />
+    <div className="relative z-10 w-36 h-36 md:w-44 md:h-44 rounded-full bg-[#0d1117] border border-brand-red/35 shadow-[0_0_40px_rgba(223,70,39,0.25)] flex items-center justify-center p-6">
+      <img
+        src={heroWatermarkLogo}
+        alt="Jaystarbliss Studios"
+        className="w-full h-full object-contain opacity-90 select-none pointer-events-none"
+      />
+    </div>
+  </div>
+);
 
 class GlobeErrorBoundary extends Component<
   { children: ReactNode },
@@ -89,11 +102,9 @@ const GalaxyOrbit: React.FC = () => {
 
     function syncCanvas() {
       if (!container || !canvas) return;
-      const w = Math.max(1, container.offsetWidth);
-      const h = Math.max(1, container.offsetHeight);
-      canvas.width = w;
-      canvas.height = h;
-      gs = Math.min(h / DESIGN_H, w / 560);
+      canvas.width = container.offsetWidth;
+      canvas.height = container.offsetHeight;
+      gs = Math.min(container.offsetHeight / DESIGN_H, container.offsetWidth / 560);
       gs = Math.max(0.35, Math.min(gs, 1));
       syncRings();
       trails.forEach(t => { t.length = 0 });
@@ -155,33 +166,15 @@ const GalaxyOrbit: React.FC = () => {
       ctx!.fill();
     }
 
-    let inView = true;
-    const intersectionObserver =
-      typeof IntersectionObserver !== 'undefined'
-        ? new IntersectionObserver(
-            (entries) => {
-              inView = entries.some((entry) => entry.isIntersecting);
-            },
-            { threshold: 0.01 }
-          )
-        : null;
-    intersectionObserver?.observe(container);
-
     let lastTs: number | null = null;
     let animationFrameId: number;
 
     function tick(ts: number) {
-      animationFrameId = requestAnimationFrame(tick);
-      if (document.hidden || !inView || !canvas) {
-        lastTs = ts;
-        return;
-      }
       if (!lastTs) lastTs = ts;
       const dt = Math.min((ts - lastTs) / 1000, 0.05);
       lastTs = ts;
-      const W = canvas.width, H = canvas.height;
-      if (W <= 1 || H <= 1) return;
-      const cx = W / 2, cy = H / 2;
+      if (!canvas) return;
+      const W = canvas.width, H = canvas.height, cx = W / 2, cy = H / 2;
       ctx!.clearRect(0, 0, W, H);
       
       PLANETS.forEach((p, i) => {
@@ -197,13 +190,13 @@ const GalaxyOrbit: React.FC = () => {
           el.style.top = ay + 'px';
         }
       });
+      animationFrameId = requestAnimationFrame(tick);
     }
     animationFrameId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(animationFrameId);
       resizeObserver.disconnect();
-      intersectionObserver?.disconnect();
     };
   }, []);
 
@@ -219,13 +212,9 @@ const GalaxyOrbit: React.FC = () => {
       <div ref={r2Ref} className="orbit-path path-inner-2" />
       <div ref={roRef} className="orbit-path path-outer" />
       
-      <div
-        data-atmosphere-ignore="true"
-        className="z-20 relative flex items-center justify-center"
-        onDoubleClick={() => navigate('/portal')}
-      >
+      <div className="z-20 relative flex items-center justify-center" onDoubleClick={() => navigate('/portal')}>
         <GlobeErrorBoundary>
-          <Suspense fallback={<LogoGlobeFallback />}>
+          <Suspense fallback={<div className="w-48 h-48 md:w-56 md:h-56 rounded-full bg-brand-red/15 border border-brand-red/30 animate-pulse" />}>
             <LogoGlobe />
           </Suspense>
         </GlobeErrorBoundary>

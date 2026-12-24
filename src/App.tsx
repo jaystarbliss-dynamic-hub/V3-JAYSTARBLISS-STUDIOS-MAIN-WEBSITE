@@ -34,7 +34,6 @@ import CookieConsentManager from "./components/legal/CookieConsentManager";
 import { AtmosphereProvider, useAtmosphere } from "./contexts/AtmosphereContext";
 
 const AtmosphereLayer = lazy(() => import("./components/atmosphere/AtmosphereLayer"));
-const SkybirdQuickLauncher = lazy(() => import("./components/coding-lab/SkybirdQuickLauncher"));
 
 const About = lazy(() => import("./pages/About"));
 const Programs = lazy(() => import("./pages/Programs"));
@@ -247,51 +246,50 @@ const StudentBillingGate = () => {
   );
 };
 
-function evaluateStudentCapabilityDecision(
-  capability: "assessments" | "codingLabAssessment",
-  entitlement: PortalEntitlementResult | null,
-  isClientFallback = false
-): "allow" | "deny" {
-  if (!entitlement) return "allow";
-  const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
-  if (
-    capability === "codingLabAssessment" &&
-    (codingLabDecision?.source === "STUDENT_REVOKE_OVERRIDE" ||
-      codingLabDecision?.source === "ACCOUNT_BLOCKED" ||
-      entitlement.hasNonPaymentRestriction ||
-      entitlement.isManuallyLocked)
-  ) {
-    return isClientFallback ? "allow" : "deny";
-  }
-  if (capability === "codingLabAssessment" && hasActiveCodingLabOverrideGrant(entitlement)) {
-    return "allow";
-  }
-  // Allow viewing/interacting with assessments when in historical mode (completed assessments/reports),
-  // and only hard-block when the account is genuinely locked by an authoritative entitlement check.
-  if (entitlement.isLocked && !entitlement.basicHistoricalOnlyMode) {
-    return isClientFallback ? "allow" : "deny";
-  }
-  if (entitlement.basicHistoricalOnlyMode && capability !== "assessments") {
-    return isClientFallback ? "allow" : "deny";
-  }
-  const caps = entitlement.effectiveCapabilities;
-  if (caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)) {
-    const permitted =
-      capability === "assessments"
-        ? caps.hasAssessments
-        : Boolean(caps.hasCodingLab || caps.hasAssessments);
-    if (!permitted && !isClientFallback) {
-      return "deny";
-    }
-  }
-  return "allow";
-}
-
 const StudentCapabilityGuard: React.FC<{
   capability: "assessments" | "codingLabAssessment";
   children: React.ReactNode;
 }> = ({ capability, children }) => {
   const ENTITLEMENT_TTL_MS = 12 * 60 * 60 * 1000;
+
+  const evaluateDecision = (
+    entitlement: PortalEntitlementResult | null,
+    isClientFallback = false
+  ): "allow" | "deny" => {
+    if (!entitlement) return "allow";
+    const codingLabDecision = entitlement.effectiveCapabilities?.codingLabAccess;
+    if (
+      capability === "codingLabAssessment" &&
+      (codingLabDecision?.source === "STUDENT_REVOKE_OVERRIDE" ||
+        codingLabDecision?.source === "ACCOUNT_BLOCKED" ||
+        entitlement.hasNonPaymentRestriction ||
+        entitlement.isManuallyLocked)
+    ) {
+      return isClientFallback ? "allow" : "deny";
+    }
+    if (capability === "codingLabAssessment" && hasActiveCodingLabOverrideGrant(entitlement)) {
+      return "allow";
+    }
+    // Allow viewing/interacting with assessments when in historical mode (completed assessments/reports),
+    // and only hard-block when the account is genuinely locked by an authoritative entitlement check.
+    if (entitlement.isLocked && !entitlement.basicHistoricalOnlyMode) {
+      return isClientFallback ? "allow" : "deny";
+    }
+    if (entitlement.basicHistoricalOnlyMode && capability !== "assessments") {
+      return isClientFallback ? "allow" : "deny";
+    }
+    const caps = entitlement.effectiveCapabilities;
+    if (caps && (caps.hasActiveProgrammes || caps.hasOnlyExpiredProgrammes)) {
+      const permitted =
+        capability === "assessments"
+          ? caps.hasAssessments
+          : Boolean(caps.hasCodingLab || caps.hasAssessments);
+      if (!permitted && !isClientFallback) {
+        return "deny";
+      }
+    }
+    return "allow";
+  };
 
   const [status, setStatus] = useState<"checking" | "allow" | "deny">(() => {
     if (typeof window !== "undefined" && !isMasqueradingActive()) {
@@ -301,7 +299,7 @@ const StudentCapabilityGuard: React.FC<{
         ENTITLEMENT_TTL_MS
       );
       if (cached?.data) {
-        return evaluateStudentCapabilityDecision(capability, cached.data, false);
+        return evaluateDecision(cached.data, false);
       }
     }
     return "checking";
@@ -318,11 +316,7 @@ const StudentCapabilityGuard: React.FC<{
         if (!active) return;
         if (res.status === "ok") {
           setStatus(
-            evaluateStudentCapabilityDecision(
-              capability,
-              res.entitlement,
-              res.source === "client_fallback"
-            )
+            evaluateDecision(res.entitlement, res.source === "client_fallback")
           );
           return;
         }
@@ -637,11 +631,6 @@ function AppContent() {
       {!isStandalone && !isDistractionFreeRoute && <FirstVisitPromoPopup />}
       {!isStandalone && !isDistractionFreeRoute && <MarqueeBanner />}
       {!isStandalone && !isDistractionFreeRoute && <FloatingWhatsApp />}
-      {!isDistractionFreeRoute && (
-        <Suspense fallback={null}>
-          <SkybirdQuickLauncher />
-        </Suspense>
-      )}
       {!isDistractionFreeRoute && <CookieConsentManager />}
     </>
   );

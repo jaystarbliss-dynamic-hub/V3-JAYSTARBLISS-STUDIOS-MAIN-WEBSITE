@@ -3,15 +3,7 @@ import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/f
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
 const token = (event: any) => { const value = event.headers?.authorization || event.headers?.Authorization || ''; return value.startsWith('Bearer ') ? value.slice(7) : ''; };
-const clean = (value: unknown, max = 500) => {
-  const raw = String(value ?? '');
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    out += (code >= 0 && code <= 31) || code === 127 ? ' ' : raw[i];
-  }
-  return out.trim().slice(0, max);
-};
+const clean = (value: unknown, max = 500) => String(value ?? '').replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, max);
 
 export const handler: Handler = async (event) => {
   applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);

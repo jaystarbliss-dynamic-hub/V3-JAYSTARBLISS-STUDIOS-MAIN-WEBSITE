@@ -60,10 +60,6 @@ import {
   type CodingLabStudentHubData,
 } from '../services/codingLab/CodingLabGameService';
 import {
-  clearCodingLabActiveSessionDraft,
-  readCodingLabActiveSessionDraft,
-} from '../services/skybirdLauncherService';
-import {
   computeProgressMetricsForLeaderboard,
   computeUnlockedArcadeBonusStages,
   type ArcadeBonusStageDefinition,
@@ -388,15 +384,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
           setHubData(guestData);
           setSelectedHero(guestData.progress.selectedHero || 'explorer_bot');
           setMapFocusWorldNumber(null);
-          const qChallengeId = searchParams.get('challengeId');
-          if (qChallengeId) {
-            const guestMatch = guestData.levels.find(
-              (l) => l.id === qChallengeId && l.globalLevelNumber <= GUEST_TRIAL_LEVEL_LIMIT
-            );
-            if (guestMatch) {
-              setActiveLevel(guestMatch);
-            }
-          }
           setCheckingAuth(false);
         } catch {
           if (active) setCheckingAuth(false);
@@ -1012,7 +999,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
     }) => {
       if (!activeLevel) return { xpAwarded: 0 };
       const levelSnapshot = activeLevel;
-      clearCodingLabActiveSessionDraft(userProfile?.uid, levelSnapshot.id);
 
       // Verified Admin Preview / Test Mode: NEVER awards XP, NEVER mutates student progress or leaderboards
       if (isVerifiedAdmin) {
@@ -1191,10 +1177,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
     stars: totalStarsEarned,
     completedCount: hubData?.progress?.completedCount || 0,
     isGuest: isGuestTrial,
-    onPortal: () =>
-      navigate(
-        isGuestTrial ? '/portal?role=student&returnTo=%2Fcoding-lab' : portalBackPath
-      ),
+    onPortal: () => navigate(isGuestTrial ? '/portal' : portalBackPath),
     portalLabel: isGuestTrial ? 'Sign In to Portal' : 'Open Portal',
     onStudio:
       isStaffOrAdmin && hasCodingStudioAccess ? () => navigate(studioPath) : undefined,
@@ -1333,15 +1316,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
   if (activeLevel) {
     const nextLvl = getNextPlayableLevel();
     const isUpdatedLevelReplay = Boolean(!activeAssignmentId && completedSet.has(activeLevel.id));
-    const shouldResumeDraft = searchParams.get('resume') === '1';
-    const activeDraft =
-      shouldResumeDraft && !activeAssignmentId && !activePortfolioProject
-        ? readCodingLabActiveSessionDraft(userProfile?.uid)
-        : null;
-    const matchingDraft =
-      activeDraft && activeDraft.levelId === activeLevel.id && !completedSet.has(activeLevel.id)
-        ? activeDraft
-        : null;
     return (
       <>
         <SEO
@@ -1365,12 +1339,9 @@ const CodingLabPlaygroundPage: React.FC = () => {
             mode={activeAssignmentId ? 'assignment' : isVerifiedAdmin ? 'preview' : 'playground'}
             isAdminPreview={isVerifiedAdmin && !activeAssignmentId}
             isUpdatedLevelReplay={isUpdatedLevelReplay}
-            isCompletedLevel={completedSet.has(activeLevel.id)}
             studentUid={userProfile?.uid}
             studentName={userProfile?.name}
             initialPortfolioProject={activePortfolioProject}
-            initialDraftWorkspaceJson={matchingDraft?.workspaceJson || null}
-            initialDraftTextCode={matchingDraft?.textCode || null}
             onPortfolioSaved={(_saved, all) => setPortfolioProjects(all)}
             initialHero={selectedHero}
             onHeroChange={handleSelectHero}
@@ -2908,7 +2879,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/portal?role=student&returnTo=%2Fcoding-lab')}
+                onClick={() => navigate('/portal')}
                 className="w-full sm:w-auto px-6 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
               >
                 Sign In to Portal

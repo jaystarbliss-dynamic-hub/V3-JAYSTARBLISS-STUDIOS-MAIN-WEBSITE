@@ -165,23 +165,15 @@ const SecurePortalLogin: React.FC = () => {
           programSlug: effectiveProgramSlug,
         });
       }
-      const isCodingLabDestination =
-        safeReturn === '/coding-lab' ||
-        safeReturn.startsWith('/coding-lab?') ||
-        safeReturn.startsWith('/coding-lab/') ||
-        safeReturn === '/coding-game' ||
-        safeReturn.startsWith('/coding-game?') ||
-        safeReturn.startsWith('/coding-game/');
       if (
         role === 'student' &&
         (safeReturn.startsWith('/portal/student') ||
           safeReturn.startsWith('/sso/build-buds') ||
-          safeReturn.startsWith('/auth/build-buds/start') ||
-          isCodingLabDestination)
+          safeReturn.startsWith('/auth/build-buds/start'))
       ) {
         return safeReturn;
       }
-      if (role === 'parent' && (safeReturn.startsWith('/portal/parent') || isCodingLabDestination)) {
+      if (role === 'parent' && safeReturn.startsWith('/portal/parent')) {
         return safeReturn;
       }
     }
@@ -304,27 +296,13 @@ const SecurePortalLogin: React.FC = () => {
         schoolId: data.schoolId || user.uid, 
         schoolName: data.schoolName || '' 
       }); 
-      const allowReturn =
-        Boolean(safeReturn) &&
-        (safeReturn!.startsWith('/portal/school') ||
-          safeReturn === '/coding-lab' ||
-          safeReturn!.startsWith('/coding-lab?') ||
-          safeReturn === '/coding-game' ||
-          safeReturn!.startsWith('/coding-game?'));
-      navigate(allowReturn ? safeReturn! : '/portal/school'); 
+      navigate(safeReturn && safeReturn.startsWith('/portal/school') ? safeReturn : '/portal/school'); 
       return; 
     }
     if (role.includes('ADMIN')) { 
       clearPortalReturnDestination();
       storeSession('super_admin', user.uid, data.name || user.displayName || 'Admin', { userEmail: user.email || '' }); 
-      const allowReturn =
-        Boolean(safeReturn) &&
-        (safeReturn!.startsWith('/admin') ||
-          safeReturn === '/coding-lab' ||
-          safeReturn!.startsWith('/coding-lab?') ||
-          safeReturn === '/coding-game' ||
-          safeReturn!.startsWith('/coding-game?'));
-      navigate(allowReturn ? safeReturn! : '/admin'); 
+      navigate(safeReturn && safeReturn.startsWith('/admin') ? safeReturn : '/admin'); 
       return; 
     }
     if (['STAFF', 'TUTOR', 'INSTRUCTOR', 'FACULTY'].includes(role)) { 
@@ -333,14 +311,7 @@ const SecurePortalLogin: React.FC = () => {
         userEmail: user.email || '', 
         schoolId: data.schoolId || '' 
       }); 
-      const allowReturn =
-        Boolean(safeReturn) &&
-        (safeReturn!.startsWith('/portal/staff') ||
-          safeReturn === '/coding-lab' ||
-          safeReturn!.startsWith('/coding-lab?') ||
-          safeReturn === '/coding-game' ||
-          safeReturn!.startsWith('/coding-game?'));
-      navigate(allowReturn ? safeReturn! : '/portal/staff'); 
+      navigate(safeReturn && safeReturn.startsWith('/portal/staff') ? safeReturn : '/portal/staff'); 
       return; 
     }
     if (role === 'STUDENT') {

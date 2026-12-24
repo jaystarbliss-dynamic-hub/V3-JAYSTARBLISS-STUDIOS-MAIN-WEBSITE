@@ -1857,7 +1857,7 @@ export function tokenizePythonLikeLine(line: string): SyntaxToken[] {
 
     // Whitespace / plain
     let j = i + 1;
-    while (j < line.length && !/[#"'0-9a-zA-Z_=<>+():,-]/.test(line[j])) {
+    while (j < line.length && !/[#"'0-9a-zA-Z_=<>+():,\-]/.test(line[j])) {
       j += 1;
     }
     tokens.push({ kind: 'plain', text: line.slice(i, j) });

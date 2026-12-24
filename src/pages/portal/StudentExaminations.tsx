@@ -1490,8 +1490,8 @@ export default function StudentExaminations() {
       if (tab === "completed") {
         // Prioritize assessments the student actually submitted/completed over unattempted closed assessments,
         // and within each group order strictly from newest (most recently completed) down to oldest.
-        const aHasAttempt = a.attemptId ? 1 : 0;
-        const bHasAttempt = b.attemptId ? 1 : 0;
+        const aHasAttempt = Boolean(a.attemptId) ? 1 : 0;
+        const bHasAttempt = Boolean(b.attemptId) ? 1 : 0;
         if (bHasAttempt !== aHasAttempt) {
           return bHasAttempt - aHasAttempt;
         }
