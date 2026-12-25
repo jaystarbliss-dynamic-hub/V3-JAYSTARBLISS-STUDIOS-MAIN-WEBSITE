@@ -71,6 +71,7 @@ export interface ContinuousAdventureMapProps {
   onOpenGuestGate?: (level: CodingLabLevelDefinition) => void;
   onChangeHeroClick?: () => void;
   onOpenBonusStage?: (stage: ArcadeBonusStageDefinition) => void;
+  onGoHome?: () => void;
 }
 
 const WORLD_CAMEO_HERO: Record<number, HeroStyleId> = {
@@ -239,6 +240,44 @@ const LevelPedestalMark: React.FC<{
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+          </svg>
+        </div>
+      )}
+
+      {/* Floating Glossy Red Location Pin above Current Active Level */}
+      {isActive && (
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 transition-transform duration-300 group-hover:-translate-y-1"
+          style={{ top: isCompact ? -30 : -38 }}
+          aria-hidden="true"
+        >
+          <svg
+            width={isCompact ? 34 : 44}
+            height={isCompact ? 42 : 54}
+            viewBox="0 0 44 54"
+            className="drop-shadow-[0_6px_12px_rgba(185,28,28,0.48)]"
+          >
+            <defs>
+              <linearGradient id={`${uid}-active-pin`} x1="0" y1="0" x2="0.4" y2="1">
+                <stop offset="0%" stopColor="#F87171" />
+                <stop offset="48%" stopColor="#DC2626" />
+                <stop offset="100%" stopColor="#991B1B" />
+              </linearGradient>
+              <radialGradient id={`${uid}-active-dot`} cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stopColor="#FFFFFF" />
+                <stop offset="100%" stopColor="#FEE2E2" />
+              </radialGradient>
+            </defs>
+            {/* Sculpted crimson teardrop pin body matching completed pins */}
+            <path
+              d="M22 3 C11.5 3, 3.5 11, 3.5 21.5 C3.5 34.5, 19.2 48.5, 21.1 50.6 C21.6 51.1, 22.4 51.1, 22.9 50.6 C24.8 48.5, 40.5 34.5, 40.5 21.5 C40.5 11, 32.5 3, 22 3 Z"
+              fill={`url(#${uid}-active-pin)`}
+              stroke="#FFFFFF"
+              strokeWidth="1.8"
+            />
+            {/* Crisp white inner location beacon */}
+            <circle cx="22" cy="21" r="8.2" fill={`url(#${uid}-active-dot)`} />
+            <circle cx="22" cy="21" r="3.4" fill="#DC2626" />
           </svg>
         </div>
       )}
@@ -637,7 +676,7 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
     const stepSpacing = isCompact ? 96 : 112;
     const milestoneExtraGap = isCompact ? 22 : 30;
     const worldBannerGap = isCompact ? 132 : 156;
-    const startPlazaHeight = isCompact ? 112 : 128;
+    const startPlazaHeight = isCompact ? 96 : 110;
     const topSummitPadding = isCompact ? 116 : 132;
 
     interface TempBand {
@@ -974,8 +1013,12 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
       const el = mapRootRef.current;
       if (!el) return;
       const mapTopOnPage = el.getBoundingClientRect().top + window.scrollY;
-      // Place active level near lower-middle (~66% down viewport) so ascending islands & levels tower above!
-      const targetOffsetInMap = Math.max(0, Math.round(mapY - window.innerHeight * 0.66));
+      // Place active level near lower-middle (~66% down viewport) and clamp strictly inside map bounds
+      const maxOffsetInMap = Math.max(0, totalHeight - window.innerHeight);
+      const targetOffsetInMap = Math.min(
+        maxOffsetInMap,
+        Math.max(0, Math.round(mapY - window.innerHeight * 0.66))
+      );
       const targetTop = Math.max(0, Math.round(mapTopOnPage + targetOffsetInMap));
       const overscan = 1150;
       if (!smooth) {
@@ -1004,9 +1047,17 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
     const markUserScroll = () => {
       userInteractedScrollRef.current = true;
     };
+    // Ensure native vertical mouse-wheel scrolling is never blocked by stale body overflow locks
+    if (document.body.style.overflow === 'hidden') {
+      document.body.style.overflow = '';
+    }
+    const prevOverscrollY = document.documentElement.style.overscrollBehaviorY;
+    document.documentElement.style.overscrollBehaviorY = 'none';
+
     window.addEventListener('wheel', markUserScroll, { passive: true });
     window.addEventListener('touchstart', markUserScroll, { passive: true });
     return () => {
+      document.documentElement.style.overscrollBehaviorY = prevOverscrollY;
       window.removeEventListener('wheel', markUserScroll);
       window.removeEventListener('touchstart', markUserScroll);
     };
@@ -1205,14 +1256,16 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
 
       {/* SEAMLESS LIVING SKY-TO-SPACE WORLD SCENERY (Virtualized to visible slice for smooth 60fps!) */}
       {visibleBands.map((band) => {
-        const bandHeight = Math.max(320, band.bottomY - band.topY + 4);
+        const bandHeight = Math.max(320, band.bottomY - band.topY);
         const visibleStartY = Math.max(0, viewportWindow.top - band.topY);
         const visibleEndY = Math.min(bandHeight, viewportWindow.bottom - band.topY);
         return (
           <section
             key={`biome-band-${band.worldNumber}`}
             aria-label={`${band.badgeText}: ${band.title}`}
-            className="absolute left-0 right-0 overflow-visible pointer-events-none"
+            className={`absolute left-0 right-0 pointer-events-none ${
+              band.worldNumber === 1 ? 'overflow-hidden' : 'overflow-visible'
+            }`}
             style={{
               top: band.topY,
               height: bandHeight,
@@ -1469,10 +1522,10 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
               {/* LIVE CLICKABLE 3D COMPANION STANDING PROUDLY BESIDE CURRENT ACTIVE PEDESTAL */}
               {node.isCurrent && (
                 <div
-                  className={`absolute top-1/2 -translate-y-1/2 z-40 ${
+                  className={`absolute top-1/2 -translate-y-1/2 z-40 flex items-center ${
                     companionOnLeft
-                      ? 'right-full mr-1 sm:mr-3'
-                      : 'left-full ml-1 sm:ml-3'
+                      ? 'right-full mr-1 sm:mr-2.5'
+                      : 'left-full ml-1 sm:ml-2.5'
                   }`}
                   onClick={(e) => e.stopPropagation()}
                 >
@@ -1567,7 +1620,7 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
 
       {/* 1. TOP-CENTER FLOATING REALM / LEVEL SWITCHER (Tappable to open Realms drawer) */}
       <div
-        className="fixed top-[64px] sm:top-[72px] left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-20px)]"
+        className="fixed top-[64px] sm:top-[72px] left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-112px)] sm:max-w-[calc(100vw-140px)]"
         onClick={(e) => e.stopPropagation()}
       >
         <button

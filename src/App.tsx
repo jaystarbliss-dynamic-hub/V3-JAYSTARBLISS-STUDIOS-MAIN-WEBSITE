@@ -30,7 +30,11 @@ import FirstVisitPromoPopup from "./components/promotions/FirstVisitPromoPopup";
 import AdminImpersonationBanner from "./components/common/AdminImpersonationBanner";
 import { FloatingWhatsApp } from "./components/ui/FloatingWhatsApp";
 import { CookieConsentProvider } from "./contexts/CookieConsentContext";
+import { AtmosphereProvider } from "./contexts/AtmosphereContext";
 import CookieConsentManager from "./components/legal/CookieConsentManager";
+
+const AtmosphereLayer = lazy(() => import("./components/atmosphere/AtmosphereLayer"));
+const SkybirdQuickLauncher = lazy(() => import("./components/coding-lab/SkybirdQuickLauncher"));
 
 const About = lazy(() => import("./pages/About"));
 const Programs = lazy(() => import("./pages/Programs"));
@@ -618,6 +622,10 @@ function AppContent() {
       {!isStandalone && !isDistractionFreeRoute && <MarqueeBanner />}
       {!isStandalone && !isDistractionFreeRoute && <FloatingWhatsApp />}
       {!isDistractionFreeRoute && <CookieConsentManager />}
+      <Suspense fallback={null}>
+        <AtmosphereLayer />
+        <SkybirdQuickLauncher />
+      </Suspense>
     </>
   );
 }
@@ -630,13 +638,15 @@ function App() {
           <SessionTimeoutProvider>
             <CookieConsentProvider>
               <Router>
-                <NotificationProvider>
-                  <MetaTagsProvider>
-                    <SearchProvider>
-                      <AppContent />
-                    </SearchProvider>
-                  </MetaTagsProvider>
-                </NotificationProvider>
+                <AtmosphereProvider>
+                  <NotificationProvider>
+                    <MetaTagsProvider>
+                      <SearchProvider>
+                        <AppContent />
+                      </SearchProvider>
+                    </MetaTagsProvider>
+                  </NotificationProvider>
+                </AtmosphereProvider>
               </Router>
             </CookieConsentProvider>
           </SessionTimeoutProvider>

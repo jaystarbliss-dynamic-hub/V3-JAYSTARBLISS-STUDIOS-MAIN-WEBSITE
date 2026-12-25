@@ -27,22 +27,11 @@ import {
   resolveLevelCompanionRestriction,
 } from './companions';
 import { gameAudio } from './proceduralAudio';
+import { probeWebGLCapability, registerPrimary3DScene } from '../../../utils/webglManager';
 
 function detectSoftwareOrUnsupportedWebGL(): { supported: boolean; software: boolean } {
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return { supported: false, software: false };
-    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
-    let software = false;
-    if (debugInfo) {
-      const renderer = String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '');
-      software = /SwiftShader|llvmpipe|Software|Mesa OffScreen|Microsoft Basic/i.test(renderer);
-    }
-    return { supported: true, software };
-  } catch {
-    return { supported: false, software: false };
-  }
+  const cap = probeWebGLCapability();
+  return { supported: cap.supported, software: cap.software };
 }
 
 const ShowcaseStudioEnv: React.FC = () => {
@@ -173,6 +162,8 @@ export interface CharacterCarousel3DProps {
   isDark?: boolean;
   /** Compact variant used inside the Character Selection Modal vs Home Hub */
   variant?: 'hub' | 'modal';
+  /** When true, renders the 3D companion openly with zero surrounding box/border/background */
+  frameless?: boolean;
   /** Optional callback fired right after the student confirms selection */
   onAfterSelect?: (hero: HeroStyleId) => void;
 }
@@ -188,6 +179,7 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
   level = null,
   isDark = false,
   variant = 'hub',
+  frameless = false,
   onAfterSelect,
 }) => {
   const restriction = useMemo(() => resolveLevelCompanionRestriction(level), [level]);
@@ -231,6 +223,11 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
   );
 
   const webglStatus = useMemo(() => detectSoftwareOrUnsupportedWebGL(), []);
+
+  useEffect(() => {
+    if (!webglStatus.supported) return;
+    return registerPrimary3DScene(`character-carousel-3d-${variant}`);
+  }, [webglStatus.supported, variant]);
 
   const currentCompanion = CODING_LAB_COMPANIONS[viewedIndex] || CODING_LAB_COMPANIONS[0];
   const isCurrentAllowed = restriction.allowedHeroes.includes(currentCompanion.id);
@@ -303,14 +300,22 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
         </div>
       )}
 
-      {/* Clean Single 3D Companion Stage (Name inside viewer, zero emotion text box, zero Tap/Drag buttons, zero icon strip) */}
+      {/* Clean Single 3D Companion Stage (Frameless open-air mode on Overview, soft backdrop in Modal) */}
       <div
-        className={`relative rounded-3xl overflow-hidden border transition-colors ${
-          isDark ? 'border-slate-800/90' : 'border-white/70 shadow-sm'
-        }`}
-        style={{
-          background: `radial-gradient(circle at 50% 34%, ${bgTop} 0%, ${bgBottom} 100%)`,
-        }}
+        className={
+          frameless
+            ? 'relative overflow-visible transition-colors'
+            : `relative rounded-3xl overflow-hidden border transition-colors ${
+                isDark ? 'border-slate-800/90' : 'border-white/70 shadow-sm'
+              }`
+        }
+        style={
+          frameless
+            ? undefined
+            : {
+                background: `radial-gradient(circle at 50% 34%, ${bgTop} 0%, ${bgBottom} 100%)`,
+              }
+        }
       >
         {/* Stage Height — Tap character for 3D reaction animation, drag to rotate */}
         <div
@@ -432,9 +437,18 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
         {/* Companion Name Directly Inside the 3D Viewer (+ Select CTA only when viewing a different companion) */}
         <div className="pointer-events-none absolute bottom-3.5 inset-x-4 flex flex-wrap items-center justify-between gap-3">
           <h3
-            className={`text-xl sm:text-2xl font-extrabold tracking-tight drop-shadow-xs ${
-              isDark ? 'text-white' : 'text-slate-900'
+            className={`text-xl sm:text-2xl font-extrabold tracking-tight ${
+              frameless
+                ? 'text-white'
+                : isDark
+                  ? 'text-white drop-shadow-xs'
+                  : 'text-slate-900 drop-shadow-xs'
             }`}
+            style={
+              frameless
+                ? { textShadow: '0 2px 10px rgba(10, 24, 68, 0.7), 0 1px 2px rgba(10, 24, 68, 0.8)' }
+                : undefined
+            }
           >
             {currentCompanion.name}
           </h3>

@@ -54,8 +54,9 @@ import {
 import { PasswordResetEmailTemplate } from '../../components/email/PasswordResetEmailTemplate';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { MARQUEE_BANNER_CACHE_KEY } from '../../components/ui/MarqueeBanner';
+import AdminAtmosphereSettingsPanel from '../../components/admin/AdminAtmosphereSettingsPanel';
 
-type SettingsTab = 'general' | 'communications' | 'homepage' | 'integrations';
+type SettingsTab = 'general' | 'communications' | 'homepage' | 'atmosphere' | 'integrations';
 
 interface CustomChannel {
   id: string;
@@ -823,6 +824,7 @@ const AdminSettings: React.FC = () => {
     { id: 'general', label: 'General', icon: SettingsIcon },
     { id: 'communications', label: 'Communications', icon: MessageSquare },
     { id: 'homepage', label: 'Homepage', icon: Home },
+    { id: 'atmosphere', label: 'Appearance & Atmosphere', icon: Palette },
     { id: 'integrations', label: 'Integrations', icon: Puzzle }
   ];
 
@@ -845,22 +847,24 @@ const AdminSettings: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          {hasUnsavedChanges && (
-            <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
-              Unsaved changes
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => handleSaveAll()}
-            disabled={saving}
-            className="inline-flex items-center gap-2 bg-brand-red hover:bg-red-700 disabled:opacity-60 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-          >
-            {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-            <span>{saving ? 'Saving...' : 'Save changes'}</span>
-          </button>
-        </div>
+        {activeTab !== 'atmosphere' && (
+          <div className="flex items-center gap-3">
+            {hasUnsavedChanges && (
+              <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                Unsaved changes
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => handleSaveAll()}
+              disabled={saving}
+              className="inline-flex items-center gap-2 bg-brand-red hover:bg-red-700 disabled:opacity-60 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+              <span>{saving ? 'Saving...' : 'Save changes'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Feedback Notice */}
@@ -2105,6 +2109,9 @@ const AdminSettings: React.FC = () => {
           </div>
         )}
       </form>
+
+      {/* ================= APPEARANCE & ATMOSPHERE TAB ================= */}
+      {activeTab === 'atmosphere' && <AdminAtmosphereSettingsPanel />}
 
       {/* Modal: Edit / Add Communication Channel */}
       {channelModal && (

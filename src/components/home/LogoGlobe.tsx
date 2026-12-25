@@ -1,6 +1,12 @@
 import React, { useRef, useEffect } from "react";
 import * as THREE from "three";
 import heroWatermarkLogo from "../../assets/FINAL_LOGO_JDI-removebg-preview.png";
+import {
+  createResilientWebGLRenderer,
+  disposeWebGLRenderer,
+  registerPrimary3DScene,
+  scheduleNextRenderFrame,
+} from "../../utils/webglManager";
 
 const LogoGlobe: React.FC = () => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -9,6 +15,7 @@ const LogoGlobe: React.FC = () => {
     const container = mountRef.current;
     if (!container) return;
 
+    const unregisterPrimary = registerPrimary3DScene("hero-logo-globe");
     const width = container.clientWidth || 224;
     const height = container.clientHeight || 224;
 
@@ -17,15 +24,19 @@ const LogoGlobe: React.FC = () => {
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100);
     camera.position.z = 4.8;
 
-    let renderer: THREE.WebGLRenderer | null = null;
-    try {
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-      renderer.setSize(width, height);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      container.appendChild(renderer.domElement);
-    } catch {
+    const created = createResilientWebGLRenderer({
+      alpha: true,
+      antialias: true,
+      maxPixelRatio: 2,
+    });
+    if (!created) {
+      unregisterPrimary();
       return;
     }
+
+    const { renderer, software } = created;
+    renderer.setSize(width, height);
+    container.appendChild(renderer.domElement);
 
     // Lights
     const ambientLight = new THREE.AmbientLight(0xffffff, 1.8);
@@ -73,9 +84,16 @@ const LogoGlobe: React.FC = () => {
     // Texture Loader for Watermark
     const textureLoader = new THREE.TextureLoader();
     let textureMesh: THREE.Mesh | null = null;
+    let loadedTex: THREE.Texture | null = null;
+    let disposed = false;
     textureLoader.load(
       heroWatermarkLogo,
       (tex) => {
+        if (disposed) {
+          tex.dispose();
+          return;
+        }
+        loadedTex = tex;
         tex.wrapS = THREE.RepeatWrapping;
         tex.wrapT = THREE.ClampToEdgeWrapping;
         tex.repeat.set(2, 1);
@@ -129,24 +147,27 @@ const LogoGlobe: React.FC = () => {
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
 
-    // Animation Loop
-    let animationFrameId: number;
+    // Animation Loop (pauses cleanly when tab hidden, paces under software GL)
+    let frameHandle: { cancel: () => void } | null = null;
     const animate = () => {
-      animationFrameId = requestAnimationFrame(animate);
+      if (disposed) return;
 
-      if (!isDragging) {
-        globeGroup.rotation.y += 0.006;
-        globeGroup.rotation.x += (0 - globeGroup.rotation.x) * 0.05;
-      }
-
-      if (renderer && scene && camera) {
+      if (!document.hidden) {
+        if (!isDragging) {
+          globeGroup.rotation.y += 0.006;
+          globeGroup.rotation.x += (0 - globeGroup.rotation.x) * 0.05;
+        }
         renderer.render(scene, camera);
       }
+
+      frameHandle = scheduleNextRenderFrame(animate, software, 36);
     };
     animate();
 
     return () => {
-      cancelAnimationFrame(animationFrameId);
+      disposed = true;
+      frameHandle?.cancel();
+      unregisterPrimary();
       domEl.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
@@ -155,10 +176,12 @@ const LogoGlobe: React.FC = () => {
       coreMat.dispose();
       glowGeo.dispose();
       glowMat.dispose();
-      if (renderer && renderer.domElement && container.contains(renderer.domElement)) {
-        container.removeChild(renderer.domElement);
-        renderer.dispose();
+      if (textureMesh) {
+        textureMesh.geometry.dispose();
+        (textureMesh.material as THREE.Material).dispose();
       }
+      loadedTex?.dispose();
+      disposeWebGLRenderer(renderer, container);
     };
   }, []);
 
