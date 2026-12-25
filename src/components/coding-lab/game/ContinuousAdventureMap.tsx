@@ -5,6 +5,7 @@ import {
   Compass,
   Flag,
   Gamepad2,
+  Home,
   Lock,
   Play,
   Trophy,
@@ -628,6 +629,7 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
   onOpenGuestGate,
   onChangeHeroClick,
   onOpenBonusStage,
+  onGoHome,
 }) => {
   const mapRootRef = useRef<HTMLDivElement | null>(null);
   const hasAutoScrolledRef = useRef<boolean>(false);
@@ -1618,9 +1620,37 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
       {/* FLOATING GAME HUD (Compact on mobile, clean realms switcher at top)   */}
       {/* ===================================================================== */}
 
+      {/* 0. TOP-LEFT FLOATING HOME ICON BUTTON (Pinned cleanly to top-left corner of Level Map) */}
+      {onGoHome && (
+        <div
+          className="fixed left-2.5 sm:left-5 top-[64px] sm:top-[72px] z-[75]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              gameAudio.play('click');
+              onGoHome();
+            }}
+            aria-label="Back to Coding Lab Home"
+            title="Back to Coding Lab Home"
+            className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl flex items-center justify-center text-white shadow-xl backdrop-blur-md transition-all cursor-pointer hover:scale-105 active:scale-95"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(16, 30, 82, 0.90) 0%, rgba(10, 20, 56, 0.94) 100%)',
+              border: '1px solid rgba(125, 211, 252, 0.5)',
+              boxShadow:
+                '0 10px 26px -6px rgba(8, 16, 48, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.2)',
+            }}
+          >
+            <Home className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
+          </button>
+        </div>
+      )}
+
       {/* 1. TOP-CENTER FLOATING REALM / LEVEL SWITCHER (Tappable to open Realms drawer) */}
       <div
-        className="fixed top-[64px] sm:top-[72px] left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-112px)] sm:max-w-[calc(100vw-140px)]"
+        className="fixed top-[64px] sm:top-[72px] left-1/2 -translate-x-1/2 z-[75] max-w-[calc(100vw-124px)] sm:max-w-[calc(100vw-160px)]"
         onClick={(e) => e.stopPropagation()}
       >
         <button
