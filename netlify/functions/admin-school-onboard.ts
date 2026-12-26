@@ -1,7 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import crypto from 'node:crypto';
-import { createPortalNotification } from '../../api/_lib/email';
+import { createPortalNotification, RESEND_CONFIG, sendSchoolOnboardingEmail } from '../../api/_lib/email';
 import { notifyBuildBudsSchoolLifecycle } from '../../api/_lib/ecosystem/firestore-adapters';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
@@ -42,14 +42,41 @@ export const handler: Handler = async (event) => {
         transaction.set(adminDb.collection('activityLogs').doc(), { type: 'school_onboarded', action: 'SCHOOL_ONBOARDED', message: `School ${name} was onboarded by an administrator.`, actorId: decoded.uid, userId: authUser.uid, userEmail: email, userType: 'SCHOOL', schoolId: schoolRef.id, schoolName: name, timestamp: now, details: { schoolCode: code, contactName, phone, address, state, status: 'ACTIVE', tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() } });
       });
     } catch (error) { await adminAuth.deleteUser(authUser.uid).catch(() => undefined); throw error; }
-    await createPortalNotification({
+    // Generate expiring Firebase password setup link so plaintext passwords are NEVER stored in notifications or emailDeliveries
+    let passwordSetupLink: string | null = null;
+    try {
+      passwordSetupLink = await adminAuth.generatePasswordResetLink(email, {
+        url: `${RESEND_CONFIG.portalUrl}`,
+        handleCodeInApp: false,
+      });
+    } catch {
+      passwordSetupLink = null;
+    }
+
+    const portalNotif = await createPortalNotification({
       recipientId: authUser.uid,
-      email,
       type: 'SCHOOL_ONBOARDING_APPROVED',
       title: 'Your Jaystarbliss Studios school portal is ready',
-      message: `Your school account for ${name} has been created. Sign in at ${process.env.PUBLIC_APP_URL || process.env.URL || 'https://jaystarblissstudios.com'}/portal using your administrator email (${email}) and your unique one-time temporary password: ${password}. This temporary password expires in 72 hours and you will be required to set a personal password immediately upon signing in. Your institutional school code ${code} is for exam and institutional operations only and is not your login password.`,
+      message: `Your school administrator account for ${name} is now active. Check your email (${email}) for your secure password setup link, or sign in at ${RESEND_CONFIG.portalUrl}. Your institutional school code is ${code} (for institutional operations only; never your login password).`,
+      sendEmail: false,
+      actionUrl: '/portal/school',
+      actionText: 'Open School Portal',
       data: { schoolId: schoolRef.id, schoolCode: code, tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() }
     });
+
+    const emailRes = await sendSchoolOnboardingEmail({
+      to: email,
+      contactName,
+      schoolName: name,
+      schoolCode: code,
+      schoolId: schoolRef.id,
+      schoolAdminUid: authUser.uid,
+      passwordSetupLink: passwordSetupLink || undefined,
+      portalPath: '/portal/school',
+      notificationId: portalNotif.notificationId || undefined,
+      idempotencyKey: `school_onboard_${schoolRef.id}`,
+    }).catch(() => null);
+
     await notifyBuildBudsSchoolLifecycle({
       eventType: 'school.approved',
       schoolId: schoolRef.id,
@@ -64,6 +91,15 @@ export const handler: Handler = async (event) => {
         updatedAt: now.toISOString(),
       },
     });
-    return json(200, { success: true, school: { id: schoolRef.id, name, schoolCode: code, status: 'ACTIVE' }, administrator: { uid: authUser.uid, name: contactName, email }, temporaryPassword: password, tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() });
+    return json(200, {
+      success: true,
+      school: { id: schoolRef.id, name, schoolCode: code, status: 'ACTIVE' },
+      administrator: { uid: authUser.uid, name: contactName, email },
+      temporaryPassword: password,
+      tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString(),
+      emailAccepted: Boolean(emailRes?.accepted),
+      emailStatus: emailRes?.status || 'FAILED',
+      emailDeliveryId: emailRes?.deliveryId || null,
+    });
   } catch (error) { console.error('School onboarding error:', error); return json(500, { error: 'Unable to onboard this school right now.' }); }
 };

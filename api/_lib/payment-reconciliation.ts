@@ -15,7 +15,7 @@ import {
   resolveTrustedStudentFeeAndTutor,
   PaymentPlan
 } from "./billing";
-import { createPortalNotification } from "./email";
+import { createPortalNotification, sendPaymentConfirmationEmail } from "./email";
 import {
   detectPaystackKeyEnvironment,
   extractPolicyAuditFromMetadata,
@@ -561,6 +561,33 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
           { merge: true }
         )
         .catch(() => undefined);
+
+      const selfFundedEmail = asString(paymentData.email || userRecord.email || txData.customer?.email);
+      if (selfFundedEmail) {
+        await sendPaymentConfirmationEmail({
+          to: selfFundedEmail,
+          recipientName: asString(paymentData.studentName || userRecord.fullName || userRecord.name || "Student"),
+          recipientUid: userId,
+          recipientRole: "student",
+          planOrProgrammeName: asString(paymentData.programTitle || paymentData.plan || "Programme"),
+          amountPaid: Number(paymentData.baseAmount || 0),
+          transactionFee: Number(paymentData.transactionFee || 0),
+          customerTotal: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
+          remainingBalance: Number(paymentData.remainingBalance || 0),
+          currency: "NGN",
+          reference,
+          paidThroughFormatted: paymentData.paidThrough
+            ? formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")
+            : undefined,
+          paymentMethodLabel: "Paystack Online Payment",
+          portalPath: "/portal/student/courses",
+          relatedPaymentId: reference,
+          notificationId: `prog_active_${reference}`,
+          idempotencyKey: `payment_receipt_${reference}`,
+        }).catch((err) => {
+          console.error("[payment-reconciliation] Self-funded payment receipt email error:", err);
+        });
+      }
 
       await allocateProgrammeTutorEarningsForPayment(adminDb, {
         paymentReference: reference,
@@ -1706,8 +1733,59 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       type: "PAYMENT_RECEIVED_ADMIN",
       data: { paymentId: reference, payerId: userId, payerRole: role, schoolId: paymentData.schoolId, studentId: paymentData.studentId, amount: paymentData.customerTotal, currency: "NGN" }
     })));
-  await createPortalNotification({ recipientId: userId, email: paymentData.email, title: "Payment confirmed", message: `${paymentData.plan} payment for ${paymentData.studentName || "your account"} was verified. Tuition: ₦${paymentData.baseAmount.toLocaleString()}, Paystack fee: ₦${paymentData.transactionFee.toLocaleString()}, customer total: ₦${paymentData.customerTotal.toLocaleString()}. Your paid-through date is ${formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")}.`, type: "PAYMENT_CONFIRMED", data: { paymentId: reference, planId, studentId: paymentData.studentId, tutorId: paymentData.tutorId, baseAmount: paymentData.baseAmount, transactionFee: paymentData.transactionFee, customerTotal: paymentData.customerTotal } });
-  if (paymentData.tutorId && paymentData.tutorEmail && !singleProgrammeSplitConfig && itemProgrammeSplitMap.size === 0) await createPortalNotification({ recipientId: paymentData.tutorId, email: paymentData.tutorEmail, title: "Student payment received", message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`, type: "STUDENT_PAYMENT", data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount } });
+  const payerPortalNotif = await createPortalNotification({
+    recipientId: userId,
+    title: "Payment confirmed",
+    message: `${paymentData.plan} payment for ${paymentData.studentName || "your account"} was verified. Tuition: ₦${paymentData.baseAmount.toLocaleString()}, Paystack fee: ₦${paymentData.transactionFee.toLocaleString()}, customer total: ₦${paymentData.customerTotal.toLocaleString()}. Your paid-through date is ${formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")}.`,
+    type: "PAYMENT_CONFIRMED",
+    sendEmail: false,
+    actionUrl: role === "school" ? "/portal/school/payments" : role === "parent" ? "/portal/parent/payments" : "/portal/student/payments",
+    actionText: "Open Billing Center",
+    data: { paymentId: reference, planId, studentId: paymentData.studentId, tutorId: paymentData.tutorId, baseAmount: paymentData.baseAmount, transactionFee: paymentData.transactionFee, customerTotal: paymentData.customerTotal },
+  });
+  if (paymentData.email) {
+    await sendPaymentConfirmationEmail({
+      to: String(paymentData.email),
+      recipientName: asString(
+        role === "school"
+          ? schoolDocData?.contactName || schoolDocData?.name || userRecord.name
+          : userRecord.fullName || userRecord.name || paymentData.studentName || "Valued Member"
+      ),
+      recipientUid: userId,
+      recipientRole: role,
+      planOrProgrammeName: asString(paymentData.plan || "Jaystarbliss Programme"),
+      studentOrAccountLabel: asString(paymentData.studentName || schoolDocData?.name || userRecord.name || ""),
+      amountPaid: Number(paymentData.baseAmount || 0),
+      transactionFee: Number(paymentData.transactionFee || 0),
+      customerTotal: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
+      remainingBalance:
+        typeof paymentData.remainingBalance === "number" ? Number(paymentData.remainingBalance) : undefined,
+      currency: "NGN",
+      reference,
+      paidThroughFormatted: paymentData.paidThrough
+        ? formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")
+        : undefined,
+      paymentMethodLabel: "Paystack Verified Payment",
+      portalPath: role === "school" ? "/portal/school/payments" : role === "parent" ? "/portal/parent/payments" : "/portal/student/payments",
+      relatedPaymentId: reference,
+      notificationId: payerPortalNotif.notificationId || undefined,
+      idempotencyKey: `payment_receipt_${reference}`,
+    }).catch((err) => {
+      console.error("[payment-reconciliation] Payment confirmation email error:", err);
+    });
+  }
+  if (paymentData.tutorId && paymentData.tutorEmail && !singleProgrammeSplitConfig && itemProgrammeSplitMap.size === 0) {
+    await createPortalNotification({
+      recipientId: paymentData.tutorId,
+      email: paymentData.tutorEmail,
+      recipientRole: "staff",
+      category: "billing",
+      title: "Student payment received",
+      message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`,
+      type: "STUDENT_PAYMENT",
+      data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount },
+    });
+  }
   return { created: true, payment: paymentData };
 }
 

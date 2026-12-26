@@ -7,7 +7,11 @@ import {
   reconcileSuccessfulCharge,
 } from "../../api/_lib/payment-reconciliation";
 import { verifyPaystackWebhookSignature } from "../../api/_lib/paystack-policy";
-import { createPortalNotification } from "../../api/_lib/email";
+import {
+  createPortalNotification,
+  sendPaymentConfirmationEmail,
+  sendPaymentFailedEmail,
+} from "../../api/_lib/email";
 import { allocateProgrammeTutorEarningsForPayment } from "../../api/_lib/programme-tutor-earnings-service";
 
 const json = (statusCode: number, body: string) => ({
@@ -71,6 +75,8 @@ export interface PaystackWebhookHandlerDeps {
   reconcileReversedCharge?: typeof reconcileReversedCharge;
   recordPaymentAttemptVerificationState?: typeof recordPaymentAttemptVerificationState;
   createPortalNotification?: typeof createPortalNotification;
+  sendPaymentConfirmationEmail?: typeof sendPaymentConfirmationEmail;
+  sendPaymentFailedEmail?: typeof sendPaymentFailedEmail;
   getEnv?: (key: "PAYSTACK_WEBHOOK_SECRET" | "PAYSTACK_SECRET_KEY") => string | undefined;
   now?: () => Date;
 }
@@ -104,6 +110,8 @@ export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = 
   const runRecordAttemptState =
     deps.recordPaymentAttemptVerificationState || recordPaymentAttemptVerificationState;
   const runCreatePortalNotification = deps.createPortalNotification || createPortalNotification;
+  const runSendPaymentConfirmationEmail = deps.sendPaymentConfirmationEmail || sendPaymentConfirmationEmail;
+  const runSendPaymentFailedEmail = deps.sendPaymentFailedEmail || sendPaymentFailedEmail;
   const getEnv = deps.getEnv || ((key) => process.env[key]);
   const getNow = deps.now || (() => new Date());
 
@@ -311,14 +319,35 @@ export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = 
                     );
                 }
                 if (subData.accountId) {
-                  await runCreatePortalNotification({
+                  const renewalPortal = await runCreatePortalNotification({
                     recipientId: String(subData.accountId),
-                    email: undefined,
+                    sendEmail: false,
                     title: `Subscription Renewed: ${subData.programmeName || "Programme"}`,
                     message: `Your recurring payment of ₦${paidNaira.toLocaleString()} for ${subData.programmeName || "your programme"} succeeded. Access continues uninterrupted.`,
                     type: "SUBSCRIPTION_RENEWED",
                     data: { programmeEnrollmentId: enrId, reference, amount: paidNaira },
                   });
+                  const subscriberEmail = String(subData.recipientEmail || renewalEmail || data.customer?.email || "").trim();
+                  if (subscriberEmail) {
+                    await runSendPaymentConfirmationEmail({
+                      to: subscriberEmail,
+                      recipientName: String(subData.accountName || subData.studentName || "Valued Member"),
+                      recipientUid: String(subData.accountId),
+                      recipientRole: String(subData.accountType || "student").toLowerCase(),
+                      planOrProgrammeName: String(subData.programmeName || subData.planName || "Programme"),
+                      amountPaid: paidNaira,
+                      currency: String(data.currency || "NGN").toUpperCase(),
+                      reference,
+                      paidThroughFormatted: nextEndIso ? new Date(nextEndIso).toLocaleDateString("en-NG", { dateStyle: "long" }) : undefined,
+                      paymentMethodLabel: "Paystack Recurring Subscription",
+                      isRenewal: true,
+                      portalPath: "/portal/student/payments",
+                      relatedPaymentId: reference,
+                      relatedSubscriptionId: subDoc.id,
+                      notificationId: renewalPortal?.notificationId || undefined,
+                      idempotencyKey: `payment_receipt_${reference}`,
+                    }).catch(() => undefined);
+                  }
                 }
 
                 await allocateProgrammeTutorEarningsForPayment(db, {
@@ -562,14 +591,33 @@ export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = 
         }
 
         if (subData.accountId) {
-          await runCreatePortalNotification({
+          const failPortal = await runCreatePortalNotification({
             recipientId: String(subData.accountId),
-            email: undefined,
+            sendEmail: false,
             title: `Renewal Payment Failed: ${subData.programmeName || "Programme"}`,
             message: `We could not process your recurring payment for ${subData.programmeName || "your programme"}. Please settle the renewal in Billing Center within ${graceDays} days to avoid interruption.`,
             type: "SUBSCRIPTION_PAYMENT_FAILED",
             data: { programmeEnrollmentId: enrId, invoiceCode: invCode, graceEndsAt: graceEndsIso },
           });
+          const subscriberEmail = String(subData.recipientEmail || data.customer?.email || "").trim();
+          if (subscriberEmail) {
+            await runSendPaymentFailedEmail({
+              to: subscriberEmail,
+              recipientName: String(subData.accountName || subData.studentName || "Valued Member"),
+              recipientUid: String(subData.accountId),
+              recipientRole: String(subData.accountType || "student").toLowerCase(),
+              planOrProgrammeName: String(subData.programmeName || subData.planName || "Programme"),
+              amountAttempted: Number(data.amount || 0) > 0 ? Math.round(Number(data.amount) / 100) : undefined,
+              currency: String(data.currency || "NGN").toUpperCase(),
+              reference: invCode || reference || undefined,
+              failureReason: String(data.gateway_response || `Recurring invoice charge could not be completed. Please pay within ${graceDays} days.`),
+              isRecurringRenewal: true,
+              portalPath: "/portal/student/payments",
+              relatedSubscriptionId: subDoc.id,
+              notificationId: failPortal?.notificationId || undefined,
+              idempotencyKey: `payment_failed_inv_${invCode || reference || subDoc.id}`,
+            }).catch(() => undefined);
+          }
         }
       }
       await webhookEventRef
@@ -642,6 +690,52 @@ export function createPaystackWebhookHandler(deps: PaystackWebhookHandlerDeps = 
           },
           source: "paystack_webhook",
         });
+
+        if (eventType === "charge.failed") {
+          const attemptSnap = await db.collection("paystackPaymentAttempts").doc(reference).get().catch(() => null);
+          const attemptData = attemptSnap?.exists ? attemptSnap.data() || {} : {};
+          const payerUid = String(attemptData.userId || data.metadata?.userId || "").trim();
+          const payerEmail = String(attemptData.email || data.customer?.email || "").trim();
+          const payerRole = String(attemptData.role || data.metadata?.role || "parent").toLowerCase();
+          const planTitle = String(attemptData.planName || data.metadata?.planName || data.metadata?.planId || "Jaystarbliss Tuition");
+          const amountNaira = Number(data.amount || 0) > 0 ? Math.round(Number(data.amount) / 100) : Number(attemptData.customerTotal || attemptData.baseAmount || 0) || undefined;
+          const failureReason = String(data.gateway_response || "Your bank or card issuer declined the transaction.");
+          const billingPath = payerRole === "school" ? "/portal/school/payments" : payerRole === "student" ? "/portal/student/payments" : "/portal/parent/payments";
+
+          let failNotifId: string | undefined;
+          if (payerUid) {
+            const pRes = await runCreatePortalNotification({
+              recipientId: payerUid,
+              sendEmail: false,
+              title: "Payment Attempt Failed",
+              message: `Your payment attempt for ${planTitle} (ref: ${reference}) did not succeed: ${failureReason}. You can retry safely from Billing Center.`,
+              type: "PAYMENT_FAILED",
+              actionUrl: billingPath,
+              actionText: "Retry Payment",
+              data: { reference, failureReason, amount: amountNaira || null },
+            }).catch(() => null);
+            failNotifId = pRes?.notificationId || undefined;
+          }
+
+          if (payerEmail) {
+            await runSendPaymentFailedEmail({
+              to: payerEmail,
+              recipientName: String(attemptData.payerName || data.customer?.first_name || "Valued Member"),
+              recipientUid: payerUid || undefined,
+              recipientRole: payerRole,
+              planOrProgrammeName: planTitle,
+              amountAttempted: amountNaira,
+              currency: String(data.currency || "NGN").toUpperCase(),
+              reference,
+              failureReason,
+              isRecurringRenewal: false,
+              portalPath: billingPath,
+              relatedPaymentId: reference,
+              notificationId: failNotifId,
+              idempotencyKey: `payment_failed_${reference}`,
+            }).catch(() => undefined);
+          }
+        }
       }
       await webhookEventRef
         .set(

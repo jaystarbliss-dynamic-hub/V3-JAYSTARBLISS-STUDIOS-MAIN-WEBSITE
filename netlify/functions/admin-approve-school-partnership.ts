@@ -2,7 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { randomBytes } from 'node:crypto';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
-import { sendDirectClientEmail, createPortalNotification } from '../../api/_lib/email';
+import { createPortalNotification, sendSchoolOnboardingEmail } from '../../api/_lib/email';
 import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
 import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
 import { buildCanonicalSubscriptionWritePayload } from '../../api/_lib/subscription-service';
@@ -425,18 +425,18 @@ export const handler: Handler = async (event) => {
 
     await batch.commit();
 
-    // Send in-app notification & email to school administrator
+    // Send in-app portal notification (without sensitive password setup link or duplicate email)
     const notifTitle = `School Partnership Approved — ${schoolName}`;
-    const notifBody = `Congratulations ${contactName}! Your school partnership application for ${schoolName} has been approved.\n\nApproved Programmes: ${planSummaryName}\nSchool Code: ${schoolCode}\nInitial Programme Fee: ₦${totalApprovedFee.toLocaleString()} (${billingCycle})\n\nYour School Billing Center is now open. Please sign in to your School Portal and complete your initial programme payment in the Billing Center to activate learner onboarding, curriculum resources, assessments, and lab access.${
-      passwordSetupLink ? `\n\nSet your password here: ${passwordSetupLink}` : ''
-    }`;
+    const portalNotifBody = `Congratulations ${contactName}! Your school partnership application for ${schoolName} has been approved.\n\nApproved Programmes: ${planSummaryName}\nSchool Code: ${schoolCode}\nInitial Programme Fee: ₦${totalApprovedFee.toLocaleString()} (${billingCycle})\n\nYour School Billing Center is now open. Please sign in to your School Portal and complete your initial programme payment in the Billing Center to activate learner onboarding, curriculum resources, assessments, and lab access.`;
 
-    await createPortalNotification({
+    const portalNotifRes = await createPortalNotification({
       recipientId: userUid,
-      email,
       title: notifTitle,
-      message: notifBody,
+      message: portalNotifBody,
       type: 'SCHOOL_PARTNERSHIP_APPROVED',
+      sendEmail: false,
+      actionUrl: '/portal/school/payments',
+      actionText: 'Open School Billing Center',
       data: {
         schoolId,
         schoolCode,
@@ -445,16 +445,27 @@ export const handler: Handler = async (event) => {
         totalApprovedFee,
         actionUrl: '/portal/school/payments',
       },
-    }).catch(() => undefined);
+    }).catch(() => null);
 
-    await sendDirectClientEmail({
+    // Send a single authoritative onboarding email via central Resend service
+    const emailRes = await sendSchoolOnboardingEmail({
       to: email,
-      recipientName: contactName,
-      subject: `School Partnership Approved — ${schoolName} (Payment Activation Required)`,
-      message: notifBody,
-      actionText: 'Open School Billing Center',
-      actionUrl: passwordSetupLink || 'https://jaystarblissstudios.com/portal/school/payments',
-    }).catch((e) => console.warn('Welcome email send failed:', e));
+      contactName,
+      schoolName,
+      schoolCode,
+      schoolId,
+      schoolAdminUid: userUid,
+      approvedProgramsSummary: planSummaryName,
+      initialFee: totalApprovedFee,
+      billingCycle,
+      passwordSetupLink: passwordSetupLink || undefined,
+      portalPath: '/portal/school/payments',
+      notificationId: portalNotifRes?.notificationId || undefined,
+      idempotencyKey: `school_partnership_approved_${schoolId}`,
+    }).catch((e) => {
+      console.warn('School partnership approval email failed:', e);
+      return null;
+    });
 
     await notifyBuildBudsSchoolLifecycle({
       eventType: 'school.approved',
@@ -478,6 +489,10 @@ export const handler: Handler = async (event) => {
       schoolCode,
       userUid,
       reusedExistingAccount,
+      emailAccepted: Boolean(emailRes?.accepted),
+      emailStatus: emailRes?.status || 'FAILED',
+      emailDeliveryId: emailRes?.deliveryId || null,
+      emailResendMessageId: emailRes?.resendMessageId || null,
       onboardingStatus: 'APPROVED_AWAITING_PAYMENT',
       approvedPrograms,
       totalApprovedFee,

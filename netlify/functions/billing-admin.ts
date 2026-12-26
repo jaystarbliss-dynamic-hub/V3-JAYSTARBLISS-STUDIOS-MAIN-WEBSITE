@@ -11,7 +11,15 @@ import {
   extractPaymentBaseAmountNaira
 } from "../../api/_lib/billing";
 import { FieldValue } from "firebase-admin/firestore";
-import { createPortalNotification } from "../../api/_lib/email";
+import {
+  buildBrandedEmailHtml,
+  buildPlainTextEmail,
+  createPortalNotification,
+  RESEND_CONFIG,
+  sendPaymentConfirmationEmail,
+  sendResendEmail,
+  validateRecipientEmail,
+} from "../../api/_lib/email";
 import {
   type BillingSubscriptionRecord,
   evaluateSubscriptionState,
@@ -584,52 +592,203 @@ export const handler: Handler = async event => {
       return response(200, { updated: true, billing: billingPayload });
     }
 
-    // Send a payment reminder notification
+    // Send a payment reminder notification (authoritative server-side recipient resolution)
     if (action === "send_payment_reminder") {
-      const recipientId = String(body.recipientId || "").trim();
-      const email = body.email ? String(body.email).trim() : undefined;
+      const requestedRecipientId = String(body.recipientId || "").trim();
       const title = String(body.title || "Tuition & Billing Reminder").trim();
-      const dueLabel = body.nextDueDate ? `due on ${new Date(body.nextDueDate).toLocaleDateString("en-NG", { dateStyle: "long" })}` : "due for renewal";
-      const amountLabel = body.amount ? `₦${Number(body.amount).toLocaleString("en-NG")}` : "your scheduled amount";
-      const message = String(body.message || `This is a reminder that your tuition payment of ${amountLabel} is ${dueLabel}. Please log into your portal billing center to review and complete payment.`).trim();
       const targetType = String(body.targetType || "SCHOOL").toUpperCase();
-      const targetId = String(body.targetId || recipientId).trim();
+      const targetId = String(body.targetId || requestedRecipientId).trim();
 
-      if (!recipientId && !targetId) return response(400, { error: "Recipient / target ID is required." });
+      if (!requestedRecipientId && !targetId) {
+        return response(400, { error: "Recipient / target ID is required." });
+      }
 
       const nowIso = new Date().toISOString();
+      const todayKey = nowIso.slice(0, 10);
 
+      // Authoritatively resolve recipient UID, email, name, and billing path from Firestore
+      // (NEVER trust client-supplied body.email)
+      let resolvedRecipientUid = requestedRecipientId || targetId;
+      let resolvedEmail: string | null = null;
+      let resolvedName = "Valued Partner";
+      let resolvedRole = targetType === "SCHOOL" ? "school" : "parent";
+      let billingPath = targetType === "SCHOOL" ? "/portal/school/payments" : "/portal/parent/payments";
+
+      if (targetType === "SCHOOL") {
+        const schoolSnap = await adminDb.collection("schools").doc(targetId).get().catch(() => null);
+        if (!schoolSnap?.exists) {
+          return response(404, { error: "Partner school record was not found." });
+        }
+        const s = schoolSnap.data() || {};
+        resolvedName = String(s.contactName || s.coordinator || s.schoolName || s.name || "School Administrator").trim();
+        resolvedRecipientUid = String(s.adminUid || s.userId || requestedRecipientId || targetId).trim();
+        const candidateEmails = [s.contactEmail, s.email];
+        if (resolvedRecipientUid && resolvedRecipientUid !== targetId) {
+          const adminSnap = await adminDb.collection("users").doc(resolvedRecipientUid).get().catch(() => null);
+          if (adminSnap?.exists && adminSnap.data()?.email) {
+            candidateEmails.push(adminSnap.data()?.email);
+          }
+        }
+        for (const cand of candidateEmails) {
+          const check = validateRecipientEmail(cand);
+          if (check.valid && check.normalized) {
+            resolvedEmail = check.normalized;
+            break;
+          }
+        }
+      } else {
+        const userSnap = await adminDb.collection("users").doc(targetId).get().catch(() => null);
+        const u = userSnap?.exists ? userSnap.data() || {} : {};
+        const roleNorm = normaliseRole(u.role || targetType);
+        resolvedRole = roleNorm || "parent";
+        resolvedName = String(u.fullName || u.name || u.displayName || "Valued Member").trim();
+        resolvedRecipientUid = userSnap?.exists ? userSnap.id : (requestedRecipientId || targetId);
+
+        if (roleNorm === "student") {
+          // Guard against sending billing reminders to dependent minor/school/parent-funded students
+          const parentId = String(u.parentId || "").trim();
+          const schoolId = String(u.schoolId || "").trim();
+          if (parentId) {
+            const parentSnap = await adminDb.collection("users").doc(parentId).get().catch(() => null);
+            if (parentSnap?.exists) {
+              const p = parentSnap.data() || {};
+              resolvedRecipientUid = parentSnap.id;
+              resolvedRole = "parent";
+              resolvedName = String(p.fullName || p.name || "Parent / Guardian").trim();
+              const check = validateRecipientEmail(p.email);
+              resolvedEmail = check.valid ? check.normalized : null;
+              billingPath = "/portal/parent/payments";
+            }
+          } else if (schoolId) {
+            const schSnap = await adminDb.collection("schools").doc(schoolId).get().catch(() => null);
+            if (schSnap?.exists) {
+              const s = schSnap.data() || {};
+              resolvedRecipientUid = String(s.adminUid || schoolId).trim();
+              resolvedRole = "school";
+              resolvedName = String(s.schoolName || s.name || "School Administrator").trim();
+              const check = validateRecipientEmail(s.contactEmail || s.email);
+              resolvedEmail = check.valid ? check.normalized : null;
+              billingPath = "/portal/school/payments";
+            }
+          } else {
+            const check = validateRecipientEmail(u.email);
+            resolvedEmail = check.valid ? check.normalized : null;
+            billingPath = "/portal/student/payments";
+          }
+        } else {
+          const check = validateRecipientEmail(u.email);
+          resolvedEmail = check.valid ? check.normalized : null;
+          billingPath = "/portal/parent/payments";
+        }
+      }
+
+      const dueLabel = body.nextDueDate
+        ? `due on ${new Date(body.nextDueDate).toLocaleDateString("en-NG", { dateStyle: "long" })}`
+        : "due for renewal";
+      const numericAmount = Number(body.amount || 0);
+      const amountLabel = numericAmount > 0 ? `₦${numericAmount.toLocaleString("en-NG")}` : "your scheduled amount";
+      const message = String(
+        body.message ||
+          `This is a reminder that your tuition payment of ${amountLabel} is ${dueLabel}. Please log into your portal billing center to review and complete payment.`
+      ).trim();
+
+      // 1. Always post portal notification (without triggering a hidden duplicate email)
+      let portalNotificationSent = false;
+      let portalNotificationId: string | null = null;
+      try {
+        const portalRes = await createPortalNotification({
+          recipientId: resolvedRecipientUid,
+          title,
+          message,
+          type: "PAYMENT_REMINDER",
+          sendEmail: false,
+          actionUrl: billingPath,
+          actionText: "Open Billing Center",
+          data: {
+            targetType,
+            targetId,
+            nextDueDate: body.nextDueDate || null,
+            amount: numericAmount || null,
+            sentAt: nowIso,
+          },
+        });
+        portalNotificationSent = Boolean(portalRes.notificationCreated);
+        portalNotificationId = portalRes.notificationId || null;
+      } catch (portalErr) {
+        console.error("[billing-admin] Portal payment reminder error:", portalErr);
+      }
+
+      // 2. Dispatch branded billing email through central Resend service with delivery tracking
+      const idempotencyKey = String(
+        body.idempotencyKey || `manual_pay_rem_${targetType}_${targetId}_${todayKey}`
+      ).slice(0, 120);
+
+      const templateParams = {
+        title,
+        previewText: `Payment reminder: ${amountLabel} is ${dueLabel}.`,
+        greeting: `Dear ${resolvedName},`,
+        messageLines: [
+          message,
+          "If you have already completed this payment, please disregard this reminder or upload your receipt in the portal.",
+        ],
+        highlightBox: {
+          title: "Billing Summary",
+          items: [
+            { label: "Amount Due", value: amountLabel },
+            { label: "Due Schedule", value: dueLabel },
+            { label: "Portal Billing Path", value: `${RESEND_CONFIG.publicAppUrl}${billingPath}` },
+          ],
+        },
+        cta: {
+          text: "Open Billing Center",
+          url: `${RESEND_CONFIG.publicAppUrl}${billingPath}`,
+        },
+        footerNote: "Mandatory tuition & billing communication from Jaystarbliss Studios Finance Office.",
+      };
+
+      const emailResult = await sendResendEmail({
+        to: resolvedEmail || "",
+        subject: `${title} — Jaystarbliss Studios`,
+        html: buildBrandedEmailHtml(templateParams),
+        text: buildPlainTextEmail(templateParams),
+        category: "billing",
+        recipientUid: resolvedRecipientUid,
+        recipientRole: resolvedRole,
+        notificationId: portalNotificationId || undefined,
+        idempotencyKey,
+        templateKey: "manual_payment_reminder",
+        retryTemplateData: {
+          template: "branded_notice",
+          ...templateParams,
+        },
+      });
+
+      // 3. Only update lastReminderSentAt when email was actually accepted by Resend!
       const billingPatch: Record<string, unknown> = {
-        lastReminderSentAt: nowIso,
-        ...(body.nextDueDate ? { nextDueDate: String(body.nextDueDate) } : {})
+        ...(portalNotificationSent ? { lastPortalReminderSentAt: nowIso } : {}),
+        ...(emailResult.accepted ? { lastReminderSentAt: nowIso } : {}),
+        lastReminderEmailStatus: emailResult.status,
+        lastReminderDeliveryId: emailResult.deliveryId || null,
+        ...(body.nextDueDate ? { nextDueDate: String(body.nextDueDate) } : {}),
       };
 
       if (targetType === "SCHOOL") {
-        await adminDb.collection("schools").doc(targetId).set({
-          billing: billingPatch
-        }, { merge: true });
+        await adminDb.collection("schools").doc(targetId).set({ billing: billingPatch }, { merge: true });
       } else {
-        await adminDb.collection("users").doc(targetId).set({
-          billing: billingPatch
-        }, { merge: true });
+        await adminDb.collection("users").doc(targetId).set({ billing: billingPatch }, { merge: true });
       }
 
-      await createPortalNotification({
-        recipientId: recipientId || targetId,
-        email,
-        title,
-        message,
-        type: "PAYMENT_REMINDER",
-        data: {
-          targetType,
-          targetId,
-          nextDueDate: body.nextDueDate || null,
-          amount: body.amount || null,
-          sentAt: nowIso
-        }
+      return response(200, {
+        sent: portalNotificationSent || emailResult.accepted,
+        portalNotificationSent,
+        emailAccepted: emailResult.accepted,
+        emailStatus: emailResult.status,
+        deliveryId: emailResult.deliveryId || null,
+        resendMessageId: emailResult.resendMessageId || null,
+        recipientEmail: emailResult.recipient || resolvedEmail || null,
+        emailError: emailResult.accepted ? null : (emailResult.error || "Email could not be accepted by Resend."),
+        sentAt: nowIso,
       });
-
-      return response(200, { sent: true, sentAt: nowIso });
     }
 
     // Assign or reassign a tutor to a payment & student with atomic wallet adjustment and duplicate protection
@@ -2382,14 +2541,42 @@ export const handler: Handler = async event => {
       }
 
       if (notifyUid) {
-        await createPortalNotification({
+        const portalRes = await createPortalNotification({
           recipientId: notifyUid,
-          email: notifyEmail || undefined,
           title: notifyTitle,
           message: notifyBody,
           type: "MANUAL_PAYMENT_VERIFIED",
+          sendEmail: false,
           data: resultSummary,
-        }).catch(() => undefined);
+        }).catch(() => null);
+
+        if (notifyEmail) {
+          await sendPaymentConfirmationEmail({
+            to: notifyEmail,
+            recipientName: String(resultSummary?.accountName || resultSummary?.studentName || "Valued Member"),
+            recipientUid: notifyUid,
+            recipientRole: targetType === "SCHOOL" ? "school" : targetType === "PARENT" ? "parent" : "student",
+            planOrProgrammeName: String(resultSummary?.planName || resultSummary?.programTitle || notifyTitle),
+            amountPaid: Number(resultSummary?.amountPaid || resultSummary?.amount || amount || 0),
+            remainingBalance:
+              typeof resultSummary?.remainingBalance === "number" ? resultSummary.remainingBalance : undefined,
+            currency: "NGN",
+            reference,
+            paidThroughFormatted: resultSummary?.paidThrough
+              ? formatLagosDate(resultSummary.paidThrough) || String(resultSummary.paidThrough)
+              : undefined,
+            paymentMethodLabel: paymentMethod || "Manual Bank Transfer / Verified Receipt",
+            portalPath:
+              targetType === "SCHOOL"
+                ? "/portal/school/payments"
+                : targetType === "PARENT"
+                ? "/portal/parent/payments"
+                : "/portal/student/payments",
+            relatedPaymentId: reference,
+            notificationId: portalRes?.notificationId || undefined,
+            idempotencyKey: `payment_receipt_${reference}`,
+          }).catch(() => undefined);
+        }
       }
 
       return response(200, { recorded: true, ...resultSummary });
@@ -3582,14 +3769,32 @@ export const handler: Handler = async event => {
         createdAt: new Date().toISOString(),
       });
 
-      await createPortalNotification({
+      const batchPortalRes = await createPortalNotification({
         recipientId: parentId,
-        email: parentEmail || undefined,
         title: "Manual Payment Verified",
         message: `Your manual payment of ₦${totalReceived.toLocaleString()} covering ${appliedItems.length} programme${appliedItems.length === 1 ? "" : "s"} (ref: ${reference}) has been verified and access has been updated.`,
         type: "MANUAL_PAYMENT_VERIFIED",
+        sendEmail: false,
         data: { reference, totalReceived, coveredItems: appliedItems },
-      }).catch(() => undefined);
+      }).catch(() => null);
+
+      if (parentEmail) {
+        await sendPaymentConfirmationEmail({
+          to: parentEmail,
+          recipientName: "Parent / Guardian",
+          recipientUid: parentId,
+          recipientRole: "parent",
+          planOrProgrammeName: `${appliedItems.length} Enrolled Programme${appliedItems.length === 1 ? "" : "s"}`,
+          amountPaid: totalReceived,
+          currency: "NGN",
+          reference,
+          paymentMethodLabel: paymentMethod || "Manual Bank Transfer / Verified Receipt",
+          portalPath: "/portal/parent/payments",
+          relatedPaymentId: reference,
+          notificationId: batchPortalRes?.notificationId || undefined,
+          idempotencyKey: `payment_receipt_${reference}`,
+        }).catch(() => undefined);
+      }
 
       return response(200, {
         recorded: true,

@@ -11,6 +11,13 @@ import {
   type PrimaryWriteItem,
 } from '../../api/_lib/database-replication';
 import { buildServerStudentAccessIndexEntry } from '../../api/_lib/student-login-compat.mjs';
+import {
+  buildBrandedEmailHtml,
+  buildPlainTextEmail,
+  RESEND_CONFIG,
+  sendResendEmail,
+  validateRecipientEmail,
+} from '../../api/_lib/email';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -336,6 +343,53 @@ export const handler: Handler = async (event) => {
         replicationStatus: replication.replicationStatus,
       },
     });
+    // Send branded student welcome email if a real deliverable email was supplied (never stores accessCode in emailDeliveries)
+    let welcomeEmailAccepted = false;
+    let welcomeEmailStatus: string = 'SKIPPED_NO_EMAIL';
+    const emailValidation = validateRecipientEmail(email);
+    if (emailValidation.valid && emailValidation.normalized) {
+      const welcomeParams = {
+        title: 'Welcome to Jaystarbliss Studios Student Portal',
+        previewText: `Your student account (@${username}) is ready.`,
+        greeting: `Hello ${fullName},`,
+        messageLines: [
+          'Your Jaystarbliss Studios student portal profile has been provisioned and is ready for learning.',
+          'Sign in to the Student Portal using your username and the access credentials provided by your administrator or parent.',
+        ],
+        highlightBox: {
+          title: 'Student Profile Summary',
+          items: [
+            { label: 'Student Name', value: fullName },
+            { label: 'Username', value: `@${username}` },
+            ...(schoolName ? [{ label: 'Partner School', value: schoolName }] : []),
+            ...(finalProgramName ? [{ label: 'Assigned Track', value: finalProgramName }] : []),
+          ],
+        },
+        cta: {
+          text: 'Open Student Portal',
+          url: `${RESEND_CONFIG.portalUrl}`,
+        },
+        footerNote: 'For security, your access code is not included in automated email logs. Contact your administrator if you need it re-issued.',
+      };
+      const welcomeRes = await sendResendEmail({
+        to: emailValidation.normalized,
+        subject: 'Welcome to Jaystarbliss Studios — Student Portal Ready',
+        html: buildBrandedEmailHtml(welcomeParams),
+        text: buildPlainTextEmail(welcomeParams),
+        category: 'admission',
+        recipientUid: authUser.uid,
+        recipientRole: 'student',
+        idempotencyKey: `student_onboard_${studentRef.id}`,
+        templateKey: 'student_onboard_welcome',
+        retryTemplateData: {
+          template: 'branded_notice',
+          ...welcomeParams,
+        },
+      }).catch(() => null);
+      welcomeEmailAccepted = Boolean(welcomeRes?.accepted);
+      welcomeEmailStatus = welcomeRes?.status || 'FAILED';
+    }
+
     return json(201, {
       student: {
         id: studentRef.id,
@@ -347,6 +401,8 @@ export const handler: Handler = async (event) => {
         portal: '/portal',
       },
       credentials: { username, accessCode, portal: '/portal' },
+      welcomeEmailAccepted,
+      welcomeEmailStatus,
       replicationStatus: replication.replicationStatus,
       replicationWarning: replication.warning,
     });

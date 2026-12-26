@@ -12,6 +12,7 @@ import {
   mapPaystackTransactionStatus,
   validatePaystackEnvironmentMatch,
 } from "../../api/_lib/paystack-policy";
+import { sendPaymentFailedEmail } from "../../api/_lib/email";
 
 const getToken = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -247,6 +248,36 @@ export const handler: Handler = async (event) => {
         source: "portal_return",
         userId: decoded.uid,
       });
+
+      const userSnap = await adminDb.collection("users").doc(decoded.uid).get().catch(() => null);
+      const userData = userSnap?.exists ? userSnap.data() || {} : {};
+      const payerEmail = String(userData.email || decoded.email || txData.customer?.email || "").trim();
+      const payerRole = String(userData.role || txData.metadata?.role || "parent").toLowerCase();
+      const billingPath =
+        payerRole === "school"
+          ? "/portal/school/payments"
+          : payerRole === "student"
+          ? "/portal/student/payments"
+          : "/portal/parent/payments";
+
+      if (payerEmail) {
+        await sendPaymentFailedEmail({
+          to: payerEmail,
+          recipientName: String(userData.fullName || userData.name || "Valued Member"),
+          recipientUid: decoded.uid,
+          recipientRole: payerRole,
+          planOrProgrammeName: String(txData.metadata?.planName || txData.metadata?.planId || "Jaystarbliss Tuition"),
+          amountAttempted: Number(txData.amount || 0) > 0 ? Math.round(Number(txData.amount) / 100) : undefined,
+          currency: String(txData.currency || "NGN").toUpperCase(),
+          reference,
+          failureReason: String(txData.gateway_response || mappedStatus.userMessage),
+          isRecurringRenewal: false,
+          portalPath: billingPath,
+          relatedPaymentId: reference,
+          idempotencyKey: `payment_failed_${reference}`,
+        }).catch(() => undefined);
+      }
+
       return json(402, {
         verified: false,
         status: "failed",

@@ -2074,6 +2074,21 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // =========================================================================
+    // TRANSACTIONAL EMAIL DELIVERY TRACKING & WEBHOOK AUDIT (SERVER-ONLY)
+    // =========================================================================
+    match /emailDeliveries/{deliveryId} {
+      allow read, write: if false;
+    }
+
+    match /resendWebhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /emailSuppressions/{suppressionKey} {
+      allow read, write: if false;
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

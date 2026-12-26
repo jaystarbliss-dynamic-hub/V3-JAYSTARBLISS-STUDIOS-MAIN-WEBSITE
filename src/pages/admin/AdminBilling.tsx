@@ -1288,17 +1288,24 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const sendSchoolReminder = async (school: any) => {
     setSaving(`reminder-${school.id}`);
     try {
-      await billingPost('billing-admin', {
+      const res: any = await billingPost('billing-admin', {
         action: 'send_payment_reminder',
         targetType: 'SCHOOL',
         targetId: school.id,
         recipientId: school.adminUid || school.id,
-        email: school.contactEmail || school.email,
         amount: school.billing?.baseAmount || 0,
         nextDueDate: school.billing?.nextDueDate,
-        title: `Tuition & workspace Subscription Due - ${school.name}`
+        title: `Tuition & Workspace Subscription Due - ${school.name}`
       });
-      toast.success(`Payment reminder issued to ${school.name}`);
+      if (res?.emailAccepted) {
+        toast.success(`Payment reminder posted to portal and email accepted by Resend for ${school.name}.`);
+      } else if (res?.portalNotificationSent) {
+        toast.info(
+          `Portal reminder posted for ${school.name}, but email was not sent (${res?.emailError || res?.emailStatus || 'check Email Delivery Centre'}).`
+        );
+      } else {
+        toast.error(res?.emailError || `Unable to deliver payment reminder to ${school.name}.`);
+      }
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to dispatch payment reminder.');

@@ -52,14 +52,11 @@ async function resolveMinorAwareEmail(params: {
       const snap = await adminDb.collection(col).doc(id).get().catch(() => null);
       if (!snap?.exists) continue;
       const d = snap.data() || {};
-      const isMinor = Boolean(
-        d.isMinor ||
-          d.minor ||
-          Number(d.age || 99) < 18 ||
-          d.guardianEmail ||
-          d.parentEmail
-      );
-      if (isMinor) {
+      const numericAge = Number(d.age);
+      const hasMinorAge = Number.isFinite(numericAge) && numericAge > 0 && numericAge < 18;
+      const isExplicitMinor = Boolean(d.isMinor || d.minor || hasMinorAge);
+      const isExplicitSelfFunded = String(d.billingResponsibility || '').toUpperCase() === 'STUDENT_SELF_FUNDED';
+      if (isExplicitMinor || (!isExplicitSelfFunded && (d.guardianEmail || d.parentEmail))) {
         const guardianEmail = asString(d.guardianEmail || d.parentEmail || d.billingEmail);
         if (isRealEmail(guardianEmail)) {
           return {
@@ -383,14 +380,18 @@ async function dispatchDependentStudentLockdownNotices(params: {
 
       let emailError: string | null = null;
       let emailMessageId: string | null = null;
+      let emailDeliveryId: string | null = null;
+      let emailStatus: string | null = null;
 
       try {
+        let notifId: string | undefined;
         if (target.uid) {
-          await createPortalNotification({
+          const portalRes = await createPortalNotification({
             recipientId: target.uid,
             title: 'School Portal Access Temporarily Restricted',
             message: `Access to school-sponsored classes and assessments for ${candidate.accountLabel} is temporarily restricted. Please contact your school administrator to restore institutional access.`,
             type: 'SUBSCRIPTION_LOCKDOWN',
+            sendEmail: false,
             data: {
               subscriptionId: sub.id,
               stage: 'LOCKDOWN_ACTIVATED',
@@ -400,12 +401,14 @@ async function dispatchDependentStudentLockdownNotices(params: {
               graceEndsAtIso,
             },
           });
+          notifId = portalRes.notificationId || undefined;
         }
 
         if (isRealEmail(target.email)) {
           const emailRes = await sendSubscriptionReminderEmail({
             to: target.email,
             recipientName: target.name,
+            recipientUid: target.uid || undefined,
             accountType: 'SCHOOL_STUDENT_LOCKDOWN',
             stage: 'LOCKDOWN_ACTIVATED',
             accountLabel: candidate.accountLabel,
@@ -415,11 +418,16 @@ async function dispatchDependentStudentLockdownNotices(params: {
             dueDateFormatted,
             graceEndsAtFormatted,
             billingPath: '',
+            relatedSubscriptionId: sub.id,
+            notificationId: notifId,
+            idempotencyKey: remId,
           });
-          if (!emailRes?.success && !emailRes?.id) {
-            emailError = asString((emailRes as any)?.error || 'Student lockdown email delivery failed.');
+          emailDeliveryId = emailRes.deliveryId || null;
+          emailStatus = emailRes.status || null;
+          if (!emailRes.accepted) {
+            emailError = asString(emailRes.error || 'Student lockdown email delivery failed.');
           } else {
-            emailMessageId = asString((emailRes as any)?.id || (emailRes as any)?.data?.id) || null;
+            emailMessageId = asString(emailRes.resendMessageId || emailRes.id) || null;
           }
         }
       } catch (err: any) {
@@ -442,6 +450,8 @@ async function dispatchDependentStudentLockdownNotices(params: {
           graceEndsAtIso,
           graceEndsAtFormatted,
           status: emailError && isRealEmail(target.email) ? 'FAILED' : 'SENT',
+          emailStatus,
+          emailDeliveryId,
           lastError: emailError,
           emailMessageId,
           sentAt: nowIso,
@@ -505,6 +515,7 @@ async function dispatchDependentStudentLockdownNotices(params: {
           title: 'Programme Access Temporarily Restricted',
           message: `Access to ${candidate.planOrProgrammeName} is temporarily restricted. Please contact your parent or guardian so they can renew the programme subscription.`,
           type: 'SUBSCRIPTION_LOCKDOWN',
+          sendEmail: false,
           data: {
             subscriptionId: sub.id,
             stage: 'LOCKDOWN_ACTIVATED',
@@ -607,33 +618,12 @@ export default async () => {
 
     let deliveryError: string | null = null;
     let emailMessageId: string | null = null;
+    let emailDeliveryId: string | null = null;
+    let emailStatus: string | null = null;
 
     try {
-      if (isRealEmail(candidate.recipientEmail)) {
-        const res = await sendSubscriptionReminderEmail({
-          to: candidate.recipientEmail,
-          recipientName: candidate.recipientName,
-          accountType: candidate.emailAccountType,
-          stage,
-          accountLabel: candidate.accountLabel,
-          planOrProgrammeName: candidate.planOrProgrammeName,
-          childName: candidate.childName,
-          amountDue: evalState.amountDue,
-          currency: candidate.subscription.currency || 'NGN',
-          dueDateFormatted,
-          graceEndsAtFormatted,
-          billingPath: candidate.billingPath,
-        });
-        if (!res?.success && !res?.id) {
-          deliveryError = asString((res as any)?.error || 'Email delivery returned unsuccessful status.');
-        } else {
-          emailMessageId = asString((res as any)?.id || (res as any)?.data?.id) || null;
-        }
-      } else {
-        deliveryError = 'No valid deliverable recipient email configured.';
-      }
-
-      // Always post in-app portal notification for the account holder
+      // Always post in-app portal notification for the account holder (without hidden email duplicate)
+      let portalNotificationId: string | undefined;
       if (candidate.recipientUid) {
         const notifTitle =
           stage === 'PRE_DUE_7D'
@@ -648,7 +638,7 @@ export default async () => {
             ? `${candidate.planOrProgrammeName} (₦${evalState.amountDue.toLocaleString()}) is due today. Complete payment within the 7-day grace period (by ${graceEndsAtFormatted}) to prevent portal lockdown.`
             : `The 7-day grace period for ${candidate.planOrProgrammeName} has expired. Complete payment of ₦${evalState.amountDue.toLocaleString()} in your Billing Center to restore access immediately.`;
 
-        await createPortalNotification({
+        const portalRes = await createPortalNotification({
           recipientId: candidate.recipientUid,
           title: notifTitle,
           message: notifBody,
@@ -656,6 +646,9 @@ export default async () => {
             stage === 'LOCKDOWN_ACTIVATED'
               ? 'SUBSCRIPTION_LOCKDOWN'
               : 'PAYMENT_DUE_REMINDER',
+          sendEmail: false,
+          actionUrl: candidate.billingPath,
+          actionText: 'Open Billing Center',
           data: {
             subscriptionId: candidate.subscription.id,
             stage,
@@ -665,6 +658,38 @@ export default async () => {
             billingPath: candidate.billingPath,
           },
         });
+        portalNotificationId = portalRes.notificationId || undefined;
+      }
+
+      if (isRealEmail(candidate.recipientEmail)) {
+        const res = await sendSubscriptionReminderEmail({
+          to: candidate.recipientEmail,
+          recipientName: candidate.recipientName,
+          recipientUid: candidate.recipientUid || undefined,
+          accountType: candidate.emailAccountType,
+          stage,
+          accountLabel: candidate.accountLabel,
+          planOrProgrammeName: candidate.planOrProgrammeName,
+          childName: candidate.childName,
+          amountDue: evalState.amountDue,
+          currency: candidate.subscription.currency || 'NGN',
+          dueDateFormatted,
+          graceEndsAtFormatted,
+          billingPath: candidate.billingPath,
+          relatedSubscriptionId: candidate.subscription.id,
+          notificationId: portalNotificationId,
+          idempotencyKey: reminderDocId,
+        });
+        emailDeliveryId = res.deliveryId || null;
+        emailStatus = res.status || null;
+        if (!res.accepted) {
+          deliveryError = asString(res.error || 'Email delivery returned unsuccessful status.');
+        } else {
+          emailMessageId = asString(res.resendMessageId || res.id) || null;
+        }
+      } else {
+        emailStatus = 'SKIPPED_NO_EMAIL';
+        deliveryError = 'No valid deliverable recipient email configured.';
       }
     } catch (err: any) {
       deliveryError = err?.message || 'Unexpected reminder dispatch error.';
@@ -689,6 +714,8 @@ export default async () => {
       amountDue: evalState.amountDue,
       currency: candidate.subscription.currency || 'NGN',
       status: deliveryError ? 'FAILED' : 'SENT',
+      emailStatus,
+      emailDeliveryId,
       retryCount: deliveryError ? priorRetries + 1 : priorRetries,
       lastError: deliveryError,
       emailMessageId,

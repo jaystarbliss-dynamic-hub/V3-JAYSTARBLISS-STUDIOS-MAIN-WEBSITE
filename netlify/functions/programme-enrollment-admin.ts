@@ -1,7 +1,14 @@
 import type { Handler } from "@netlify/functions";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
-import { sendProgrammeAdmissionEmail } from "../../api/_lib/email";
+import {
+  buildBrandedEmailHtml,
+  buildPlainTextEmail,
+  RESEND_CONFIG,
+  sendProgrammeAdmissionEmail,
+  sendResendEmail,
+  validateRecipientEmail,
+} from "../../api/_lib/email";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -659,13 +666,17 @@ export const handler: Handler = async (event) => {
 
       // Send branded admission email AFTER persisting approval (never roll back on email failure)
       const recipientEmail = String(current.studentEmail || "").trim();
-      let emailDeliveryStatus: "SENT" | "FAILED" | "SKIPPED_NO_EMAIL" = "SKIPPED_NO_EMAIL";
+      let emailDeliveryStatus: "ACCEPTED" | "FAILED" | "SKIPPED_NO_EMAIL" | "SUPPRESSED" = "SKIPPED_NO_EMAIL";
       let emailDeliveryError: string | null = null;
+      let emailDeliveryId: string | null = null;
+      let emailResendMessageId: string | null = null;
 
-      if (recipientEmail && recipientEmail.includes("@") && !recipientEmail.endsWith(".local")) {
+      const emailValidation = validateRecipientEmail(recipientEmail);
+      if (emailValidation.valid && emailValidation.normalized) {
         const emailResult = await sendProgrammeAdmissionEmail({
-          to: recipientEmail,
+          to: emailValidation.normalized,
           studentName: String(current.studentName || "Student"),
+          studentUid: recipientUid || undefined,
           programTitle: String(current.programTitle || "Programme"),
           enrollmentId,
           approvedFee,
@@ -678,13 +689,19 @@ export const handler: Handler = async (event) => {
           depositAmount,
           currency: String(current.currency || "NGN"),
           adminNotes,
+          notificationId: notifId,
         });
 
-        if (emailResult.success) {
-          emailDeliveryStatus = "SENT";
+        emailDeliveryId = emailResult.deliveryId || null;
+        emailResendMessageId = emailResult.resendMessageId || null;
+        if (emailResult.accepted) {
+          emailDeliveryStatus = "ACCEPTED";
+        } else if (emailResult.status === "SUPPRESSED") {
+          emailDeliveryStatus = "SUPPRESSED";
+          emailDeliveryError = emailResult.error || "Recipient address is suppressed.";
         } else {
           emailDeliveryStatus = "FAILED";
-          emailDeliveryError = emailResult.error || "Email provider failed to send.";
+          emailDeliveryError = emailResult.error || "Email provider failed to accept message.";
         }
       }
 
@@ -692,6 +709,8 @@ export const handler: Handler = async (event) => {
         {
           emailDeliveryStatus,
           emailDeliveryError,
+          emailDeliveryId,
+          emailResendMessageId,
           emailLastAttemptAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -709,7 +728,10 @@ export const handler: Handler = async (event) => {
         remainingBalance,
         billingType,
         billingInterval,
-        emailSent: emailDeliveryStatus === "SENT",
+        emailSent: emailDeliveryStatus === "ACCEPTED",
+        emailAccepted: emailDeliveryStatus === "ACCEPTED",
+        emailDeliveryId,
+        emailResendMessageId,
         emailError: emailDeliveryError,
         emailDeliveryStatus,
         emailDeliveryError,
@@ -793,11 +815,58 @@ export const handler: Handler = async (event) => {
           );
       }
 
+      // Send polite branded rejection email if student has a deliverable email
+      const rejectionEmail = String(current.studentEmail || "").trim();
+      const rejectionEmailCheck = validateRecipientEmail(rejectionEmail);
+      let rejectionEmailAccepted = false;
+      if (rejectionEmailCheck.valid && rejectionEmailCheck.normalized) {
+        const rejParams = {
+          title: `Programme Application Update — ${current.programTitle || "Programme"}`,
+          previewText: `Update on your ${current.programTitle || "Jaystarbliss"} application.`,
+          greeting: `Dear ${current.studentName || "Applicant"},`,
+          messageLines: [
+            `Thank you for applying for ${current.programTitle || "a Jaystarbliss Studios programme"}.`,
+            `After review by our Admissions Office, your application could not be approved at this time: ${reason}`,
+            "You may review feedback or explore other cohorts and programmes inside your Student Portal.",
+          ],
+          highlightBox: {
+            title: "Application Details",
+            items: [
+              { label: "Programme", value: String(current.programTitle || "Programme") },
+              { label: "Status", value: "Not Approved" },
+              ...(adminNotes ? [{ label: "Admissions Note", value: adminNotes }] : []),
+            ],
+          },
+          cta: {
+            text: "View Applications in Portal",
+            url: `${RESEND_CONFIG.publicAppUrl}/portal/student/courses?tab=applications`,
+          },
+        };
+        const rejRes = await sendResendEmail({
+          to: rejectionEmailCheck.normalized,
+          subject: `Application Update: ${current.programTitle || "Programme"} — Jaystarbliss Studios`,
+          html: buildBrandedEmailHtml(rejParams),
+          text: buildPlainTextEmail(rejParams),
+          category: "enrollment_status",
+          recipientUid: recipientUid || undefined,
+          recipientRole: "student",
+          notificationId: `prog_rej_${enrollmentId}`,
+          idempotencyKey: `prog_rejection_${enrollmentId}`,
+          templateKey: "programme_application_rejected",
+          retryTemplateData: {
+            template: "branded_notice",
+            ...rejParams,
+          },
+        }).catch(() => null);
+        rejectionEmailAccepted = Boolean(rejRes?.accepted);
+      }
+
       return jsonResponse(200, {
         success: true,
         enrollmentId,
         enrollmentStatus: "REJECTED",
         applicationStatus: "rejected",
+        emailAccepted: rejectionEmailAccepted,
       });
     }
 
@@ -806,9 +875,10 @@ export const handler: Handler = async (event) => {
     // =========================================================================
     if (action === "retry_email") {
       const recipientEmail = String(body.overrideEmail || current.studentEmail || "").trim();
-      if (!recipientEmail || !recipientEmail.includes("@") || recipientEmail.endsWith(".local")) {
+      const emailCheck = validateRecipientEmail(recipientEmail);
+      if (!emailCheck.valid || !emailCheck.normalized) {
         return jsonResponse(400, {
-          error: "Student does not have a valid email address on file for email delivery.",
+          error: emailCheck.reason || "Student does not have a valid email address on file for email delivery.",
         });
       }
 
@@ -816,8 +886,9 @@ export const handler: Handler = async (event) => {
       const remainingBalance = Number(current.remainingBalance ?? approvedFee);
 
       const emailResult = await sendProgrammeAdmissionEmail({
-        to: recipientEmail,
+        to: emailCheck.normalized,
         studentName: String(current.studentName || "Student"),
+        studentUid: String(current.studentUid || "").trim() || undefined,
         programTitle: String(current.programTitle || "Programme"),
         enrollmentId,
         approvedFee,
@@ -827,10 +898,15 @@ export const handler: Handler = async (event) => {
         depositAmount: Number(current.depositAmount || 0),
         currency: String(current.currency || "NGN"),
         adminNotes: String(current.adminNotes || ""),
+        idempotencyKey: `prog_adm_retry_${enrollmentId}_${Date.now()}`,
       });
 
-      const emailDeliveryStatus = emailResult.success ? "SENT" : "FAILED";
-      const emailDeliveryError = emailResult.success
+      const emailDeliveryStatus = emailResult.accepted
+        ? "ACCEPTED"
+        : emailResult.status === "SUPPRESSED"
+        ? "SUPPRESSED"
+        : "FAILED";
+      const emailDeliveryError = emailResult.accepted
         ? null
         : emailResult.error || "Email delivery retry failed.";
 
@@ -838,6 +914,8 @@ export const handler: Handler = async (event) => {
         {
           emailDeliveryStatus,
           emailDeliveryError,
+          emailDeliveryId: emailResult.deliveryId || null,
+          emailResendMessageId: emailResult.resendMessageId || null,
           emailLastAttemptAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
@@ -845,8 +923,11 @@ export const handler: Handler = async (event) => {
       );
 
       return jsonResponse(200, {
-        success: emailResult.success,
-        emailSent: emailDeliveryStatus === "SENT",
+        success: emailResult.accepted,
+        emailSent: emailResult.accepted,
+        emailAccepted: emailResult.accepted,
+        emailDeliveryId: emailResult.deliveryId || null,
+        emailResendMessageId: emailResult.resendMessageId || null,
         emailError: emailDeliveryError,
         emailDeliveryStatus,
         emailDeliveryError,

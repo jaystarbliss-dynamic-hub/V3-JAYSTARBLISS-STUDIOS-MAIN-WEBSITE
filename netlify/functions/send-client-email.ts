@@ -3,12 +3,16 @@ import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/f
 import { FieldValue } from 'firebase-admin/firestore';
 import { 
   sendResendEmail, 
-  buildBrandedEmailHtml, 
+  buildBrandedEmailHtml,
+  buildPlainTextEmail,
   sendClientInquiryConfirmation, 
   sendAdminInquiryAlert,
   sendDirectClientEmail,
   sendPasswordResetEmailResend,
   sendActionableNotificationEmail,
+  validateRecipientEmail,
+  getReplyToEmail,
+  getVerifiedEmailFrom,
   RESEND_CONFIG 
 } from '../../api/_lib/email';
 
@@ -339,66 +343,119 @@ export const handler: Handler = async (event) => {
       return json(403, { error: 'Only administrative personnel can dispatch direct emails or tests.' });
     }
 
-    // Action: Test Email Dispatch
+    // Action: Test Email Dispatch (restricted to verified admin email, support email, or EMAIL_TEST_ALLOWLIST)
     if (action === 'test_email') {
       const targetEmail = clean(body.to || decoded.email, 160).toLowerCase();
-      if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-        return json(400, { error: 'Please provide a valid recipient email address for testing.' });
+      const emailCheck = validateRecipientEmail(targetEmail);
+      if (!emailCheck.valid || !emailCheck.normalized) {
+        return json(400, { error: emailCheck.reason || 'Please provide a valid recipient email address for testing.' });
       }
 
-      const html = buildBrandedEmailHtml({
+      const normalizedTarget = emailCheck.normalized;
+      const callerEmail = String(decoded.email || '').trim().toLowerCase();
+      const allowlist = new Set<string>([getReplyToEmail().toLowerCase()]);
+      if (callerEmail && ((decoded as any).email_verified || actorRole === 'SUPER_ADMIN' || actorRole === 'ADMIN')) {
+        allowlist.add(callerEmail);
+      }
+      String(process.env.EMAIL_TEST_ALLOWLIST || '')
+        .split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean)
+        .forEach((e) => allowlist.add(e));
+
+      if (!allowlist.has(normalizedTarget)) {
+        return json(403, {
+          error: 'Test emails can only be sent to your verified admin email, the official support address, or an address in EMAIL_TEST_ALLOWLIST.'
+        });
+      }
+
+      const senderCheck = getVerifiedEmailFrom();
+      const templateParams = {
         title: 'Resend Email Service Test Successful',
-        previewText: 'Your Jaystarbliss Studios Resend email integration is working perfectly.',
+        previewText: 'Your Jaystarbliss Studios Resend email integration is accepting transactional mail.',
         greeting: `Hello ${actorDoc.data()?.name || decoded.email || 'Admin'},`,
         messageLines: [
-          'Congratulations! Your Resend email integration with Jaystarbliss Studios has been verified and is fully operational.',
-          'All future transactional emails, including admission confirmations, payment receipts, tuition reminders, and inquiry responses, will be automatically delivered through this high-deliverability channel.'
+          'Your Resend email integration with Jaystarbliss Studios is connected and accepting server-side transactional emails.',
+          'Delivery confirmations (delivered, bounced, complained) are recorded automatically in Email Deliveries via the Resend webhook.'
         ],
         highlightBox: {
           title: 'Resend Configuration Diagnostics',
           items: [
-            { label: 'Sender Identity', value: RESEND_CONFIG.defaultFrom },
-            { label: 'Test Recipient', value: targetEmail },
-            { label: 'Timestamp', value: new Date().toLocaleString('en-NG') },
-            { label: 'API Status', value: 'Active & Verified' }
+            { label: 'Verified Sender', value: senderCheck.from || 'Not configured' },
+            { label: 'Test Recipient', value: normalizedTarget },
+            { label: 'Timestamp', value: new Date().toLocaleString('en-NG') }
           ]
         },
         cta: {
-          text: 'Open Admin Management Portal',
-          url: `${RESEND_CONFIG.portalUrl}/admin`
+          text: 'Open Admin Notifications',
+          url: `${RESEND_CONFIG.publicAppUrl}/admin/notifications`
         },
-        footerNote: 'This test was triggered by an authenticated administrator from the Jaystarbliss Admin Settings panel.'
-      });
+        footerNote: 'This test was triggered by an authenticated administrator from the Jaystarbliss Admin Portal.'
+      };
 
       const result = await sendResendEmail({
-        to: targetEmail,
-        subject: '✅ [Jaystarbliss] Resend Email Integration Verified',
-        html,
-        text: 'Your Jaystarbliss Studios Resend email integration is functioning properly.'
+        to: normalizedTarget,
+        subject: '[Jaystarbliss Studios] Resend Email Integration Test',
+        html: buildBrandedEmailHtml(templateParams),
+        text: buildPlainTextEmail(templateParams),
+        category: 'test',
+        recipientUid: decoded.uid,
+        recipientRole: 'admin',
+        templateKey: 'admin_test_email'
       });
 
-      if (!result.success) {
-        return json(502, { error: result.error || 'Failed to deliver test email via Resend.' });
+      if (!result.accepted) {
+        return json(502, {
+          success: false,
+          accepted: false,
+          deliveryId: result.deliveryId,
+          status: result.status,
+          error: result.error || 'Failed to deliver test email via Resend.'
+        });
       }
 
       return json(200, {
         success: true,
-        message: `Test email successfully dispatched to ${targetEmail}. Check your inbox or spam folder!`,
-        id: result.id
+        accepted: true,
+        deliveryId: result.deliveryId,
+        resendMessageId: result.resendMessageId,
+        status: result.status,
+        message: `Test email accepted by Resend for ${normalizedTarget}.`,
+        id: result.resendMessageId || result.id
       });
     }
 
     // Action: Direct Email to Client / Parent / Tutor / School
     if (action === 'direct_email') {
-      const to = clean(body.to, 160).toLowerCase();
-      const recipientName = clean(body.recipientName || body.name, 120);
+      let to = clean(body.to, 160).toLowerCase();
+      let recipientName = clean(body.recipientName || body.name, 120);
+      const recipientUid = clean(body.recipientUid, 160);
+      const inquiryId = clean(body.inquiryId, 160);
       const subject = clean(body.subject, 200);
       const message = clean(body.message, 5000);
       const actionUrl = clean(body.actionUrl, 300);
       const actionText = clean(body.actionText, 80);
 
-      if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-        return json(400, { error: 'A valid recipient email is required.' });
+      // Authoritative server-side recipient lookup when UID or inquiryId is supplied
+      if (recipientUid) {
+        const userSnap = await adminDb.collection('users').doc(recipientUid).get().catch(() => null);
+        if (userSnap?.exists) {
+          const u = userSnap.data() || {};
+          if (u.email) to = String(u.email).trim().toLowerCase();
+          if (!recipientName) recipientName = clean(u.fullName || u.name || u.displayName, 120);
+        }
+      } else if (inquiryId) {
+        const inqSnap = await adminDb.collection('inquiries').doc(inquiryId).get().catch(() => null);
+        if (inqSnap?.exists) {
+          const inq = inqSnap.data() || {};
+          if (inq.email) to = String(inq.email).trim().toLowerCase();
+          if (!recipientName) recipientName = clean(inq.name || inq.clientName, 120);
+        }
+      }
+
+      const emailCheck = validateRecipientEmail(to);
+      if (!emailCheck.valid || !emailCheck.normalized) {
+        return json(400, { error: emailCheck.reason || 'A valid deliverable recipient email is required.' });
       }
 
       if (!subject || !message) {
@@ -406,16 +463,25 @@ export const handler: Handler = async (event) => {
       }
 
       const result = await sendDirectClientEmail({
-        to,
+        to: emailCheck.normalized,
         recipientName: recipientName || undefined,
         subject,
         message,
         actionUrl: actionUrl || undefined,
-        actionText: actionText || undefined
+        actionText: actionText || undefined,
+        recipientUid: recipientUid || undefined,
+        recipientRole: clean(body.recipientRole, 60) || undefined,
+        category: inquiryId ? 'support_inquiry' : 'admin_notice',
       });
 
-      if (!result.success) {
-        return json(502, { error: result.error || 'Failed to dispatch direct email.' });
+      if (!result.accepted) {
+        return json(502, {
+          success: false,
+          accepted: false,
+          deliveryId: result.deliveryId,
+          status: result.status,
+          error: result.error || 'Failed to dispatch direct email via Resend.'
+        });
       }
 
       // Log communication in activityLogs
@@ -424,16 +490,23 @@ export const handler: Handler = async (event) => {
         action: 'DIRECT_CLIENT_EMAIL',
         actorId: decoded.uid,
         actorEmail: decoded.email,
-        recipientEmail: to,
+        recipientUid: recipientUid || null,
+        recipientEmail: emailCheck.normalized,
         subject,
         timestamp: new Date(),
-        resendMessageId: result.id || null
+        deliveryId: result.deliveryId || null,
+        resendMessageId: result.resendMessageId || result.id || null,
+        deliveryStatus: result.status
       });
 
       return json(200, {
         success: true,
-        message: `Email successfully sent to ${to}`,
-        id: result.id
+        accepted: true,
+        deliveryId: result.deliveryId,
+        resendMessageId: result.resendMessageId,
+        status: result.status,
+        message: `Email accepted by Resend for ${emailCheck.normalized}.`,
+        id: result.resendMessageId || result.id
       });
     }
 

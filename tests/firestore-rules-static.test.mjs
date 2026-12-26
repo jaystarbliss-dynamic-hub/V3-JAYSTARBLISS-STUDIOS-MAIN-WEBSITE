@@ -203,3 +203,24 @@ test('firestore.indexes.json includes composite indexes for replicationOutbox qu
   assert.ok(shapes.includes('status:ASCENDING,createdAt:ASCENDING'), 'Missing status+createdAt index');
 });
 
+test('transactional email outbox, webhook events, and suppression collections deny all direct client access', () => {
+  for (const header of [
+    'match /emailDeliveries/{deliveryId} {',
+    'match /resendWebhookEvents/{eventId} {',
+    'match /emailSuppressions/{suppressionKey} {',
+  ]) {
+    const block = extractMatchBlock(rules, header);
+    assert.ok(block.includes('allow read, write: if false;'), `${header} must be strictly server-only`);
+  }
+
+  const emailIndexes = (indexesJson.indexes || []).filter(
+    (idx) => idx.collectionGroup === 'emailDeliveries'
+  );
+  const shapes = emailIndexes.map((idx) =>
+    idx.fields.map((f) => `${f.fieldPath}:${f.order}`).join(',')
+  );
+  assert.ok(shapes.includes('status:ASCENDING,createdAt:DESCENDING'), 'Missing emailDeliveries status+createdAt index');
+  assert.ok(shapes.includes('category:ASCENDING,createdAt:DESCENDING'), 'Missing emailDeliveries category+createdAt index');
+});
+
+

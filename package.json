@@ -21,7 +21,8 @@
     "test:programme-payments": "node --experimental-strip-types --test tests/programme-payments-manual-reversal.test.mjs",
     "test:coding-lab-edclub": "node --experimental-strip-types --test tests/coding-lab-edclub-entitlement.test.mjs",
     "test:tutor-coding-lab": "node --experimental-strip-types --test tests/tutor-coding-lab-progress.test.mjs",
-    "test:manual-reports": "node --experimental-strip-types --test tests/manual-report-redesign.test.mjs tests/tutor-report-drafts.test.mjs"
+    "test:manual-reports": "node --experimental-strip-types --test tests/manual-report-redesign.test.mjs tests/tutor-report-drafts.test.mjs",
+    "test:email": "node --experimental-strip-types --test tests/resend-email-system.test.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.8",

@@ -1,7 +1,11 @@
 import type { Handler } from '@netlify/functions';
 import crypto from 'node:crypto';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
-import { createPortalNotification } from '../../api/_lib/email';
+import {
+  createPortalNotification,
+  RESEND_CONFIG,
+  sendPasswordResetEmailResend,
+} from '../../api/_lib/email';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -194,17 +198,36 @@ export const handler: Handler = async (event) => {
       timestamp: now,
     });
 
+    // Never store plaintext temporary passwords in Firestore notifications or emailDeliveries.
     await createPortalNotification({
       recipientId: authUser.uid,
-      email: targetEmail,
       type: 'SCHOOL_TEMP_PASSWORD_ISSUED',
-      title: `Temporary Portal Credential Issued — ${schoolName}`,
-      message: `A unique one-time temporary password has been issued for your ${schoolName} administrator account (${targetEmail}): ${tempPassword}. Sign in at ${process.env.PUBLIC_APP_URL || process.env.URL || 'https://jaystarblissstudios.com'}/portal within 72 hours and set a new personal password immediately. Your institutional school code is separate and is not your login password.`,
+      title: `Portal Credential Reset Issued — ${schoolName}`,
+      message: `A password reset has been issued for your ${schoolName} administrator account (${targetEmail}). Use the secure password setup link sent to your inbox within 72 hours, or contact Jaystarbliss Administration if you need assistance.`,
+      sendEmail: false,
+      actionUrl: '/portal',
+      actionText: 'Open Portal',
       data: {
         schoolId: schoolDoc.id,
         tempPasswordExpiresAt: expiresAt.toISOString(),
       },
     }).catch(() => undefined);
+
+    let emailRes: any = null;
+    try {
+      const resetLink = await adminAuth.generatePasswordResetLink(targetEmail, {
+        url: `${RESEND_CONFIG.portalUrl}`,
+        handleCodeInApp: false,
+      });
+      emailRes = await sendPasswordResetEmailResend({
+        to: targetEmail,
+        resetLink,
+        recipientName: contactName || schoolName,
+        recipientUid: authUser.uid,
+      });
+    } catch (resetEmailErr) {
+      console.warn('[admin-school-temp-password] Secure password setup email warning:', resetEmailErr);
+    }
 
     return json(200, {
       success: true,
@@ -214,6 +237,9 @@ export const handler: Handler = async (event) => {
       temporaryPassword: tempPassword,
       expiresAt: expiresAt.toISOString(),
       tempPasswordExpiresAt: expiresAt.toISOString(),
+      emailAccepted: Boolean(emailRes?.accepted),
+      emailStatus: emailRes?.status || 'SKIPPED',
+      emailDeliveryId: emailRes?.deliveryId || null,
     });
   } catch (error) {
     console.error('School admin temp password issuance error:', error);

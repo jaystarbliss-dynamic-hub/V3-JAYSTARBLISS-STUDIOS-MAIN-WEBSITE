@@ -1,7 +1,11 @@
 import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { FieldValue } from 'firebase-admin/firestore';
-import { sendActionableNotificationEmail } from '../../api/_lib/email';
+import {
+  createPortalNotification,
+  sendActionableNotificationEmail,
+  sendParentEnrollmentStatusEmail,
+} from '../../api/_lib/email';
 import {
   doesStudentDocBelongToParentStrict,
   isSchoolStudentRecord,
@@ -28,14 +32,96 @@ export const handler: Handler = async event => {
     const token = bearer(event);
     if (!token) return json(401, { error: 'Authentication required.' });
     const decoded = await adminAuth.verifyIdToken(token);
-    const parentSnap = await adminDb.collection('users').doc(decoded.uid).get();
-    if (!parentSnap.exists) return json(403, { error: 'Portal profile not found.' });
-    const parent = parentSnap.data() || {};
-    const role = String(parent.role || '').trim().toLowerCase();
-    if (role !== 'parent' || blocked(parent.accountStatus || parent.status)) return json(403, { error: 'Only an active parent account can submit an enrollment request.' });
-
     let body: any = {};
     try { body = JSON.parse(event.body || '{}'); } catch { return json(400, { error: 'Invalid request payload.' }); }
+
+    const actorSnap = await adminDb.collection('users').doc(decoded.uid).get();
+    if (!actorSnap.exists) return json(403, { error: 'Portal profile not found.' });
+    const parent = actorSnap.data() || {};
+    const role = String(parent.role || '').trim().toLowerCase();
+
+    // Admin-authenticated action: notify parent of approval or rejection decision
+    if (body.action === 'notify_decision') {
+      const adminRoleSet = new Set([
+        'admin', 'super_admin', 'superadmin', 'education_admin', 'finance_admin',
+        'operations_admin', 'support_admin', 'director',
+      ]);
+      if (!adminRoleSet.has(role) || blocked(parent.accountStatus || parent.status)) {
+        return json(403, { error: 'Only an active administrator can send enrollment decision notices.' });
+      }
+      const requestId = clean(body.requestId, 160);
+      const decisionStatus = String(body.status || '').toLowerCase() === 'rejected' ? 'rejected' : 'approved';
+      const notes = clean(body.notes, 600);
+      if (!requestId) return json(400, { error: 'Enrollment request ID is required.' });
+
+      const reqSnap = await adminDb.collection('enrollment_requests').doc(requestId).get();
+      if (!reqSnap.exists) return json(404, { error: 'Enrollment request not found.' });
+      const reqData = reqSnap.data() || {};
+      const parentUid = clean(reqData.parentId, 160);
+      let parentEmail = clean(reqData.parentEmail, 160).toLowerCase();
+      let parentName = clean(reqData.parentName, 160) || 'Parent / Guardian';
+
+      if (parentUid) {
+        const pUserSnap = await adminDb.collection('users').doc(parentUid).get().catch(() => null);
+        if (pUserSnap?.exists) {
+          const pu = pUserSnap.data() || {};
+          if (!parentEmail && pu.email) parentEmail = clean(pu.email, 160).toLowerCase();
+          if (parentName === 'Parent / Guardian') parentName = clean(pu.fullName || pu.name || parentName, 160);
+        }
+      }
+
+      const studentName = clean(reqData.studentName || 'your child', 160);
+      const planName = clean(reqData.programTitle || reqData.plan || 'Jaystarbliss Programme', 200);
+      const portalPath = decisionStatus === 'approved' ? '/portal/parent/payments' : '/portal/parent';
+
+      let notifId: string | undefined;
+      if (parentUid) {
+        const pNotif = await createPortalNotification({
+          recipientId: parentUid,
+          title:
+            decisionStatus === 'approved'
+              ? `Enrollment Approved: ${studentName}`
+              : `Enrollment Update: ${studentName}`,
+          message:
+            decisionStatus === 'approved'
+              ? `Great news! ${studentName}'s enrollment for ${planName} has been approved. Open your Parent Portal to review next steps and billing.`
+              : `Your enrollment request for ${studentName} (${planName}) was not approved at this time.${notes ? ` Note: ${notes}` : ''}`,
+          type: decisionStatus === 'approved' ? 'ENROLLMENT_APPROVED' : 'ENROLLMENT_REJECTED',
+          sendEmail: false,
+          actionUrl: portalPath,
+          actionText: decisionStatus === 'approved' ? 'Open Parent Portal' : 'View Portal',
+          data: { requestId, status: decisionStatus, studentName, planName },
+        }).catch(() => null);
+        notifId = pNotif?.notificationId || undefined;
+      }
+
+      let emailRes: any = null;
+      if (parentEmail) {
+        emailRes = await sendParentEnrollmentStatusEmail({
+          to: parentEmail,
+          parentName,
+          parentUid: parentUid || undefined,
+          studentName,
+          programName: planName,
+          requestId,
+          status: decisionStatus,
+          reason: notes || undefined,
+          portalPath,
+          notificationId: notifId,
+          idempotencyKey: `parent_enr_${decisionStatus}_${requestId}`,
+        }).catch(() => null);
+      }
+
+      return json(200, {
+        ok: true,
+        status: decisionStatus,
+        emailAccepted: Boolean(emailRes?.accepted),
+        emailStatus: emailRes?.status || 'SKIPPED_NO_EMAIL',
+        deliveryId: emailRes?.deliveryId || null,
+      });
+    }
+
+    if (role !== 'parent' || blocked(parent.accountStatus || parent.status)) return json(403, { error: 'Only an active parent account can submit an enrollment request.' });
     const notifyGlobalAdmins = async (requestId: string, record: any) => {
       try {
         const users = await adminDb
@@ -113,9 +199,9 @@ export const handler: Handler = async event => {
     let studentAge = clean(body.studentAge, 40);
     let studentClass = clean(body.studentClass, 80);
 
+    let verifiedChild: Record<string, any> | null = null;
     // If enrolling an existing linked child, STRICTLY verify parent-child relationship server-side
     if (studentId) {
-      let verifiedChild: Record<string, any> | null = null;
       const [parentProfileSnap] = await Promise.all([
         adminDb.collection('parents').doc(decoded.uid).get().catch(() => null),
       ]);
@@ -255,6 +341,20 @@ export const handler: Handler = async event => {
       metadata: { studentId: studentId || null, studentName, plan, selectedProgramIds, subjects },
     });
     await notifyGlobalAdmins(ref.id, record);
+
+    if (parentEmailNorm) {
+      await sendParentEnrollmentStatusEmail({
+        to: parentEmailNorm,
+        parentName: clean(parent.fullName || parent.name || parent.displayName || 'Parent / Guardian', 160),
+        parentUid: decoded.uid,
+        studentName,
+        programName: plan || 'Jaystarbliss Programme',
+        requestId: ref.id,
+        status: 'submitted',
+        portalPath: '/portal/parent',
+        idempotencyKey: `parent_enr_submitted_${ref.id}`,
+      }).catch((err) => console.warn('Parent enrollment confirmation email warning:', err));
+    }
 
     return json(201, { alreadyExists: false, request: { id: ref.id, ...record } });
   } catch (error) {

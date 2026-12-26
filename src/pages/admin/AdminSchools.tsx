@@ -641,25 +641,31 @@ const AdminSchools: React.FC = () => {
     if (!selectedSchool) return;
     setSendingReminder(true);
     try {
-      const nowIso = new Date().toISOString();
-      await billingPost('billing-admin', {
+      const res: any = await billingPost('billing-admin', {
         action: 'send_payment_reminder',
         targetType: 'SCHOOL',
         targetId: selectedSchool.id,
         recipientId: selectedSchool.adminUid || selectedSchool.id,
-        email: selectedSchool.contactEmail || selectedSchool.email,
         amount: billingForm.baseAmount,
         nextDueDate: billingForm.nextDueDate,
-        title: `Tuition & workspace Subscription Due - ${selectedSchool.name}`
+        title: `Tuition & Workspace Subscription Due - ${selectedSchool.name}`
       });
 
-      setBillingForm(prev => ({ ...prev, lastReminderSentAt: nowIso }));
-      setSchools(prev => prev.map(s => s.id === selectedSchool.id ? {
-        ...s,
-        billing: { ...(s.billing || billingForm), lastReminderSentAt: nowIso }
-      } : s));
-
-      toast.success(`Payment reminder issued to ${selectedSchool.name}.`);
+      if (res?.emailAccepted) {
+        const sentAt = res.sentAt || new Date().toISOString();
+        setBillingForm(prev => ({ ...prev, lastReminderSentAt: sentAt }));
+        setSchools(prev => prev.map(s => s.id === selectedSchool.id ? {
+          ...s,
+          billing: { ...(s.billing || billingForm), lastReminderSentAt: sentAt }
+        } : s));
+        toast.success(`Portal notice posted & payment reminder email accepted by Resend for ${selectedSchool.name}.`);
+      } else if (res?.portalNotificationSent) {
+        toast.info(
+          `Portal notice posted for ${selectedSchool.name}, but email was not sent (${res?.emailError || res?.emailStatus || 'verify school email'}).`
+        );
+      } else {
+        toast.error(res?.emailError || `Unable to deliver payment reminder to ${selectedSchool.name}.`);
+      }
     } catch (err) {
       console.error('Send reminder failed:', err);
       toast.error(err instanceof Error ? err.message : 'Unable to dispatch payment reminder.');
@@ -3892,25 +3898,31 @@ const AdminSchools: React.FC = () => {
                         if (!selectedSchool) return;
                         setSendingReminder(true);
                         try {
-                          const nowIso = new Date().toISOString();
-                          await billingPost('billing-admin', {
+                          const res: any = await billingPost('billing-admin', {
                             action: 'send_payment_reminder',
                             targetType: 'SCHOOL',
                             targetId: selectedSchool.id,
                             recipientId: selectedSchool.adminUid || selectedSchool.id,
-                            email: selectedSchool.contactEmail || selectedSchool.email,
                             amount: totalInstitutionalFee,
                             nextDueDate: nearestDueDate,
                             title: `Tuition & Workspace Subscription Due - ${selectedSchool.name}`
                           });
 
-                          setBillingForm(prev => ({ ...prev, lastReminderSentAt: nowIso }));
-                          setSchools(prev => prev.map(s => s.id === selectedSchool.id ? {
-                            ...s,
-                            billing: { ...(s.billing || billingForm), lastReminderSentAt: nowIso }
-                          } : s));
-
-                          toast.success(`Payment reminder for ₦${totalInstitutionalFee.toLocaleString()} issued to ${selectedSchool.name}.`);
+                          if (res?.emailAccepted) {
+                            const sentAt = res.sentAt || new Date().toISOString();
+                            setBillingForm(prev => ({ ...prev, lastReminderSentAt: sentAt }));
+                            setSchools(prev => prev.map(s => s.id === selectedSchool.id ? {
+                              ...s,
+                              billing: { ...(s.billing || billingForm), lastReminderSentAt: sentAt }
+                            } : s));
+                            toast.success(`Payment reminder (₦${totalInstitutionalFee.toLocaleString()}) posted to portal & email accepted by Resend for ${selectedSchool.name}.`);
+                          } else if (res?.portalNotificationSent) {
+                            toast.info(
+                              `Portal notice posted for ${selectedSchool.name}, but email was not sent (${res?.emailError || res?.emailStatus || 'verify school email'}).`
+                            );
+                          } else {
+                            toast.error(res?.emailError || `Unable to deliver payment reminder to ${selectedSchool.name}.`);
+                          }
                         } catch (err) {
                           console.error('Send reminder failed:', err);
                           toast.error(err instanceof Error ? err.message : 'Unable to dispatch payment reminder.');

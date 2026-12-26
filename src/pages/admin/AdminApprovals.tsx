@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { db, getStandbyFirestore } from '../../lib/firebase';
+import { auth, db, getStandbyFirestore } from '../../lib/firebase';
 import { syncStudentAccessIndexEntryAcrossDbs } from '../../lib/studentAccessIndex';
 import { collection, doc, setDoc, addDoc, updateDoc, getDocs, limit, serverTimestamp, query, where, onSnapshot } from 'firebase/firestore';
 import { 
@@ -425,6 +425,23 @@ const AdminApprovals: React.FC = () => {
         accessCode,
         approvedAt: serverTimestamp(),
       });
+
+      // Dispatch server-verified parent portal + Resend email notification (best-effort)
+      const adminToken = await auth.currentUser?.getIdToken().catch(() => '');
+      if (adminToken) {
+        fetch('/.netlify/functions/parent-enrollment-request', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            action: 'notify_decision',
+            requestId: req.id,
+            status: 'approved',
+          }),
+        }).catch(() => undefined);
+      }
 
       toast.success(`Enrollment approved for ${studentName}. Code: ${accessCode}`);
     } catch (e: any) {

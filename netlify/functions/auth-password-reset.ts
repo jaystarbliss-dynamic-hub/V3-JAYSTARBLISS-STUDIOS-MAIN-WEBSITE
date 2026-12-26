@@ -89,25 +89,31 @@ export const handler: Handler = async (event) => {
       });
     }
 
-    // Send the link through Resend using the branded template
+    // Send the link through Resend using the branded template (resetLink is never persisted in emailDeliveries)
     const emailResult = await sendPasswordResetEmailResend({
       to: rawEmail,
       resetLink,
-      recipientName: recipientName || undefined
+      recipientName: recipientName || undefined,
+      recipientUid: userRecord?.uid || undefined
     });
 
-    if (!emailResult.success) {
-      console.warn('[Password Reset] Resend delivery returned false:', emailResult.error);
+    if (!emailResult.accepted) {
+      console.warn('[Password Reset] Resend delivery rejected:', emailResult.error);
       return json(502, {
         error: emailResult.error || 'Failed to dispatch email via Resend email service.',
+        deliveryId: emailResult.deliveryId || null,
+        status: emailResult.status,
         linkGenerated: true
       });
     }
 
     return json(200, {
       success: true,
-      message: 'Password reset link successfully sent to your email address via Resend.',
-      deliveryId: emailResult.id
+      accepted: true,
+      message: 'Password reset link successfully accepted for delivery via Resend.',
+      deliveryId: emailResult.deliveryId || emailResult.id,
+      resendMessageId: emailResult.resendMessageId || emailResult.id,
+      status: emailResult.status
     });
   } catch (error: any) {
     console.error('[Password Reset] Unexpected error:', error);
