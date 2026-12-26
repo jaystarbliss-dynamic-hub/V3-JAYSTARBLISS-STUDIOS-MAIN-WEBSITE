@@ -80,6 +80,8 @@ const EXCLUDED_PREFIXES = [
   '/coding-game/',
   '/admin',
   '/portal/admin',
+  '/portal/parent',
+  '/portal/school',
   '/portal/school-admin',
   '/portal/exam',
   '/exam',
@@ -111,8 +113,8 @@ export function canDismissSkybirdOnRoute(pathname: string): boolean {
 
 /**
  * Determines whether Skybird Quick Launcher is eligible to display on a given route.
- * Allowed on main public website and Student / Parent / Tutor portal pages.
- * Disabled inside Coding Lab itself, login/registration pages, admin consoles, exams, and payment forms.
+ * Allowed on main public website and Student / Tutor portal pages.
+ * Disabled inside Coding Lab itself, login/registration pages, Parent/School/Admin consoles, exams, and payment forms.
  */
 export function isSkybirdRouteEligible(pathname: string, codingLabOverlayActive = false): boolean {
   if (codingLabOverlayActive) return false;

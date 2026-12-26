@@ -1179,6 +1179,10 @@ test('Email Templates: all 21 system templates include HTTPS imagery, centered b
       html.includes('Digital Literacy for All Ages'),
       `Template ${tpl.id} footer must reflect Digital Literacy for All Ages`
     );
+    assert.ok(
+      !html.includes('Global Learning (HQ: Lagos, Nigeria)'),
+      `Template ${tpl.id} footer must not contain Global Learning (HQ: Lagos, Nigeria)`
+    );
   }
 });
 

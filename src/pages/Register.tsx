@@ -855,30 +855,26 @@ const Register: React.FC = () => {
   const roleOptions: Array<{
     id: RegisterMode;
     title: string;
-    subtitle: string;
     icon: React.ReactNode;
     iconColorClass: string;
   }> = [
     {
       id: 'parent',
-      title: 'I am a parent or guardian',
-      subtitle: 'Enrol your children, follow class schedules, and review reports.',
-      icon: <Users className="w-5 h-5" />,
+      title: 'Parent or Guardian',
+      icon: <Users className="w-[18px] h-[18px]" />,
       iconColorClass: 'text-[#DC2626] dark:text-[#F87171]',
     },
     {
       id: 'student',
-      title: 'I am an independent student (18+)',
-      subtitle: 'Build digital literacy, coding, robotics, and creative tech foundations.',
-      icon: <GraduationCap className="w-5 h-5" />,
+      title: 'Individual Student',
+      icon: <GraduationCap className="w-[18px] h-[18px]" />,
       iconColorClass: 'text-[#EA580C] dark:text-[#FB923C]',
     },
     {
       id: 'tutor',
-      title: 'I am an instructor applying to teach',
-      subtitle: 'Apply to mentor learners and partner schools worldwide.',
-      icon: <Presentation className="w-5 h-5" />,
-      iconColorClass: 'text-[#1E293B] dark:text-slate-300',
+      title: 'Staff or Tutor',
+      icon: <Presentation className="w-[18px] h-[18px]" />,
+      iconColorClass: 'text-slate-700 dark:text-slate-300',
     },
   ];
 
@@ -1063,7 +1059,7 @@ const Register: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="space-y-3.5" role="radiogroup" aria-label="Account type">
+                <div className="space-y-1.5" role="radiogroup" aria-label="Account type">
                   {roleOptions.map((opt) => {
                     const selected = mode === opt.id;
                     return (
@@ -1077,32 +1073,33 @@ const Register: React.FC = () => {
                           setError('');
                         }}
                         onDoubleClick={() => handleSelectRole(opt.id)}
-                        className={`w-full text-left flex items-center gap-3.5 px-4 sm:px-5 py-4 rounded-2xl border transition-all cursor-pointer ${
-                          selected
-                            ? 'border-[#DC2626] bg-red-50/75 dark:bg-red-950/25 ring-1 ring-[#DC2626]/20 shadow-xs'
-                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 hover:border-slate-300 dark:hover:border-slate-700'
-                        }`}
+                        className="group w-full text-left flex items-center gap-3.5 px-2 py-3 rounded-xl bg-transparent border-0 transition-colors cursor-pointer hover:bg-slate-100/60 dark:hover:bg-white/[0.04] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]/40"
                       >
                         <span
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-all duration-150 ${
                             selected
-                              ? 'border-[#DC2626] bg-[#DC2626]'
-                              : 'border-slate-300 dark:border-slate-600 bg-transparent'
+                              ? 'border-[#DC2626] bg-[#DC2626] shadow-xs shadow-red-600/30 scale-105'
+                              : 'border-slate-300 dark:border-slate-600 bg-transparent group-hover:border-slate-400 dark:group-hover:border-slate-500'
                           }`}
                         >
                           {selected && <span className="h-2 w-2 rounded-full bg-white" />}
                         </span>
-                        <span className={`shrink-0 ${opt.iconColorClass}`}>
+                        <span
+                          className={`shrink-0 transition-opacity ${
+                            selected ? opt.iconColorClass : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300'
+                          }`}
+                        >
                           {opt.icon}
                         </span>
-                        <div className="min-w-0 flex-1">
-                          <span className="block text-[14px] sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug">
-                            {opt.title}
-                          </span>
-                          <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                            {opt.subtitle}
-                          </span>
-                        </div>
+                        <span
+                          className={`text-[15px] sm:text-base tracking-tight transition-colors ${
+                            selected
+                              ? 'font-semibold text-slate-950 dark:text-white'
+                              : 'font-medium text-slate-600 dark:text-slate-300 group-hover:text-slate-900 dark:group-hover:text-white'
+                          }`}
+                        >
+                          {opt.title}
+                        </span>
                       </button>
                     );
                   })}
@@ -1903,25 +1900,8 @@ const Register: React.FC = () => {
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
 
-        {/* Subtle Top & Bottom Depth Vignette */}
-        <div className="absolute inset-0 bg-gradient-to-b from-[#0B1120]/45 via-transparent to-[#0B1120]/85 pointer-events-none" />
-
-        {/* Subtle Brand Caption & Real Logo Badge */}
-        <div className="relative z-20 mt-auto pl-20 xl:pl-24 pr-10 pb-10 max-w-xl">
-          <div className="inline-flex items-center gap-2.5 mb-3">
-            <img
-              src="/logo.png"
-              alt="Jaystarbliss Studios"
-              className="w-7 h-7 object-contain"
-            />
-            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-red-300">
-              Digital Literacy for All Ages
-            </span>
-          </div>
-          <h2 className="text-xl xl:text-2xl font-semibold text-white tracking-tight leading-snug">
-            Building a lasting digital foundation for kids and adults worldwide.
-          </h2>
-        </div>
+        {/* Subtle Top Gradient for Sign-in Button Legibility */}
+        <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#0B1120]/45 to-transparent pointer-events-none" />
 
         {/* Bottom-Right Brand Crimson Wave Accent */}
         <svg

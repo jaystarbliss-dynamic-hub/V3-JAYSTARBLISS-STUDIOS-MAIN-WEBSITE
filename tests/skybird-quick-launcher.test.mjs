@@ -12,12 +12,17 @@ import {
   snapLauncherPosition,
 } from '../src/services/skybirdLauncherCore.ts';
 
-test('Skybird route eligibility allows public and student/parent/tutor portals and excludes Coding Lab, auth, admin, and exams', () => {
+test('Skybird route eligibility allows public and student/tutor portals and excludes Coding Lab, auth, parent, school, admin, and exams', () => {
   assert.equal(isSkybirdRouteEligible('/'), true);
   assert.equal(isSkybirdRouteEligible('/programs'), true);
   assert.equal(isSkybirdRouteEligible('/portal/student'), true);
-  assert.equal(isSkybirdRouteEligible('/portal/parent'), true);
   assert.equal(isSkybirdRouteEligible('/portal/staff'), true);
+
+  assert.equal(isSkybirdRouteEligible('/portal/parent'), false);
+  assert.equal(isSkybirdRouteEligible('/portal/parent/learning-tracks'), false);
+  assert.equal(isSkybirdRouteEligible('/portal/school'), false);
+  assert.equal(isSkybirdRouteEligible('/portal/school/roster'), false);
+  assert.equal(isSkybirdRouteEligible('/portal/school-admin'), false);
 
   assert.equal(isSkybirdRouteEligible('/coding-lab'), false);
   assert.equal(isSkybirdRouteEligible('/coding-lab/play'), false);

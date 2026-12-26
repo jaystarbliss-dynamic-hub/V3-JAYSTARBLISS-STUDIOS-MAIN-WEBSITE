@@ -1547,7 +1547,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
           <tr>
             <td align="center" style="font-size:12px;line-height:1.65;color:#64748B;text-align:center;">
-              <strong style="color:#0F172A;font-weight:600;">Jaystarbliss Studios</strong> &middot; Digital Literacy for All Ages &middot; Global Learning (HQ: Lagos, Nigeria)<br/>
+              <strong style="color:#0F172A;font-weight:600;">Jaystarbliss Studios</strong> &middot; Digital Literacy for All Ages<br/>
               <a href="${escapeEmailHtml(publicAppUrl)}" style="color:#475569;text-decoration:none;">${escapeEmailHtml(publicAppUrl.replace(/^https?:\/\//, ""))}</a>
               &middot; <a href="mailto:${escapeEmailHtml(supportEmail)}" style="color:#475569;text-decoration:none;">${escapeEmailHtml(supportEmail)}</a>${unsubscribeHtml}<br/>
               <span style="color:#94A3B8;font-size:11px;">&copy; ${year} Jaystarbliss Studios. All rights reserved.</span>
