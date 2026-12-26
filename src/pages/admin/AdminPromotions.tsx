@@ -52,20 +52,7 @@ import {
   type PopupFrequency,
 } from '../../lib/promotions';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
-
-const INTERNAL_PAGE_OPTIONS = [
-  { value: '/', label: 'Home (/)' },
-  { value: '/about', label: 'About Jaystarbliss (/about)' },
-  { value: '/programs', label: 'Programmes Overview (/programs)' },
-  { value: '/programs?tab=catalog', label: 'All Programme Catalogue (/programs?tab=catalog)' },
-  { value: '/services', label: 'Digital Services (/services)' },
-  { value: '/resources', label: 'Learning Resources (/resources)' },
-  { value: '/tutors', label: 'Find a Tutor (/tutors)' },
-  { value: '/school-partnership', label: 'School Partnerships (/school-partnership)' },
-  { value: '/register', label: 'Registration (/register)' },
-  { value: '/portal/student', label: 'Student Portal (/portal/student)' },
-  { value: '/contact', label: 'Contact Us (/contact)' },
-];
+import { SITE_ROUTE_GROUPS, isKnownSiteRoute } from '../../lib/siteRoutes';
 
 const STATUS_STYLE: Record<PromotionStatus, string> = {
   ACTIVE:
@@ -944,21 +931,21 @@ export const AdminPromotions: React.FC = () => {
                 {draft.ctaTargetType === 'INTERNAL_PAGE' && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Select Internal Website Page *
+                      Select Website Page *
                     </label>
                     <select
-                      value={
-                        INTERNAL_PAGE_OPTIONS.some((o) => o.value === draft.internalPath)
-                          ? draft.internalPath
-                          : '/programs'
-                      }
+                      value={isKnownSiteRoute(draft.internalPath) ? draft.internalPath : '/programs'}
                       onChange={(e) => setDraft({ ...draft, internalPath: e.target.value })}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
                     >
-                      {INTERNAL_PAGE_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
+                      {SITE_ROUTE_GROUPS.map((group) => (
+                        <optgroup key={group.id} label={group.label}>
+                          {group.routes.map((route) => (
+                            <option key={route.path} value={route.path}>
+                              {route.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                   </div>

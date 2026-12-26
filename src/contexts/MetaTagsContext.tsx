@@ -22,27 +22,27 @@ interface MetaTagsContextType {
 const BRAND_NAME = 'Jaystarbliss Studios';
 const BASE_PRODUCTION_URL = 'https://jaystarblissstudios.com';
 const DEFAULT_IMAGE = `${BASE_PRODUCTION_URL}/favicon.png`;
-const DEFAULT_DESCRIPTION = 'Jaystarbliss Studios is a modern technology, creative and educational studio in Lagos, Nigeria. We teach practical skills, build scalable software, and engineer digital solutions.';
-const DEFAULT_KEYWORDS = 'Jaystarbliss Studios, coding for kids Lagos, tech education Nigeria, web development Lagos, programming courses Nigeria, robotics for kids, software development, creative digital solutions, coding academy Nigeria';
+const DEFAULT_DESCRIPTION = 'Jaystarbliss Studios delivers Digital Literacy for all ages—building a strong digital foundation for kids and adults worldwide, with a specialization in kids. Headquartered in Lagos, Nigeria.';
+const DEFAULT_KEYWORDS = 'Jaystarbliss Studios, digital literacy for all ages, digital literacy for kids, coding for kids worldwide, digital foundation for kids and adults, robotics for kids, software development, creative digital skills, Lagos Nigeria HQ';
 
 // Comprehensive default route metadata map
 const ROUTE_META_MAP: Record<string, MetaData> = {
   '/': {
     title: `${BRAND_NAME} | Learn. Build. Create. Grow.`,
-    description: 'Jaystarbliss Studios is a modern technology, creative and educational studio in Lagos, Nigeria. We teach practical skills, build scalable software, and engineer digital solutions.',
+    description: 'Jaystarbliss Studios delivers Digital Literacy for all ages—building a strong digital foundation for kids and adults worldwide, with a specialization in kids. Headquartered in Lagos, Nigeria.',
     keywords: DEFAULT_KEYWORDS,
     type: 'website'
   },
   '/about': {
     title: `${BRAND_NAME} | About Us & Mission`,
-    description: 'Learn about Jaystarbliss Studios, our journey, visionary leadership, and commitment to transforming tech education and enterprise solutions across Africa.',
-    keywords: 'about Jaystarbliss Studios, tech education mission, Lagos coding academy, technology educators Nigeria',
+    description: 'Learn about Jaystarbliss Studios, our global mission to build strong digital literacy foundations for kids and adults anywhere in the world, from our headquarters in Lagos, Nigeria.',
+    keywords: 'about Jaystarbliss Studios, digital literacy mission, global kids coding academy, digital foundation educators',
     type: 'website'
   },
   '/programs': {
-    title: `${BRAND_NAME} | Tech, Coding & Robotics Programs`,
-    description: 'Explore comprehensive coding, robotics, creative arts, and academic excellence courses for kids, teens, and young professionals in Lagos.',
-    keywords: 'coding courses kids Lagos, Python classes, Scratch programming, robotics workshop, web development curriculum',
+    title: `${BRAND_NAME} | Digital Literacy, Coding & Creative Programs`,
+    description: 'Explore structured digital literacy, coding, robotics, creative arts, and academic foundations for kids, teens, and adults anywhere in the world.',
+    keywords: 'digital literacy courses for kids, online coding classes worldwide, Python classes, Scratch programming, robotics workshop, web development curriculum',
     type: 'website'
   },
   '/services': {

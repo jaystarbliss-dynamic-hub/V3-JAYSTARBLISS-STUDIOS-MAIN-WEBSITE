@@ -10,6 +10,7 @@ import {
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
+import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
 import {
   CANONICAL_CLASSES,
   normalizeSchoolProgrammeRecord,
@@ -1215,14 +1216,18 @@ const AdminInquiries: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label className="block text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">
-                        Action Button URL (Optional)
+                        Action Button Page (Optional)
                       </label>
-                      <input
-                        type="url"
+                      <SiteRouteSelect
                         value={emailDraft.actionUrl}
-                        onChange={e => setEmailDraft({ ...emailDraft, actionUrl: e.target.value })}
+                        onChange={(nextUrl) =>
+                          setEmailDraft({ ...emailDraft, actionUrl: nextUrl })
+                        }
+                        allowEmpty
+                        allowCustom
+                        emptyLabel="— No action button link —"
                         placeholder="https://jaystarblissstudios.com/..."
-                        className={inputClass}
+                        className={`${inputClass} pl-9`}
                       />
                     </div>
                     <div>

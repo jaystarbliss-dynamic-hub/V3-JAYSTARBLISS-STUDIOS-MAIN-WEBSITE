@@ -208,7 +208,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
               setCurrentPage(1);
             }}
             placeholder="Search programmes..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 shadow-2xs focus:outline-none focus:border-slate-400"
+            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 shadow-2xs focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
           />
         </div>
 
@@ -233,7 +233,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${
                   active
                     ? 'bg-[#B91C1C] text-white shadow-2xs'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                 }`}
               >
                 {pill.label}
@@ -244,7 +244,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
 
         {/* Status sub-tabs on Mobile */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 text-[11px] font-semibold">
+          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-[11px] font-semibold">
             {(
               [
                 { id: 'ALL', label: 'All' },
@@ -262,8 +262,8 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded-md transition-colors ${
                   statusFilter === st.id
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {st.label}
@@ -285,9 +285,9 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
       {/* ===================================================================== */}
       {/* DESKTOP CATALOGUE CONTAINER (Matches Image 3 Top-Left Pixel-for-Pixel)*/}
       {/* ===================================================================== */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-2xs overflow-hidden">
         {/* Single-Row Filter Bar (Desktop) */}
-        <div className="hidden md:flex items-center justify-between gap-3 p-4 border-b border-slate-100 bg-slate-50/50">
+        <div className="hidden md:flex items-center justify-between gap-3 p-4 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-800/40">
           {/* Search Input */}
           <div className="relative flex-1 max-w-xs">
             <Search
@@ -302,7 +302,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 setCurrentPage(1);
               }}
               placeholder="Search programmes..."
-              className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-white border border-slate-200/90 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-400 transition-colors"
+              className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 transition-colors"
             />
           </div>
 
@@ -316,7 +316,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 setCategoryFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-400 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 cursor-pointer"
             >
               <option value="ALL">All Categories</option>
               {CATEGORY_OPTIONS.map((cat) => (
@@ -334,7 +334,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 setRootFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-400 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 cursor-pointer"
             >
               <option value="ALL">All Roots</option>
               {PRIMARY_PROGRAM_ROOTS.map((r) => (
@@ -353,7 +353,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 setStatusFilter(e.target.value as any);
                 setCurrentPage(1);
               }}
-              className="px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-400 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 cursor-pointer"
             >
               <option value="ALL">All Statuses</option>
               <option value="PUBLISHED">Published</option>
@@ -369,7 +369,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                 setNodeTypeFilter(e.target.value as any);
                 setCurrentPage(1);
               }}
-              className="px-3 py-2 rounded-xl bg-white border border-slate-200/90 text-xs font-semibold text-slate-700 focus:outline-none focus:border-slate-400 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500 cursor-pointer"
             >
               <option value="ALL">All Types</option>
               <option value="ENROLLABLE">Enrollable</option>
@@ -383,8 +383,8 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
               onClick={() => setShowMoreFilters((prev) => !prev)}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                 showMoreFilters || deliveryFilter !== 'ALL' || audienceFilter !== 'ALL'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200/90 hover:bg-slate-50'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-900 dark:border-white'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
               }`}
             >
               <SlidersHorizontal size={13} />
@@ -395,7 +395,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
               <button
                 type="button"
                 onClick={resetFilters}
-                className="px-2.5 py-2 text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
+                className="px-2.5 py-2 text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:underline cursor-pointer"
               >
                 Reset
               </button>
@@ -405,16 +405,16 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
 
         {/* Collapsible Secondary Filter Bar (Delivery & Target Audience) */}
         {showMoreFilters && (
-          <div className="hidden md:flex items-center gap-4 px-4 py-3 bg-slate-50 border-b border-slate-200/80 text-xs">
+          <div className="hidden md:flex items-center gap-4 px-4 py-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800/90 text-xs">
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-600">Delivery Format:</span>
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Delivery Format:</span>
               <select
                 value={deliveryFilter}
                 onChange={(e) => {
                   setDeliveryFilter(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800"
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-800 dark:text-slate-100"
               >
                 <option value="ALL">All Delivery Formats</option>
                 {DELIVERY_FORMAT_OPTIONS.map((d) => (
@@ -426,14 +426,14 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-600">Target Audience:</span>
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Target Audience:</span>
               <select
                 value={audienceFilter}
                 onChange={(e) => {
                   setAudienceFilter(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-medium text-slate-800"
+                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-800 dark:text-slate-100"
               >
                 <option value="ALL">All Audiences</option>
                 {TARGET_AUDIENCE_OPTIONS.map((a) => (
@@ -449,16 +449,16 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
         {/* Empty State */}
         {filteredPrograms.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <p className="text-sm font-bold text-slate-900">
+            <p className="text-sm font-bold text-slate-900 dark:text-white">
               No programmes match your current filters
             </p>
-            <p className="text-xs text-slate-500 max-w-md mx-auto">
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
               Try clearing your search query or resetting the category, root, or status filters.
             </p>
             <button
               type="button"
               onClick={resetFilters}
-              className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-semibold hover:bg-slate-800 dark:hover:bg-slate-200"
             >
               Reset All Filters
             </button>
@@ -469,7 +469,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200/80 text-xs font-bold text-slate-700 bg-white">
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800/90 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900">
                     <th className="py-3.5 pl-5 pr-3">Programme</th>
                     <th className="py-3.5 px-3">Category</th>
                     <th className="py-3.5 px-3">Parent</th>
@@ -480,7 +480,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                     <th className="py-3.5 pl-3 pr-5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs sm:text-[13px]">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs sm:text-[13px]">
                   {paginatedPrograms.map((prog) => {
                     const parentProg = prog.parentProgramId
                       ? programsMap.get(prog.parentProgramId)
@@ -497,12 +497,12 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                       <tr
                         key={prog.id}
                         onClick={() => setQuickInspectProgram(prog)}
-                        className="hover:bg-slate-50/90 transition-colors cursor-pointer group"
+                        className="hover:bg-slate-50/90 dark:hover:bg-slate-800/70 transition-colors cursor-pointer group"
                       >
                         {/* Programme with 48x36px Rounded Cover Thumbnail */}
                         <td className="py-3.5 pl-5 pr-3">
                           <div className="flex items-center gap-3.5">
-                            <div className="w-12 h-9 rounded-lg overflow-hidden bg-slate-100 border border-slate-200/80 shrink-0 shadow-2xs">
+                            <div className="w-12 h-9 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-800/90 shrink-0 shadow-2xs">
                               <img
                                 src={coverUrl}
                                 alt={prog.title}
@@ -511,7 +511,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                               />
                             </div>
                             <div className="min-w-0">
-                              <div className="font-bold text-slate-900 group-hover:text-[#B91C1C] transition-colors truncate">
+                              <div className="font-bold text-slate-900 dark:text-white group-hover:text-[#B91C1C] transition-colors truncate">
                                 {prog.title}
                               </div>
                               <div className="text-[11px] text-slate-400 truncate max-w-[240px]">
@@ -521,7 +521,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                   : `${prog.curriculum?.length || 4} modules`}
                               </div>
                               {(prog.hasCodingLab || prog.hasEdclub || prog.hasLiveClasses) && (
-                                <p className="mt-0.5 text-[11px] font-medium text-slate-500 truncate max-w-[260px]">
+                                <p className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
                                   {[
                                     prog.hasCodingLab ? 'Coding Lab' : null,
                                     prog.hasEdclub ? 'EdClub' : null,
@@ -536,42 +536,42 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                         </td>
 
                         {/* Category */}
-                        <td className="py-3.5 px-3 text-slate-600 font-medium whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
                           {getShortCategoryLabel(prog.categoryId)}
                         </td>
 
                         {/* Parent */}
-                        <td className="py-3.5 px-3 text-slate-700 font-medium whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-slate-700 dark:text-slate-200 font-medium whitespace-nowrap">
                           {prog.isUnassigned ? (
-                            <span className="text-amber-700 font-semibold">Unassigned</span>
+                            <span className="text-amber-700 dark:text-amber-300 font-semibold">Unassigned</span>
                           ) : (
                             parentLabel
                           )}
                         </td>
 
                         {/* Type */}
-                        <td className="py-3.5 px-3 text-slate-600 font-medium whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
                           {NODE_TYPE_META[prog.nodeType]?.badgeLabel || 'Enrollable'}
                         </td>
 
                         {/* Delivery */}
-                        <td className="py-3.5 px-3 text-slate-600 font-medium whitespace-nowrap">
+                        <td className="py-3.5 px-3 text-slate-600 dark:text-slate-300 font-medium whitespace-nowrap">
                           {getDeliveryFormatLabel(prog.deliveryFormat)}
                         </td>
 
                         {/* Price */}
-                        <td className="py-3.5 px-3 font-bold text-slate-900 font-mono tabular-nums whitespace-nowrap">
+                        <td className="py-3.5 px-3 font-bold text-slate-900 dark:text-white font-mono tabular-nums whitespace-nowrap">
                           {formatPriceWithCycle(prog)}
                         </td>
 
                         {/* Status Pill */}
                         <td className="py-3.5 px-3 whitespace-nowrap">
                           {prog.isArchived ? (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800">
                               Archived
                             </span>
                           ) : !prog.isPublished ? (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
                               Draft
                             </span>
                           ) : (() => {
@@ -598,7 +598,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                               setOpenMenuId((prev) => (prev === prog.id ? null : prog.id))
                             }
                             aria-label={`Actions for ${prog.title}`}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                           >
                             <MoreVertical size={16} />
                           </button>
@@ -609,14 +609,14 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                 className="fixed inset-0 z-30"
                                 onClick={() => setOpenMenuId(null)}
                               />
-                              <div className="absolute right-5 top-11 z-40 w-48 bg-white border border-slate-200 rounded-xl shadow-lg py-1.5 text-left text-xs font-medium text-slate-700">
+                              <div className="absolute right-5 top-11 z-40 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setOpenMenuId(null);
                                     onInspectInHierarchy(prog);
                                   }}
-                                  className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                 >
                                   <FolderTree size={14} className="text-slate-400" />
                                   <span>Inspect in Hierarchy</span>
@@ -627,7 +627,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                     setOpenMenuId(null);
                                     onEditProgram(prog);
                                   }}
-                                  className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                 >
                                   <Edit3 size={14} className="text-slate-400" />
                                   <span>Edit Programme</span>
@@ -638,7 +638,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                     setOpenMenuId(null);
                                     onOpenCurriculum(prog);
                                   }}
-                                  className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                 >
                                   <BookOpen size={14} className="text-slate-400" />
                                   <span>Curriculum Builder</span>
@@ -650,7 +650,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                       setOpenMenuId(null);
                                       onTogglePause(prog);
                                     }}
-                                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                    className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                   >
                                     {prog.isPaused ? (
                                       <>
@@ -672,7 +672,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                       setOpenMenuId(null);
                                       onCreateNew(prog.id);
                                     }}
-                                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                    className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                   >
                                     <Plus size={14} className="text-slate-400" />
                                     <span>Add Child Programme</span>
@@ -685,7 +685,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                       setOpenMenuId(null);
                                       onMoveProgram(prog);
                                     }}
-                                    className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                    className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                   >
                                     <Move size={14} className="text-slate-400" />
                                     <span>Move Branch</span>
@@ -697,7 +697,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                     setOpenMenuId(null);
                                     onRenameProgram(prog);
                                   }}
-                                  className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                 >
                                   <Edit3 size={14} className="text-slate-400" />
                                   <span>Quick Rename</span>
@@ -708,7 +708,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                     setOpenMenuId(null);
                                     onTogglePublish(prog);
                                   }}
-                                  className="w-full px-3.5 py-2 hover:bg-slate-50 flex items-center gap-2.5 text-slate-800"
+                                  className="w-full px-3.5 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2.5 text-slate-800 dark:text-slate-100"
                                 >
                                   <CheckCircle2 size={14} className="text-slate-400" />
                                   <span>
@@ -716,7 +716,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                   </span>
                                 </button>
                                 {!prog.isPrimaryRoot && (
-                                  <div className="border-t border-slate-100 mt-1 pt-1">
+                                  <div className="border-t border-slate-100 dark:border-slate-800/80 mt-1 pt-1">
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -724,7 +724,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                                         onRequestArchiveToggle(prog);
                                       }}
                                       className={`w-full px-3.5 py-2 hover:bg-red-50 flex items-center gap-2.5 ${
-                                        prog.isArchived ? 'text-emerald-700' : 'text-[#B91C1C]'
+                                        prog.isArchived ? 'text-emerald-700 dark:text-emerald-300' : 'text-[#B91C1C] dark:text-red-400'
                                       }`}
                                     >
                                       {prog.isArchived ? (
@@ -753,54 +753,54 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
             </div>
 
             {/* Mobile Programme Cards (Matches Image 2 & Image 3 Mobile Mockup!) */}
-            <div className="md:hidden divide-y divide-slate-100">
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
               {paginatedPrograms.map((prog) => {
                 const coverUrl = getProgramCoverImage(prog);
                 return (
                   <div
                     key={prog.id}
-                    className="p-4 flex flex-col gap-3 hover:bg-slate-50/70 transition-colors"
+                    className="p-4 flex flex-col gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition-colors"
                   >
                     <div className="flex items-start gap-3.5">
                       <img
                         src={coverUrl}
                         alt={prog.title}
-                        className="w-20 h-16 rounded-xl object-cover border border-slate-200 shrink-0"
+                        className="w-20 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-800 shrink-0"
                         loading="lazy"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="font-bold text-sm text-slate-900 leading-snug">
+                          <h3 className="font-bold text-sm text-slate-900 dark:text-white leading-snug">
                             {prog.title}
                           </h3>
                           {prog.isPublished ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 shrink-0">
                               Published
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/35 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 shrink-0">
                               Draft
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-1">
                           {prog.shortDescription ||
                             `${getShortCategoryLabel(prog.categoryId)} • ${prog.duration || '8 weeks'}`}
                         </p>
-                        <div className="font-extrabold text-xs text-slate-900 mt-1.5 font-mono">
+                        <div className="font-extrabold text-xs text-slate-900 dark:text-white mt-1.5 font-mono">
                           {formatPriceWithCycle(prog)}
                         </div>
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-slate-500">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         {getShortCategoryLabel(prog.categoryId)} • {prog.duration || '8 weeks'}
                       </span>
                       <button
                         type="button"
                         onClick={() => onInspectInHierarchy(prog)}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-[#B91C1C] hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-bold text-[#B91C1C] dark:text-red-400 hover:underline"
                       >
                         <span>View Details</span>
                         <ArrowRight size={13} />
@@ -812,14 +812,14 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
             </div>
 
             {/* Bottom Pagination Footer (Matches Image 3 Top-Left `< < 1 2 3 ... > >`) */}
-            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/40 dark:bg-slate-800/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-300">
               <div>
                 Showing{' '}
-                <span className="font-bold text-slate-900">
+                <span className="font-bold text-slate-900 dark:text-white">
                   {(safePage - 1) * pageSize + 1}–
                   {Math.min(safePage * pageSize, filteredPrograms.length)}
                 </span>{' '}
-                of <span className="font-bold text-slate-900">{filteredPrograms.length}</span>{' '}
+                of <span className="font-bold text-slate-900 dark:text-white">{filteredPrograms.length}</span>{' '}
                 programmes
               </div>
 
@@ -828,7 +828,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage(1)}
-                  className="w-7 h-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 disabled:opacity-40 cursor-pointer"
                   aria-label="First page"
                 >
                   <ChevronsLeft size={13} />
@@ -837,7 +837,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="w-7 h-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 disabled:opacity-40 cursor-pointer"
                   aria-label="Previous page"
                 >
                   <ChevronLeft size={13} />
@@ -851,7 +851,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                     className={`w-7 h-7 rounded-lg text-xs font-bold tabular-nums transition-colors cursor-pointer ${
                       pageNum === safePage
                         ? 'bg-[#B91C1C] text-white shadow-2xs'
-                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                     }`}
                   >
                     {pageNum}
@@ -862,7 +862,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="w-7 h-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 disabled:opacity-40 cursor-pointer"
                   aria-label="Next page"
                 >
                   <ChevronRight size={13} />
@@ -871,7 +871,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setCurrentPage(totalPages)}
-                  className="w-7 h-7 rounded-lg border border-slate-200 bg-white flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 disabled:opacity-40 cursor-pointer"
                   aria-label="Last page"
                 >
                   <ChevronsRight size={13} />
@@ -885,24 +885,24 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
       {/* Quick Programme Details Modal when clicking a row */}
       {quickInspectProgram && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden">
-            <div className="p-5 border-b border-slate-100 flex items-start justify-between gap-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden">
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800/80 flex items-start justify-between gap-4">
               <div className="flex items-center gap-3.5">
                 <img
                   src={getProgramCoverImage(quickInspectProgram)}
                   alt={quickInspectProgram.title}
-                  className="w-16 h-12 rounded-xl object-cover border border-slate-200"
+                  className="w-16 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-800"
                 />
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-slate-900">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       {quickInspectProgram.title}
                     </h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60">
                       {quickInspectProgram.isPublished ? 'Published' : 'Draft'}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {getShortCategoryLabel(quickInspectProgram.categoryId)} •{' '}
                     {NODE_TYPE_META[quickInspectProgram.nodeType]?.label}
                   </p>
@@ -911,39 +911,39 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
               <button
                 type="button"
                 onClick={() => setQuickInspectProgram(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X size={18} />
               </button>
             </div>
 
             <div className="p-5 space-y-4 text-xs">
-              <p className="text-slate-600 leading-relaxed">
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
                 {quickInspectProgram.fullDescription || quickInspectProgram.shortDescription}
               </p>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800/80">
                 <div>
                   <span className="text-slate-400 block text-[11px]">Price</span>
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-slate-900 dark:text-white">
                     {formatPriceWithCycle(quickInspectProgram)}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Delivery</span>
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-slate-900 dark:text-white">
                     {getDeliveryFormatLabel(quickInspectProgram.deliveryFormat)}
                   </span>
                 </div>
                 <div>
                   <span className="text-slate-400 block text-[11px]">Duration</span>
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-slate-900 dark:text-white">
                     {quickInspectProgram.duration || '12 Weeks'}
                   </span>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                 <button
                   type="button"
                   onClick={() => {
@@ -951,7 +951,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                     setQuickInspectProgram(null);
                     onInspectInHierarchy(target);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 >
                   <Eye size={14} />
                   <span>Open in Hierarchy</span>
@@ -963,7 +963,7 @@ export const ProgrammeCatalogueView: React.FC<ProgrammeCatalogueViewProps> = ({
                     setQuickInspectProgram(null);
                     onOpenCurriculum(target);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 font-semibold hover:bg-slate-50"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 >
                   <BookOpen size={14} />
                   <span>Curriculum Builder</span>

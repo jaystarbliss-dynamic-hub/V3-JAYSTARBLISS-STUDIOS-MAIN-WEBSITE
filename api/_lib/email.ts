@@ -2712,10 +2712,10 @@ export async function sendNewsletterWelcomeEmail(params: {
     heroImageUrl: resolvedTpl.heroImageUrl,
     heroImageAlt: resolvedTpl.heroImageAlt,
     accentColor: resolvedTpl.accentColor || "#B91C1C",
-    previewText: "Thank you for subscribing to Jaystarbliss Studios news and STEM updates.",
+    previewText: "Thank you for subscribing to Jaystarbliss Studios digital literacy news and studio updates.",
     greeting: params.name ? `Hello ${params.name},` : "Hello,",
     messageLines: [
-      "Thank you for subscribing to Jaystarbliss Studios updates! You will receive curated announcements on upcoming cohorts, coding workshops, and digital innovation programmes.",
+      "Thank you for subscribing to Jaystarbliss Studios updates! You will receive curated announcements on upcoming cohorts, coding workshops, and digital literacy programmes for learners of all ages worldwide.",
       "You can opt out at any time using the link below.",
     ],
     cta: params.unsubscribeUrl

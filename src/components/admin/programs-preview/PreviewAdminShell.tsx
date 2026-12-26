@@ -96,12 +96,12 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
     <div className="flex-1 flex flex-col min-w-0">
       {/* Top Search & Utility Bar (Only shown when standalone preview, since AdminLayout has its own topbar) */}
       {!embeddedInAdminLayout && (
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 flex-1 max-w-md">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100"
+              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               aria-label="Open navigation drawer"
             >
               <Menu size={20} />
@@ -116,7 +116,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
                 value={globalSearchQuery}
                 onChange={(e) => onGlobalSearchChange?.(e.target.value)}
                 placeholder="Search anything..."
-                className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-100/90 border border-transparent text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-slate-300 focus:outline-none transition-all"
+                className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-100/90 dark:bg-slate-800 border border-transparent text-xs sm:text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:bg-white dark:focus:bg-slate-900 focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none transition-all"
               />
             </div>
           </div>
@@ -124,7 +124,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
           <div className="flex items-center gap-3 sm:gap-4">
             <button
               type="button"
-              className="relative p-2 rounded-full text-slate-500 hover:bg-slate-100 transition-colors"
+              className="relative p-2 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label="Notifications"
             >
               <Bell size={18} />
@@ -133,11 +133,11 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
               )}
             </button>
 
-            <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200">
-              <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-900 font-bold text-xs flex items-center justify-center">
+            <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200 dark:border-slate-800">
+              <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 font-bold text-xs flex items-center justify-center">
                 SA
               </div>
-              <span className="hidden sm:inline text-xs font-semibold text-slate-800">
+              <span className="hidden sm:inline text-xs font-semibold text-slate-800 dark:text-slate-100">
                 Super Admin
               </span>
               <ChevronDown size={14} className="text-slate-400 hidden sm:inline" />
@@ -158,7 +158,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
         {breadcrumbs && breadcrumbs.length > 0 && (
           <nav
             aria-label="Breadcrumb"
-            className="flex items-center flex-wrap gap-1.5 text-xs font-medium text-slate-500"
+            className="flex items-center flex-wrap gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400"
           >
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
@@ -169,12 +169,12 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
                     <button
                       type="button"
                       onClick={crumb.onClick}
-                      className="text-slate-500 hover:text-slate-900 transition-colors"
+                      className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                     >
                       {crumb.label}
                     </button>
                   ) : (
-                    <span className={isLast ? 'text-slate-900 font-bold' : 'text-slate-500'}>
+                    <span className={isLast ? 'text-slate-900 dark:text-white font-bold' : 'text-slate-500 dark:text-slate-400'}>
                       {crumb.label}
                     </span>
                   )}
@@ -187,10 +187,10 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
         {/* Title Row + Primary Action Button */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               {headerTitle || 'Programs & Courses'}
             </h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
               {headerSubtitle || 'Manage all learning programmes, courses and curriculum'}
             </p>
           </div>
@@ -226,7 +226,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
         </div>
 
         {/* Horizontal Underline Navigation Tabs (Exactly matching Image 3 Top-Left) */}
-        <div className="border-b border-slate-200 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar">
+        <div className="border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar">
           <nav aria-label="Programs and courses views" className="flex items-center gap-6 sm:gap-8">
             {WORKSPACE_TABS.map((tab) => {
               const isActive =
@@ -240,8 +240,8 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
                   onClick={() => onSelectSection(tab.id)}
                   className={`relative py-3 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors flex items-center gap-2 cursor-pointer ${
                     isActive
-                      ? 'text-[#B91C1C] font-bold'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'text-[#B91C1C] dark:text-red-400 font-bold'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   <span>{tab.label}</span>
@@ -249,8 +249,8 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
                     <span
                       className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
                         isActive
-                          ? 'bg-red-100 text-[#B91C1C]'
-                          : 'bg-slate-100 text-slate-700'
+                          ? 'bg-red-100 dark:bg-red-950/60 text-[#B91C1C] dark:text-red-400'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
                       }`}
                     >
                       {tab.badge}
@@ -265,7 +265,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
           </nav>
 
           {activeSection === 'editor' && (
-            <span className="text-xs font-semibold text-[#B91C1C] bg-red-50 px-2.5 py-1 rounded-md shrink-0">
+            <span className="text-xs font-semibold text-[#B91C1C] dark:text-red-400 bg-red-50 dark:bg-red-950/35 px-2.5 py-1 rounded-md shrink-0">
               Full Programme Editor Active
             </span>
           )}
@@ -282,7 +282,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex font-sans">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-white flex font-sans">
       {/* Desktop Left Dark Navy Sidebar (Matches Image 2 & Image 3) */}
       <aside className="hidden lg:flex lg:flex-col lg:w-60 bg-[#141C2E] text-white shrink-0 select-none">
         {/* Brand Header */}

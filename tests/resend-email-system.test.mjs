@@ -1128,3 +1128,58 @@ test('Admin Dispatch API: supports list_templates, save_template, set_template_d
   assert.equal(analyticsRes.data.totals.retriedCount, 1);
 });
 
+test('Email Templates: all 21 system templates include HTTPS imagery, centered borderless logo stack, and Digital Literacy positioning', () => {
+  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 21);
+
+  for (const tpl of SYSTEM_EMAIL_TEMPLATES) {
+    assert.ok(
+      tpl.heroImageUrl && tpl.heroImageUrl.startsWith('https://'),
+      `Template ${tpl.id} must define a public HTTPS heroImageUrl`
+    );
+    assert.ok(
+      tpl.heroImageAlt && tpl.heroImageAlt.trim().length > 0,
+      `Template ${tpl.id} must define heroImageAlt`
+    );
+
+    const html = renderJaystarblissEmailHtml({
+      layoutVariant: tpl.layoutVariant,
+      eyebrow: tpl.eyebrow,
+      title: tpl.heading,
+      greeting: tpl.greeting,
+      messageLines: tpl.bodyParagraphs,
+      heroImageUrl: tpl.heroImageUrl,
+      heroImageAlt: tpl.heroImageAlt,
+      highlightBox: tpl.highlightBox,
+      cta: tpl.ctaText && tpl.ctaUrl ? { text: tpl.ctaText, url: tpl.ctaUrl } : undefined,
+      footerNote: tpl.footerNote,
+    });
+
+    // Logo must be centered block-level with NO white border box
+    assert.ok(
+      html.includes('display:block;margin:0 auto 10px auto;'),
+      `Template ${tpl.id} (${tpl.layoutVariant}) must center-stack the logo as first block element`
+    );
+    assert.ok(
+      !html.includes('background-color:#FFFFFF;padding:2px;'),
+      `Template ${tpl.id} (${tpl.layoutVariant}) must not wrap the logo in a white border box`
+    );
+
+    // Hero image must be rendered in ALL layout variants
+    assert.ok(
+      html.includes(tpl.heroImageUrl.replace(/&/g, '&amp;')),
+      `Template ${tpl.id} (${tpl.layoutVariant}) must render its heroImageUrl in HTML`
+    );
+
+    // Outdated positioning must never appear
+    assert.ok(
+      !/Digital Innovation &amp; STEM Education/i.test(html),
+      `Template ${tpl.id} must not include outdated Digital Innovation & STEM Education copy`
+    );
+    assert.ok(
+      html.includes('Digital Literacy for All Ages'),
+      `Template ${tpl.id} footer must reflect Digital Literacy for All Ages`
+    );
+  }
+});
+
+

@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, Save, CheckCircle2, AlertCircle, ExternalLink, Chev
 import { CMS_PAGES, fetchPageSectionOnce, savePageSection } from '../../lib/cms';
 import type { EditablePageConfig } from '../../lib/cms';
 import CloudinaryImageUpload from '../../components/common/CloudinaryImageUpload';
+import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
 
 const SectionField: React.FC<{
   field: EditablePageConfig['sections'][number]['fields'][number];
@@ -28,8 +29,27 @@ const SectionField: React.FC<{
     const listValue = Array.isArray(value) ? value.join('\\n') : String(value ?? '');
     return <div className="col-span-1 md:col-span-2"><label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">{field.label}</label><textarea rows={6} value={listValue} onChange={event => onChange(event.target.value.split(/\\r?\\n/).map(item => item.trim()).filter(Boolean))} placeholder={field.placeholder || 'Enter one item per line'} className={`${base} px-4 py-3 leading-6`} /><p className="mt-1 text-[11px] text-slate-400">One item per line.</p></div>;
   }
-  if (field.type === 'url') {
-    return <div className="col-span-1"><label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">{field.label}</label><input type="url" value={value ?? ''} onChange={event => onChange(event.target.value)} placeholder={field.placeholder || 'https://'} className={`${base} min-h-11 px-4 py-3`} /></div>;
+  const isRouteOrLinkField =
+    field.type === 'route' ||
+    field.type === 'url' ||
+    /(link|url|href|path)$/i.test(field.key);
+  if (isRouteOrLinkField) {
+    return (
+      <div className="col-span-1">
+        <label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+          {field.label}
+        </label>
+        <SiteRouteSelect
+          value={String(value ?? '')}
+          onChange={onChange}
+          allowEmpty
+          allowCustom
+          emptyLabel="— Select destination page —"
+          placeholder={field.placeholder || 'https://... or /custom-path'}
+          className={`${base} min-h-11 pl-9 pr-4 py-3`}
+        />
+      </div>
+    );
   }
   return <div className="col-span-1"><label className="mb-2 block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">{field.label}</label><input type="text" value={value ?? ''} onChange={event => onChange(event.target.value)} placeholder={field.placeholder || `Enter ${field.label.toLowerCase()}`} className={`${base} min-h-11 px-4 py-3`} /></div>;
 };

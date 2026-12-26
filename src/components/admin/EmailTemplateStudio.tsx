@@ -23,6 +23,7 @@ import {
 } from '../../../api/_lib/email-templates';
 import { EmailPreviewFrame } from './EmailPreviewFrame';
 import { EmailMediaPickerModal } from './EmailMediaPickerModal';
+import { SiteRouteSelect } from './SiteRouteSelect';
 
 interface EmailTemplateStudioProps {
   templates: EmailTemplateDefinition[];
@@ -548,15 +549,18 @@ export const EmailTemplateStudio: React.FC<EmailTemplateStudioProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    CTA Destination Path / URL
+                    CTA Destination Page
                   </label>
-                  <input
-                    type="text"
+                  <SiteRouteSelect
                     disabled={isLocked}
                     value={editingTemplate.ctaUrl || ''}
-                    onChange={(e) => setEditingTemplate({ ...editingTemplate, ctaUrl: e.target.value })}
-                    placeholder="/portal"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                    onChange={(nextUrl) =>
+                      setEditingTemplate({ ...editingTemplate, ctaUrl: nextUrl })
+                    }
+                    allowEmpty
+                    allowCustom
+                    emptyLabel="— Choose destination page —"
+                    className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 disabled:opacity-60"
                   />
                 </div>
               </div>

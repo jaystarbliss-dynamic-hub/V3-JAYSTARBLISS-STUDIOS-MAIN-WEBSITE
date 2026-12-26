@@ -17,8 +17,8 @@ const Home: React.FC = () => {
     <MainLayout>
       <SEO 
         title="Learn. Build. Create. Grow." 
-        description="Jaystarbliss Studios empowers the next generation through practical tech education, coding programs for kids, and scalable software solutions in Lagos, Nigeria."
-        keywords="Jaystarbliss Studios, coding for kids, robotics classes Lagos, tech education Nigeria, software development studio"
+        description="Jaystarbliss Studios delivers Digital Literacy for all ages—building a strong digital foundation for kids and adults worldwide, with a specialization in kids. Headquartered in Lagos, Nigeria."
+        keywords="Jaystarbliss Studios, digital literacy for all ages, digital foundation for kids, online coding classes worldwide, robotics for kids, Lagos Nigeria HQ"
         canonical="https://jaystarblissstudios.com/"
       />
       <Hero />

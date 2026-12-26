@@ -249,11 +249,11 @@ export const CURATED_EMAIL_MEDIA_LIBRARY: CuratedEmailMediaAsset[] = [
   },
   {
     id: "media_school_classroom",
-    title: "Partner School STEM Classroom",
+    title: "Partner School Digital Literacy Classroom",
     category: "Classrooms & Schools",
     url: "https://images.pexels.com/photos/8613089/pexels-photo-8613089.jpeg?auto=compress&cs=tinysrgb&w=1200",
     thumbnailUrl: "https://images.pexels.com/photos/8613089/pexels-photo-8613089.jpeg?auto=compress&cs=tinysrgb&w=480",
-    alt: "Students collaborating in a modern classroom environment",
+    alt: "Students collaborating in a modern digital literacy classroom",
     photographer: "Yan Krukau",
     provider: "Pexels",
   },
@@ -308,12 +308,12 @@ export const CURATED_EMAIL_MEDIA_LIBRARY: CuratedEmailMediaAsset[] = [
     provider: "Pexels",
   },
   {
-    id: "media_robotics_stem",
-    title: "Robotics & Hardware Innovation",
+    id: "media_robotics_hardware",
+    title: "Robotics & Creative Technology",
     category: "Technology & Coding",
     url: "https://images.pexels.com/photos/2599244/pexels-photo-2599244.jpeg?auto=compress&cs=tinysrgb&w=1200",
     thumbnailUrl: "https://images.pexels.com/photos/2599244/pexels-photo-2599244.jpeg?auto=compress&cs=tinysrgb&w=480",
-    alt: "Modern STEM and robotics innovation",
+    alt: "Modern digital literacy and robotics learning",
     photographer: "Alex Knight",
     provider: "Pexels",
   },
@@ -325,6 +325,66 @@ export const CURATED_EMAIL_MEDIA_LIBRARY: CuratedEmailMediaAsset[] = [
     thumbnailUrl: "https://images.pexels.com/photos/6694543/pexels-photo-6694543.jpeg?auto=compress&cs=tinysrgb&w=480",
     alt: "Clean desk representing transparent billing and administration",
     photographer: "Tima Miroshnichenko",
+    provider: "Pexels",
+  },
+  {
+    id: "media_billing_calendar",
+    title: "Schedule & Renewal Planning",
+    category: "Billing & Notices",
+    url: "https://images.pexels.com/photos/4386321/pexels-photo-4386321.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/4386321/pexels-photo-4386321.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Clean financial planning and tuition schedule workspace",
+    photographer: "Karolina Grabowska",
+    provider: "Pexels",
+  },
+  {
+    id: "media_payment_receipt",
+    title: "Confirmed Payment & Receipt",
+    category: "Billing & Notices",
+    url: "https://images.pexels.com/photos/4968630/pexels-photo-4968630.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/4968630/pexels-photo-4968630.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Confirmed digital payment and official receipt",
+    photographer: "Karolina Grabowska",
+    provider: "Pexels",
+  },
+  {
+    id: "media_payment_support",
+    title: "Billing Support & Card Review",
+    category: "Billing & Notices",
+    url: "https://images.pexels.com/photos/4386431/pexels-photo-4386431.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/4386431/pexels-photo-4386431.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Reviewing payment details and billing options securely",
+    photographer: "Karolina Grabowska",
+    provider: "Pexels",
+  },
+  {
+    id: "media_student_study",
+    title: "Focused Online Digital Learning",
+    category: "Students & Learning",
+    url: "https://images.pexels.com/photos/4144923/pexels-photo-4144923.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/4144923/pexels-photo-4144923.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Learner focused on online digital literacy coursework",
+    photographer: "Julia M Cameron",
+    provider: "Pexels",
+  },
+  {
+    id: "media_admissions_guidance",
+    title: "Admissions Consultation & Guidance",
+    category: "Admissions & Welcome",
+    url: "https://images.pexels.com/photos/3184465/pexels-photo-3184465.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/3184465/pexels-photo-3184465.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Admissions guidance and learner support team",
+    photographer: "fauxels",
+    provider: "Pexels",
+  },
+  {
+    id: "media_account_security",
+    title: "Protected Account & Security",
+    category: "Technology & Coding",
+    url: "https://images.pexels.com/photos/60504/security-protection-anti-virus-software-60504.jpeg?auto=compress&cs=tinysrgb&w=1200",
+    thumbnailUrl: "https://images.pexels.com/photos/60504/security-protection-anti-virus-software-60504.jpeg?auto=compress&cs=tinysrgb&w=480",
+    alt: "Account security and password protection",
+    photographer: "Pixabay",
     provider: "Pexels",
   },
 ];
@@ -353,7 +413,7 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
     heading: "Thank you for joining Jaystarbliss Studios",
     greeting: "Hello {{recipientName}},",
     bodyParagraphs: [
-      "Welcome to Jaystarbliss Studios. We are delighted to have you join our learning and digital innovation community.",
+      "Welcome to Jaystarbliss Studios. We are delighted to welcome you to our global digital literacy community for kids and adults.",
       "Your portal account has been created successfully. Sign in anytime to explore programmes, follow your onboarding checklist, and connect with our admissions and academic teams.",
     ],
     heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[0].url,
@@ -402,7 +462,7 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       items: [
         { label: "Step 1", value: "Verify your email address and sign in" },
         { label: "Step 2", value: "Add your learner profile in the Parent Portal" },
-        { label: "Step 3", value: "Select a STEM, Coding, or Digital Design track" },
+        { label: "Step 3", value: "Select a Digital Literacy, Coding, or Creative Tech track" },
       ],
     },
     ctaText: "Go to Parent Portal",
@@ -577,6 +637,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Thank you for your interest in Jaystarbliss Studios and for submitting your programme application.",
       "After careful review, we are unable to approve this request at this time. Please review any notes from our Admissions Team or reply directly so we can recommend an alternative track or upcoming cohort.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[16].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[16].alt,
     accentColor: "#334155",
     ctaText: "Explore Available Programmes",
     ctaUrl: "/programs",
@@ -604,6 +666,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "We have recorded a new update on your Jaystarbliss Studios programme enrollment.",
       "Sign in to your portal to view full programme schedules, assigned tutors, and next steps.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[15].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[15].alt,
     accentColor: "#0F172A",
     ctaText: "View Enrollment Details",
     ctaUrl: "/portal",
@@ -633,6 +697,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "This is a courtesy reminder that your upcoming tuition or subscription renewal at Jaystarbliss Studios is scheduled soon.",
       "Completing payment on or before the due date guarantees uninterrupted access to live classes, assignments, and Coding Lab.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[12].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[12].alt,
     accentColor: "#0F172A",
     highlightBox: {
       title: "Billing Summary",
@@ -667,6 +733,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Your scheduled tuition payment for Jaystarbliss Studios is due today.",
       "A 7-day grace period is now active. Please settle your balance before the grace window closes to keep full portal access active without interruption.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[11].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[11].alt,
     accentColor: "#B91C1C",
     ctaText: "Complete Payment Now",
     ctaUrl: "/portal",
@@ -694,6 +762,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Thank you for your payment. Your transaction has been verified and applied to your Jaystarbliss Studios account.",
       "A summary of your payment is included below, and your full receipt archive remains available anytime in your Billing Center.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[13].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[13].alt,
     accentColor: "#15803D",
     ctaText: "View Billing History & Receipts",
     ctaUrl: "/portal",
@@ -721,6 +791,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Your recent payment attempt could not be completed by your bank or card issuer.",
       "Please sign in to your Billing Center to review your payment details and retry so your learning access remains uninterrupted.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[14].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[14].alt,
     accentColor: "#B91C1C",
     ctaText: "Retry Payment in Billing Center",
     ctaUrl: "/portal",
@@ -748,6 +820,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Your Jaystarbliss Studios subscription renewal has been verified and your active access period has been extended.",
       "Thank you for continuing your learning journey with us.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[10].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[10].alt,
     accentColor: "#15803D",
     ctaText: "View Subscription Details",
     ctaUrl: "/portal",
@@ -775,6 +849,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Our records indicate an overdue tuition balance on your Jaystarbliss Studios account.",
       "Please complete payment promptly in your Billing Center to prevent service disruption.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[11].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[11].alt,
     accentColor: "#B91C1C",
     ctaText: "Settle Overdue Balance",
     ctaUrl: "/portal",
@@ -802,6 +878,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Because the billing grace period has expired with an unpaid balance, portal access to classes and assessments has been temporarily restricted.",
       "Full access is restored automatically as soon as payment is verified in your Billing Center.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[14].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[14].alt,
     accentColor: "#991B1B",
     ctaText: "Pay Now & Restore Access",
     ctaUrl: "/portal",
@@ -944,7 +1022,7 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
     layoutVariant: "newsletter_feature",
     recipientTypes: ["All", "Parent", "Student", "School"],
     description:
-      "Minimalistic editorial newsletter for new cohorts, student showcases, STEM workshops, and studio highlights.",
+      "Minimalistic editorial newsletter for new cohorts, student showcases, digital literacy workshops, and studio highlights.",
     status: "PUBLISHED",
     isSystem: true,
     version: 1,
@@ -954,7 +1032,7 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
     heading: "What is new at Jaystarbliss Studios",
     greeting: "Hello {{recipientName}},",
     bodyParagraphs: [
-      "Here is a look at what our learners, tutors, and partner schools have been building across coding, robotics, and creative design.",
+      "Here is a look at what our learners, tutors, and partner schools worldwide have been building across digital literacy, coding, robotics, and creative design.",
       "Explore upcoming cohort openings and community workshops directly on our platform.",
     ],
     heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[6].url,
@@ -976,7 +1054,7 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
     layoutVariant: "transactional_minimal",
     recipientTypes: ["All"],
     description:
-      "Minimalist PaySOS-style transactional security notice for password resets and account verification.",
+      "Minimalist transactional security notice for password resets and account verification.",
     status: "PUBLISHED",
     isSystem: true,
     lockedFromOverride: true,
@@ -991,6 +1069,8 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
       "Click the button below to choose a new password. For your protection, this link expires automatically after use or after 1 hour.",
       "If you did not request this change, you can safely ignore this email — your account remains secure.",
     ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[17].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[17].alt,
     accentColor: "#0F172A",
     ctaText: "Set New Password",
     ctaUrl: "/login",
@@ -1420,13 +1500,54 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
     ? ` &middot; <a href="${escapeEmailHtml(sanitizeEmailActionUrl(input.unsubscribeUrl, publicAppUrl))}" style="color:#64748B;text-decoration:underline;">Manage preferences</a>`
     : "";
 
+  const renderCenteredBrandHeader = (opts: {
+    orgName: string;
+    darkSurface?: boolean;
+    eyebrowColor: string;
+    eyebrowPill?: boolean;
+  }): string => {
+    const titleColor = opts.darkSurface ? "#FFFFFF" : "#0F172A";
+    const eyebrowBlock = opts.eyebrowPill
+      ? `<div style="margin:10px 0 0 0;text-align:center;"><span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:${tone.softBg};border:1px solid ${tone.border};color:${tone.labelColor};font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">${safeEyebrow}</span></div>`
+      : `<div style="margin:6px 0 0 0;font-size:10px;font-weight:700;letter-spacing:0.11em;text-transform:uppercase;color:${opts.eyebrowColor};text-align:center;">${safeEyebrow}</div>`;
+
+    return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+        <tr>
+          <td align="center" style="text-align:center;">
+            <img src="${escapeEmailHtml(logoUrl)}" alt="${escapeEmailHtml(opts.orgName)}" height="46" style="display:block;margin:0 auto 10px auto;height:46px;width:auto;border:0;outline:none;text-decoration:none;" />
+            <div style="margin:0;font-size:16px;font-weight:700;letter-spacing:-0.015em;line-height:1.3;color:${titleColor};text-align:center;">
+              ${escapeEmailHtml(opts.orgName)}
+            </div>
+            ${eyebrowBlock}
+          </td>
+        </tr>
+      </table>`;
+  };
+
+  const renderHeroBannerRow = (heightPx: number, inset: boolean): string => {
+    if (!heroImageUrl) return "";
+    if (inset) {
+      return `<tr>
+          <td style="padding:0 28px 20px 28px;">
+            <img src="${escapeEmailHtml(heroImageUrl)}" alt="${heroImageAlt}" width="544" style="display:block;width:100%;max-width:544px;height:${heightPx}px;object-fit:cover;border-radius:10px;border:0;" />
+          </td>
+        </tr>`;
+    }
+    return `<tr>
+        <td style="padding:0;background-color:#0F172A;">
+          <img src="${escapeEmailHtml(heroImageUrl)}" alt="${heroImageAlt}" width="600" style="display:block;width:100%;max-width:600px;height:${heightPx}px;object-fit:cover;border:0;" />
+        </td>
+      </tr>`;
+  };
+
   const sharedFooter = `
     <tr>
-      <td style="padding:22px 32px 26px 32px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;text-align:left;">
+      <td style="padding:22px 32px 26px 32px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;text-align:center;">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
           <tr>
-            <td style="font-size:12px;line-height:1.6;color:#64748B;">
-              <strong style="color:#0F172A;font-weight:600;">Jaystarbliss Studios</strong> &middot; Digital Innovation &amp; STEM Education<br/>
+            <td align="center" style="font-size:12px;line-height:1.65;color:#64748B;text-align:center;">
+              <strong style="color:#0F172A;font-weight:600;">Jaystarbliss Studios</strong> &middot; Digital Literacy for All Ages &middot; Global Learning (HQ: Lagos, Nigeria)<br/>
               <a href="${escapeEmailHtml(publicAppUrl)}" style="color:#475569;text-decoration:none;">${escapeEmailHtml(publicAppUrl.replace(/^https?:\/\//, ""))}</a>
               &middot; <a href="mailto:${escapeEmailHtml(supportEmail)}" style="color:#475569;text-decoration:none;">${escapeEmailHtml(supportEmail)}</a>${unsubscribeHtml}<br/>
               <span style="color:#94A3B8;font-size:11px;">&copy; ${year} Jaystarbliss Studios. All rights reserved.</span>
@@ -1436,9 +1557,10 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
       </td>
     </tr>`;
 
-  // ── VARIANT 1: TRANSACTIONAL MINIMAL (PaySOS-inspired clean white card) ─────
+  // ── VARIANT 1: TRANSACTIONAL MINIMAL (Clean centered white card) ───────────
   if (variant === "transactional_minimal") {
     const ctaHtml = renderCtaBlockHtml(input.cta, tone.accent, publicAppUrl, true);
+    const heroHtml = renderHeroBannerRow(175, true);
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1453,26 +1575,18 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
           <tr>
-            <td style="padding:24px 32px 18px 32px;border-bottom:1px solid #F1F5F9;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-                <tr>
-                  <td align="left" style="vertical-align:middle;">
-                    <img src="${escapeEmailHtml(logoUrl)}" alt="Jaystarbliss Studios" width="32" height="32" style="display:inline-block;vertical-align:middle;border:0;border-radius:6px;margin-right:10px;" />
-                    <span style="font-size:15px;font-weight:700;color:#0F172A;letter-spacing:-0.01em;vertical-align:middle;">Jaystarbliss Studios</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;font-size:11px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#64748B;">
-                    ${safeEyebrow}
-                  </td>
-                </tr>
-              </table>
+            <td style="padding:26px 28px 20px 28px;border-bottom:1px solid #F1F5F9;">
+              ${renderCenteredBrandHeader({
+                orgName: "Jaystarbliss Studios",
+                darkSurface: false,
+                eyebrowColor: "#64748B",
+              })}
             </td>
           </tr>
+          ${heroHtml ? `<tr><td style="height:20px;font-size:0;line-height:0;">&nbsp;</td></tr>${heroHtml}` : ""}
           <tr>
-            <td style="padding:32px 32px 28px 32px;">
-              <div style="text-align:center;margin-bottom:24px;">
-                <div style="display:inline-block;width:44px;height:44px;line-height:44px;border-radius:999px;background-color:${tone.softBg};border:1px solid ${tone.border};color:${tone.accent};font-size:18px;font-weight:700;text-align:center;margin-bottom:14px;">
-                  ${tone.symbol}
-                </div>
+            <td style="padding:${heroHtml ? "8px" : "28px"} 32px 28px 32px;">
+              <div style="text-align:center;margin-bottom:22px;">
                 <h1 style="margin:0;color:#0F172A;font-size:22px;line-height:1.3;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               </div>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
@@ -1495,6 +1609,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
   // ── VARIANT 2: BILLING SUMMARY (Executive statement header) ─────────────────
   if (variant === "billing_summary") {
     const ctaHtml = renderCtaBlockHtml(input.cta, tone.accent, publicAppUrl, false);
+    const heroHtml = renderHeroBannerRow(175, true);
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1512,23 +1627,19 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
             <td style="height:4px;background-color:${tone.accent};font-size:0;line-height:0;">&nbsp;</td>
           </tr>
           <tr>
-            <td style="padding:26px 32px 20px 32px;border-bottom:1px solid #E2E8F0;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-                <tr>
-                  <td align="left" style="vertical-align:middle;">
-                    <img src="${escapeEmailHtml(logoUrl)}" alt="Jaystarbliss Studios" width="32" height="32" style="display:inline-block;vertical-align:middle;border:0;border-radius:6px;margin-right:10px;" />
-                    <span style="font-size:15px;font-weight:700;color:#0F172A;vertical-align:middle;">Jaystarbliss Studios</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:${tone.softBg};border:1px solid ${tone.border};color:${tone.labelColor};font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;">${safeEyebrow}</span>
-                  </td>
-                </tr>
-              </table>
-              <h1 style="margin:20px 0 0 0;color:#0F172A;font-size:22px;line-height:1.32;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
+            <td style="padding:26px 28px 20px 28px;border-bottom:1px solid #E2E8F0;">
+              ${renderCenteredBrandHeader({
+                orgName: "Jaystarbliss Studios",
+                darkSurface: false,
+                eyebrowColor: tone.labelColor,
+                eyebrowPill: true,
+              })}
             </td>
           </tr>
+          ${heroHtml ? `<tr><td style="height:20px;font-size:0;line-height:0;">&nbsp;</td></tr>${heroHtml}` : ""}
           <tr>
-            <td style="padding:28px 32px;">
+            <td style="padding:${heroHtml ? "6px" : "26px"} 32px 28px 32px;">
+              <h1 style="margin:0 0 16px 0;color:#0F172A;font-size:22px;line-height:1.32;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
               ${highlightHtml}
@@ -1549,13 +1660,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
   // ── VARIANT 3: ACADEMIC REPORT (Institutional dossier header) ───────────────
   if (variant === "academic_report") {
     const ctaHtml = renderCtaBlockHtml(input.cta, "#0F172A", publicAppUrl, false);
-    const heroHtml = heroImageUrl
-      ? `<tr>
-          <td style="padding:0;background-color:#0F172A;">
-            <img src="${escapeEmailHtml(heroImageUrl)}" alt="${heroImageAlt}" width="600" style="display:block;width:100%;max-width:600px;height:185px;object-fit:cover;border:0;" />
-          </td>
-        </tr>`
-      : "";
+    const heroHtml = renderHeroBannerRow(190, false);
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -1571,18 +1676,12 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
           <tr>
-            <td style="background-color:#0F172A;padding:24px 32px;border-bottom:3px solid #B91C1C;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-                <tr>
-                  <td align="left" style="vertical-align:middle;">
-                    <img src="${escapeEmailHtml(logoUrl)}" alt="Jaystarbliss Studios" width="34" height="34" style="display:inline-block;vertical-align:middle;border:0;border-radius:6px;margin-right:10px;background-color:#FFFFFF;padding:2px;" />
-                    <span style="font-size:15px;font-weight:700;color:#FFFFFF;vertical-align:middle;">Jaystarbliss Dynamic Institute</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#CBD5E1;">
-                    ${safeEyebrow}
-                  </td>
-                </tr>
-              </table>
+            <td style="background-color:#0F172A;padding:26px 28px 22px 28px;border-bottom:3px solid #B91C1C;">
+              ${renderCenteredBrandHeader({
+                orgName: "Jaystarbliss Dynamic Institute",
+                darkSurface: true,
+                eyebrowColor: "#CBD5E1",
+              })}
             </td>
           </tr>
           ${heroHtml}
@@ -1606,16 +1705,10 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
 </html>`;
   }
 
-  // ── VARIANT 4: NEWSLETTER FEATURE (Parker Clay / Monocore clean editorial) ──
+  // ── VARIANT 4: NEWSLETTER FEATURE (Clean editorial dispatch) ───────────────
   if (variant === "newsletter_feature") {
     const ctaHtml = renderCtaBlockHtml(input.cta, tone.accent, publicAppUrl, false);
-    const heroHtml = heroImageUrl
-      ? `<tr>
-          <td style="padding:0 32px 24px 32px;">
-            <img src="${escapeEmailHtml(heroImageUrl)}" alt="${heroImageAlt}" width="536" style="display:block;width:100%;max-width:536px;height:240px;object-fit:cover;border-radius:10px;border:1px solid #E2E8F0;" />
-          </td>
-        </tr>`
-      : "";
+    const heroHtml = renderHeroBannerRow(230, true);
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -1631,24 +1724,18 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
           <tr>
-            <td style="padding:26px 32px 18px 32px;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-                <tr>
-                  <td align="left" style="vertical-align:middle;">
-                    <img src="${escapeEmailHtml(logoUrl)}" alt="Jaystarbliss Studios" width="32" height="32" style="display:inline-block;vertical-align:middle;border:0;border-radius:6px;margin-right:10px;" />
-                    <span style="font-size:15px;font-weight:700;color:#0F172A;vertical-align:middle;">Jaystarbliss Studios</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;color:${tone.accent};">
-                    ${safeEyebrow}
-                  </td>
-                </tr>
-              </table>
+            <td style="padding:26px 28px 20px 28px;">
+              ${renderCenteredBrandHeader({
+                orgName: "Jaystarbliss Studios",
+                darkSurface: false,
+                eyebrowColor: tone.accent,
+              })}
             </td>
           </tr>
           ${heroHtml}
           <tr>
             <td style="padding:4px 32px 30px 32px;">
-              <h1 style="margin:0 0 18px 0;color:#0F172A;font-size:25px;line-height:1.25;font-weight:700;letter-spacing:-0.025em;">${safeTitle}</h1>
+              <h1 style="margin:0 0 18px 0;color:#0F172A;font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-0.025em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
               ${highlightHtml}
@@ -1668,13 +1755,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
 
   // ── VARIANT 5 (DEFAULT): EDITORIAL HERO (Welcome / Onboarding / Admissions) ──
   const ctaHtml = renderCtaBlockHtml(input.cta, tone.accent, publicAppUrl, false);
-  const heroHtml = heroImageUrl
-    ? `<tr>
-        <td style="padding:0;background-color:#0F172A;">
-          <img src="${escapeEmailHtml(heroImageUrl)}" alt="${heroImageAlt}" width="600" style="display:block;width:100%;max-width:600px;height:220px;object-fit:cover;border:0;" />
-        </td>
-      </tr>`
-    : "";
+  const heroHtml = renderHeroBannerRow(220, false);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1690,18 +1771,12 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
       <td align="center">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #E2E8F0;">
           <tr>
-            <td style="background-color:#0F172A;padding:24px 32px;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
-                <tr>
-                  <td align="left" style="vertical-align:middle;">
-                    <img src="${escapeEmailHtml(logoUrl)}" alt="Jaystarbliss Studios" width="34" height="34" style="display:inline-block;vertical-align:middle;border:0;border-radius:6px;margin-right:10px;background-color:#FFFFFF;padding:2px;" />
-                    <span style="font-size:16px;font-weight:700;color:#FFFFFF;letter-spacing:-0.01em;vertical-align:middle;">Jaystarbliss Studios</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;font-size:10px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#FCA5A5;">
-                    ${safeEyebrow}
-                  </td>
-                </tr>
-              </table>
+            <td style="background-color:#0F172A;padding:26px 28px 22px 28px;">
+              ${renderCenteredBrandHeader({
+                orgName: "Jaystarbliss Studios",
+                darkSurface: true,
+                eyebrowColor: "#FCA5A5",
+              })}
             </td>
           </tr>
           ${heroHtml}

@@ -86,7 +86,7 @@ const Footer: React.FC = () => {
               </span>
             </Link>
             <p className="text-gray-400 mb-8 font-medium leading-relaxed">
-              Empowering learners of all ages through personalized digital education, technology tracks, and scalable software solutions.
+              Digital Literacy for all ages—building a lasting digital foundation for kids and adults worldwide, specializing in young learners. Headquartered in Lagos, Nigeria.
             </p>
             <div className="flex items-center gap-3">
               <a href={settings.twitter || '#'} target="_blank" rel="noopener noreferrer" className="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center text-gray-400 hover:bg-brand-red hover:text-white transition-all">

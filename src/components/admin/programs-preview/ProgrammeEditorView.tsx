@@ -525,14 +525,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Main Card Container (Matches Image 2 Middle-Left Pixel-for-Pixel!) */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-2xl shadow-2xs overflow-hidden">
         {/* Top Header Bar: Title + Save Draft / Publish Programme buttons */}
-        <div className="p-5 sm:px-6 sm:py-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="p-5 sm:px-6 sm:py-5 border-b border-slate-100 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900">
+            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
               {isEditing ? `Edit Programme: ${editingProgram?.title}` : 'Create New Programme'}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Add a new programme to the learning ecosystem
             </p>
           </div>
@@ -541,14 +541,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
             <button
               type="button"
               onClick={onCancel}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => handleCommit('DRAFT')}
-              className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 hover:bg-slate-50 transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
             >
               Save Draft
             </button>
@@ -563,7 +563,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         </div>
 
         {/* 5-Step Horizontal Stepper Bar (Matches Image 2 Middle-Left: 1 Overview — 2 Structure — 3 Curriculum — 4 Delivery — 5 Features) */}
-        <div className="px-6 py-4 bg-slate-50/60 border-b border-slate-200/80 overflow-x-auto no-scrollbar">
+        <div className="px-6 py-4 bg-slate-50/60 dark:bg-slate-800/45 border-b border-slate-200/80 dark:border-slate-800/90 overflow-x-auto no-scrollbar">
           <div className="flex items-center justify-between min-w-[540px] max-w-4xl mx-auto">
             {EDITOR_STEPS.map((step, index) => {
               const isActive = activeStep === step.id;
@@ -580,8 +580,8 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                         isActive
                           ? 'bg-[#B91C1C] text-white shadow-xs'
                           : isCompleted
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white border border-slate-300 text-slate-600 group-hover:border-slate-400'
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950'
+                          : 'bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 group-hover:border-slate-400'
                       }`}
                     >
                       {step.id}
@@ -589,8 +589,8 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     <span
                       className={`text-xs sm:text-sm transition-colors ${
                         isActive
-                          ? 'font-extrabold text-slate-900'
-                          : 'font-semibold text-slate-500 group-hover:text-slate-800'
+                          ? 'font-extrabold text-slate-900 dark:text-white'
+                          : 'font-semibold text-slate-500 dark:text-slate-400 group-hover:text-slate-800'
                       }`}
                     >
                       {step.title}
@@ -598,7 +598,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                   </button>
 
                   {index < EDITOR_STEPS.length - 1 && (
-                    <div className="flex-1 h-px bg-slate-200 mx-4" />
+                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700 mx-4" />
                   )}
                 </React.Fragment>
               );
@@ -608,7 +608,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
 
         {/* Validation Alert */}
         {validationAttempted && validationErrors.length > 0 && (
-          <div className="mx-6 mt-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#B91C1C] flex items-center gap-2.5">
+          <div className="mx-6 mt-5 p-3.5 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-xs text-[#B91C1C] dark:text-red-400 flex items-center gap-2.5">
             <AlertTriangle size={15} className="shrink-0" />
             <span className="font-semibold">
               {validationErrors.map((e) => e.message).join(' ')}
@@ -623,14 +623,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {/* Left 7 Columns: Programme Overview Fields */}
               <div className="lg:col-span-7 space-y-5">
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                   Programme Overview
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                      Programme Title <span className="text-[#B91C1C]">*</span>
+                    <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                      Programme Title <span className="text-[#B91C1C] dark:text-red-400">*</span>
                     </label>
                     <input
                       type="text"
@@ -643,33 +643,33 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                         }
                       }}
                       placeholder="Python Programming"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/40 text-xs sm:text-sm font-semibold text-slate-900 focus:bg-white focus:outline-none focus:border-slate-400"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/35 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                      Slug <span className="text-[#B91C1C]">*</span>
+                    <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                      Slug <span className="text-[#B91C1C] dark:text-red-400">*</span>
                     </label>
                     <input
                       type="text"
                       value={slug}
                       onChange={(e) => setSlug(slugifyTitle(e.target.value))}
                       placeholder="python-programming"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/40 text-xs sm:text-sm font-mono text-slate-800 focus:bg-white focus:outline-none focus:border-slate-400"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/35 text-xs sm:text-sm font-mono text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                      Category <span className="text-[#B91C1C]">*</span>
+                    <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                      Category <span className="text-[#B91C1C] dark:text-red-400">*</span>
                     </label>
                     <select
                       value={categoryId}
                       onChange={(e) => setCategoryId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                     >
                       {CATEGORY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -680,13 +680,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                       Target Audience
                     </label>
                     <select
                       value={targetAudience}
                       onChange={(e) => setTargetAudience(e.target.value as any)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                     >
                       {TARGET_AUDIENCE_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -698,28 +698,28 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                    Short Description <span className="text-[#B91C1C]">*</span>
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
+                    Short Description <span className="text-[#B91C1C] dark:text-red-400">*</span>
                   </label>
                   <textarea
                     rows={3}
                     value={shortDescription}
                     onChange={(e) => setShortDescription(e.target.value)}
                     placeholder="Learn Python programming from basics to advanced concepts."
-                    className="w-full p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 text-xs sm:text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-slate-400"
+                    className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/35 text-xs sm:text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                   />
                 </div>
 
                 {/* Quick Portal Modules & Included Resources Selector */}
                 <div className="pt-2">
                   <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-bold text-slate-800">
+                    <label className="text-xs font-bold text-slate-800 dark:text-slate-100">
                       Included Portal Access &amp; Resources
                     </label>
                     <button
                       type="button"
                       onClick={() => setActiveStep(5)}
-                      className="text-[11px] font-bold text-[#B91C1C] hover:underline"
+                      className="text-[11px] font-bold text-[#B91C1C] dark:text-red-400 hover:underline"
                     >
                       All Access Settings &rarr;
                     </button>
@@ -761,15 +761,15 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                         key={mod.label}
                         className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
                           mod.checked
-                            ? 'border-[#B91C1C]/40 bg-red-50/35'
-                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                            ? 'border-[#B91C1C]/40 bg-red-50/35 dark:bg-red-950/25'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                         }`}
                       >
                         <div className="min-w-0">
-                          <span className="font-bold text-slate-900 block truncate">
+                          <span className="font-bold text-slate-900 dark:text-white block truncate">
                             {mod.label}
                           </span>
-                          <span className="text-[10px] text-slate-500 block truncate">
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 block truncate">
                             {mod.desc}
                           </span>
                         </div>
@@ -777,7 +777,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                           type="checkbox"
                           checked={mod.checked}
                           onChange={(e) => mod.onChange(e.target.checked)}
-                          className="w-4 h-4 rounded border-slate-300 text-[#B91C1C] shrink-0"
+                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400 shrink-0"
                         />
                       </label>
                     ))}
@@ -787,7 +787,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
 
               {/* Right 5 Columns: Cover Image Upload Dropzone (Matches Image 2 Middle-Left!) */}
               <div className="lg:col-span-5 space-y-3">
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                   Cover Image
                 </h3>
 
@@ -801,28 +801,28 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
 
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="border-2 border-dashed border-slate-300 hover:border-[#B91C1C] bg-slate-50/60 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center min-h-[210px] relative overflow-hidden"
+                  className="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#B91C1C] bg-slate-50/60 dark:bg-slate-800/45 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center min-h-[210px] relative overflow-hidden"
                 >
                   {featuredImage ? (
                     <div className="w-full space-y-2">
                       <img
                         src={featuredImage}
                         alt="Programme cover preview"
-                        className="w-full h-36 object-cover rounded-xl border border-slate-200 mx-auto"
+                        className="w-full h-36 object-cover rounded-xl border border-slate-200 dark:border-slate-800 mx-auto"
                       />
-                      <span className="inline-block text-xs font-bold text-[#B91C1C] hover:underline">
+                      <span className="inline-block text-xs font-bold text-[#B91C1C] dark:text-red-400 hover:underline">
                         Click to change cover image
                       </span>
                     </div>
                   ) : (
                     <>
-                      <div className="w-12 h-12 rounded-full bg-white border border-slate-200 text-slate-700 flex items-center justify-center mb-3">
+                      <div className="w-12 h-12 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center mb-3">
                         <UploadCloud size={22} />
                       </div>
-                      <div className="text-sm font-extrabold text-slate-900">
+                      <div className="text-sm font-extrabold text-slate-900 dark:text-white">
                         Click to upload
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         or drag and drop
                       </div>
                       <div className="text-[11px] text-slate-400 mt-2">
@@ -833,7 +833,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                     Or paste Cover Image URL:
                   </label>
                   <div className="flex gap-2">
@@ -842,13 +842,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       value={featuredImage}
                       onChange={(e) => setFeaturedImage(e.target.value)}
                       placeholder="https://images.unsplash.com/..."
-                      className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-mono text-slate-800"
+                      className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-800 dark:text-slate-100"
                     />
                     {featuredImage && (
                       <button
                         type="button"
                         onClick={() => setFeaturedImage('')}
-                        className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800"
+                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100"
                         title="Clear image"
                       >
                         <X size={14} />
@@ -886,13 +886,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
           {/* STEP 3: CURRICULUM */}
           {activeStep === 3 && (
             <div className="space-y-5 max-w-4xl">
-              <h3 className="text-base font-extrabold text-slate-900">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                 Curriculum &amp; Modules
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                     Syllabus Title
                   </label>
                   <input
@@ -900,11 +900,11 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     value={curriculumTitle}
                     onChange={(e) => setCurriculumTitle(e.target.value)}
                     placeholder="e.g. Python Core Engineering Syllabus"
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                     Syllabus PDF Link
                   </label>
                   <input
@@ -912,13 +912,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     value={curriculumPdfUrl}
                     onChange={(e) => setCurriculumPdfUrl(e.target.value)}
                     placeholder="https://drive.google.com/..."
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-mono"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                   Modules ({curriculumModules.length})
                 </label>
                 <div className="flex gap-2 mb-3">
@@ -934,7 +934,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       }
                     }}
                     placeholder="Add a module (e.g. Module 1: Python Syntax & Variables)..."
-                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
+                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs"
                   />
                   <button
                     type="button"
@@ -954,9 +954,9 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                   {curriculumModules.map((mod, idx) => (
                     <div
                       key={idx}
-                      className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
                     >
-                      <span className="font-bold text-slate-800">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
                         {idx + 1}. {mod}
                       </span>
                       <div className="flex items-center gap-1">
@@ -972,7 +972,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                               return next;
                             });
                           }}
-                          className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-30"
+                          className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30"
                         >
                           <ArrowUp size={13} />
                         </button>
@@ -988,7 +988,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                               return next;
                             });
                           }}
-                          className="p-1 text-slate-400 hover:text-slate-800 disabled:opacity-30"
+                          className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 disabled:opacity-30"
                         >
                           <ArrowDown size={13} />
                         </button>
@@ -997,7 +997,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                           onClick={() =>
                             setCurriculumModules((prev) => prev.filter((_, i) => i !== idx))
                           }
-                          className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                          className="p-1 text-slate-400 hover:text-[#B91C1C] dark:hover:text-red-400"
                         >
                           <Trash2 size={13} />
                         </button>
@@ -1008,7 +1008,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                   Learning Objectives ({learningObjectives.length})
                 </label>
                 <div className="flex gap-2 mb-3">
@@ -1017,7 +1017,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     value={newObjectiveInput}
                     onChange={(e) => setNewObjectiveInput(e.target.value)}
                     placeholder="Add a learning objective..."
-                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
+                    className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs"
                   />
                   <button
                     type="button"
@@ -1026,7 +1026,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       setLearningObjectives((prev) => [...prev, newObjectiveInput.trim()]);
                       setNewObjectiveInput('');
                     }}
-                    className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                    className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-bold"
                   >
                     Add Objective
                   </button>
@@ -1038,19 +1038,19 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
           {/* STEP 4: DELIVERY & PRICING */}
           {activeStep === 4 && (
             <div className="space-y-6 max-w-4xl">
-              <h3 className="text-base font-extrabold text-slate-900">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                 Delivery Format &amp; Tuition Pricing
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                     Delivery Format
                   </label>
                   <select
                     value={deliveryFormat}
                     onChange={(e) => setDeliveryFormat(e.target.value as any)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
                   >
                     {DELIVERY_FORMAT_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1061,7 +1061,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                     Duration
                   </label>
                   <input
@@ -1069,12 +1069,12 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     value={duration}
                     onChange={(e) => setDuration(e.target.value)}
                     placeholder="12 Weeks"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-800 dark:text-slate-100 mb-1.5">
                     Sessions / Week
                   </label>
                   <input
@@ -1082,34 +1082,34 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     min={1}
                     value={sessionsPerWeek}
                     onChange={(e) => setSessionsPerWeek(Number(e.target.value) || 1)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white"
                   />
                 </div>
               </div>
 
               {nodeType !== 'CONTAINER' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                    <span className="text-xs font-extrabold text-slate-900 block">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white block">
                       Public Group Tuition (₦)
                     </span>
                     <input
                       type="number"
                       value={publicGroupAmount}
                       onChange={(e) => setPublicGroupAmount(Number(e.target.value) || 0)}
-                      className="w-full px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900"
+                      className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white"
                     />
                     <input
                       type="text"
                       value={publicGroupBillingCycle}
                       onChange={(e) => setPublicGroupBillingCycle(e.target.value)}
                       placeholder="Per Term / Cohort"
-                      className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700"
+                      className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200"
                     />
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                    <span className="text-xs font-extrabold text-slate-900 block">
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <span className="text-xs font-extrabold text-slate-900 dark:text-white block">
                       Private 1-on-1 Mentorship (₦)
                     </span>
                     <input
@@ -1118,14 +1118,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       onChange={(e) =>
                         setPrivateMentorshipAmount(Number(e.target.value) || 0)
                       }
-                      className="w-full px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-sm font-mono font-bold text-slate-900"
+                      className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-mono font-bold text-slate-900 dark:text-white"
                     />
                     <input
                       type="text"
                       value={privateMentorshipBillingCycle}
                       onChange={(e) => setPrivateMentorshipBillingCycle(e.target.value)}
                       placeholder="Per Month / 1-on-1"
-                      className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700"
+                      className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200"
                     />
                   </div>
                 </div>
@@ -1142,8 +1142,8 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                         onClick={() => toggleDeliveryOption(opt)}
                         className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition-colors ${
                           active
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-900 dark:border-white'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
                         }`}
                       >
                         {DELIVERY_OPTION_LABELS[opt]}
@@ -1154,7 +1154,7 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
               </div>
 
               {nodeType !== 'CONTAINER' && (
-                <div className="pt-4 border-t border-slate-100">
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80">
                   <ProgrammeTutorEarningsEditor
                     assignments={tutorAssignments}
                     onChange={setTutorAssignments}
@@ -1172,10 +1172,10 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
           {activeStep === 5 && (
             <div className="space-y-5 max-w-4xl">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
                   Platform Features &amp; Portal Access
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   Configure which interactive modules, clubs, live classes, and resources are unlocked automatically for students enrolled in this programme.
                 </p>
               </div>
@@ -1217,15 +1217,15 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                     key={i}
                     className={`p-4 rounded-xl border flex items-start justify-between gap-3 cursor-pointer transition-colors ${
                       feat.checked
-                        ? 'border-[#B91C1C]/40 bg-red-50/35'
-                        : 'border-slate-200 hover:bg-slate-50'
+                        ? 'border-[#B91C1C]/40 bg-red-50/35 dark:bg-red-950/25'
+                        : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                     }`}
                   >
                     <div>
-                      <span className="font-bold text-slate-900 block">
+                      <span className="font-bold text-slate-900 dark:text-white block">
                         {feat.label}
                       </span>
-                      <span className="text-[11px] text-slate-500 mt-0.5 block">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
                         {feat.desc}
                       </span>
                     </div>
@@ -1233,28 +1233,28 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       type="checkbox"
                       checked={feat.checked}
                       onChange={(e) => feat.onChange(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#B91C1C]"
+                      className="w-4 h-4 mt-0.5 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400"
                     />
                   </label>
                 ))}
               </div>
 
               {/* Managed Public Catalogue Indicators */}
-              <div className="pt-4 border-t border-slate-200 space-y-4">
+              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
                 <div>
-                  <h4 className="text-sm font-extrabold text-slate-900">
+                  <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
                     Managed Catalogue Indicators
                   </h4>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Explicitly control HOT, IN SESSION, and LIMITED TIME indicators shown on public programme cards.
                   </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <label className="p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50">
+                  <label className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
                     <div>
-                      <span className="font-bold text-slate-900 block">Mark as HOT</span>
-                      <span className="text-[11px] text-slate-500">
+                      <span className="font-bold text-slate-900 dark:text-white block">Mark as HOT</span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Highlights high-demand or featured intake
                       </span>
                     </div>
@@ -1262,14 +1262,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       type="checkbox"
                       checked={isHot}
                       onChange={(e) => setIsHot(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#B91C1C]"
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400"
                     />
                   </label>
 
-                  <label className="p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50">
+                  <label className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
                     <div>
-                      <span className="font-bold text-slate-900 block">Mark as LIMITED TIME</span>
-                      <span className="text-[11px] text-slate-500">
+                      <span className="font-bold text-slate-900 dark:text-white block">Mark as LIMITED TIME</span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
                         Signals a short-window cohort or enrolment offer
                       </span>
                     </div>
@@ -1277,57 +1277,57 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       type="checkbox"
                       checked={isLimitedTime}
                       onChange={(e) => setIsLimitedTime(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-[#B91C1C]"
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400"
                     />
                   </label>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
                       Session Start Date (IN SESSION)
                     </label>
                     <input
                       type="date"
                       value={sessionStartAt}
                       onChange={(e) => setSessionStartAt(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
                       Session End Date (IN SESSION)
                     </label>
                     <input
                       type="date"
                       value={sessionEndAt}
                       onChange={(e) => setSessionEndAt(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
                       Enrolment Deadline (LIMITED TIME)
                     </label>
                     <input
                       type="date"
                       value={enrolmentDeadline}
                       onChange={(e) => setEnrolmentDeadline(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-900"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
                 </div>
 
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   When a Session End Date is set, the programme automatically becomes{' '}
                   <strong>Completed / Concluded</strong> after that date and disables new enrolments.
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <label className="flex items-center justify-between p-3 rounded-xl bg-white border border-amber-200 cursor-pointer">
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/60 cursor-pointer">
                     <div>
-                      <span className="font-bold text-slate-800 block">Pause Programme</span>
-                      <span className="text-[10px] text-slate-500">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 block">Pause Programme</span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
                         Temporarily pauses enrolments &amp; labels card Paused
                       </span>
                     </div>
@@ -1335,15 +1335,15 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       type="checkbox"
                       checked={isPaused}
                       onChange={(e) => setIsPaused(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-amber-600"
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-amber-600"
                     />
                   </label>
-                  <label className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200 cursor-pointer">
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 cursor-pointer">
                     <div>
-                      <span className="font-bold text-slate-800 block">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 block">
                         Mark Completed / Concluded
                       </span>
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
                         Ends active enrolment &amp; shows card greyed out
                       </span>
                     </div>
@@ -1351,14 +1351,14 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       type="checkbox"
                       checked={manuallyCompleted}
                       onChange={(e) => setManuallyCompleted(e.target.checked)}
-                      className="w-4 h-4 rounded border-slate-300 text-slate-700"
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200"
                     />
                   </label>
                 </div>
 
                 {isPaused && (
                   <div className="text-xs">
-                    <label className="block font-bold text-slate-700 mb-1">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1">
                       Pause Notice (Optional)
                     </label>
                     <input
@@ -1366,13 +1366,13 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
                       value={pausedReason}
                       onChange={(e) => setPausedReason(e.target.value)}
                       placeholder="e.g. Admissions paused until next cohort"
-                      className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-slate-900"
+                      className="w-full px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>
                 )}
               </div>
               {uploadingCover && (
-                <p className="text-xs font-semibold text-slate-600">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Uploading cover image to Cloudinary...
                 </p>
               )}
@@ -1381,12 +1381,12 @@ export const ProgrammeEditorView: React.FC<ProgrammeEditorViewProps> = ({
         </div>
 
         {/* Bottom Step Navigation Footer */}
-        <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200/80 flex items-center justify-between">
+        <div className="px-6 py-4 bg-slate-50/70 dark:bg-slate-800/50 border-t border-slate-200/80 dark:border-slate-800/90 flex items-center justify-between">
           <button
             type="button"
             disabled={activeStep === 1}
             onClick={() => setActiveStep((s) => Math.max(1, s - 1) as EditorStepId)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 disabled:opacity-40 cursor-pointer"
           >
             <ChevronLeft size={14} />
             <span>Previous Step</span>

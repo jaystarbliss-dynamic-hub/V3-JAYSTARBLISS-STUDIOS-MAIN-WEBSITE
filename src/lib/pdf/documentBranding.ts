@@ -1,7 +1,7 @@
 export type RgbTuple = [number, number, number];
 
 export const JDI_INSTITUTION_NAME = 'JAYSTARBLISS DYNAMIC INSTITUTE';
-export const JDI_INSTITUTION_SUBTITLE = 'INSTITUTE OF DIGITAL INNOVATION & CREATIVE ARTS';
+export const JDI_INSTITUTION_SUBTITLE = 'INSTITUTE OF DIGITAL LITERACY & CREATIVE ARTS';
 
 export const JDI_CONTACTS = Object.freeze({
   email: 'jaystarblissstudios@gmail.com',

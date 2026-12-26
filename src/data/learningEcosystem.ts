@@ -591,7 +591,7 @@ export const SCHOOL_DELIVERY_TIERS: SchoolDeliveryTier[] = [
     duration: '2–4 hours per session',
     maxDailyHours: '4 hours max instructional time',
     targetAudience: 'Premier institutional partnerships, Tech labs, and whole-school tech transformation',
-    description: 'Our most comprehensive institutional delivery model. Transforms your school into a regional hub for digital innovation, creative arts, and academic excellence with deep instructional immersion.',
+    description: 'Our most comprehensive institutional delivery model. Transforms your school into a hub for digital literacy, creative arts, and academic excellence with deep instructional immersion.',
     idealFor: [
       'Full school Computer & ICT curriculum handover',
       'Dedicated multi-school competitive coding & chess teams',

@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
+import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
 import {
   BarChart3,
   Send,
@@ -1478,14 +1479,15 @@ const AdminNotifications: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                      Action Link
+                      Action Destination Page
                     </label>
-                    <input
-                      type="text"
+                    <SiteRouteSelect
                       value={link}
-                      onChange={(e) => setLink(e.target.value)}
-                      placeholder="/portal"
-                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                      onChange={setLink}
+                      allowEmpty
+                      allowCustom
+                      emptyLabel="— No action button link —"
+                      className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     />
                   </div>
                 </div>

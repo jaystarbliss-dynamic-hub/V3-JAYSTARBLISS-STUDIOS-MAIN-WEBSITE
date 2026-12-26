@@ -19,6 +19,7 @@ import {
   type ReplicationHealthResponse,
 } from '../../lib/databaseSync';
 import { useTheme } from '../../contexts/ThemeContext';
+import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
 import {
   Loader2,
   Save,
@@ -1046,14 +1047,17 @@ const AdminSettings: React.FC = () => {
                       />
                     </div>
                     <div className="md:col-span-3">
-                      <label className={labelClass}>Link URL</label>
-                      <input
-                        type="text"
+                      <label className={labelClass}>Button Destination Page</label>
+                      <SiteRouteSelect
                         name="linkUrl"
                         value={banner.linkUrl || ''}
-                        onChange={handleBannerChange}
-                        placeholder="/portal"
-                        className={inputClass}
+                        onChange={(nextUrl) =>
+                          setBanner((prev) => ({ ...prev, linkUrl: nextUrl }))
+                        }
+                        allowEmpty
+                        allowCustom
+                        emptyLabel="— No link —"
+                        placeholder="/portal or https://..."
                       />
                     </div>
 

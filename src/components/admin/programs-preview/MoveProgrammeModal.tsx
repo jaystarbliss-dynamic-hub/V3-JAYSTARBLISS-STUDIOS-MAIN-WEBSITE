@@ -92,7 +92,7 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden">
         <div className="px-5 py-4 bg-[#141C2E] text-white flex items-center justify-between">
           <div>
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
@@ -113,7 +113,7 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
 
         <div className="p-5 space-y-4 text-xs">
           {program.isPrimaryRoot ? (
-            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-[#B91C1C] flex items-start gap-2.5">
+            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-[#B91C1C] dark:text-red-400 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold">Canonical Primary Root Locked at Depth 0</p>
@@ -124,33 +124,33 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
                 <div>
-                  <span className="text-[11px] text-slate-500 block">Current Programme</span>
-                  <span className="font-bold text-slate-900">{program.title}</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Current Programme</span>
+                  <span className="font-bold text-slate-900 dark:text-white">{program.title}</span>
                 </div>
                 <div>
-                  <span className="text-[11px] text-slate-500 block">Current Parent</span>
-                  <span className="font-bold text-slate-900">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Current Parent</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
                     {currentParent ? currentParent.title : 'Unassigned / None'}
                   </span>
                 </div>
-                <div className="sm:col-span-2 pt-2 border-t border-slate-200">
-                  <span className="text-[11px] text-slate-500 block">Current Path</span>
-                  <span className="font-semibold text-slate-800">
+                <div className="sm:col-span-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Current Path</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-100">
                     {currentBreadcrumbs.path}
                   </span>
                 </div>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-900 mb-1.5">
+                <label className="block font-bold text-slate-900 dark:text-white mb-1.5">
                   Destination Parent Programme
                 </label>
                 <select
                   value={destinationParentId}
                   onChange={(e) => setDestinationParentId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs bg-white border border-slate-300 rounded-xl text-slate-900 font-semibold"
+                  className="w-full px-3.5 py-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
                 >
                   <option value="">Select destination parent programme...</option>
                   {candidateTargets.map(
@@ -171,7 +171,7 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
               </div>
 
               {!movePreview.valid ? (
-                <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-[#B91C1C] flex items-start gap-2.5">
+                <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-[#B91C1C] dark:text-red-400 flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <p className="font-bold">Move Blocked by Hierarchy Safeguard</p>
@@ -179,17 +179,17 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
                       <CheckCircle2 className="w-4 h-4" />
                       Valid Hierarchy Move
                     </span>
-                    <span className="text-[11px] font-semibold text-emerald-700">
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                       {Math.max(0, movePreview.affectedItems.length - 1)} descendant(s) updated
                     </span>
                   </div>
-                  <div className="font-bold text-slate-900">
+                  <div className="font-bold text-slate-900 dark:text-white">
                     {movePreview.newBreadcrumbPath}
                   </div>
                 </div>
@@ -197,11 +197,11 @@ export const MoveProgrammeModal: React.FC<MoveProgrammeModalProps> = ({
             </>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800/80">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl hover:bg-slate-200"
+              className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700"
             >
               Cancel
             </button>
@@ -255,16 +255,16 @@ export const QuickRenameModal: React.FC<QuickRenameModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Edit3 className="w-4 h-4 text-[#B91C1C]" />
-            <h3 className="text-sm font-extrabold text-slate-900">Rename Programme</h3>
+            <Edit3 className="w-4 h-4 text-[#B91C1C] dark:text-red-400" />
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Rename Programme</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
           >
             <X className="w-4 h-4" />
           </button>
@@ -272,7 +272,7 @@ export const QuickRenameModal: React.FC<QuickRenameModalProps> = ({
 
         <div className="p-5 space-y-4 text-xs">
           <div>
-            <label className="block font-bold text-slate-800 mb-1">
+            <label className="block font-bold text-slate-800 dark:text-slate-100 mb-1">
               Programme Title
             </label>
             <input
@@ -282,28 +282,28 @@ export const QuickRenameModal: React.FC<QuickRenameModalProps> = ({
                 setTitle(e.target.value);
                 setSlug(slugifyTitle(e.target.value));
               }}
-              className="w-full px-3.5 py-2 text-xs bg-white border border-slate-300 rounded-xl text-slate-900 font-semibold"
+              className="w-full px-3.5 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-semibold"
               autoFocus
             />
           </div>
 
           <div>
-            <label className="block font-bold text-slate-800 mb-1">
+            <label className="block font-bold text-slate-800 dark:text-slate-100 mb-1">
               URL Slug
             </label>
             <input
               type="text"
               value={slug}
               onChange={(e) => setSlug(slugifyTitle(e.target.value))}
-              className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-700"
+              className="w-full px-3.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-700 dark:text-slate-200"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl hover:bg-slate-200"
+              className="px-4 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700"
             >
               Cancel
             </button>
@@ -357,9 +357,9 @@ export const ArchiveConfirmModal: React.FC<ArchiveConfirmModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-sm p-6 sm:p-7 text-center space-y-5">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-sm p-6 sm:p-7 text-center space-y-5">
         {/* Large Centered Warning / Restore Icon (Matches Image 3 Bottom-Right) */}
-        <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-50 flex items-center justify-center">
+        <div className="mx-auto w-16 h-16 rounded-2xl bg-amber-50 dark:bg-amber-950/35 flex items-center justify-center">
           {isRestoring ? (
             <RotateCcw className="w-9 h-9 text-emerald-600" />
           ) : (
@@ -368,20 +368,20 @@ export const ArchiveConfirmModal: React.FC<ArchiveConfirmModalProps> = ({
         </div>
 
         <div className="space-y-2">
-          <h3 className="text-lg font-extrabold text-slate-900">
+          <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
             {isRestoring ? 'Restore Programme?' : 'Archive Programme?'}
           </h3>
           {program.isPrimaryRoot && !isRestoring ? (
-            <p className="text-xs text-[#B91C1C] font-semibold leading-relaxed">
+            <p className="text-xs text-[#B91C1C] dark:text-red-400 font-semibold leading-relaxed">
               {program.title} is one of the four primary root programmes and cannot be archived.
             </p>
           ) : isRestoring ? (
-            <p className="text-xs text-slate-500 leading-relaxed">
-              This will restore <strong className="text-slate-800">{program.title}</strong> to its previous status ({program.previousStatusBeforeArchive || 'Published'}).
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              This will restore <strong className="text-slate-800 dark:text-slate-100">{program.title}</strong> to its previous status ({program.previousStatusBeforeArchive || 'Published'}).
             </p>
           ) : (
-            <p className="text-xs text-slate-500 leading-relaxed">
-              This will hide <strong className="text-slate-800">{program.title}</strong> from new enrolments.
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              This will hide <strong className="text-slate-800 dark:text-slate-100">{program.title}</strong> from new enrolments.
               <br />
               You can restore it later.
             </p>
@@ -390,7 +390,7 @@ export const ArchiveConfirmModal: React.FC<ArchiveConfirmModalProps> = ({
 
         {!isRestoring && !program.isPrimaryRoot && (
           <div className="text-left">
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Archive Reason (Optional)
             </label>
             <input
@@ -398,7 +398,7 @@ export const ArchiveConfirmModal: React.FC<ArchiveConfirmModalProps> = ({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Outdated content"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:border-slate-400"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
             />
           </div>
         )}
@@ -408,7 +408,7 @@ export const ArchiveConfirmModal: React.FC<ArchiveConfirmModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+            className="w-full py-2.5 px-4 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
           >
             Cancel
           </button>
@@ -611,10 +611,10 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden">
         {/* Top Modal Header (Matches Image 3 Bottom-Left) */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-          <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
+          <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
             Create New Programme
           </h3>
           <div className="flex items-center gap-2">
@@ -624,7 +624,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                 onClose();
                 onExpandToFullEditor(parentProgramId || null);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
               title="Open in full-page workspace editor"
             >
               <Maximize2 size={12} />
@@ -633,7 +633,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               <X size={18} />
             </button>
@@ -643,7 +643,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
         {/* 2-Column Stepper + Form Body (Matches Image 3 Bottom-Left!) */}
         <div className="grid grid-cols-1 sm:grid-cols-12 min-h-[320px]">
           {/* Left Vertical Step Rail (5 cols) */}
-          <div className="sm:col-span-5 bg-slate-50/70 border-b sm:border-b-0 sm:border-r border-slate-100 p-5 space-y-3">
+          <div className="sm:col-span-5 bg-slate-50/70 dark:bg-slate-800/50 border-b sm:border-b-0 sm:border-r border-slate-100 dark:border-slate-800/80 p-5 space-y-3">
             {MODAL_STEPS.map((s) => {
               const active = step === s.id;
               return (
@@ -657,7 +657,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                     className={`w-6 h-6 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 tabular-nums transition-colors ${
                       active
                         ? 'bg-[#B91C1C] text-white shadow-2xs'
-                        : 'bg-slate-200/80 text-slate-700 group-hover:bg-slate-300'
+                        : 'bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200 group-hover:bg-slate-300'
                     }`}
                   >
                     {s.id}
@@ -665,8 +665,8 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                   <span
                     className={`text-xs sm:text-[13px] transition-colors ${
                       active
-                        ? 'font-extrabold text-[#B91C1C]'
-                        : 'font-semibold text-slate-700 group-hover:text-slate-950'
+                        ? 'font-extrabold text-[#B91C1C] dark:text-red-400'
+                        : 'font-semibold text-slate-700 dark:text-slate-200 group-hover:text-slate-950'
                     }`}
                   >
                     {s.label}
@@ -681,13 +681,13 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
             {step === 1 && (
               <>
                 {validationError && (
-                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[#B91C1C] font-semibold">
+                  <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-[#B91C1C] dark:text-red-400 font-semibold">
                     {validationError}
                   </div>
                 )}
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
-                    Programme Title <span className="text-[#B91C1C]">*</span>
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                    Programme Title <span className="text-[#B91C1C] dark:text-red-400">*</span>
                   </label>
                   <input
                     type="text"
@@ -697,13 +697,13 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                       if (validationError) setValidationError('');
                     }}
                     placeholder="Enter programme title"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
-                    Primary Parent Programme <span className="text-[#B91C1C]">*</span>
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                    Primary Parent Programme <span className="text-[#B91C1C] dark:text-red-400">*</span>
                   </label>
                   <select
                     value={selectedPrimaryId}
@@ -711,7 +711,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                       setParentProgramId(e.target.value);
                       if (validationError) setValidationError('');
                     }}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                   >
                     <option value="">Select primary parent programme...</option>
                     {primaryParents.map((p) => (
@@ -724,7 +724,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
 
                 {selectedPrimaryId && nestedSubParents.length > 0 && (
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                       Sub-Group / Series Placement (Optional)
                     </label>
                     <select
@@ -732,7 +732,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                       onChange={(e) => {
                         setParentProgramId(e.target.value || selectedPrimaryId);
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                     >
                       <option value="">
                         Place directly under {placementContext.primaryParent?.title}
@@ -747,13 +747,13 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                 )}
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                     Category
                   </label>
                   <select
                     value={categoryId}
                     onChange={(e) => setCategoryId(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-slate-400"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-slate-400 dark:focus:border-slate-500"
                   >
                     {CATEGORY_OPTIONS.map((c) => (
                       <option key={c.value} value={c.value}>
@@ -768,7 +768,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
             {step === 2 && (
               <>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                     Programme Behaviour
                   </label>
                   <select
@@ -780,7 +780,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                         setIsLearningSeriesContainer(false);
                       }
                     }}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
                   >
                     <option value="STANDARD_ENROLLABLE">Standard Enrollable Programme</option>
                     <option value="ORGANISATIONAL_GROUP">Ordinary Programme Group (Container)</option>
@@ -788,25 +788,25 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                   </select>
                 </div>
                 {behaviour !== 'STANDARD_ENROLLABLE' && (
-                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={isLearningSeriesContainer}
                       onChange={(e) => setIsLearningSeriesContainer(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#B91C1C]"
+                      className="w-4 h-4 mt-0.5 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400"
                     />
                     <span>
-                      <span className="font-bold text-slate-800 block">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 block">
                         Classify as a Learning Series
                       </span>
-                      <span className="text-[11px] text-slate-500 block">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
                         Leave unchecked for an ordinary grouping folder without series progression.
                       </span>
                     </span>
                   </label>
                 )}
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                     Short Description
                   </label>
                   <textarea
@@ -814,7 +814,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                     value={shortDescription}
                     onChange={(e) => setShortDescription(e.target.value)}
                     placeholder="Brief overview of what students learn..."
-                    className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                    className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
               </>
@@ -822,14 +822,14 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
 
             {step === 3 && (
               <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                   Curriculum Modules (One per line)
                 </label>
                 <textarea
                   rows={5}
                   value={modulesText}
                   onChange={(e) => setModulesText(e.target.value)}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-900"
+                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-white"
                 />
               </div>
             )}
@@ -837,13 +837,13 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
             {step === 4 && (
               <>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1.5">
+                  <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                     Delivery Format
                   </label>
                   <select
                     value={deliveryFormat}
                     onChange={(e) => setDeliveryFormat(e.target.value as any)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
                   >
                     {DELIVERY_FORMAT_OPTIONS.map((d) => (
                       <option key={d.value} value={d.value}>
@@ -854,25 +854,25 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                       Duration
                     </label>
                     <input
                       type="text"
                       value={duration}
                       onChange={(e) => setDuration(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1.5">
+                    <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                       Tuition Fee (₦)
                     </label>
                     <input
                       type="number"
                       value={priceAmount}
                       onChange={(e) => setPriceAmount(Number(e.target.value) || 0)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono font-bold"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-mono font-bold"
                     />
                   </div>
                 </div>
@@ -881,7 +881,7 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
 
             {step === 5 && (
               <div className="space-y-2.5 pt-1">
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Choose which portal modules and learning resources this programme grants to enrolled students:
                 </p>
                 {[
@@ -918,17 +918,17 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
                 ].map((item) => (
                   <label
                     key={item.label}
-                    className="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                    className="flex items-start justify-between gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
                   >
                     <div>
-                      <span className="font-bold text-slate-800 block">{item.label}</span>
-                      <span className="text-[11px] text-slate-500 block">{item.desc}</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-100 block">{item.label}</span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block">{item.desc}</span>
                     </div>
                     <input
                       type="checkbox"
                       checked={item.checked}
                       onChange={(e) => item.onChange(e.target.checked)}
-                      className="w-4 h-4 mt-0.5 rounded border-slate-300 text-[#B91C1C]"
+                      className="w-4 h-4 mt-0.5 rounded border-slate-300 dark:border-slate-700 text-[#B91C1C] dark:text-red-400"
                     />
                   </label>
                 ))}
@@ -938,11 +938,11 @@ export const CreateProgrammeModal: React.FC<CreateProgrammeModalProps> = ({
         </div>
 
         {/* Bottom Footer (Cancel + Red Next Step -> button matching Image 3 Bottom-Left!) */}
-        <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50/40 flex items-center justify-end gap-2.5">
+        <div className="px-6 py-3.5 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/40 dark:bg-slate-800/35 flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
           >
             Cancel
           </button>

@@ -839,20 +839,20 @@ export const ProgramsCoursesPreviewPage: React.FC<ProgramsCoursesWorkspaceProps>
     >
       {/* Live Firestore Loading State */}
       {isLoading && programs.length === 0 && (
-        <div className="mb-4 px-5 py-8 rounded-2xl bg-white border border-slate-200 flex items-center justify-center gap-3 text-xs font-semibold text-slate-600">
-          <Loader2 className="w-4 h-4 animate-spin text-[#B91C1C]" />
+        <div className="mb-4 px-5 py-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center gap-3 text-xs font-semibold text-slate-600 dark:text-slate-300">
+          <Loader2 className="w-4 h-4 animate-spin text-[#B91C1C] dark:text-red-400" />
           <span>Loading live programmes and proposals from Firestore...</span>
         </div>
       )}
 
       {/* Live Firestore Error Banner with Retry */}
       {loadError && (
-        <div className="mb-4 px-4 py-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="mb-4 px-4 py-3.5 rounded-xl bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-red-900 dark:text-red-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 text-[#B91C1C] dark:text-red-400 shrink-0 mt-0.5" />
             <div>
               <div className="font-bold">Could not sync live Firestore data</div>
-              <p className="text-red-800/90 mt-0.5">{loadError}</p>
+              <p className="text-red-800/90 dark:text-red-300 mt-0.5">{loadError}</p>
             </div>
           </div>
           {onRetryLoad && (

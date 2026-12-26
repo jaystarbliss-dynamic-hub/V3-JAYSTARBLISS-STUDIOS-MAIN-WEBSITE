@@ -10,7 +10,7 @@ export interface EditableSectionConfig {
   fields: Array<{
     key: string;
     label: string;
-    type: 'text' | 'textarea' | 'image' | 'url' | 'boolean' | 'list' | 'select';
+    type: 'text' | 'textarea' | 'image' | 'url' | 'route' | 'boolean' | 'list' | 'select';
     placeholder?: string;
     options?: string[];
     subfields?: Array<{ key: string; label: string; type: string }>;
@@ -37,10 +37,10 @@ export const CMS_PAGES: EditablePageConfig[] = [
         name: 'Hero Section',
         description: 'Main introduction headline and interactive orb area text.',
         defaultData: {
-          tagline: 'DIGITAL INNOVATION & EDUCATION',
+          tagline: 'DIGITAL LITERACY FOR ALL AGES',
           headingLine1: 'LEARN. BUILD.',
           headingLine2: 'CREATE. GROW.',
-          description: 'Jaystarbliss Studios empowers the next generation through practical tech education, coding programs for kids, and scalable software solutions.',
+          description: 'Jaystarbliss Studios builds a lasting digital foundation for kids and adults worldwide, with a specialization in young learners. Headquartered in Lagos, Nigeria.',
           primaryCtaText: 'EXPLORE PROGRAMS',
           primaryCtaLink: '/programs',
           secondaryCtaText: 'OUR SERVICES',
@@ -53,9 +53,9 @@ export const CMS_PAGES: EditablePageConfig[] = [
           { key: 'headingLine2', label: 'Heading Line 2', type: 'text' },
           { key: 'description', label: 'Description', type: 'textarea' },
           { key: 'primaryCtaText', label: 'Primary Button Text', type: 'text' },
-          { key: 'primaryCtaLink', label: 'Primary Button URL', type: 'text' },
+          { key: 'primaryCtaLink', label: 'Primary Button Page Link', type: 'route' },
           { key: 'secondaryCtaText', label: 'Secondary Button Text', type: 'text' },
-          { key: 'secondaryCtaLink', label: 'Secondary Button URL', type: 'text' },
+          { key: 'secondaryCtaLink', label: 'Secondary Button Page Link', type: 'route' },
           { key: 'heroWatermarkImage', label: 'Hero Sphere Logo / Watermark', type: 'image' }
         ]
       },

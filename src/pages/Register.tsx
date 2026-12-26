@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
-  Sun, Moon, CheckCircle2, Users, GraduationCap, 
+  CheckCircle2, Users, GraduationCap, 
   User, Phone, Mail, Lock, BookOpen, 
   ArrowLeft, ArrowRight, Award, Calendar,
   Clock, MapPin, Eye, EyeOff, Check,
-  ShieldCheck, AlertCircle, HelpCircle
+  ShieldCheck, AlertCircle, HelpCircle, Presentation
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { createUserWithEmailAndPassword, sendEmailVerification, updateProfile } from 'firebase/auth';
@@ -15,10 +15,9 @@ import {
 } from '../lib/tutorDirectory';
 import { useTheme } from '../hooks/useTheme';
 import SEO from '../components/ui/SEO';
-import { JaystarblissIcon } from '../components/common/JaystarblissLogo';
 import { useStandalonePWA } from '../utils/pwa';
 import { useToast } from '../contexts/ToastContext';
-import portalWallpaper from '../assets/jdi login bg.png';
+import registerStudioIllustration from '../assets/images/register_studio_illustration_1798317169032.jpg';
 import {
   type ProgramRecord,
   fetchAllProgramsMap,
@@ -84,7 +83,7 @@ const TIME_SLOTS = [
 
 const Register: React.FC = () => {
   const { toast } = useToast();
-  const { theme, toggleTheme } = useTheme();
+  const { theme } = useTheme();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const isStandalone = useStandalonePWA();
@@ -858,24 +857,28 @@ const Register: React.FC = () => {
     title: string;
     subtitle: string;
     icon: React.ReactNode;
+    iconColorClass: string;
   }> = [
     {
       id: 'parent',
       title: 'I am a parent or guardian',
       subtitle: 'Enrol your children, follow class schedules, and review reports.',
-      icon: <Users className="w-4 h-4" />,
+      icon: <Users className="w-5 h-5" />,
+      iconColorClass: 'text-[#DC2626] dark:text-[#F87171]',
     },
     {
       id: 'student',
       title: 'I am an independent student (18+)',
-      subtitle: 'Join coding, robotics, design, or STEM cohorts directly.',
-      icon: <GraduationCap className="w-4 h-4" />,
+      subtitle: 'Build digital literacy, coding, robotics, and creative tech foundations.',
+      icon: <GraduationCap className="w-5 h-5" />,
+      iconColorClass: 'text-[#EA580C] dark:text-[#FB923C]',
     },
     {
       id: 'tutor',
       title: 'I am an instructor applying to teach',
-      subtitle: 'Apply to mentor learners and partner schools across our programmes.',
-      icon: <Award className="w-4 h-4" />,
+      subtitle: 'Apply to mentor learners and partner schools worldwide.',
+      icon: <Presentation className="w-5 h-5" />,
+      iconColorClass: 'text-[#1E293B] dark:text-slate-300',
     },
   ];
 
@@ -889,23 +892,50 @@ const Register: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors duration-200 ${
+      className={`min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors duration-200 relative overflow-x-clip ${
         isDark ? 'dark' : ''
       }`}
     >
       <SEO
         title="Account Registration | Jaystarbliss Studios"
-        description="Register for coding programs, software engineering tracks, robotics courses, and academic curricula at Jaystarbliss Studios."
+        description="Register for global digital literacy, coding, robotics, and creative technology programmes for kids and adults at Jaystarbliss Studios."
       />
 
-      {/* LEFT PANEL: Clean, Minimalistic Registration Workspace */}
-      <div className="w-full lg:w-[56%] xl:w-[54%] min-h-screen flex flex-col justify-between">
-        {/* Top Minimal Header */}
-        <header className="w-full px-6 sm:px-10 py-6 flex items-center justify-between">
+      {/* LEFT PANEL: Clean Brand-Aligned Registration Workspace */}
+      <div className="relative z-10 w-full lg:w-[53%] xl:w-[51%] min-h-screen flex flex-col justify-between bg-white dark:bg-[#090D16]">
+        {/* Warm Brand Corner Wave Accent (Bottom-Left) */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 360 150"
+          fill="none"
+          className="pointer-events-none select-none fixed lg:absolute bottom-0 left-0 w-52 sm:w-64 h-auto z-0 opacity-95 dark:opacity-75"
+        >
+          <path
+            d="M0 42C54 44 102 74 148 108C182 133 220 144 268 150H0V42Z"
+            fill="#F59E0B"
+            fillOpacity="0.24"
+          />
+          <path
+            d="M0 68C58 68 106 96 154 126C180 142 206 148 234 150H0V68Z"
+            fill="#DC2626"
+            fillOpacity="0.88"
+          />
+          <path
+            d="M0 98C46 98 88 118 128 142C140 148 154 150 170 150H0V98Z"
+            fill="#991B1B"
+          />
+        </svg>
+
+        {/* Top Brand Header (No Theme Toggle) */}
+        <header className="relative z-10 w-full px-6 sm:px-10 py-6 flex items-center justify-between">
           {isStandalone ? (
-            <div className="inline-flex items-center gap-2.5 select-none">
-              <JaystarblissIcon className="w-8 h-8 rounded-lg shrink-0" />
-              <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="inline-flex items-center gap-3 select-none">
+              <img
+                src="/logo.png"
+                alt="Jaystarbliss Studios"
+                className="w-9 h-9 object-contain shrink-0"
+              />
+              <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
                 Jaystarbliss Studios
               </span>
             </div>
@@ -914,36 +944,31 @@ const Register: React.FC = () => {
               to="/"
               title="Back to Jaystarbliss Studios"
               aria-label="Back to main website"
-              className="inline-flex items-center gap-2.5 hover:opacity-85 transition-opacity"
+              className="inline-flex items-center gap-3 hover:opacity-85 transition-opacity"
             >
-              <JaystarblissIcon className="w-8 h-8 rounded-lg shrink-0" />
-              <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+              <img
+                src="/logo.png"
+                alt="Jaystarbliss Studios"
+                className="w-9 h-9 object-contain shrink-0"
+              />
+              <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
                 Jaystarbliss Studios
               </span>
             </Link>
           )}
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}
-              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
-            >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <Link
-              to="/portal"
-              className="text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white transition-colors"
-            >
-              Sign in
-            </Link>
-          </div>
+          {/* Mobile Sign In link (desktop Sign In sits on top-right of the visual panel) */}
+          <Link
+            to="/portal"
+            className="lg:hidden px-4 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-700 hover:text-[#DC2626] dark:text-slate-200 dark:hover:text-white transition-colors"
+          >
+            Sign in
+          </Link>
         </header>
 
         {/* Main Centered Form Content */}
-        <main className="flex-1 flex flex-col justify-center px-6 sm:px-10 py-6 sm:py-10">
-          <div className="w-full max-w-[460px] mx-auto">
+        <main className="relative z-10 flex-1 flex flex-col justify-center px-6 sm:px-10 py-6 sm:py-10">
+          <div className="w-full max-w-[440px] mx-auto">
             {/* Minimal Step Progress */}
             {currentStepIndex > 0 && (
               <div className="mb-8">
@@ -963,7 +988,7 @@ const Register: React.FC = () => {
                 </div>
                 <div className="h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div
-                    className="h-full bg-[#B91C1C] transition-all duration-300 rounded-full"
+                    className="h-full bg-[#DC2626] transition-all duration-300 rounded-full"
                     style={{ width: `${progressPercent}%` }}
                   />
                 </div>
@@ -974,7 +999,7 @@ const Register: React.FC = () => {
             {preselectedProgram && (
               <div className="mb-6 flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <BookOpen className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                  <BookOpen className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Applying for programme
@@ -1026,19 +1051,19 @@ const Register: React.FC = () => {
             {/* ── STEP 1: ROLE SELECTION ── */}
             {currentStep.key === 'role' && (
               <div key={`step-role-${slideDirection}`}>
-                <div className="text-center mb-8">
-                  <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 mb-5">
-                    <JaystarblissIcon className="w-6 h-6 rounded-md" />
-                  </div>
-                  <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-950 dark:text-white leading-tight">
-                    What brings you to Jaystarbliss?
+                <div className="mb-7">
+                  <h1 className="text-3xl sm:text-[36px] font-extrabold tracking-tight text-[#0F172A] dark:text-white leading-[1.14]">
+                    What brings you to
+                    <span className="block text-[#DC2626] dark:text-[#F87171]">
+                      Jaystarbliss?
+                    </span>
                   </h1>
-                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-                    Select the account type that best fits your journey.
+                  <p className="text-sm sm:text-[15px] text-slate-500 dark:text-slate-400 mt-2.5">
+                    Choose an option to continue
                   </p>
                 </div>
 
-                <div className="space-y-3" role="radiogroup" aria-label="Account type">
+                <div className="space-y-3.5" role="radiogroup" aria-label="Account type">
                   {roleOptions.map((opt) => {
                     const selected = mode === opt.id;
                     return (
@@ -1052,46 +1077,42 @@ const Register: React.FC = () => {
                           setError('');
                         }}
                         onDoubleClick={() => handleSelectRole(opt.id)}
-                        className={`w-full text-left flex items-start gap-3.5 px-4 py-3.5 rounded-xl border transition-all cursor-pointer ${
+                        className={`w-full text-left flex items-center gap-3.5 px-4 sm:px-5 py-4 rounded-2xl border transition-all cursor-pointer ${
                           selected
-                            ? 'border-slate-950 dark:border-white bg-slate-50/70 dark:bg-slate-900/80 ring-1 ring-slate-950/10 dark:ring-white/10'
-                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent hover:border-slate-300 dark:hover:border-slate-700'
+                            ? 'border-[#DC2626] bg-red-50/75 dark:bg-red-950/25 ring-1 ring-[#DC2626]/20 shadow-xs'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 hover:border-slate-300 dark:hover:border-slate-700'
                         }`}
                       >
                         <span
-                          className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
                             selected
-                              ? 'border-[#B91C1C] bg-[#B91C1C]'
-                              : 'border-slate-300 dark:border-slate-600'
+                              ? 'border-[#DC2626] bg-[#DC2626]'
+                              : 'border-slate-300 dark:border-slate-600 bg-transparent'
                           }`}
                         >
                           {selected && <span className="h-2 w-2 rounded-full bg-white" />}
                         </span>
-                        <div className="min-w-0 flex-1">
-                          <span className="block text-sm font-semibold text-slate-900 dark:text-white">
-                            {opt.title}
-                          </span>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                            {opt.subtitle}
-                          </p>
-                        </div>
-                        <span
-                          className={`mt-0.5 shrink-0 ${
-                            selected ? 'text-[#B91C1C]' : 'text-slate-400 dark:text-slate-500'
-                          }`}
-                        >
+                        <span className={`shrink-0 ${opt.iconColorClass}`}>
                           {opt.icon}
                         </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-[14px] sm:text-[15px] font-semibold text-slate-900 dark:text-white leading-snug">
+                            {opt.title}
+                          </span>
+                          <span className="block text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                            {opt.subtitle}
+                          </span>
+                        </div>
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="mt-7">
+                <div className="mt-8 flex justify-center">
                   <button
                     type="button"
                     onClick={handleRoleContinue}
-                    className="w-full py-3.5 px-6 rounded-full bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full sm:w-[270px] py-3.5 px-8 rounded-full bg-gradient-to-r from-[#DC2626] to-[#B91C1C] hover:from-[#B91C1C] hover:to-[#991B1B] text-white text-[15px] font-semibold shadow-lg shadow-red-600/25 hover:shadow-red-600/35 transition-all inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
                     Continue
                     <ArrowRight className="w-4 h-4" />
@@ -1099,11 +1120,11 @@ const Register: React.FC = () => {
                 </div>
 
                 <div className="mt-6 text-center space-y-2">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Already have a portal account?{' '}
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                    Already have an account?{' '}
                     <Link
                       to="/portal"
-                      className="font-semibold text-slate-900 dark:text-white underline underline-offset-4 hover:text-[#B91C1C]"
+                      className="font-semibold text-[#DC2626] dark:text-[#F87171] underline underline-offset-4 hover:text-[#991B1B]"
                     >
                       Sign in
                     </Link>
@@ -1111,10 +1132,10 @@ const Register: React.FC = () => {
                   <p className="text-xs text-slate-400 dark:text-slate-500">
                     Partnering as a school?{' '}
                     <Link
-                      to="/contact"
+                      to="/school-partnership"
                       className="font-medium text-slate-600 dark:text-slate-300 hover:underline underline-offset-4"
                     >
-                      Contact institutional admissions
+                      Explore school partnerships
                     </Link>
                   </p>
                 </div>
@@ -1825,7 +1846,7 @@ const Register: React.FC = () => {
         </main>
 
         {/* Quiet Footer */}
-        <footer className="px-6 sm:px-10 py-5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+        <footer className="relative z-10 px-6 sm:px-10 py-5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
           <span>&copy; {new Date().getFullYear()} Jaystarbliss Studios</span>
           <div className="flex items-center gap-4">
             <Link to="/privacy-policy" className="hover:text-slate-700 dark:hover:text-slate-300">
@@ -1845,25 +1866,79 @@ const Register: React.FC = () => {
         </footer>
       </div>
 
-      {/* RIGHT PANEL: Full-Bleed Editorial Studio Visual (Desktop Only) */}
-      <aside className="hidden lg:flex lg:w-[44%] xl:w-[46%] lg:sticky lg:top-0 lg:h-screen relative overflow-hidden bg-[#0B1220]">
-        <img
-          src={portalWallpaper}
-          alt="Jaystarbliss Studios Digital Learning & Innovation"
-          className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#090D16]/90 via-[#090D16]/25 to-[#090D16]/20" />
-        <div className="relative z-10 mt-auto p-10 xl:p-12 max-w-lg">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-red-300 mb-3">
-            Jaystarbliss Dynamic Institute
-          </p>
-          <h2 className="text-2xl xl:text-3xl font-semibold text-white tracking-tight leading-snug">
-            Modern coding, robotics, and creative engineering for ambitious learners and partner schools.
-          </h2>
-          <p className="text-xs text-slate-300/85 mt-4 leading-relaxed">
-            Trusted by families, independent students, and partner schools across our live academy and interactive Coding Lab.
-          </p>
+      {/* RIGHT PANEL: Curved Organic Wave Illustrated Studio Panel (Desktop Only) */}
+      <aside className="hidden lg:flex lg:w-[47%] xl:w-[49%] lg:sticky lg:top-0 lg:h-screen relative overflow-hidden bg-[#0B1120]">
+        {/* Organic Curved Wave Edge Blending Left Panel into Right Illustrated Panel */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 110 900"
+          preserveAspectRatio="none"
+          className="pointer-events-none select-none absolute left-0 top-0 h-full w-20 xl:w-24 z-20 text-white dark:text-[#090D16]"
+        >
+          <path
+            d="M0 0H86C42 135 16 268 44 438C70 595 28 742 54 900H0V0Z"
+            fill="currentColor"
+          />
+          <path
+            d="M86 0C42 135 16 268 44 438C70 595 28 742 54 900H72C46 744 88 598 62 438C34 268 62 136 104 0H86Z"
+            fill="#DC2626"
+            fillOpacity="0.16"
+          />
+        </svg>
+
+        {/* Top-Right Sign In Button ONLY (No Theme Toggle) */}
+        <div className="absolute top-6 right-8 z-30 flex items-center">
+          <Link
+            to="/portal"
+            className="px-5 py-2 rounded-full border border-white/25 bg-white/10 hover:bg-white/20 text-white text-sm font-medium backdrop-blur-xs transition-colors"
+          >
+            Sign in
+          </Link>
         </div>
+
+        {/* Full-Bleed Jaystarbliss Studio Illustration */}
+        <img
+          src={registerStudioIllustration}
+          alt="Young learner building digital literacy foundations at Jaystarbliss Studios"
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+
+        {/* Subtle Top & Bottom Depth Vignette */}
+        <div className="absolute inset-0 bg-gradient-to-b from-[#0B1120]/45 via-transparent to-[#0B1120]/85 pointer-events-none" />
+
+        {/* Subtle Brand Caption & Real Logo Badge */}
+        <div className="relative z-20 mt-auto pl-20 xl:pl-24 pr-10 pb-10 max-w-xl">
+          <div className="inline-flex items-center gap-2.5 mb-3">
+            <img
+              src="/logo.png"
+              alt="Jaystarbliss Studios"
+              className="w-7 h-7 object-contain"
+            />
+            <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-red-300">
+              Digital Literacy for All Ages
+            </span>
+          </div>
+          <h2 className="text-xl xl:text-2xl font-semibold text-white tracking-tight leading-snug">
+            Building a lasting digital foundation for kids and adults worldwide.
+          </h2>
+        </div>
+
+        {/* Bottom-Right Brand Crimson Wave Accent */}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 280 90"
+          fill="none"
+          className="pointer-events-none select-none absolute bottom-0 right-0 w-60 h-auto z-20"
+        >
+          <path
+            d="M42 90C96 58 168 32 280 12V90H42Z"
+            fill="#DC2626"
+          />
+          <path
+            d="M112 90C160 66 214 48 280 34V90H112Z"
+            fill="#991B1B"
+          />
+        </svg>
       </aside>
 
       {/* Clean Policy Summary Modal */}
