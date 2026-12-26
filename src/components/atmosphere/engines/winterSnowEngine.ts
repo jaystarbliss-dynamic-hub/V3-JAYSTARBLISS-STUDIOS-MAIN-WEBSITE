@@ -12,6 +12,14 @@ import {
   type SnowmanBody,
 } from './winterSnowPhysics';
 
+export interface WinterDocCanvasLayer {
+  ctx: CanvasRenderingContext2D;
+  originY: number;
+  height: number;
+  scrollY: number;
+  scrollX: number;
+}
+
 interface MatteFlake {
   x: number;
   y: number;
@@ -112,6 +120,7 @@ export class WinterSnowEngine {
   private sweepCarryDir = 1;
   private sweepCooldown = 0;
   private activeRollBallId: number | null = null;
+  private touchSwipeBoostTimer = 0;
 
   // Selective click-drag state for BOTH snowballs AND snowmen
   private draggedBallId: number | null = null;
@@ -411,8 +420,27 @@ export class WinterSnowEngine {
     return this.draggedBallId !== null || this.draggedSnowmanId !== null;
   }
 
-  onPointerDown(x: number, y: number): boolean {
-    const ball = this.findSnowballAt(x, y, 8);
+  hitTestGrabbable(x: number, y: number, extraPadding = 16): boolean {
+    return (
+      this.findSnowballAt(x, y, extraPadding) !== null ||
+      this.findSnowmanAt(x, y, extraPadding) !== null
+    );
+  }
+
+  /**
+   * Dedicated mobile touch horizontal swipe gesture: sweeps snow and rolls snowballs
+   * smoothly in the exact left/right direction of the user's finger.
+   */
+  onTouchSwipeRoll(x: number, y: number, vx: number, vy: number): void {
+    this.pointerX = x;
+    this.pointerY = y;
+    this.pointerVx = Math.max(-420, Math.min(420, vx));
+    this.pointerVy = Math.max(-180, Math.min(180, vy));
+    this.touchSwipeBoostTimer = 0.24;
+  }
+
+  onPointerDown(x: number, y: number, hitPadding = 8): boolean {
+    const ball = this.findSnowballAt(x, y, hitPadding);
     if (ball) {
       this.draggedBallId = ball.id;
       this.draggedSnowmanId = null;
@@ -428,7 +456,7 @@ export class WinterSnowEngine {
       return true;
     }
 
-    const sm = this.findSnowmanAt(x, y, 8);
+    const sm = this.findSnowmanAt(x, y, hitPadding);
     if (sm) {
       this.draggedSnowmanId = sm.id;
       this.draggedBallId = null;
@@ -1328,7 +1356,12 @@ export class WinterSnowEngine {
     ctx.restore();
   }
 
-  private drawAnimatedSnowman(ctx: CanvasRenderingContext2D, sm: SnowmanBody): void {
+  private drawAnimatedSnowman(
+    ctx: CanvasRenderingContext2D,
+    sm: SnowmanBody,
+    drawX = sm.x,
+    drawBaseY = sm.baseY
+  ): void {
     const isSelected = sm.id === this.hoveredSnowmanId || sm.id === this.draggedSnowmanId;
     const lookX = sm.lookX ?? 0;
     const lookY = sm.lookY ?? 0;
@@ -1347,7 +1380,7 @@ export class WinterSnowEngine {
     if (!sm.isDragged) {
       ctx.fillStyle = 'rgba(30, 52, 92, 0.24)';
       ctx.beginPath();
-      ctx.ellipse(sm.x + 1.5, sm.baseY + 1.5, baseR * 1.18, Math.max(3, baseR * 0.32), 0, 0, Math.PI * 2);
+      ctx.ellipse(drawX + 1.5, drawBaseY + 1.5, baseR * 1.18, Math.max(3, baseR * 0.32), 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -1355,17 +1388,17 @@ export class WinterSnowEngine {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(sm.x, sm.baseY, baseR * 1.24, Math.max(4, baseR * 0.36), 0, 0, Math.PI * 2);
+      ctx.ellipse(drawX, drawBaseY, baseR * 1.24, Math.max(4, baseR * 0.36), 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     // Compute natural settled tier centers (real stacked snow flattens slightly at base seams)
     const centers: Array<{ x: number; y: number; r: number }> = [];
-    let cursorY = sm.baseY;
+    let cursorY = drawBaseY;
     for (let t = 0; t < sm.tierRadii.length; t += 1) {
       const r = sm.tierRadii[t];
       const cy = t === 0 ? cursorY - r * 0.94 : cursorY - r * 0.66;
-      const cx = sm.x + sway * (t * 0.45);
+      const cx = drawX + sway * (t * 0.45);
       centers.push({ x: cx, y: cy, r });
       cursorY = cy - r * 0.84;
     }
@@ -1584,13 +1617,19 @@ export class WinterSnowEngine {
     dt: number,
     surfaces: TrackedSurface[],
     maxParticles: number,
-    intensityScale: number
+    intensityScale: number,
+    docLayer?: WinterDocCanvasLayer
   ): void {
     this.time += dt;
     this.sweepCooldown = Math.max(0, this.sweepCooldown - dt);
+    this.touchSwipeBoostTimer = Math.max(0, this.touchSwipeBoostTimer - dt);
     this.ensureFlakeCount(maxParticles);
 
-    const currentScrollY = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+    const currentScrollY = docLayer
+      ? docLayer.scrollY
+      : typeof window !== 'undefined'
+        ? window.scrollY || 0
+        : 0;
     const scrollDeltaY = currentScrollY - this.lastScrollY;
     this.lastScrollY = currentScrollY;
 
@@ -1608,11 +1647,26 @@ export class WinterSnowEngine {
 
     const surfaceById = new Map<string, TrackedSurface>();
     const visibleSurfaces: TrackedSurface[] = [];
+    const renderSurfaces: TrackedSurface[] = [];
     for (let i = 0; i < surfaces.length; i += 1) {
       const s = surfaces[i];
       surfaceById.set(s.id, s);
       if (s.inViewport && s.opacity > 0.08) {
         visibleSurfaces.push(s);
+      }
+      if (s.opacity > 0.08) {
+        if (s.isFixed) {
+          if (s.inViewport) renderSurfaces.push(s);
+        } else if (docLayer) {
+          if (
+            s.docBottom >= docLayer.originY - 50 &&
+            s.docTop <= docLayer.originY + docLayer.height + 50
+          ) {
+            renderSurfaces.push(s);
+          }
+        } else if (s.inViewport) {
+          renderSurfaces.push(s);
+        }
       }
     }
 
@@ -1739,10 +1793,16 @@ export class WinterSnowEngine {
     }
     ctx.globalAlpha = 1;
 
-    // Determine whether the pointer is rolling an EXISTING snowball
+    // Determine whether the pointer/touch is rolling an EXISTING snowball
+    const isTouchSwipe = this.touchSwipeBoostTimer > 0;
     const pointerSpeed = Math.hypot(this.pointerVx, this.pointerVy);
-    const sweepActive = this.draggedBallId === null && this.draggedSnowmanId === null && pointerSpeed > 22;
+    const sweepActive =
+      this.draggedBallId === null &&
+      this.draggedSnowmanId === null &&
+      (pointerSpeed > 22 || (isTouchSwipe && Math.abs(this.pointerVx) > 12));
     const sweepDir = this.pointerVx >= 0 ? 1 : -1;
+    const sweepRadiusSq = isTouchSwipe ? 2900 : 1680;
+    const formThreshold = isTouchSwipe ? 2.1 : 4.2;
 
     let activeRollBall: SnowballBody | null = null;
     if (this.draggedBallId === null && this.draggedSnowmanId === null) {
@@ -1750,7 +1810,8 @@ export class WinterSnowEngine {
         const existing = this.snowballs.find((b) => b.id === this.activeRollBallId) || null;
         if (
           existing &&
-          Math.hypot(existing.x - this.pointerX, existing.y - this.pointerY) <= existing.radius + 74
+          Math.hypot(existing.x - this.pointerX, existing.y - this.pointerY) <=
+            existing.radius + (isTouchSwipe ? 96 : 74)
         ) {
           activeRollBall = existing;
         } else {
@@ -1761,7 +1822,10 @@ export class WinterSnowEngine {
         for (let i = this.snowballs.length - 1; i >= 0; i -= 1) {
           const b = this.snowballs[i];
           if (b.isDragged || b.y < -80 || b.y > this.height + 80) continue;
-          if (Math.hypot(b.x - this.pointerX, b.y - this.pointerY) <= b.radius + 42) {
+          if (
+            Math.hypot(b.x - this.pointerX, b.y - this.pointerY) <=
+            b.radius + (isTouchSwipe ? 68 : 42)
+          ) {
             activeRollBall = b;
             this.activeRollBallId = b.id;
             break;
@@ -1771,15 +1835,19 @@ export class WinterSnowEngine {
     }
 
     if (activeRollBall && sweepActive) {
-      activeRollBall.vx += this.pointerVx * 0.23 * dt * 10;
-      activeRollBall.vx = Math.max(-210, Math.min(210, activeRollBall.vx));
+      const accelFactor = isTouchSwipe ? 0.34 : 0.23;
+      activeRollBall.vx += this.pointerVx * accelFactor * dt * 10;
+      activeRollBall.vx = Math.max(-230, Math.min(230, activeRollBall.vx));
     }
 
-    // 2. Render PERSISTENT snow drifts pixel-locked to visible boxes, buttons & letters + handle sweeping!
-    for (let sIdx = 0; sIdx < visibleSurfaces.length; sIdx += 1) {
-      const s = visibleSurfaces[sIdx];
+    // 2. Render PERSISTENT snow drifts — non-fixed surfaces paint to GPU-scrolled `docLayer.ctx` (0ms lag!),
+    //    while fixed/sticky headers paint to viewport `ctx`!
+    for (let sIdx = 0; sIdx < renderSurfaces.length; sIdx += 1) {
+      const s = renderSurfaces[sIdx];
       const shelfList = this.getOrCreateShelvesForSurface(s);
       const surfaceAlpha = Math.max(0, Math.min(1, s.opacity));
+      const useDocCtx = Boolean(docLayer && !s.isFixed);
+      const targetCtx = useDocCtx && docLayer ? docLayer.ctx : ctx;
 
       for (let sh = 0; sh < shelfList.length; sh += 1) {
         const { data } = shelfList[sh];
@@ -1795,17 +1863,17 @@ export class WinterSnowEngine {
           const bx = s.left + (b + 0.5) * step;
           const by = s.top + yOff;
 
-          if (sweepActive) {
+          if (sweepActive && s.inViewport) {
             const dx = bx - this.pointerX;
             const dy = by - this.pointerY;
-            if (dx * dx + dy * dy < 1680) {
-              const swept = Math.min(depth, 0.95);
+            if (dx * dx + dy * dy < sweepRadiusSq) {
+              const swept = Math.min(depth, isTouchSwipe ? 1.25 : 0.95);
               data.bins[b] = Math.max(0, depth - swept);
 
               if (activeRollBall) {
                 if (
                   Math.hypot(activeRollBall.x - bx, activeRollBall.y - by) <=
-                  activeRollBall.radius + 54
+                  activeRollBall.radius + (isTouchSwipe ? 72 : 54)
                 ) {
                   activeRollBall.radius = growSnowballRadiusFromSnowMass(
                     activeRollBall.radius,
@@ -1840,13 +1908,15 @@ export class WinterSnowEngine {
                 this.sweepCarryDir = sweepDir;
                 if (Math.random() < 0.3) this.spawnPowderPuffs(bx, by - 3, 1);
 
-                if (this.sweepCarryMass >= 4.2 && this.sweepCooldown <= 0) {
+                if (this.sweepCarryMass >= formThreshold && this.sweepCooldown <= 0) {
                   this.sweepCarryMass = 0;
-                  this.sweepCooldown = 0.34;
+                  this.sweepCooldown = isTouchSwipe ? 0.26 : 0.34;
                   const created = this.spawnSnowball({
                     x: bx + this.sweepCarryDir * 8,
                     y: by - 8,
-                    vx: this.sweepCarryDir * Math.max(46, Math.min(155, Math.abs(this.pointerVx) * 0.42)),
+                    vx:
+                      this.sweepCarryDir *
+                      Math.max(54, Math.min(185, Math.abs(this.pointerVx) * 0.48)),
                     vy: 0,
                     radius: 8.5,
                     surfaceId: s.id,
@@ -1864,20 +1934,23 @@ export class WinterSnowEngine {
           const h = Math.min(22, data.bins[b]);
           if (h < 0.7) continue;
 
-          if (surfaceAlpha < 0.99) ctx.globalAlpha = surfaceAlpha;
+          const drawX = useDocCtx ? s.docLeft + (b + 0.5) * step : bx;
+          const drawY = useDocCtx && docLayer ? s.docTop + yOff - docLayer.originY : by;
 
-          ctx.fillStyle = 'rgba(203, 219, 238, 0.9)';
-          ctx.beginPath();
-          ctx.ellipse(bx, by + 0.6, step * 0.74, h * 0.76, 0, Math.PI, Math.PI * 2);
-          ctx.fill();
+          if (surfaceAlpha < 0.99) targetCtx.globalAlpha = surfaceAlpha;
 
-          ctx.fillStyle = 'rgba(250, 252, 255, 0.98)';
-          ctx.beginPath();
-          ctx.ellipse(bx, by - 0.5, step * 0.68, h * 0.66, 0, Math.PI, Math.PI * 2);
-          ctx.fill();
+          targetCtx.fillStyle = 'rgba(203, 219, 238, 0.9)';
+          targetCtx.beginPath();
+          targetCtx.ellipse(drawX, drawY + 0.6, step * 0.74, h * 0.76, 0, Math.PI, Math.PI * 2);
+          targetCtx.fill();
+
+          targetCtx.fillStyle = 'rgba(250, 252, 255, 0.98)';
+          targetCtx.beginPath();
+          targetCtx.ellipse(drawX, drawY - 0.5, step * 0.68, h * 0.66, 0, Math.PI, Math.PI * 2);
+          targetCtx.fill();
         }
       }
-      ctx.globalAlpha = 1;
+      targetCtx.globalAlpha = 1;
     }
 
     // 3. Update & render cascading shelf Avalanche Clumps
@@ -2061,17 +2134,26 @@ export class WinterSnowEngine {
         }
       }
 
-      if (sb.y + sb.radius < -80 || sb.y - sb.radius > this.height + 80) continue;
+      const sbHost = !sb.isDragged && sb.surfaceId ? surfaceById.get(sb.surfaceId) : undefined;
+      const drawBallInDoc = Boolean(docLayer && sbHost && !sbHost.isFixed);
+      const ballCtx = drawBallInDoc && docLayer ? docLayer.ctx : ctx;
+      const drawBallX = drawBallInDoc && docLayer ? sb.x + docLayer.scrollX : sb.x;
+      const drawBallY =
+        drawBallInDoc && docLayer && sbHost
+          ? sbHost.docTop + sb.shelfYOffset - sb.radius - docLayer.originY
+          : sb.y;
+      const maxBallY = drawBallInDoc && docLayer ? docLayer.height + 80 : this.height + 80;
+      if (drawBallY + sb.radius < -80 || drawBallY - sb.radius > maxBallY) continue;
 
       if (sb.id === this.hoveredBallId || sb.id === this.draggedBallId) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(sb.x, sb.y, sb.radius + 3.5, 0, Math.PI * 2);
-        ctx.stroke();
+        ballCtx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+        ballCtx.lineWidth = 2;
+        ballCtx.beginPath();
+        ballCtx.arc(drawBallX, drawBallY, sb.radius + 3.5, 0, Math.PI * 2);
+        ballCtx.stroke();
       }
 
-      this.drawOrganicSnowballSprite(ctx, sb.x, sb.y, sb.radius, sb.rotation, sb.id);
+      this.drawOrganicSnowballSprite(ballCtx, drawBallX, drawBallY, sb.radius, sb.rotation, sb.id);
     }
 
     // 5. Render smooth Snowman-Collapse Settling Heaps (slumping softly into a snow mound!)
@@ -2082,27 +2164,35 @@ export class WinterSnowEngine {
         this.settlingHeaps.splice(i, 1);
         continue;
       }
-      if (sh.surfaceId) {
-        const host = surfaceById.get(sh.surfaceId);
-        if (host) sh.baseY = host.top + sh.shelfYOffset;
+      const shHost = sh.surfaceId ? surfaceById.get(sh.surfaceId) : undefined;
+      if (shHost) {
+        sh.baseY = shHost.top + sh.shelfYOffset;
       }
       const ease = 1 - Math.pow(1 - sh.progress, 3);
       const curH = sh.startHeight + (sh.targetHeight - sh.startHeight) * ease;
       const curW = sh.targetWidth * (0.68 + 0.36 * ease);
       const alpha = Math.max(0, 1 - sh.progress * 0.85);
 
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(196, 214, 236, 0.92)';
-      ctx.beginPath();
-      ctx.ellipse(sh.x, sh.baseY + 2, curW * 0.54, curH * 0.96, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
+      const drawHeapInDoc = Boolean(docLayer && shHost && !shHost.isFixed);
+      const heapCtx = drawHeapInDoc && docLayer ? docLayer.ctx : ctx;
+      const drawHeapX = drawHeapInDoc && docLayer ? sh.x + docLayer.scrollX : sh.x;
+      const drawHeapY =
+        drawHeapInDoc && docLayer && shHost
+          ? shHost.docTop + sh.shelfYOffset - docLayer.originY
+          : sh.baseY;
 
-      ctx.fillStyle = 'rgba(248, 251, 255, 0.98)';
-      ctx.beginPath();
-      ctx.ellipse(sh.x - curW * 0.04, sh.baseY + 1, curW * 0.46, curH * 0.84, 0, Math.PI, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      heapCtx.save();
+      heapCtx.globalAlpha = alpha;
+      heapCtx.fillStyle = 'rgba(196, 214, 236, 0.92)';
+      heapCtx.beginPath();
+      heapCtx.ellipse(drawHeapX, drawHeapY + 2, curW * 0.54, curH * 0.96, 0, Math.PI, Math.PI * 2);
+      heapCtx.fill();
+
+      heapCtx.fillStyle = 'rgba(248, 251, 255, 0.98)';
+      heapCtx.beginPath();
+      heapCtx.ellipse(drawHeapX - curW * 0.04, drawHeapY + 1, curW * 0.46, curH * 0.84, 0, Math.PI, Math.PI * 2);
+      heapCtx.fill();
+      heapCtx.restore();
     }
 
     // 6. Update & render Realistic Draggable Snowmen (with knitted scarves + live eye/head tracking!)
@@ -2181,8 +2271,17 @@ export class WinterSnowEngine {
         }
       }
 
+      const smHost = !sm.isDragged && sm.surfaceId ? surfaceById.get(sm.surfaceId) : undefined;
+      const drawManInDoc = Boolean(docLayer && smHost && !smHost.isFixed);
+      const manCtx = drawManInDoc && docLayer ? docLayer.ctx : ctx;
+      const drawManX = drawManInDoc && docLayer ? sm.x + docLayer.scrollX : sm.x;
+      const drawManBaseY =
+        drawManInDoc && docLayer && smHost
+          ? smHost.docTop + sm.shelfYOffset - docLayer.originY
+          : sm.baseY;
       const totalH = computeSnowmanHeight(sm.tierRadii);
-      if (sm.baseY < -40 || sm.baseY - totalH > this.height + 60) continue;
+      const maxManY = drawManInDoc && docLayer ? docLayer.height + 60 : this.height + 60;
+      if (drawManBaseY < -40 || drawManBaseY - totalH > maxManY) continue;
 
       // Live head & eye tracking: when a user picks up a snowball (or one falls overhead),
       // the snowman's eyes & tilted head trace the snowball to see how it is about to land!
@@ -2241,7 +2340,7 @@ export class WinterSnowEngine {
       sm.nervousLevel =
         (sm.nervousLevel ?? 0) + (desiredNervous - (sm.nervousLevel ?? 0)) * gazeBlend;
 
-      this.drawAnimatedSnowman(ctx, sm);
+      this.drawAnimatedSnowman(manCtx, sm, drawManX, drawManBaseY);
     }
 
     if (this.dropTargetHighlight) {
@@ -2258,13 +2357,14 @@ export class WinterSnowEngine {
     // 7. Render soft bottom viewport snowbank (including sculpted snow heaps from collapsed snowmen!)
     if (this.bottomDrift.length > 1) {
       const colW = this.width / (this.bottomDrift.length - 1);
-      if (sweepActive && this.pointerY >= this.height - 64) {
+      const bottomReach = isTouchSwipe ? 84 : 64;
+      if (sweepActive && this.pointerY >= this.height - bottomReach) {
         const col = Math.min(this.driftCols - 1, Math.max(0, Math.floor((this.pointerX / this.width) * this.driftCols)));
         if (this.bottomDrift[col] > 3.5) {
-          const swept = Math.min(0.85, this.bottomDrift[col] - 2.5);
+          const swept = Math.min(isTouchSwipe ? 1.15 : 0.85, this.bottomDrift[col] - 2.5);
           this.bottomDrift[col] = Math.max(2.5, this.bottomDrift[col] - swept);
           if (activeRollBall) {
-            if (Math.hypot(activeRollBall.x - this.pointerX, activeRollBall.y - (this.height - 10)) <= activeRollBall.radius + 64) {
+            if (Math.hypot(activeRollBall.x - this.pointerX, activeRollBall.y - (this.height - 10)) <= activeRollBall.radius + (isTouchSwipe ? 80 : 64)) {
               activeRollBall.radius = growSnowballRadiusFromSnowMass(
                 activeRollBall.radius,
                 swept,
@@ -2273,13 +2373,13 @@ export class WinterSnowEngine {
             }
           } else {
             this.sweepCarryMass += swept;
-            if (this.sweepCarryMass >= 4.2 && this.sweepCooldown <= 0) {
+            if (this.sweepCarryMass >= formThreshold && this.sweepCooldown <= 0) {
               this.sweepCarryMass = 0;
-              this.sweepCooldown = 0.36;
+              this.sweepCooldown = isTouchSwipe ? 0.28 : 0.36;
               const created = this.spawnSnowball({
                 x: this.pointerX + sweepDir * 10,
                 y: this.height - 16,
-                vx: sweepDir * 68,
+                vx: sweepDir * (isTouchSwipe ? Math.max(76, Math.min(185, Math.abs(this.pointerVx) * 0.5)) : 68),
                 vy: 0,
                 radius: 8.5,
                 surfaceId: null,

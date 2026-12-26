@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
@@ -685,8 +685,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
     userProfile?.role === 'super_admin' ||
     userProfile?.role === 'instructor';
 
+  const location = useLocation();
+
   const portalBackPath = useMemo(() => {
-    if (!userProfile || isGuestTrial) return '/portfolio';
+    if (!userProfile || isGuestTrial) return '/';
     if (userProfile.role === 'admin' || userProfile.role === 'super_admin') return '/admin';
     if (
       userProfile.role === 'staff' ||
@@ -701,6 +703,50 @@ const CodingLabPlaygroundPage: React.FC = () => {
     if (userProfile.role === 'parent') return '/portal/parent';
     return '/portal/student';
   }, [userProfile, isGuestTrial]);
+
+  const returnBackPath = useMemo(() => {
+    const isCodingLabUrl = (path: string) => {
+      const lower = path.toLowerCase();
+      return (
+        lower.startsWith('/coding-lab') ||
+        lower.startsWith('/coding-game') ||
+        lower.includes('/coding-lab')
+      );
+    };
+    const stateFrom = (location.state as { from?: string } | null)?.from;
+    if (typeof stateFrom === 'string' && stateFrom.startsWith('/') && !isCodingLabUrl(stateFrom)) {
+      return stateFrom;
+    }
+    try {
+      const stored = sessionStorage.getItem('jdi_coding_lab_return_path');
+      if (stored && stored.startsWith('/') && !isCodingLabUrl(stored)) {
+        return stored;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return portalBackPath;
+  }, [location.state, portalBackPath]);
+
+  const exitBackLabel = useMemo(() => {
+    if (returnBackPath === '/') return 'Home';
+    if (returnBackPath.startsWith('/portal') || returnBackPath.startsWith('/admin')) {
+      return 'Portal';
+    }
+    return 'Back';
+  }, [returnBackPath]);
+
+  const exitBackTitle = useMemo(() => {
+    if (returnBackPath === '/') return 'Back to Home';
+    if (returnBackPath.startsWith('/portal') || returnBackPath.startsWith('/admin')) {
+      return 'Back to Portal';
+    }
+    return 'Back to Previous Page';
+  }, [returnBackPath]);
+
+  const handleExitCodingLab = useCallback(() => {
+    navigate(returnBackPath);
+  }, [navigate, returnBackPath]);
 
   const allLevels = hubData?.levels || ALL_BUILTIN_CODING_LAB_LEVELS;
 
@@ -1137,10 +1183,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
           </p>
           <button
             type="button"
-            onClick={() => navigate('/portal')}
+            onClick={handleExitCodingLab}
             className="px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-sm font-bold cursor-pointer"
           >
-            Return to Portal
+            {exitBackTitle}
           </button>
         </div>
       </div>
@@ -1163,10 +1209,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
   }
 
   if (verificationError) {
-    const roleBackPath =
-      sessionStorage.getItem('userRole')?.toLowerCase() === 'parent'
-        ? '/portal/parent'
-        : '/portal/student';
     return (
       <div
         className={`min-h-[100dvh] flex items-center justify-center p-6 ${
@@ -1199,10 +1241,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => navigate(roleBackPath)}
+              onClick={handleExitCodingLab}
               className="px-5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-bold cursor-pointer"
             >
-              Back to Portal
+              {exitBackTitle}
             </button>
           </div>
         </div>
@@ -1211,10 +1253,6 @@ const CodingLabPlaygroundPage: React.FC = () => {
   }
 
   if (accessDeniedMessage) {
-    const roleBackPath =
-      sessionStorage.getItem('userRole')?.toLowerCase() === 'parent'
-        ? '/portal/parent'
-        : '/portal/student';
     return (
       <div
         className={`min-h-[100dvh] flex items-center justify-center p-6 ${
@@ -1235,10 +1273,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
           </p>
           <button
             type="button"
-            onClick={() => navigate(roleBackPath)}
+            onClick={handleExitCodingLab}
             className="px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-sm font-bold cursor-pointer"
           >
-            Back to Portal
+            {exitBackTitle}
           </button>
         </div>
       </div>
@@ -1517,25 +1555,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
         } backdrop-blur-md`}
       >
         <div className="w-full h-full grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-          {/* True Top-Left Corner: Home / Back to Coding Lab (or Back to Portal on Overview) */}
+          {/* True Top-Left Corner: Home / Back to Coding Lab (or Back to Previous Page on Overview) */}
           <div className="flex items-center justify-start min-w-0">
             <button
               type="button"
-              onClick={() => (viewMode !== 'home' ? setViewMode('home') : navigate(portalBackPath))}
-              title={
-                viewMode !== 'home'
-                  ? 'Back to Coding Lab'
-                  : isGuestTrial
-                    ? 'Back to Projects'
-                    : 'Back to Portal'
-              }
-              aria-label={
-                viewMode !== 'home'
-                  ? 'Back to Coding Lab'
-                  : isGuestTrial
-                    ? 'Back to Projects'
-                    : 'Back to Portal'
-              }
+              onClick={() => (viewMode !== 'home' ? setViewMode('home') : handleExitCodingLab())}
+              title={viewMode !== 'home' ? 'Back to Coding Lab' : exitBackTitle}
+              aria-label={viewMode !== 'home' ? 'Back to Coding Lab' : exitBackTitle}
               className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
                 viewMode !== 'home'
                   ? isDark
@@ -1552,11 +1578,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 <ArrowLeft className="w-4 h-4 shrink-0" />
               )}
               <span className="hidden sm:inline">
-                {viewMode !== 'home'
-                  ? 'Back to Coding Lab'
-                  : isGuestTrial
-                    ? 'Projects'
-                    : 'Portal'}
+                {viewMode !== 'home' ? 'Back to Coding Lab' : exitBackLabel}
               </span>
             </button>
           </div>

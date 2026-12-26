@@ -28,8 +28,11 @@ import {
 } from '../../services/skybirdLauncherService';
 import { SkybirdMascot } from './SkybirdMascot';
 
-const LAUNCHER_SIZE = 58;
-const SLIM_BAR_HEIGHT = 58;
+const DESKTOP_LAUNCHER_SIZE = 58;
+const MOBILE_LAUNCHER_SIZE = 36;
+const DESKTOP_SLIM_BAR_HEIGHT = 58;
+const MOBILE_SLIM_BAR_HEIGHT = 38;
+const CODING_LAB_RETURN_PATH_KEY = 'jdi_coding_lab_return_path';
 const AUTO_EXPAND_DELAY_MS = 2200;
 const AUTO_COLLAPSE_DELAY_MS = 4200;
 const HOVER_LEAVE_CLOSE_MS = 210;
@@ -266,6 +269,10 @@ export const SkybirdQuickLauncher: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isExpanded]);
 
+  const isMobile = viewport.w < 640;
+  const launcherSize = isMobile ? MOBILE_LAUNCHER_SIZE : DESKTOP_LAUNCHER_SIZE;
+  const slimBarHeight = isMobile ? MOBILE_SLIM_BAR_HEIGHT : DESKTOP_SLIM_BAR_HEIGHT;
+
   const reservedRects = useMemo(
     () => getReservedFloatingRects(viewport.w, viewport.h, location.pathname),
     [viewport.w, viewport.h, location.pathname]
@@ -277,27 +284,35 @@ export const SkybirdQuickLauncher: React.FC = () => {
         normalized: normalizedPos,
         viewportWidth: viewport.w,
         viewportHeight: viewport.h,
-        launcherSize: LAUNCHER_SIZE,
+        launcherSize,
         safeTop: 80,
-        safeBottom: viewport.w < 640 ? 20 : 24,
-        safeEdge: viewport.w < 640 ? 12 : 18,
+        safeBottom: isMobile ? 16 : 24,
+        safeEdge: isMobile ? 10 : 18,
         reservedRects,
       }),
-    [normalizedPos, viewport.w, viewport.h, reservedRects]
+    [normalizedPos, viewport.w, viewport.h, launcherSize, isMobile, reservedRects]
   );
 
   const activeX = dragCoord ? dragCoord.x : snappedAnchor.x;
   const activeY = dragCoord ? dragCoord.y : snappedAnchor.y;
 
-  // Compute generous slim bar width from full prompt + action button length so text NEVER truncates!
+  // Compute crisp slim bar width: compact on mobile (~40% smaller, never fills full width) and generous on desktop
   const slimBarWidth = useMemo(() => {
+    if (isMobile) {
+      const maxMobileWidth = Math.min(268, Math.max(196, viewport.w - 40));
+      const estimatedPromptPx = Math.ceil(promptData.slimPrompt.length * 5.8);
+      const estimatedButtonPx = Math.ceil(promptData.slimActionLabel.length * 5.6) + 26;
+      const dismissPx = canDismissHere ? 22 : 0;
+      const needed = 42 + estimatedPromptPx + estimatedButtonPx + dismissPx + 14;
+      return Math.min(Math.max(204, needed), maxMobileWidth);
+    }
     const maxAllowed = viewport.w - 20;
     const estimatedPromptPx = Math.ceil(promptData.slimPrompt.length * 7.6);
     const estimatedButtonPx = Math.ceil(promptData.slimActionLabel.length * 7.4) + 38;
     const dismissPx = canDismissHere ? 32 : 0;
     const needed = 68 + estimatedPromptPx + estimatedButtonPx + dismissPx + 24;
     return Math.min(Math.max(310, needed), maxAllowed);
-  }, [viewport.w, promptData.slimPrompt, promptData.slimActionLabel, canDismissHere]);
+  }, [isMobile, viewport.w, promptData.slimPrompt, promptData.slimActionLabel, canDismissHere]);
 
   const panelGeometry = useMemo(
     () =>
@@ -305,11 +320,11 @@ export const SkybirdQuickLauncher: React.FC = () => {
         anchor: snappedAnchor,
         viewportWidth: viewport.w,
         viewportHeight: viewport.h,
-        launcherSize: LAUNCHER_SIZE,
+        launcherSize,
         panelWidth: slimBarWidth,
-        panelHeight: SLIM_BAR_HEIGHT,
+        panelHeight: slimBarHeight,
       }),
-    [snappedAnchor, viewport.w, viewport.h, slimBarWidth]
+    [snappedAnchor, viewport.w, viewport.h, launcherSize, slimBarWidth, slimBarHeight]
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -349,8 +364,8 @@ export const SkybirdQuickLauncher: React.FC = () => {
     }
 
     if (drag.moved) {
-      const clampedX = Math.max(8, Math.min(viewport.w - LAUNCHER_SIZE - 8, drag.originX + dx));
-      const clampedY = Math.max(72, Math.min(viewport.h - LAUNCHER_SIZE - 12, drag.originY + dy));
+      const clampedX = Math.max(8, Math.min(viewport.w - launcherSize - 8, drag.originX + dx));
+      const clampedY = Math.max(72, Math.min(viewport.h - launcherSize - 12, drag.originY + dy));
       setDragCoord({ x: clampedX, y: clampedY });
     }
   };
@@ -379,10 +394,10 @@ export const SkybirdQuickLauncher: React.FC = () => {
         y: finalY,
         viewportWidth: viewport.w,
         viewportHeight: viewport.h,
-        launcherSize: LAUNCHER_SIZE,
+        launcherSize,
         safeTop: 80,
-        safeBottom: viewport.w < 640 ? 20 : 24,
-        safeEdge: viewport.w < 640 ? 12 : 18,
+        safeBottom: isMobile ? 16 : 24,
+        safeEdge: isMobile ? 10 : 18,
         reservedRects,
       });
       const nextNorm: NormalizedLauncherPosition = {
@@ -403,11 +418,19 @@ export const SkybirdQuickLauncher: React.FC = () => {
     clearHoverCloseTimer();
     setIsHovered(false);
     setIsExpanded(false);
+    const currentPath = `${location.pathname}${location.search}${location.hash}`;
+    try {
+      sessionStorage.setItem(CODING_LAB_RETURN_PATH_KEY, currentPath);
+    } catch {
+      // Ignore storage errors
+    }
     if (promptData.requiresAuthRedirect) {
-      navigate(`/portal?redirect=${encodeURIComponent(promptData.targetPath)}`);
+      navigate(`/portal?redirect=${encodeURIComponent(promptData.targetPath)}`, {
+        state: { from: currentPath },
+      });
       return;
     }
-    navigate(promptData.targetPath);
+    navigate(promptData.targetPath, { state: { from: currentPath } });
   };
 
   const handleCollapsedClick = () => {
@@ -460,8 +483,8 @@ export const SkybirdQuickLauncher: React.FC = () => {
           onPointerCancel={finishDrag}
           style={{
             transform: `translate3d(${activeX}px, ${activeY}px, 0)`,
-            width: LAUNCHER_SIZE,
-            height: LAUNCHER_SIZE,
+            width: launcherSize,
+            height: launcherSize,
             touchAction: 'none',
           }}
           className={`pointer-events-auto fixed top-0 left-0 select-none ${
@@ -471,7 +494,9 @@ export const SkybirdQuickLauncher: React.FC = () => {
           {!reducedMotion && !dragCoord && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -inset-1.5 rounded-full bg-sky-400/22 animate-pulse"
+              className={`pointer-events-none absolute ${
+                isMobile ? '-inset-1' : '-inset-1.5'
+              } rounded-full bg-sky-400/22 animate-pulse`}
             />
           )}
 
@@ -483,7 +508,7 @@ export const SkybirdQuickLauncher: React.FC = () => {
             className={`relative w-full h-full rounded-full flex items-center justify-center ${skybirdSurfaceClass} hover:scale-105 active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 cursor-pointer`}
           >
             <SkybirdMascot
-              size={44}
+              size={isMobile ? 26 : 44}
               mood={isExcited ? 'excited' : 'idle'}
               reducedMotion={reducedMotion}
             />
@@ -529,10 +554,12 @@ export const SkybirdQuickLauncher: React.FC = () => {
           style={{
             transform: `translate3d(${panelGeometry.x}px, ${panelGeometry.y}px, 0)`,
             width: panelGeometry.width,
-            height: SLIM_BAR_HEIGHT,
+            height: slimBarHeight,
             touchAction: 'none',
           }}
-          className={`pointer-events-auto fixed top-0 left-0 rounded-full ${skybirdSurfaceClass} text-[#0C2D57] dark:text-white px-2 flex items-center gap-2 transition-all duration-300 ease-out select-none ${
+          className={`pointer-events-auto fixed top-0 left-0 rounded-full ${skybirdSurfaceClass} text-[#0C2D57] dark:text-white ${
+            isMobile ? 'px-1.5 gap-1.5' : 'px-2 gap-2'
+          } flex items-center transition-all duration-300 ease-out select-none ${
             opensLeft ? 'flex-row-reverse' : 'flex-row'
           }`}
         >
@@ -542,24 +569,40 @@ export const SkybirdQuickLauncher: React.FC = () => {
             data-skybird-control="true"
             onClick={handlePrimaryAction}
             aria-label={promptData.buttonLabel}
-            className="w-11 h-11 rounded-full bg-white/55 dark:bg-sky-950/35 border border-white/80 dark:border-sky-300/35 shadow-xs flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+            className={`${
+              isMobile ? 'w-7 h-7' : 'w-11 h-11'
+            } rounded-full bg-white/55 dark:bg-sky-950/35 border border-white/80 dark:border-sky-300/35 shadow-xs flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-transform cursor-pointer`}
           >
-            <SkybirdMascot size={38} mood="panel" reducedMotion={reducedMotion} />
+            <SkybirdMascot
+              size={isMobile ? 22 : 38}
+              mood="panel"
+              reducedMotion={reducedMotion}
+            />
           </button>
 
-          {/* Complete Single-Line Contextual Prompt (Never Truncated) + Crisp Play Now Button */}
+          {/* Complete Single-Line Contextual Prompt + Crisp Play Now Button */}
           <button
             type="button"
             data-skybird-control="true"
             onClick={handlePrimaryAction}
-            className="flex-1 flex items-center justify-between gap-2.5 py-1 px-1 text-left group cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-500 rounded-full"
+            className={`flex-1 min-w-0 flex items-center justify-between ${
+              isMobile ? 'gap-1.5 py-0.5 px-0.5' : 'gap-2.5 py-1 px-1'
+            } text-left group cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-500 rounded-full`}
           >
-            <span className="text-xs sm:text-[13px] font-extrabold tracking-tight text-[#0C2D57] dark:text-white whitespace-nowrap">
+            <span
+              className={`${
+                isMobile ? 'text-[10.5px] truncate' : 'text-[13px] whitespace-nowrap'
+              } font-extrabold tracking-tight text-[#0C2D57] dark:text-white`}
+            >
               {promptData.slimPrompt}
             </span>
-            <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] group-hover:from-[#1D4ED8] group-hover:to-[#1E40AF] text-white text-[11px] font-black shadow-sm whitespace-nowrap shrink-0 transition-all">
+            <span
+              className={`inline-flex items-center gap-1 ${
+                isMobile ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-[11px]'
+              } rounded-full bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] group-hover:from-[#1D4ED8] group-hover:to-[#1E40AF] text-white font-black shadow-sm whitespace-nowrap shrink-0 transition-all`}
+            >
               <span>{promptData.slimActionLabel}</span>
-              <ArrowRight className="w-3 h-3 shrink-0" />
+              <ArrowRight className={`${isMobile ? 'w-2.5 h-2.5' : 'w-3 h-3'} shrink-0`} />
             </span>
           </button>
 
@@ -571,9 +614,11 @@ export const SkybirdQuickLauncher: React.FC = () => {
               onClick={handleDismissForSession}
               aria-label="Hide Skybird launcher on secondary pages for this session"
               title="Hide on this page"
-              className="w-6 h-6 rounded-full flex items-center justify-center text-[#1E4E8C]/75 hover:bg-sky-900/10 hover:text-[#0C2D57] dark:text-sky-200/80 dark:hover:bg-white/15 dark:hover:text-white transition-colors cursor-pointer shrink-0"
+              className={`${
+                isMobile ? 'w-5 h-5' : 'w-6 h-6'
+              } rounded-full flex items-center justify-center text-[#1E4E8C]/75 hover:bg-sky-900/10 hover:text-[#0C2D57] dark:text-sky-200/80 dark:hover:bg-white/15 dark:hover:text-white transition-colors cursor-pointer shrink-0`}
             >
-              <X className="w-3.5 h-3.5" />
+              <X className={isMobile ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
             </button>
           )}
         </aside>

@@ -61,25 +61,13 @@ const SURFACE_SELECTOR = [
   'section div[class*="border"]',
 ].join(', ');
 
-let offscreenCanvas: HTMLCanvasElement | null = null;
-let offscreenCtx: CanvasRenderingContext2D | null = null;
-
-function ensureOffscreenContext(): CanvasRenderingContext2D | null {
-  if (typeof document === 'undefined') return null;
-  if (!offscreenCanvas) {
-    offscreenCanvas = document.createElement('canvas');
-    offscreenCtx = offscreenCanvas.getContext('2d', { willReadFrequently: true });
-  }
-  return offscreenCtx;
-}
-
 function isElementFixedOrSticky(el: HTMLElement): boolean {
-  let cur: HTMLElement | null = el;
+  let curr: HTMLElement | null = el;
   let hops = 0;
-  while (cur && cur !== document.body && hops < 6) {
-    const pos = window.getComputedStyle(cur).position;
+  while (curr && curr !== document.body && hops < 6) {
+    const pos = window.getComputedStyle(curr).position;
     if (pos === 'fixed' || pos === 'sticky') return true;
-    cur = cur.parentElement;
+    curr = curr.parentElement;
     hops += 1;
   }
   return false;
@@ -91,136 +79,114 @@ function hasVisibleBoxChrome(style: CSSStyleDeclaration): boolean {
     bg !== '' &&
     bg !== 'transparent' &&
     bg !== 'rgba(0, 0, 0, 0)' &&
-    !bg.endsWith(', 0)');
-  const hasBgImage = style.backgroundImage !== '' && style.backgroundImage !== 'none';
-  const borderTop = parseFloat(style.borderTopWidth) || 0;
-  const borderColor = style.borderTopColor || '';
-  const hasBorder =
-    borderTop >= 0.75 &&
-    borderColor !== 'transparent' &&
-    borderColor !== 'rgba(0, 0, 0, 0)';
-  const hasShadow = style.boxShadow !== '' && style.boxShadow !== 'none';
-  return hasBg || hasBgImage || hasBorder || hasShadow;
+    !/rgba\([^)]+,\s*0(?:\.0+)?\s*\)/.test(bg);
+
+  const hasGradient = Boolean(style.backgroundImage && style.backgroundImage !== 'none');
+  const borderTop = parseFloat(style.borderTopWidth || '0');
+  const hasVisibleBorder =
+    borderTop >= 0.5 &&
+    style.borderTopStyle !== 'none' &&
+    style.borderTopColor !== 'transparent' &&
+    style.borderTopColor !== 'rgba(0, 0, 0, 0)';
+  const hasShadow = Boolean(style.boxShadow && style.boxShadow !== 'none');
+
+  return hasBg || hasGradient || hasVisibleBorder || hasShadow;
 }
 
 /**
- * Word-wraps heading text on the offscreen canvas to match multi-line visual flow
- * so crevice scanning aligns cleanly with real rendered letters without mutating DOM nodes.
+ * Measures the EXACT rendered pixel bounding rectangles of every visible non-whitespace word
+ * inside a heading element using the browser's own layout engine (`Range.getClientRects()`).
+ *
+ * This guarantees snow ONLY rests on actual visible characters (e.g. "LEARN. BUILD.", "CREATE.", "GROW.")
+ * and falls cleanly straight through empty margins / centered whitespace beside shorter lines —
+ * NEVER creating invisible mid-air shelves!
  */
-function drawWrappedHeading(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number,
-  lineHeight: number,
-  align: CanvasTextAlign,
-  canvasWidth: number,
-  canvasHeight: number
-): void {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return;
-
-  const lines: string[] = [];
-  let current = words[0];
-  for (let i = 1; i < words.length; i += 1) {
-    const candidate = `${current} ${words[i]}`;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      current = words[i];
-    }
-  }
-  lines.push(current);
-
-  const anchorX = align === 'center' ? canvasWidth / 2 : align === 'right' ? canvasWidth - 2 : 2;
-  ctx.textAlign = align;
-
-  const totalTextHeight = lines.length * lineHeight;
-  const startY = Math.max(1, (canvasHeight - totalTextHeight) * 0.35);
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const y = startY + i * lineHeight;
-    if (y > canvasHeight) break;
-    ctx.fillText(lines[i], anchorX, y, maxWidth);
-  }
-}
-
-/**
- * Scans an offscreen rasterization of a heading element to find EVERY upward-facing horizontal
- * glyph ledge per column (e.g. top of "L" AND bottom horizontal bar of "L", inner crevices of "E"/"H"/"U").
- */
-function sampleHeadingCreviceShelves(
+function sampleHeadingWordShelves(
   el: HTMLElement,
   rect: DOMRect
 ): { topOffsets: number[]; shelves: number[][] } | undefined {
-  if (rect.width < 72 || rect.width > 1120 || rect.height < 20 || rect.height > 260) {
+  if (typeof document === 'undefined') return undefined;
+  if (rect.width < 48 || rect.width > 1280 || rect.height < 16 || rect.height > 360) {
     return undefined;
   }
-  const text = (el.textContent || '').trim().replace(/\s+/g, ' ');
-  if (!text || text.length > 110) return undefined;
-
-  const ctx = ensureOffscreenContext();
-  if (!ctx || !offscreenCanvas) return undefined;
 
   const style = window.getComputedStyle(el);
   const fontSize = parseFloat(style.fontSize) || 28;
-  if (fontSize < 20) return undefined;
+  if (fontSize < 18) return undefined;
 
-  const rawLineHeight = parseFloat(style.lineHeight);
-  const lineHeight = Number.isFinite(rawLineHeight) && rawLineHeight > 0 ? rawLineHeight : fontSize * 1.18;
+  const wordRects: Array<{ left: number; right: number; topY: number }> = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const capOffsetPx = Math.max(1, Math.round(fontSize * 0.14));
 
-  const scale = rect.width > 560 ? 0.5 : 0.65;
-  const canvasW = Math.min(540, Math.max(96, Math.round(rect.width * scale)));
-  const canvasH = Math.min(180, Math.max(24, Math.round(rect.height * scale)));
-  const invScale = rect.height / canvasH;
+  let textNode = walker.nextNode();
+  while (textNode) {
+    const raw = textNode.textContent || '';
+    const wordRegex = /\S+/g;
+    let match: RegExpExecArray | null = wordRegex.exec(raw);
+    while (match) {
+      try {
+        range.setStart(textNode, match.index);
+        range.setEnd(textNode, match.index + match[0].length);
+        const clientRects = range.getClientRects();
+        for (let r = 0; r < clientRects.length; r += 1) {
+          const cr = clientRects[r];
+          if (cr.width < 3 || cr.height < 6) continue;
+          const relLeft = cr.left - rect.left;
+          const relRight = cr.right - rect.left;
+          const relTop = Math.max(0, Math.min(rect.height - 2, cr.top - rect.top + capOffsetPx));
+          if (relRight > 0 && relLeft < rect.width) {
+            wordRects.push({
+              left: Math.max(0, relLeft),
+              right: Math.min(rect.width, relRight),
+              topY: Math.round(relTop),
+            });
+          }
+        }
+      } catch {
+        // Ignore transient DOM range errors
+      }
+      match = wordRegex.exec(raw);
+    }
+    textNode = walker.nextNode();
+  }
 
-  offscreenCanvas.width = canvasW;
-  offscreenCanvas.height = canvasH;
+  if (wordRects.length === 0) return undefined;
 
-  ctx.clearRect(0, 0, canvasW, canvasH);
-  ctx.fillStyle = '#000000';
-  ctx.textBaseline = 'top';
-  ctx.font = `${style.fontWeight || '700'} ${Math.max(10, Math.round(fontSize * scale))}px ${style.fontFamily || 'sans-serif'}`;
-
-  const textAlign: CanvasTextAlign =
-    style.textAlign === 'center' ? 'center' : style.textAlign === 'right' ? 'right' : 'left';
-
-  drawWrappedHeading(
-    ctx,
-    text,
-    canvasW - 4,
-    lineHeight * scale,
-    textAlign,
-    canvasW,
-    canvasH
-  );
-
-  const img = ctx.getImageData(0, 0, canvasW, canvasH).data;
-  const sampleCols = Math.max(18, Math.min(64, Math.round(rect.width / 11)));
-  const minShelfGapPx = Math.max(5, Math.round(fontSize * scale * 0.22));
+  const sampleCols = Math.max(24, Math.min(84, Math.round(rect.width / 8)));
+  const colWidth = rect.width / sampleCols;
+  const minLineGapPx = Math.max(8, Math.round(fontSize * 0.45));
   const topOffsets: number[] = [];
   const shelves: number[][] = [];
 
   for (let c = 0; c < sampleCols; c += 1) {
-    const px = Math.min(canvasW - 1, Math.floor(((c + 0.5) / sampleCols) * canvasW));
-    const colShelves: number[] = [];
-    let wasSolid = false;
-    let lastShelfPy = -999;
+    const colCenterX = (c + 0.5) * colWidth;
+    const hitYs: number[] = [];
 
-    for (let py = 0; py < canvasH; py += 1) {
-      const alpha = img[(py * canvasW + px) * 4 + 3];
-      const isSolid = alpha > 44;
-      if (isSolid && !wasSolid) {
-        if (py - lastShelfPy >= minShelfGapPx && colShelves.length < 4) {
-          colShelves.push(Math.min(rect.height - 2, Math.round(py * invScale)));
-          lastShelfPy = py;
-        }
+    for (let w = 0; w < wordRects.length; w += 1) {
+      const wr = wordRects[w];
+      // Strict glyph bounds with 2px inset so snow never overhangs into empty air
+      if (colCenterX >= wr.left + 2 && colCenterX <= wr.right - 2) {
+        hitYs.push(wr.topY);
       }
-      wasSolid = isSolid;
+    }
+
+    if (hitYs.length === 0) {
+      shelves.push([]);
+      topOffsets.push(-1);
+      continue;
+    }
+
+    hitYs.sort((a, b) => a - b);
+    const colShelves: number[] = [hitYs[0]];
+    for (let k = 1; k < hitYs.length && colShelves.length < 4; k += 1) {
+      if (hitYs[k] - colShelves[colShelves.length - 1] >= minLineGapPx) {
+        colShelves.push(hitYs[k]);
+      }
     }
 
     shelves.push(colShelves);
-    topOffsets.push(colShelves.length > 0 ? colShelves[0] : -1);
+    topOffsets.push(colShelves[0]);
   }
 
   return { topOffsets, shelves };
@@ -312,10 +278,10 @@ export class DomSurfaceRegistry {
         continue;
       }
 
-      // First estimate viewport proximity from cached doc coordinates
+      // First estimate viewport proximity from cached doc coordinates (covers ±460px sliding doc-canvas buffer)
       const estTop = s.isFixed ? s.top : s.docTop - scrollY;
       const estBottom = s.isFixed ? s.bottom : s.docBottom - scrollY;
-      const nearViewport = estBottom >= -260 && estTop <= vh + 260;
+      const nearViewport = estBottom >= -460 && estTop <= vh + 460;
 
       if (nearViewport || s.isFixed) {
         // Exact live browser geometry — zero drift from transforms, sticky positioning, or smooth scroll!
@@ -338,14 +304,12 @@ export class DomSurfaceRegistry {
           s.docBottom = rect.bottom + scrollY;
         }
         s.inViewport = rect.bottom >= -60 && rect.top <= vh + 60 && rect.right >= 0 && rect.left <= vw;
-        if (s.inViewport) {
-          const inlineOpacity = el.style.opacity;
-          if (inlineOpacity !== '') {
-            const parsed = Number(inlineOpacity);
-            s.opacity = Number.isFinite(parsed) ? parsed : 1;
-          } else {
-            s.opacity = 1;
-          }
+        const inlineOpacity = el.style.opacity;
+        if (inlineOpacity !== '') {
+          const parsed = Number(inlineOpacity);
+          s.opacity = Number.isFinite(parsed) ? parsed : 1;
+        } else {
+          s.opacity = 1;
         }
       } else {
         s.left = s.docLeft - scrollX;
@@ -446,7 +410,7 @@ export class DomSurfaceRegistry {
           contourTopOffsets = cached.topOffsets;
           contourShelves = cached.shelves;
         } else {
-          const sampled = sampleHeadingCreviceShelves(el, rect);
+          const sampled = sampleHeadingWordShelves(el, rect);
           contourTopOffsets = sampled?.topOffsets;
           contourShelves = sampled?.shelves;
           this.contourCache.set(el, {
@@ -454,6 +418,10 @@ export class DomSurfaceRegistry {
             topOffsets: contourTopOffsets,
             shelves: contourShelves,
           });
+        }
+        // Never fall back to a flat full-width bounding box for headings
+        if (!contourShelves || contourShelves.length === 0) {
+          continue;
         }
       }
 

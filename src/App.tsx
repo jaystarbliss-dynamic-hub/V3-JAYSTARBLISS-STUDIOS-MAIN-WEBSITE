@@ -608,6 +608,25 @@ function AppContent() {
   const isStudentAssessmentRoute = pathnameLower.startsWith("/portal/student/exams/");
   const isDistractionFreeRoute = isCodingLabRoute || isStudentAssessmentRoute;
 
+  useEffect(() => {
+    if (
+      isCodingLabRoute ||
+      pathnameLower === "/portal" ||
+      pathnameLower === "/login" ||
+      pathnameLower === "/register"
+    ) {
+      return;
+    }
+    try {
+      sessionStorage.setItem(
+        "jdi_coding_lab_return_path",
+        `${location.pathname}${location.search}${location.hash}`
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isCodingLabRoute, pathnameLower, location.pathname, location.search, location.hash]);
+
   return (
     <>
       <AdminImpersonationBanner />
