@@ -18,7 +18,6 @@ import {
 } from '../../services/skybirdLauncherCore';
 import {
   dismissSkybirdForSession,
-  hasSkybirdAutoExpandedInSession,
   isSkybirdSessionDismissed,
   loadLocalSkybirdPosition,
   loadSkybirdPositionPreference,
@@ -33,9 +32,9 @@ const MOBILE_LAUNCHER_SIZE = 36;
 const DESKTOP_SLIM_BAR_HEIGHT = 58;
 const MOBILE_SLIM_BAR_HEIGHT = 38;
 const CODING_LAB_RETURN_PATH_KEY = 'jdi_coding_lab_return_path';
-const AUTO_EXPAND_DELAY_MS = 2200;
-const AUTO_COLLAPSE_DELAY_MS = 4200;
-const HOVER_LEAVE_CLOSE_MS = 210;
+const INITIAL_OPEN_DELAY_MS = 350;
+const AUTO_COLLAPSE_DELAY_MS = 5500;
+const HOVER_LEAVE_CLOSE_MS = 220;
 
 function getReservedFloatingRects(viewportWidth: number, viewportHeight: number, pathname: string): ViewportRect[] {
   const rects: ViewportRect[] = [];
@@ -108,6 +107,8 @@ export const SkybirdQuickLauncher: React.FC = () => {
   const autoCollapseTimerRef = useRef<number | null>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
   const excitedTimerRef = useRef<number | null>(null);
+  const hasRunInitialOpenRef = useRef(false);
+  const dragCoordRef = useRef<{ x: number; y: number } | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -115,6 +116,7 @@ export const SkybirdQuickLauncher: React.FC = () => {
     originX: number;
     originY: number;
     moved: boolean;
+    startedFromExpanded: boolean;
   } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -212,20 +214,21 @@ export const SkybirdQuickLauncher: React.FC = () => {
     };
   }, [clearAutoTimers]);
 
-  // Automatic initial expansion once per browsing session on eligible pages
+  // Open shortly after the website loads and stay open for a few seconds before closing
   useEffect(() => {
     if (!isVisible) {
       clearAutoTimers();
       setIsExpanded(false);
       return;
     }
-    if (hasSkybirdAutoExpandedInSession()) return;
+    if (hasRunInitialOpenRef.current) return;
+    hasRunInitialOpenRef.current = true;
 
     autoExpandTimerRef.current = window.setTimeout(() => {
       autoExpandTimerRef.current = null;
       markSkybirdAutoExpandedInSession();
       setIsExpanded(true);
-    }, AUTO_EXPAND_DELAY_MS);
+    }, INITIAL_OPEN_DELAY_MS);
 
     return () => {
       if (autoExpandTimerRef.current !== null) {
@@ -327,90 +330,145 @@ export const SkybirdQuickLauncher: React.FC = () => {
     [snappedAnchor, viewport.w, viewport.h, launcherSize, slimBarWidth, slimBarHeight]
   );
 
+  const latestDragEnvRef = useRef({
+    viewport,
+    launcherSize,
+    isMobile,
+    reservedRects,
+    authUid,
+    isExpanded,
+  });
+  latestDragEnvRef.current = {
+    viewport,
+    launcherSize,
+    isMobile,
+    reservedRects,
+    authUid,
+    isExpanded,
+  };
+
+  const cleanupWindowDragListenersRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowDragListenersRef.current?.();
+      cleanupWindowDragListenersRef.current = null;
+    };
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button[data-skybird-control="true"]')) return;
+    // Allow dragging effortlessly from anywhere on the launcher or expanded bar,
+    // excluding only the tiny dismiss (X) button.
+    if (target?.closest('button[data-skybird-dismiss="true"]')) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+
+    cleanupWindowDragListenersRef.current?.();
+
+    const env = latestDragEnvRef.current;
+    const startedFromExpanded = env.isExpanded;
+    const clampedOriginX = startedFromExpanded
+      ? Math.max(8, Math.min(env.viewport.w - env.launcherSize - 8, e.clientX - env.launcherSize / 2))
+      : snappedAnchor.x;
+    const clampedOriginY = startedFromExpanded
+      ? Math.max(72, Math.min(env.viewport.h - env.launcherSize - 12, e.clientY - env.launcherSize / 2))
+      : snappedAnchor.y;
 
     dragStateRef.current = {
       pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      originX: snappedAnchor.x,
-      originY: snappedAnchor.y,
+      originX: clampedOriginX,
+      originY: clampedOriginY,
       moved: false,
+      startedFromExpanded,
     };
-  };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
 
-    const dx = e.clientX - drag.startClientX;
-    const dy = e.clientY - drag.startClientY;
+      const curEnv = latestDragEnvRef.current;
+      const dx = ev.clientX - drag.startClientX;
+      const dy = ev.clientY - drag.startClientY;
 
-    if (!drag.moved && isIntentionalDrag(dx, dy)) {
-      drag.moved = true;
-      suppressClickRef.current = true;
-      clearHoverCloseTimer();
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic events
-      }
-      if (isExpanded) {
-        setIsExpanded(false);
-      }
-    }
-
-    if (drag.moved) {
-      const clampedX = Math.max(8, Math.min(viewport.w - launcherSize - 8, drag.originX + dx));
-      const clampedY = Math.max(72, Math.min(viewport.h - launcherSize - 12, drag.originY + dy));
-      setDragCoord({ x: clampedX, y: clampedY });
-    }
-  };
-
-  const finishDrag = (e: React.PointerEvent<HTMLElement>) => {
-    const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-
-    const wasMoved = drag.moved;
-    const finalX = dragCoord ? dragCoord.x : drag.originX + (e.clientX - drag.startClientX);
-    const finalY = dragCoord ? dragCoord.y : drag.originY + (e.clientY - drag.startClientY);
-
-    dragStateRef.current = null;
-    setDragCoord(null);
-
-    if (wasMoved) {
-      try {
-        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
+      if (!drag.moved && isIntentionalDrag(dx, dy)) {
+        drag.moved = true;
+        suppressClickRef.current = true;
+        clearHoverCloseTimer();
+        setIsHovered(false);
+        if (curEnv.isExpanded) {
+          setIsExpanded(false);
         }
-      } catch {
-        // Ignore
       }
-      const snapped = snapLauncherPosition({
-        x: finalX,
-        y: finalY,
-        viewportWidth: viewport.w,
-        viewportHeight: viewport.h,
-        launcherSize,
-        safeTop: 80,
-        safeBottom: isMobile ? 16 : 24,
-        safeEdge: isMobile ? 10 : 18,
-        reservedRects,
-      });
-      const nextNorm: NormalizedLauncherPosition = {
-        side: snapped.side,
-        yRatio: snapped.yRatio,
-      };
-      setNormalizedPos(nextNorm);
-      saveSkybirdPositionPreference(nextNorm, authUid);
 
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 120);
-    }
+      if (drag.moved) {
+        ev.preventDefault();
+        const clampedX = Math.max(
+          8,
+          Math.min(curEnv.viewport.w - curEnv.launcherSize - 8, drag.originX + dx)
+        );
+        const clampedY = Math.max(
+          72,
+          Math.min(curEnv.viewport.h - curEnv.launcherSize - 12, drag.originY + dy)
+        );
+        const nextCoord = { x: clampedX, y: clampedY };
+        dragCoordRef.current = nextCoord;
+        setDragCoord(nextCoord);
+      }
+    };
+
+    const onWindowPointerEnd = (ev: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || drag.pointerId !== ev.pointerId) return;
+
+      cleanupWindowDragListenersRef.current?.();
+      cleanupWindowDragListenersRef.current = null;
+
+      const curEnv = latestDragEnvRef.current;
+      const wasMoved = drag.moved;
+      const latestCoord = dragCoordRef.current;
+      const finalX = latestCoord ? latestCoord.x : drag.originX + (ev.clientX - drag.startClientX);
+      const finalY = latestCoord ? latestCoord.y : drag.originY + (ev.clientY - drag.startClientY);
+
+      dragStateRef.current = null;
+      dragCoordRef.current = null;
+      setDragCoord(null);
+
+      if (wasMoved) {
+        const snapped = snapLauncherPosition({
+          x: finalX,
+          y: finalY,
+          viewportWidth: curEnv.viewport.w,
+          viewportHeight: curEnv.viewport.h,
+          launcherSize: curEnv.launcherSize,
+          safeTop: 80,
+          safeBottom: curEnv.isMobile ? 16 : 24,
+          safeEdge: curEnv.isMobile ? 10 : 18,
+          reservedRects: curEnv.reservedRects,
+        });
+        const nextNorm: NormalizedLauncherPosition = {
+          side: snapped.side,
+          yRatio: snapped.yRatio,
+        };
+        setNormalizedPos(nextNorm);
+        saveSkybirdPositionPreference(nextNorm, curEnv.authUid);
+
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 160);
+      }
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+
+    cleanupWindowDragListenersRef.current = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+    };
   };
 
   const handlePrimaryAction = () => {
@@ -469,8 +527,10 @@ export const SkybirdQuickLauncher: React.FC = () => {
       {/* COLLAPSED FLOATING CIRCULAR SKYBIRD BUTTON */}
       {!isExpanded && (
         <div
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           onMouseEnter={() => {
-            if (!dragCoord) {
+            if (!dragCoord && !dragStateRef.current) {
               clearHoverCloseTimer();
               setIsHovered(true);
               markSkybirdAutoExpandedInSession();
@@ -478,9 +538,6 @@ export const SkybirdQuickLauncher: React.FC = () => {
             }
           }}
           onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
           style={{
             transform: `translate3d(${activeX}px, ${activeY}px, 0)`,
             width: launcherSize,
@@ -488,7 +545,7 @@ export const SkybirdQuickLauncher: React.FC = () => {
             touchAction: 'none',
           }}
           className={`pointer-events-auto fixed top-0 left-0 select-none ${
-            dragCoord ? 'cursor-grabbing scale-105' : 'cursor-pointer transition-transform duration-300 ease-out'
+            dragCoord ? 'cursor-grabbing scale-105' : 'cursor-grab transition-transform duration-300 ease-out'
           }`}
         >
           {!reducedMotion && !dragCoord && (
@@ -502,10 +559,14 @@ export const SkybirdQuickLauncher: React.FC = () => {
 
           <button
             type="button"
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
             onClick={handleCollapsedClick}
             aria-label={promptData.buttonLabel}
             title={`${promptData.slimPrompt} — Click to open Coding Lab or drag to move`}
-            className={`relative w-full h-full rounded-full flex items-center justify-center ${skybirdSurfaceClass} hover:scale-105 active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 cursor-pointer`}
+            className={`relative w-full h-full rounded-full flex items-center justify-center ${skybirdSurfaceClass} hover:scale-105 active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
+              dragCoord ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
           >
             <SkybirdMascot
               size={isMobile ? 26 : 44}
@@ -516,11 +577,13 @@ export const SkybirdQuickLauncher: React.FC = () => {
         </div>
       )}
 
-      {/* ULTRA-SLIM HORIZONTAL EXPANDED SKYBIRD BAR (Same sky-blue color, closes smoothly when hover leaves) */}
+      {/* ULTRA-SLIM HORIZONTAL EXPANDED SKYBIRD BAR (Same sky-blue color, draggable from anywhere, closes smoothly) */}
       {isExpanded && (
         <aside
           role="region"
           aria-label="Skybird Quick Launcher"
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           onMouseEnter={() => {
             clearHoverCloseTimer();
             setIsHovered(true);
@@ -548,9 +611,6 @@ export const SkybirdQuickLauncher: React.FC = () => {
             }
           }}
           onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishDrag}
-          onPointerCancel={finishDrag}
           style={{
             transform: `translate3d(${panelGeometry.x}px, ${panelGeometry.y}px, 0)`,
             width: panelGeometry.width,
@@ -559,19 +619,20 @@ export const SkybirdQuickLauncher: React.FC = () => {
           }}
           className={`pointer-events-auto fixed top-0 left-0 rounded-full ${skybirdSurfaceClass} text-[#0C2D57] dark:text-white ${
             isMobile ? 'px-1.5 gap-1.5' : 'px-2 gap-2'
-          } flex items-center transition-all duration-300 ease-out select-none ${
+          } flex items-center transition-all duration-300 ease-out select-none cursor-grab active:cursor-grabbing ${
             opensLeft ? 'flex-row-reverse' : 'flex-row'
           }`}
         >
           {/* Seamless Circular Skybird Emblem */}
           <button
             type="button"
-            data-skybird-control="true"
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
             onClick={handlePrimaryAction}
             aria-label={promptData.buttonLabel}
             className={`${
               isMobile ? 'w-7 h-7' : 'w-11 h-11'
-            } rounded-full bg-white/55 dark:bg-sky-950/35 border border-white/80 dark:border-sky-300/35 shadow-xs flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-transform cursor-pointer`}
+            } rounded-full bg-white/55 dark:bg-sky-950/35 border border-white/80 dark:border-sky-300/35 shadow-xs flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-transform cursor-grab active:cursor-grabbing`}
           >
             <SkybirdMascot
               size={isMobile ? 22 : 38}
@@ -583,11 +644,12 @@ export const SkybirdQuickLauncher: React.FC = () => {
           {/* Complete Single-Line Contextual Prompt + Crisp Play Now Button */}
           <button
             type="button"
-            data-skybird-control="true"
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
             onClick={handlePrimaryAction}
             className={`flex-1 min-w-0 flex items-center justify-between ${
               isMobile ? 'gap-1.5 py-0.5 px-0.5' : 'gap-2.5 py-1 px-1'
-            } text-left group cursor-pointer focus-visible:outline-2 focus-visible:outline-sky-500 rounded-full`}
+            } text-left group cursor-grab active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-sky-500 rounded-full`}
           >
             <span
               className={`${
@@ -610,7 +672,7 @@ export const SkybirdQuickLauncher: React.FC = () => {
           {canDismissHere && (
             <button
               type="button"
-              data-skybird-control="true"
+              data-skybird-dismiss="true"
               onClick={handleDismissForSession}
               aria-label="Hide Skybird launcher on secondary pages for this session"
               title="Hide on this page"

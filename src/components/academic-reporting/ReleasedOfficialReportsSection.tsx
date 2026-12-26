@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, Download, Archive, Eye, X, ShieldCheck } from 'lucide-react';
+import { FileText, Download, Archive, Eye, X, ShieldCheck, Mail, Loader2 } from 'lucide-react';
 import {
   type AcademicPerformanceReportSnapshot,
   downloadBulkOfficialReportsZip,
+  emailOfficialAcademicReport,
   fetchAcademicReports,
   generateOfficialPerformanceReportPdf,
   getReportTypeLabel,
@@ -30,6 +31,11 @@ export const ReleasedOfficialReportsSection: React.FC<ReleasedOfficialReportsSec
     null
   );
   const [downloadingZip, setDownloadingZip] = useState(false);
+  const [emailingReportId, setEmailingReportId] = useState<string | null>(null);
+  const [emailFeedback, setEmailFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -68,6 +74,34 @@ export const ReleasedOfficialReportsSection: React.FC<ReleasedOfficialReportsSec
     }
   };
 
+  const handleEmailReport = async (rpt: AcademicPerformanceReportSnapshot) => {
+    setEmailingReportId(rpt.id);
+    setEmailFeedback(null);
+    try {
+      const mode =
+        viewerRole === 'SCHOOL_ADMIN'
+          ? 'school'
+          : viewerRole === 'PARENT'
+          ? 'parent'
+          : 'student';
+      const result = await emailOfficialAcademicReport(rpt, {
+        recipientMode: mode,
+        includePdfAttachment: true,
+      });
+      setEmailFeedback({
+        type: 'success',
+        text: `${result.message}${result.attachedPdf ? ' (PDF attached)' : ''}`,
+      });
+    } catch (err: any) {
+      setEmailFeedback({
+        type: 'error',
+        text: err?.message || 'Could not email the official academic report.',
+      });
+    } finally {
+      setEmailingReportId(null);
+    }
+  };
+
   return (
     <div className="bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 shadow-xs">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#E2E8F0] dark:border-slate-800">
@@ -93,6 +127,25 @@ export const ReleasedOfficialReportsSection: React.FC<ReleasedOfficialReportsSec
           </button>
         )}
       </div>
+
+      {emailFeedback && (
+        <div
+          className={`mt-4 flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+            emailFeedback.type === 'success'
+              ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+              : 'border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <span>{emailFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setEmailFeedback(null)}
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {loading ? (
         <div className="py-8 text-center text-xs text-[#64748B] dark:text-slate-400">
@@ -165,6 +218,19 @@ export const ReleasedOfficialReportsSection: React.FC<ReleasedOfficialReportsSec
                       >
                         <Eye className="w-3.5 h-3.5" />
                         View
+                      </button>
+                      <button
+                        type="button"
+                        disabled={emailingReportId === rpt.id}
+                        onClick={() => void handleEmailReport(rpt)}
+                        className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] dark:text-slate-200 bg-white dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        {emailingReportId === rpt.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Mail className="w-3.5 h-3.5" />
+                        )}
+                        Email
                       </button>
                       <button
                         type="button"
@@ -283,6 +349,19 @@ export const ReleasedOfficialReportsSection: React.FC<ReleasedOfficialReportsSec
             )}
 
             <div className="mt-5 pt-4 border-t border-[#E2E8F0] dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={emailingReportId === selectedReport.id}
+                onClick={() => void handleEmailReport(selectedReport)}
+                className="px-4 py-2 text-xs font-semibold text-[#0F172A] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {emailingReportId === selectedReport.id ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Mail className="w-4 h-4" />
+                )}
+                Email Copy
+              </button>
               <button
                 type="button"
                 onClick={() => generateOfficialPerformanceReportPdf(selectedReport)}

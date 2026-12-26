@@ -232,12 +232,23 @@
         <script>
           (function () {
             try {
-              var saved = localStorage.getItem('jaystarbliss_theme') || localStorage.getItem('theme');
+              var isUserSet = localStorage.getItem('jaystarbliss_theme_source') === 'user';
+              var saved = isUserSet
+                ? (localStorage.getItem('jaystarbliss_theme') || localStorage.getItem('theme'))
+                : 'system';
+              var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+              var isDark = saved === 'dark' || (saved !== 'light' && prefersDark);
+              var root = document.documentElement;
+              if (isDark) {
+                root.classList.add('dark');
+                root.style.colorScheme = 'dark';
+              } else {
+                root.classList.remove('dark');
+                root.style.colorScheme = 'light';
+              }
               var splash = document.getElementById('jb-boot-splash');
-              if (splash && saved === 'dark') {
-                splash.style.background = '#0d0f17';
-              } else if (splash && saved === 'light') {
-                splash.style.background = '#f8fafc';
+              if (splash) {
+                splash.style.background = isDark ? '#0d0f17' : '#f8fafc';
               }
             } catch (e) {}
           })();

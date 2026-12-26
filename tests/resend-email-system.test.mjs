@@ -8,10 +8,21 @@ import {
   sendProgrammeAdmissionEmail,
   sendSchoolOnboardingEmail,
   sendPasswordResetEmailResend,
+  sendWelcomeSignupEmail,
+  sendAcademicReportEmail,
+  validateEmailAttachments,
   validateRecipientEmail,
   normalizeSuppressionKey,
   retryEmailDeliveryFromRecord,
 } from '../api/_lib/email.ts';
+import {
+  SYSTEM_EMAIL_TEMPLATES,
+  AUTOMATED_EMAIL_EVENT_SLOTS,
+  renderJaystarblissEmailHtml,
+  sanitizeEmailImageUrl,
+  validateDefaultTemplateAssignment,
+  resolveEffectiveTemplateForEvent,
+} from '../api/_lib/email-templates.ts';
 import {
   evaluateNotificationDeliveryPolicy,
   canRetryDeliveryRecord,
@@ -844,3 +855,276 @@ test('verifyResendWebhookSignature validates direct pure unit helper cleanly', (
   });
   assert.equal(ok.valid, true);
 });
+
+// =============================================================================
+// 5. JAYSTARBLISS EMAIL DESIGN SYSTEM, 21 TEMPLATES, DEFAULTS & ATTACHMENTS
+// =============================================================================
+
+test('Email Design System: exports all 21 system templates with hosted logo, XSS escaping, and HTTPS image validation', () => {
+  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 21);
+  assert.equal(AUTOMATED_EMAIL_EVENT_SLOTS.length, 21);
+
+  const ids = new Set(SYSTEM_EMAIL_TEMPLATES.map((t) => t.id));
+  assert.equal(ids.size, 21);
+  assert.ok(ids.has('welcome_signup'));
+  assert.ok(ids.has('performance_report'));
+  assert.ok(ids.has('account_security'));
+
+  const rendered = renderJaystarblissEmailHtml({
+    layoutVariant: 'editorial_hero',
+    eyebrow: 'WELCOME',
+    title: 'Welcome <script>alert(1)</script> to Studio',
+    greeting: 'Hello Ada,',
+    messageLines: ['Great to have you <img src=x onerror=alert(1)> onboard.'],
+    heroImageUrl: 'https://images.pexels.com/photos/3861969/pexels-photo-3861969.jpeg?auto=compress&cs=tinysrgb&w=1200',
+    cta: { text: 'Open Portal', url: '/portal' },
+  });
+  assert.ok(rendered.includes('https://jaystarblissstudios.com/logo.png'));
+  assert.equal(rendered.includes('<script>'), false);
+  assert.equal(rendered.includes('<img src=x'), false);
+  assert.ok(rendered.includes('&lt;script&gt;'));
+  assert.ok(rendered.includes('&lt;img src=x'));
+
+  assert.equal(sanitizeEmailImageUrl('http://insecure.example/img.png'), null);
+  assert.equal(sanitizeEmailImageUrl('javascript:alert(1)'), null);
+  assert.ok(sanitizeEmailImageUrl('https://res.cloudinary.com/jaystarbliss/image/upload/v1/test.jpg'));
+});
+
+test('Automated Default Template Validation: enforces published status, category matching, and locks account_security', () => {
+  const customOnboardingPublished = {
+    ...SYSTEM_EMAIL_TEMPLATES.find((t) => t.id === 'welcome_signup'),
+    id: 'custom_welcome_v2',
+    name: 'Custom Welcome V2',
+    isSystem: false,
+    status: 'PUBLISHED',
+  };
+  assert.equal(validateDefaultTemplateAssignment('welcome_signup', customOnboardingPublished).valid, true);
+
+  const customDraft = { ...customOnboardingPublished, status: 'DRAFT' };
+  assert.equal(validateDefaultTemplateAssignment('welcome_signup', customDraft).valid, false);
+
+  const billingTemplate = SYSTEM_EMAIL_TEMPLATES.find((t) => t.id === 'payment_receipt');
+  assert.equal(validateDefaultTemplateAssignment('welcome_signup', billingTemplate).valid, false);
+
+  // Security template is locked and cannot be overridden
+  assert.equal(validateDefaultTemplateAssignment('account_security', customOnboardingPublished).valid, false);
+
+  const effective = resolveEffectiveTemplateForEvent(
+    'welcome_signup',
+    { welcome_signup: 'custom_welcome_v2' },
+    { custom_welcome_v2: customOnboardingPublished }
+  );
+  assert.equal(effective.id, 'custom_welcome_v2');
+
+  const effectiveSecurity = resolveEffectiveTemplateForEvent(
+    'account_security',
+    { account_security: 'custom_welcome_v2' },
+    { custom_welcome_v2: customOnboardingPublished }
+  );
+  assert.equal(effectiveSecurity.id, 'account_security');
+});
+
+test('Email Attachments Validation: allows PDF/CSV/PNG/JPG <= 5MB and rejects unsafe types or oversized files', () => {
+  const smallPdf = Buffer.from('%PDF-1.4 sample report').toString('base64');
+  const ok = validateEmailAttachments([
+    { filename: 'JDI_TRM_001.pdf', content: smallPdf, contentType: 'application/pdf' },
+  ]);
+  assert.equal(ok.valid, true);
+  assert.equal(ok.sanitized.length, 1);
+
+  const badMime = validateEmailAttachments([
+    { filename: 'malware.exe', content: smallPdf, contentType: 'application/x-msdownload' },
+  ]);
+  assert.equal(badMime.valid, false);
+
+  const oversized = Buffer.alloc(5 * 1024 * 1024 + 64, 65).toString('base64');
+  const tooBig = validateEmailAttachments([
+    { filename: 'huge.pdf', content: oversized, contentType: 'application/pdf' },
+  ]);
+  assert.equal(tooBig.valid, false);
+});
+
+test('sendWelcomeSignupEmail & sendAcademicReportEmail: send via Resend, honor idempotency, and never persist raw PDF bytes in Firestore', async () => {
+  await withEnv(
+    {
+      RESEND_API_KEY: 're_test_key_123',
+      EMAIL_FROM: 'Jaystarbliss Studios <noreply@jaystarblissstudios.com>',
+      PUBLIC_APP_URL: 'https://jaystarblissstudios.com',
+    },
+    async () => {
+      const db = createInMemoryFirestore();
+      const capturedPayloads = [];
+      const mockFetch = async (_url, init) => {
+        capturedPayloads.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: `re_msg_${capturedPayloads.length}` }),
+        };
+      };
+
+      const welcome1 = await sendWelcomeSignupEmail({
+        to: 'newparent@jaystar-mail.org',
+        uid: 'uid_welcome_1',
+        recipientName: 'Chinedu Okafor',
+        role: 'parent',
+        fetchImpl: mockFetch,
+        dbOverride: db,
+      });
+      assert.equal(welcome1.accepted, true);
+      assert.equal(capturedPayloads.length, 1);
+
+      // Idempotent retry on same uid should NOT send duplicate welcome email
+      const welcome2 = await sendWelcomeSignupEmail({
+        to: 'newparent@jaystar-mail.org',
+        uid: 'uid_welcome_1',
+        recipientName: 'Chinedu Okafor',
+        role: 'parent',
+        fetchImpl: mockFetch,
+        dbOverride: db,
+      });
+      assert.equal(welcome2.accepted, true);
+      assert.equal(capturedPayloads.length, 1);
+
+      // Academic performance report email with PDF attachment
+      const pdfContentBase64 = Buffer.from('%PDF-1.4-CONFIDENTIAL-BYTES-XYZ').toString('base64');
+      const reportRes = await sendAcademicReportEmail({
+        to: 'newparent@jaystar-mail.org',
+        recipientUid: 'uid_welcome_1',
+        recipientName: 'Chinedu Okafor',
+        recipientRole: 'parent',
+        reportType: 'performance_report',
+        reportId: 'rep_101',
+        reportRef: 'JDI-TRM-2026-001',
+        studentName: 'Tobi Okafor',
+        periodLabel: 'Term 1 2026',
+        overallPercentage: 91.5,
+        overallGrade: 'A+',
+        classification: 'Distinction',
+        portalPath: '/portal/parent',
+        attachment: {
+          filename: 'JDI-TRM-2026-001.pdf',
+          content: pdfContentBase64,
+          contentType: 'application/pdf',
+        },
+        fetchImpl: mockFetch,
+        dbOverride: db,
+      });
+      assert.equal(reportRes.accepted, true);
+      assert.equal(capturedPayloads.length, 2);
+      assert.equal(capturedPayloads[1].attachments.length, 1);
+      assert.equal(capturedPayloads[1].attachments[0].filename, 'JDI-TRM-2026-001.pdf');
+
+      const storedDelivery = db._store.get('emailDeliveries').get(reportRes.deliveryId);
+      assert.equal(storedDelivery.attachmentCount, 1);
+      assert.deepEqual(storedDelivery.attachmentNames, ['JDI-TRM-2026-001.pdf']);
+      assert.equal(
+        JSON.stringify(storedDelivery).includes(pdfContentBase64),
+        false,
+        'Raw PDF attachment bytes must NEVER be persisted in emailDeliveries'
+      );
+    }
+  );
+});
+
+test('Admin Dispatch API: supports list_templates, save_template, set_template_default, and get_email_analytics', async () => {
+  const db = createInMemoryFirestore({
+    users: {
+      admin_1: { role: 'super_admin', email: 'admin@jaystarbliss.com', fullName: 'Studio Admin' },
+    },
+    admins: {
+      admin_1: { active: true },
+    },
+    emailDeliveries: {
+      d1: {
+        deliveryId: 'd1',
+        recipientEmail: 'p1@jaystar-mail.org',
+        category: 'admission',
+        templateKey: 'welcome_signup',
+        templateName: 'Welcome Sign-Up Email',
+        status: 'DELIVERED',
+        attemptCount: 1,
+        openCount: 1,
+        createdAt: new Date().toISOString(),
+      },
+      d2: {
+        deliveryId: 'd2',
+        recipientEmail: 'p2@jaystar-mail.org',
+        category: 'billing',
+        templateKey: 'payment_receipt',
+        status: 'FAILED',
+        attemptCount: 2,
+        lastError: 'Temporary provider timeout',
+        createdAt: new Date().toISOString(),
+      },
+    },
+  });
+
+  const handler = createAdminNotificationsDispatchHandler({
+    db,
+    verifyIdToken: async () => ({
+      uid: 'admin_1',
+      email: 'admin@jaystarbliss.com',
+      email_verified: true,
+    }),
+  });
+
+  const call = async (bodyObj) => {
+    const res = await handler({
+      httpMethod: 'POST',
+      headers: { authorization: 'Bearer test_token' },
+      body: JSON.stringify(bodyObj),
+    });
+    return { statusCode: res.statusCode, data: JSON.parse(res.body) };
+  };
+
+  // 1. list_templates returns all 21 system templates + defaults
+  const listed = await call({ action: 'list_templates' });
+  assert.equal(listed.statusCode, 200);
+  assert.equal(listed.data.templates.length, 21);
+  assert.equal(listed.data.defaults.welcome_signup, 'welcome_signup');
+
+  // 2. save_template creates a new custom onboarding template
+  const saved = await call({
+    action: 'save_template',
+    template: {
+      name: 'Festive Welcome Sign-Up',
+      categoryGroup: 'onboarding',
+      layoutVariant: 'editorial_hero',
+      status: 'PUBLISHED',
+      subject: 'Welcome to Jaystarbliss Studios!',
+      heading: 'Welcome to the Studio',
+      bodyParagraphs: ['Thank you for joining Jaystarbliss Studios.'],
+    },
+  });
+  assert.equal(saved.statusCode, 200);
+  const customId = saved.data.template.id;
+  assert.ok(customId.startsWith('custom_'));
+
+  // 3. set_template_default assigns custom onboarding template to welcome_signup
+  const defRes = await call({
+    action: 'set_template_default',
+    eventKey: 'welcome_signup',
+    templateId: customId,
+  });
+  assert.equal(defRes.statusCode, 200);
+  assert.equal(defRes.data.defaults.welcome_signup, customId);
+
+  // 4. Attempting to override account_security is rejected (400)
+  const lockedRes = await call({
+    action: 'set_template_default',
+    eventKey: 'account_security',
+    templateId: customId,
+  });
+  assert.equal(lockedRes.statusCode, 400);
+
+  // 5. get_email_analytics aggregates real delivery records accurately
+  const analyticsRes = await call({ action: 'get_email_analytics', range: '30d' });
+  assert.equal(analyticsRes.statusCode, 200);
+  assert.equal(analyticsRes.data.totals.total, 2);
+  assert.equal(analyticsRes.data.totals.delivered, 1);
+  assert.equal(analyticsRes.data.totals.failed, 1);
+  assert.equal(analyticsRes.data.totals.openedCount, 1);
+  assert.equal(analyticsRes.data.totals.retriedCount, 1);
+});
+

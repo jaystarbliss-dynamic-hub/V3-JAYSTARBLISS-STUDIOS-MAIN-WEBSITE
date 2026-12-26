@@ -17,6 +17,8 @@ import {
   RotateCcw,
   Check,
   X,
+  Mail,
+  Loader2,
 } from 'lucide-react';
 import {
   type AcademicAuditLogEntry,
@@ -37,6 +39,7 @@ import {
   buildAndPreviewLearnerReport,
   createCorrectedReportVersion,
   downloadBulkOfficialReportsZip,
+  emailOfficialAcademicReport,
   fetchAcademicAuditLogs,
   fetchAcademicPeriods,
   fetchAcademicReports,
@@ -198,6 +201,33 @@ export const AcademicReportingCenter: React.FC = () => {
   const [reissueReason, setReissueReason] = useState('');
   const [reissueFeedback, setReissueFeedback] = useState('');
   const [reissuing, setReissuing] = useState(false);
+  const [emailingReportId, setEmailingReportId] = useState<string | null>(null);
+  const [emailReportNotice, setEmailReportNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const handleEmailIssuedReport = async (rpt: AcademicPerformanceReportSnapshot) => {
+    setEmailingReportId(rpt.id);
+    setEmailReportNotice(null);
+    try {
+      const res = await emailOfficialAcademicReport(rpt, {
+        recipientMode: 'auto',
+        includePdfAttachment: true,
+      });
+      setEmailReportNotice({
+        type: 'success',
+        message: `${rpt.reportRef}: ${res.message}${res.attachedPdf ? ' (PDF attached)' : ''}`,
+      });
+    } catch (err: any) {
+      setEmailReportNotice({
+        type: 'error',
+        message: `${rpt.reportRef}: ${err?.message || 'Could not email academic report.'}`,
+      });
+    } finally {
+      setEmailingReportId(null);
+    }
+  };
 
   const loadWorkspaceData = async () => {
     setLoading(true);
@@ -2349,6 +2379,25 @@ export const AcademicReportingCenter: React.FC = () => {
             </div>
           </div>
 
+          {emailReportNotice && (
+            <div
+              className={`mb-3 flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+                emailReportNotice.type === 'success'
+                  ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                  : 'border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+              }`}
+            >
+              <span>{emailReportNotice.message}</span>
+              <button
+                type="button"
+                onClick={() => setEmailReportNotice(null)}
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {filteredIssuedReports.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#64748B]">
               No generated reports match the active filter criteria.
@@ -2435,6 +2484,22 @@ export const AcademicReportingCenter: React.FC = () => {
                             <Download className="w-3.5 h-3.5" />
                             PDF
                           </button>
+                          {rpt.status === 'ISSUED' && (
+                            <button
+                              type="button"
+                              disabled={emailingReportId === rpt.id}
+                              onClick={() => void handleEmailIssuedReport(rpt)}
+                              title="Email official report to verified learner/parent"
+                              className="px-2.5 py-1.5 text-xs font-medium text-[#0F172A] dark:text-slate-200 bg-white dark:bg-slate-800 border border-[#CBD5E1] dark:border-slate-700 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              {emailingReportId === rpt.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Mail className="w-3.5 h-3.5" />
+                              )}
+                              Email
+                            </button>
+                          )}
                           {rpt.status === 'DRAFT' && (
                             <>
                               <button

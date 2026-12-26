@@ -1,0 +1,914 @@
+# JAYSTARBLISS STUDIOS — REGISTRATION EXPERIENCE, EMAIL DESIGN SYSTEM & NOTIFICATION CENTRE REDESIGN
+
+## PROJECT
+
+Repository: `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+Website: `https://jaystarblissstudios.com`
+
+Brand: **Jaystarbliss Studios**
+
+Existing stack:
+- React and TypeScript
+- Tailwind CSS and existing project styles
+- Firebase Authentication
+- Cloud Firestore
+- Firebase Admin SDK
+- Netlify Functions
+- Resend Email API
+- Existing image/media infrastructure
+
+This task involves three major areas:
+
+1. Redesign the registration experience.
+2. Establish a professional, reusable email template and visual system.
+3. Redesign and reorganise the Admin Notifications and Email Delivery Centre.
+
+The goal is a clean, modern, minimalistic, professional experience across desktop and mobile, while preserving all existing functionality and business logic.
+
+---
+
+# PART ONE — REGISTRATION PAGE REDESIGN
+
+### Reference
+
+Use the attached Dribbble registration design as the primary visual reference.
+
+Study the reference carefully, paying attention to:
+- Layout.
+- Information hierarchy.
+- Form arrangement.
+- Whitespace.
+- Input styling.
+- Typography.
+- Button placement.
+- Visual balance.
+- Simplicity and ease of interaction.
+
+Do not copy the Dribbble design literally. Use it as inspiration and adapt the design to the Jaystarbliss Studios brand.
+
+### Existing implementation
+
+Inspect:
+
+- `src/pages/Register.tsx`
+- `src/pages/Register.css`
+- `src/components/common/JaystarblissLogo.tsx`
+- Existing theme and UI components.
+- Firebase authentication and registration-related utilities.
+
+The registration page already has an established multi-step registration system.
+
+It supports:
+- Parent / Guardian registration.
+- Independent Student registration.
+- Tutor / Instructor applications.
+
+**Do not replace this existing registration process with a generic signup form.**
+
+### A. Visual redesign
+
+Completely improve the appearance of the registration interface.
+
+The current experience should become simpler, more welcoming and easier to understand.
+
+Use:
+- Clean, uncluttered layouts.
+- Consistent spacing.
+- Clear typography.
+- Simple and attractive form inputs.
+- Clearly identifiable primary actions.
+- Minimal decorative elements.
+- Properly grouped information.
+- Consistent field widths and alignment.
+- Appropriate visual feedback.
+
+Keep the existing Jaystarbliss Studios brand identity and logo.
+
+Use the project's existing colour system and theme tokens rather than introducing an unrelated colour palette.
+
+The final design should feel like a polished product from an established technology and education company, rather than a complicated portal form.
+
+### B. Preserve the existing registration flow
+
+Maintain the current role-dependent registration logic.
+
+**Parent / Guardian**
+- Account type selection.
+- Basic information.
+- Password and final registration.
+- Existing parental authority confirmation.
+- Existing consent requirements.
+
+**Independent Student**
+- Account type selection.
+- Basic information.
+- Programmes and goals.
+- Password and final registration.
+- Existing date-of-birth requirement.
+- Existing minimum age of 18 for independent student registration.
+
+Students under 18 must continue to register through a parent or legal guardian.
+
+**Tutor / Instructor**
+- Account type selection.
+- Basic information.
+- Specialization.
+- Expected remuneration or rate.
+- Password and application submission.
+- Existing application review process.
+
+Preserve all existing differences in the registration process for each role.
+
+### C. Preserve all existing functionality
+
+Do not break or remove:
+
+- Firebase account creation.
+- Username availability checks.
+- Email validation.
+- Password validation and confirmation.
+- Email verification.
+- Parent and student data creation.
+- Tutor application submission.
+- Programme selection.
+- Programme preselection from incoming URLs.
+- Terms and privacy consent.
+- Guardian authority declarations.
+- Newsletter subscription logic.
+- Admin registration notifications.
+- Existing rollback behaviour.
+- Post-registration navigation.
+- PWA behaviour.
+- Dark/light theme support.
+
+Do not change Firestore document structures, role names, authentication rules or registration business logic merely to simplify the interface.
+
+### D. Responsive behaviour
+
+The redesigned registration interface must be excellent on:
+
+**Desktop**
+- Balanced layout.
+- Comfortable form width.
+- Appropriate use of available screen space.
+- No excessively stretched inputs.
+- Well-positioned branding and navigation.
+
+**Mobile**
+- Single-column layout.
+- Touch-friendly controls.
+- Clear progress indication.
+- No horizontal scrolling.
+- No clipped input fields or buttons.
+- No unnecessary decorative panels that consume screen space.
+
+The registration experience should be straightforward even for users who are not technically confident.
+
+---
+
+# PART TWO — JAYSTARBLISS STUDIOS EMAIL DESIGN SYSTEM
+
+## 1. Objective
+
+Redesign the visual appearance of all outgoing Jaystarbliss Studios emails.
+
+Reference the attached email-design inspiration image.
+
+Study its different email layouts and design approaches, including:
+- Welcome emails.
+- Transactional emails.
+- Billing messages.
+- Promotional emails.
+- Educational notifications.
+- Reports.
+- Newsletter-style communication.
+
+Use these as visual inspiration.
+
+We want professional, attractive, well-designed emails that feel like genuine communication from Jaystarbliss Studios.
+
+The current email system must not be replaced with a separate or competing service.
+
+Strengthen the existing Resend implementation.
+
+### Existing implementation to inspect
+
+- `api/_lib/email.ts`
+- `api/_lib/notification-policy.ts`
+- `netlify/functions/send-client-email.ts`
+- `netlify/functions/admin-notifications-dispatch.ts`
+- `netlify/functions/resend-webhook.ts`
+- `src/pages/admin/AdminNotifications.tsx`
+- Existing specialised email functions.
+- Existing report and billing systems.
+
+The shared HTML renderer is currently `buildBrandedEmailHtml()`.
+
+The corresponding text renderer is `buildPlainTextEmail()`.
+
+Improve these existing foundations and preserve existing email tracking, retry and delivery functionality.
+
+## 2. Establish a consistent email identity
+
+All templates should feel like they belong to the same organisation.
+
+Use:
+
+- Jaystarbliss Studios' actual logo.
+- Existing brand colours.
+- Consistent typography.
+- Consistent content width.
+- Consistent headings.
+- Consistent buttons.
+- Consistent footer.
+- Consistent spacing and visual hierarchy.
+
+The sender identity must remain:
+
+**Jaystarbliss Studios**
+
+Do not use a substitute logo, fabricated logo or generic company identity.
+
+Use the real logo asset already present in the project.
+
+For external email images, use publicly accessible HTTPS image URLs. Inspect whether the logo is already hosted under the production website or whether the existing media infrastructure should be used.
+
+Do not use relative image paths or React-imported asset paths directly in email HTML.
+
+## 3. Create a reusable email template library
+
+Develop a consistent collection of professional email templates.
+
+The templates must be reusable across automatic emails and administrator-initiated emails.
+
+Create appropriate templates for:
+
+| Template | Purpose |
+|---|---|
+| Welcome | New account registration |
+| Parent onboarding | Parent / Guardian onboarding |
+| Student onboarding | Student account setup |
+| Tutor onboarding | Tutor application and account updates |
+| School onboarding | School administrator welcome |
+| Admission approved | Programme admission approval |
+| Admission rejected | Admission decision |
+| Enrollment update | Application and registration status |
+| Payment reminder | Upcoming payment due |
+| Payment due today | Immediate billing reminder |
+| Payment receipt | Successful payment confirmation |
+| Payment failed | Failed transaction |
+| Subscription renewed | Successful renewal |
+| Subscription overdue | Overdue subscription |
+| Access restriction | Billing-related portal restrictions |
+| Academic notification | Classes, assignments and assessments |
+| Performance report | Academic progress and performance |
+| School report | Institutional performance reports |
+| General announcement | General administrative communication |
+| Newsletter | General promotional and informational updates |
+| Account security | Password reset and security notifications |
+
+These should be genuine templates with distinct content arrangements where appropriate, not just one generic email with different subjects.
+
+## 4. Automatic email template selection
+
+This is important.
+
+Automatically generated emails must select their appropriate template based on the event or notification category.
+
+Examples:
+
+- Payment reminders automatically use the billing reminder template.
+- Successful payments use the payment receipt template.
+- Admission approvals use the admission template.
+- School onboarding uses the school onboarding template.
+- Academic reports use the academic report template.
+- Password resets use the account security template.
+
+The automated workflow should not require an administrator to choose a template every time.
+
+Maintain explicit mappings between email categories, template identifiers and existing business events.
+
+Preserve the existing notification delivery policy, idempotency, delivery tracking and retry behaviour.
+
+An administrator's custom template selection must not accidentally override an unrelated transactional email.
+
+## 5. Images and visual content
+
+Professional email design should use imagery thoughtfully.
+
+Establish a curated collection of approved, preselected visual assets for appropriate email categories.
+
+Examples:
+
+- Technology and computer education imagery.
+- Students learning and creating.
+- Digital skills and programming.
+- Academic education.
+- School and classroom environments.
+- Finance and billing illustrations.
+- Admission and onboarding illustrations.
+- General organisational announcements.
+
+For automated emails, use predefined, appropriate images or illustrations from the relevant template.
+
+Do not perform a new online image search every time an automated email is sent.
+
+The selected image should already be part of the published template.
+
+However, do not force stock photographs into every email. Payment receipts and account security messages should prioritise clarity and trust. Use images where they genuinely improve the communication.
+
+All email images must have suitable fallbacks and alt text.
+
+Make the templates readable when images are blocked by the recipient's email application.
+
+---
+
+# PART THREE — ADMIN EMAIL TEMPLATE SELECTION AND IMAGE PICKER
+
+This is a major new feature.
+
+When an administrator composes a custom email, they should be able to select a ready-made email design instead of starting with a blank message.
+
+### 1. Template selection
+
+Add a template selection experience to the Admin Email Composer.
+
+Provide attractive template previews.
+
+Organise templates into categories such as:
+
+- General.
+- Billing.
+- Admissions.
+- Academic.
+- Schools.
+- Onboarding.
+- Reports.
+- Announcements.
+
+Each template should show:
+- Template name.
+- Purpose.
+- Visual preview.
+- Relevant recipient type.
+- Category.
+
+The administrator selects a template and then customises the content.
+
+### 2. Image selection experience
+
+I want an image-selection interface similar to the online picture insertion experience in Microsoft PowerPoint.
+
+The administrator should not have to manually find a hosting service or copy an image URL from another site.
+
+Create a media picker with these options:
+
+**A. Media Library**
+
+Browse images already approved and stored for Jaystarbliss Studios.
+
+**B. Upload Image**
+
+Allow the administrator to select and upload an image from their device.
+
+Inspect and reuse the existing project media-upload infrastructure, including existing Cloudinary functionality where appropriate.
+
+Do not introduce Firebase Storage or another storage provider without first checking the existing infrastructure.
+
+**C. Search Online**
+
+Provide a search dialog where the administrator can search for relevant images.
+
+Examples:
+- Technology education.
+- Coding students.
+- Computer learning.
+- School activities.
+- Robotics.
+- Academic achievements.
+
+Display searchable image results with previews.
+
+When the administrator selects an image, automatically populate the selected image URL in the relevant image field.
+
+The selected image should also immediately appear in the email preview.
+
+Use an appropriate licensed image-search API, such as Unsplash or Pexels, if the project does not already have an image-search integration.
+
+Do not scrape Google Images or bypass image licensing.
+
+Where provider attribution is required, preserve it.
+
+If an external API key is required, identify it as an external configuration task rather than hardcoding it.
+
+**D. Image URL**
+
+Allow the administrator to paste an existing public HTTPS image URL directly.
+
+Show an image preview and allow replacing or removing it.
+
+### 3. Email content editing
+
+Where appropriate, allow the administrator to customise:
+
+- Email subject.
+- Preview text.
+- Main heading.
+- Greeting.
+- Body content.
+- Selected hero image.
+- Supporting images.
+- Highlight sections.
+- Action buttons.
+- Footer text.
+- Relevant report attachments.
+
+Use an intuitive content editor, not a complicated raw HTML editing interface.
+
+Provide sanitisation for rich content and strict URL validation.
+
+The administrator should be able to customise the content without accidentally breaking the overall template.
+
+---
+
+# PART FOUR — REDESIGN THE ADMIN NOTIFICATION AND EMAIL CENTRE
+
+## 1. Objective
+
+Redesign the existing Admin Notifications interface comprehensively.
+
+The current interface needs a much more organised, minimalistic and professional user experience.
+
+Do not simply add more cards, tabs, icons, controls and information.
+
+Study the existing interface and reorganise it.
+
+Prioritise:
+- Clarity.
+- Hierarchy.
+- Logical grouping.
+- Simple navigation.
+- Readability.
+- Efficient workflows.
+- Appropriate whitespace.
+- Consistent controls.
+- Responsive layout.
+
+Remove redundant visual elements and unnecessary explanations.
+
+Do not remove useful functionality simply to make the page look minimal.
+
+### Existing implementation
+
+Start with:
+
+`src/pages/admin/AdminNotifications.tsx`
+
+Preserve and improve its existing integrations with:
+
+- `netlify/functions/admin-notifications-dispatch.ts`
+- `api/_lib/email.ts`
+- `api/_lib/notification-policy.ts`
+- `netlify/functions/resend-webhook.ts`
+
+The current page already includes a broadcast composer, audience estimation, dispatch summaries, delivery history, test email and retry functions.
+
+Improve the existing implementation rather than building a disconnected second notification centre.
+
+## 2. Recommended information architecture
+
+Organise the interface into four understandable areas.
+
+### A. Overview
+
+Provide a concise overview of the email and notification system.
+
+Display meaningful statistics such as:
+
+- Total emails processed.
+- Emails accepted by Resend.
+- Emails delivered.
+- Failed emails.
+- Bounced emails.
+- Complaints and suppressed addresses.
+
+Where available, show delivery trends over a selected date range.
+
+Avoid filling the dashboard with too many cards.
+
+Use a clean summary layout.
+
+### B. Compose
+
+Create a streamlined notification and email composition workflow.
+
+The recommended sequence is:
+
+**Step 1 — Choose recipients**
+
+Support the existing audience options:
+- Everyone.
+- Parents.
+- Students.
+- Staff and tutors.
+- Schools.
+- Individual users.
+- Specific school students.
+
+**Step 2 — Choose delivery channel**
+
+- Portal notification only.
+- Portal notification and email.
+
+**Step 3 — Select message template**
+
+Choose an appropriate prebuilt email template when email delivery is enabled.
+
+**Step 4 — Compose**
+
+Edit the subject, message, image, CTA and relevant content sections.
+
+**Step 5 — Preview**
+
+Display a realistic email preview and a summary of the portal notification.
+
+**Step 6 — Review and dispatch**
+
+Display the recipient estimate, missing addresses and other applicable delivery information.
+
+Preserve the existing audience confirmation before sending a broadcast.
+
+Do not send a large broadcast merely because an administrator clicked the compose button.
+
+### C. Templates
+
+Create a dedicated template management area.
+
+Administrators should be able to browse and select existing templates.
+
+Authorised administrators should be able to:
+- Preview templates.
+- Edit supported content fields.
+- Select images.
+- Save custom templates.
+- Duplicate templates.
+- Publish or unpublish templates.
+- Identify which templates are used by automated workflows.
+
+Protect system templates and their mandatory business logic.
+
+Where administrators can customise a published template, introduce sensible versioning and validation.
+
+Do not allow an unreviewed or incomplete template to unexpectedly replace a critical billing or security email.
+
+### D. Email Delivery Centre
+
+Create a clean delivery monitoring and history interface.
+
+Preserve the existing delivery records, status tracking and retry functionality.
+
+Provide filters for:
+- Delivery status.
+- Recipient.
+- Recipient role.
+- Email category.
+- Template.
+- Date range.
+
+Display:
+- Recipient.
+- Subject.
+- Template used.
+- Category.
+- Date.
+- Resend message ID.
+- Delivery status.
+- Number of attempts.
+- Error information.
+
+Provide detailed delivery information when a record is opened.
+
+Allow authorised administrators to retry eligible failed emails.
+
+Do not allow retries for permanent bounces, complaints or suppressed addresses.
+
+---
+
+# PART FIVE — EMAIL REPORTING AND PERFORMANCE ANALYSIS
+
+The email system should not merely send messages.
+
+It should provide meaningful information about how the communication system is performing.
+
+### 1. Delivery analytics
+
+Provide reporting for:
+
+- Total emails attempted.
+- Accepted by Resend.
+- Delivered.
+- Delivery failures.
+- Bounces.
+- Complaints.
+- Suppressions.
+- Delayed messages.
+- Retry counts.
+- Category performance.
+- Template performance.
+
+Where Resend tracking events are available, include open and click metrics.
+
+Clearly distinguish provider-accepted messages from confirmed deliveries.
+
+Do not report an email as delivered simply because the API returned a successful response.
+
+Do not treat opens as a perfect measure of human engagement because email clients and privacy features can affect tracking.
+
+### 2. Reporting interface
+
+Provide a useful reporting view with:
+- Date filters.
+- Relevant charts.
+- Summary statistics.
+- Category breakdowns.
+- Template performance.
+- Delivery failure analysis.
+
+The design must remain simple and readable.
+
+Avoid unnecessary chart overload.
+
+### 3. Academic performance reports
+
+Inspect the existing academic reporting and report-release workflows.
+
+Relevant areas include:
+
+- `src/pages/portal/AcademicReportingCenter.tsx`
+- `src/components/academic-reporting/ReleasedOfficialReportsSection.tsx`
+- Existing student, parent and school academic reporting services.
+
+Where an authorised performance report is generated or released, support delivering it through the appropriate email workflow.
+
+Examples include:
+- Student performance reports.
+- Academic progress summaries.
+- Assessment summaries.
+- School performance reports.
+- Official released reports.
+
+Support appropriate PDF attachments or secure authenticated report links.
+
+Ensure that:
+- The correct report goes to the correct recipient.
+- Parent/guardian recipients receive reports for their linked children.
+- School reports go only to authorised school administrators.
+- Private student information is never exposed through public links.
+- Large attachments are handled using secure links where appropriate.
+
+Do not invent performance reports or fabricate academic data.
+
+Use the existing reporting data and release permissions.
+
+### 4. Email attachments
+
+Inspect the existing Resend sending implementation and extend it to support legitimate email attachments where needed.
+
+Support relevant documents such as:
+- PDF performance reports.
+- Official receipts.
+- Appropriate academic documents.
+
+Validate file type and size.
+
+Never expose sensitive files through unrestricted public URLs.
+
+Do not store unnecessary duplicate copies of generated documents.
+
+---
+
+# PART SIX — TECHNICAL REQUIREMENTS
+
+## 1. Preserve the current email infrastructure
+
+Do not replace the existing Resend service.
+
+The existing shared email functions should remain the foundation.
+
+Preserve:
+- Sender configuration.
+- Reply-to configuration.
+- Recipient validation.
+- Delivery policy.
+- Email suppression.
+- Idempotency.
+- Retry logic.
+- Firestore delivery records.
+- Resend webhook processing.
+- Server-side authentication.
+- Administrative role checks.
+
+## 2. Email rendering
+
+The email renderer must produce:
+
+- Responsive HTML emails.
+- Plain-text alternatives.
+- Email-client-compatible layouts.
+- Inline styling where necessary.
+- Properly escaped content.
+- Secure CTA URLs.
+- Hosted images.
+- Graceful image fallbacks.
+
+Test using real email-client previews where possible.
+
+Do not rely on modern browser CSS features that are not consistently supported by email clients.
+
+## 3. Template data and storage
+
+Design a sensible template data model.
+
+Separate:
+- System templates.
+- Custom administrator templates.
+- Published template versions.
+- Template metadata.
+- Selected image assets.
+- Category mappings.
+
+Avoid storing unnecessary full email HTML copies in Firestore.
+
+Maintain a predictable template rendering process.
+
+## 4. Security
+
+Enforce server-side authorization for:
+- Dispatching emails.
+- Creating or modifying templates.
+- Publishing templates.
+- Uploading or selecting media.
+- Viewing delivery analytics.
+- Retrying failed emails.
+
+Never expose Resend API keys or external provider API keys in client-side code.
+
+Sanitise user-generated content and validate all image URLs.
+
+Ensure broadcast recipients cannot see one another's email addresses.
+
+Maintain existing privacy and consent requirements.
+
+## 5. Preserve existing functionality
+
+Do not break:
+- Parent registration.
+- Student registration.
+- Tutor applications.
+- Parent-child relationships.
+- Programme enrolment.
+- Billing.
+- Admissions.
+- Payment confirmation.
+- Scheduled billing reminders.
+- Account security.
+- Notification permissions.
+- Email delivery history.
+- Resend webhook tracking.
+
+All existing automated emails must continue working.
+
+---
+
+# PART SEVEN — IMPLEMENTATION AND TESTING
+
+Approach this in clearly defined stages.
+
+### Stage 1: Repository audit
+
+Study the relevant source files, identify existing components and establish an implementation map.
+
+Identify reusable components and services.
+
+Do not introduce duplicate systems.
+
+### Stage 2: Registration redesign
+
+Implement and test the simplified registration interface.
+
+Confirm the existing registration flow works for every role.
+
+### Stage 3: Email design system
+
+Develop the common email visual system, logo treatment, content blocks and template library.
+
+Create realistic preview examples for important email categories.
+
+### Stage 4: Admin email composer and template library
+
+Implement the template selection experience, image picker and email preview.
+
+Maintain the current server-side dispatch workflow.
+
+### Stage 5: Notification centre redesign
+
+Reorganise the existing composer, email delivery history, template management and reporting interfaces.
+
+### Stage 6: Reporting and attachments
+
+Integrate academic performance reports, receipts and authorised documents where the existing reporting system supports them.
+
+### Stage 7: Integration testing
+
+Test:
+
+**Registration**
+- Parent registration.
+- Independent student registration.
+- Tutor application.
+- Age restrictions.
+- Username checks.
+- Programme selection.
+- Validation.
+- Account creation and routing.
+
+**Email**
+- Welcome email.
+- Admissions email.
+- Billing reminder.
+- Payment receipt.
+- Failed payment email.
+- Academic notification.
+- Performance report attachment.
+- General announcement.
+- Custom administrator email.
+
+**Admin interface**
+- Template selection.
+- Template preview.
+- Image upload.
+- Online image search.
+- Image URL insertion.
+- Audience estimation.
+- Portal-only dispatch.
+- Portal-plus-email dispatch.
+- Delivery history.
+- Retry.
+- Reporting filters.
+
+**Responsive interface**
+- Desktop.
+- Tablet.
+- Mobile.
+
+Run the existing TypeScript checks, available tests and production build.
+
+Do not claim that a feature works without actually testing it.
+
+---
+
+# PART EIGHT — DELIVERABLES AND DEVELOPMENT RULES
+
+At the end, provide:
+
+1. A summary of the registration redesign.
+2. A summary of the email design system.
+3. A list of all available email templates.
+4. A summary of the new image-selection experience.
+5. A summary of the Admin Notifications redesign.
+6. A summary of email reporting and attachment support.
+7. All files modified and created.
+8. Build and test results.
+9. Any remaining limitations.
+10. A step-by-step list of external configuration tasks.
+
+If image search requires an API key, identify the provider and exact variable name.
+
+If another external service is required, explain why and provide the exact configuration procedure.
+
+Do not ask the project owner to paste API keys into chat.
+
+Work on a feature branch.
+
+Do not directly overwrite production functionality.
+
+Do not merge into `main` or publish the production deployment without explicit approval.
+
+Produce a preview build for review.
+
+## FINAL DESIGN DIRECTION
+
+The final result should feel cohesive.
+
+The registration experience should be simple and welcoming.
+
+The email templates should be beautiful, professionally branded and appropriate to their individual purposes.
+
+The Admin Notifications and Email Delivery Centre should be clean, structured and easy to operate.
+
+The email template manager should make it easy for administrators to create and customise professional communication without needing to know HTML or email development.
+
+Every change should fit naturally into the existing Jaystarbliss Studios platform.
+
+**Do not simply add more features and cards. Improve the overall experience, reduce complexity, preserve functionality and make the platform feel more professionally designed.**

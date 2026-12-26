@@ -9,6 +9,16 @@ import {
   resolveEmailCategory,
   type UserCommunicationPreferences,
 } from "./notification-policy.ts";
+import {
+  type EmailLayoutVariant,
+  type EmailTemplateDefinition,
+  type SystemEmailTemplateId,
+  renderJaystarblissEmailHtml,
+  renderJaystarblissEmailText,
+  resolveEffectiveTemplateForEvent,
+  resolveJaystarblissLogoUrl,
+  SYSTEM_EMAIL_TEMPLATES_BY_ID,
+} from "./email-templates.ts";
 
 const CANONICAL_APP_URL = "https://jaystarblissstudios.com";
 
@@ -206,10 +216,128 @@ export interface EmailDeliveryDbLike {
   collection: (name: string) => any;
 }
 
+export interface EmailAttachmentInput {
+  filename: string;
+  /** Base64-encoded file content (without data: URI prefix) */
+  content: string;
+  contentType?: string;
+}
+
+export const ALLOWED_EMAIL_ATTACHMENT_MIME_TYPES = new Set([
+  "application/pdf",
+  "text/csv",
+  "image/png",
+  "image/jpeg",
+]);
+
+export const MAX_EMAIL_ATTACHMENT_BYTES = 5 * 1024 * 1024; // 5 MB per attachment
+export const MAX_EMAIL_ATTACHMENTS_TOTAL_BYTES = 10 * 1024 * 1024; // 10 MB total
+export const MAX_EMAIL_ATTACHMENTS_COUNT = 3;
+
+export function sanitizeAttachmentFilename(raw: unknown): string {
+  const cleaned = String(raw || "attachment.pdf")
+    .replace(/[/\\?%*:|"<>]/g, "_")
+    .replace(/\.\.+/g, ".")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim();
+  return (cleaned || "attachment.pdf").slice(0, 140);
+}
+
+export function validateEmailAttachments(
+  attachments?: EmailAttachmentInput[] | null
+): {
+  valid: boolean;
+  sanitized: Array<{ filename: string; content: string; content_type?: string }>;
+  names: string[];
+  error?: string;
+} {
+  if (!attachments || attachments.length === 0) {
+    return { valid: true, sanitized: [], names: [] };
+  }
+  if (attachments.length > MAX_EMAIL_ATTACHMENTS_COUNT) {
+    return {
+      valid: false,
+      sanitized: [],
+      names: [],
+      error: `Maximum of ${MAX_EMAIL_ATTACHMENTS_COUNT} attachments allowed per email.`,
+    };
+  }
+
+  let totalBytes = 0;
+  const sanitized: Array<{ filename: string; content: string; content_type?: string }> = [];
+  const names: string[] = [];
+
+  for (const att of attachments) {
+    const filename = sanitizeAttachmentFilename(att?.filename);
+    const mime = String(att?.contentType || "application/pdf").trim().toLowerCase();
+    if (!ALLOWED_EMAIL_ATTACHMENT_MIME_TYPES.has(mime)) {
+      return {
+        valid: false,
+        sanitized: [],
+        names: [],
+        error: `Unsupported attachment MIME type (${mime}). Allowed: PDF, CSV, PNG, JPEG.`,
+      };
+    }
+
+    const rawContent = String(att?.content || "").trim().replace(/^data:[^;]+;base64,/, "");
+    if (!rawContent || !/^[A-Za-z0-9+/=\r\n]+$/.test(rawContent)) {
+      return {
+        valid: false,
+        sanitized: [],
+        names: [],
+        error: `Attachment "${filename}" must provide valid base64 content.`,
+      };
+    }
+
+    const decodedBytes = Buffer.byteLength(rawContent, "base64");
+    if (decodedBytes <= 0) {
+      return {
+        valid: false,
+        sanitized: [],
+        names: [],
+        error: `Attachment "${filename}" is empty.`,
+      };
+    }
+    if (decodedBytes > MAX_EMAIL_ATTACHMENT_BYTES) {
+      return {
+        valid: false,
+        sanitized: [],
+        names: [],
+        error: `Attachment "${filename}" exceeds the 5 MB per-file limit.`,
+      };
+    }
+
+    totalBytes += decodedBytes;
+    if (totalBytes > MAX_EMAIL_ATTACHMENTS_TOTAL_BYTES) {
+      return {
+        valid: false,
+        sanitized: [],
+        names: [],
+        error: "Combined attachments exceed the 10 MB total email limit.",
+      };
+    }
+
+    sanitized.push({
+      filename,
+      content: rawContent.replace(/\s+/g, ""),
+      content_type: mime,
+    });
+    names.push(filename);
+  }
+
+  return { valid: true, sanitized, names };
+}
+
 export interface RetrySafeTemplateData {
   template: "branded_notice" | "programme_admission" | "payment_receipt" | "payment_failed" | "direct_message";
   title: string;
   previewText?: string;
+  eyebrow?: string;
+  layoutVariant?: EmailLayoutVariant;
+  heroImageUrl?: string;
+  heroImageAlt?: string;
+  accentColor?: string;
+  statusTone?: "neutral" | "success" | "warning" | "danger" | "info";
   greeting?: string;
   messageLines: string[];
   highlightBox?: {
@@ -220,6 +348,7 @@ export interface RetrySafeTemplateData {
     text: string;
     url: string;
   };
+  secondaryNote?: string;
   footerNote?: string;
 }
 
@@ -231,6 +360,8 @@ export interface SendEmailOptions {
   from?: string;
   replyTo?: string;
   tags?: Array<{ name: string; value: string }>;
+  /** Validated optional file attachments (PDF, CSV, PNG, JPEG — max 5 MB each / 10 MB total). Never persisted raw in Firestore. */
+  attachments?: EmailAttachmentInput[] | null;
   /** Tracking & policy metadata */
   category?: EmailCategory | string;
   recipientUid?: string | null;
@@ -240,6 +371,7 @@ export interface SendEmailOptions {
   relatedSubscriptionId?: string | null;
   idempotencyKey?: string | null;
   templateKey?: string | null;
+  templateName?: string | null;
   containsSensitiveCredentials?: boolean;
   retryTemplateData?: RetrySafeTemplateData | null;
   /** Skip checking `emailSuppressions` only for explicit administrative overrides (never for bounces/complaints in normal flow) */
@@ -275,6 +407,12 @@ export interface EmailSendResult {
 export interface BrandedEmailTemplateParams {
   title: string;
   previewText?: string;
+  eyebrow?: string;
+  layoutVariant?: EmailLayoutVariant;
+  heroImageUrl?: string;
+  heroImageAlt?: string;
+  accentColor?: string;
+  statusTone?: "neutral" | "success" | "warning" | "danger" | "info";
   greeting?: string;
   messageLines: string[];
   highlightBox?: {
@@ -285,165 +423,113 @@ export interface BrandedEmailTemplateParams {
     text: string;
     url: string;
   };
+  secondaryNote?: string;
   footerNote?: string;
+  unsubscribeUrl?: string;
+}
+
+/**
+ * Loads admin-configured automated template defaults and custom published templates
+ * safely from Firestore. Falls back gracefully to system templates on any lookup miss.
+ */
+export async function resolveAdminConfiguredTemplate(
+  eventKey: SystemEmailTemplateId,
+  dbOverride?: EmailDeliveryDbLike | null
+): Promise<EmailTemplateDefinition> {
+  const fallback =
+    SYSTEM_EMAIL_TEMPLATES_BY_ID[eventKey] ||
+    SYSTEM_EMAIL_TEMPLATES_BY_ID.general_announcement;
+  const db = dbOverride !== undefined ? dbOverride : hasAdminDb() ? (adminDb as unknown as EmailDeliveryDbLike) : null;
+  if (!db) return fallback;
+
+  try {
+    const defaultsSnap = await db.collection("emailTemplateSettings").doc("defaults").get();
+    const defaultsMap = (defaultsSnap?.exists ? defaultsSnap.data()?.defaults : null) as
+      | Record<string, string>
+      | null;
+    const assignedId = defaultsMap?.[eventKey];
+    if (!assignedId) return fallback;
+
+    const storedTemplates: Record<string, EmailTemplateDefinition> = {};
+    if (SYSTEM_EMAIL_TEMPLATES_BY_ID[assignedId]) {
+      // Check if admin edited a system template override in Firestore
+      const overrideSnap = await db.collection("emailTemplates").doc(assignedId).get();
+      if (overrideSnap?.exists) {
+        storedTemplates[assignedId] = {
+          ...SYSTEM_EMAIL_TEMPLATES_BY_ID[assignedId],
+          ...(overrideSnap.data() || {}),
+          id: assignedId,
+        } as EmailTemplateDefinition;
+      }
+    } else {
+      const customSnap = await db.collection("emailTemplates").doc(assignedId).get();
+      if (customSnap?.exists) {
+        storedTemplates[assignedId] = {
+          ...(customSnap.data() || {}),
+          id: assignedId,
+        } as EmailTemplateDefinition;
+      }
+    }
+
+    return resolveEffectiveTemplateForEvent(eventKey, defaultsMap, storedTemplates);
+  } catch {
+    return fallback;
+  }
 }
 
 /**
  * Generates a responsive, accessible, Jaystarbliss Studios branded HTML email
- * with automatic HTML escaping for all dynamic text fields.
+ * using the central 21-template design system, real hosted logo, and strict HTML escaping.
  */
 export function buildBrandedEmailHtml(params: BrandedEmailTemplateParams): string {
-  const {
-    title,
-    previewText,
-    greeting,
-    messageLines,
-    highlightBox,
-    cta,
-    footerNote,
-  } = params;
-
-  const year = new Date().getFullYear();
-  const safeTitle = escapeHtml(title);
-  const safePreview = escapeHtml(previewText || title);
-  const safeGreeting = greeting ? escapeHtml(greeting) : "";
-
-  const messageHtml = (messageLines || [])
-    .filter((line) => String(line ?? "").trim().length > 0)
-    .map(
-      (line) =>
-        `<p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.65; color: #334155;">${escapeHtml(line)}</p>`
-    )
-    .join("");
-
-  let highlightHtml = "";
-  if (highlightBox && Array.isArray(highlightBox.items) && highlightBox.items.length > 0) {
-    const itemsHtml = highlightBox.items
-      .map(
-        (item) => `
-        <tr>
-          <td style="padding: 8px 0; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #64748b; font-weight: 600; width: 42%; vertical-align: top;">${escapeHtml(item.label)}</td>
-          <td style="padding: 8px 0; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #0f172a; font-weight: 700; text-align: right; vertical-align: top;">${escapeHtml(item.value)}</td>
-        </tr>
-      `
-      )
-      .join("");
-
-    highlightHtml = `
-      <div style="margin: 24px 0; padding: 20px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px;">
-        <h3 style="margin: 0 0 12px 0; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #dc2626; font-weight: 800;">${escapeHtml(highlightBox.title)}</h3>
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse;">
-          ${itemsHtml}
-        </table>
-      </div>
-    `;
-  }
-
-  let ctaHtml = "";
-  if (cta && cta.url) {
-    const safeUrl = escapeHtml(sanitizeSafeUrl(cta.url));
-    ctaHtml = `
-      <div style="margin: 28px 0 16px 0; text-align: center;">
-        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 14px 28px; background-color: #dc2626; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; border-radius: 10px; letter-spacing: 0.02em;">
-          ${escapeHtml(cta.text)}
-        </a>
-      </div>
-    `;
-  }
-
-  const supportEmail = escapeHtml(getReplyToEmail());
-  const publicUrl = escapeHtml(resolvePublicAppUrl());
-
-  return `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeTitle}</title>
-</head>
-<body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased;">
-  <div style="display:none;font-size:1px;color:#f1f5f9;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;">${safePreview}</div>
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #f1f5f9; padding: 32px 16px;">
-    <tr>
-      <td align="center">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.06); border: 1px solid #e2e8f0;">
-          <tr>
-            <td style="background-color: #0f172a; padding: 28px 32px; text-align: center;">
-              <div style="display: inline-block; background-color: #dc2626; color: #ffffff; font-size: 11px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; padding: 5px 12px; border-radius: 6px; margin-bottom: 10px;">
-                JAYSTARBLISS STUDIOS
-              </div>
-              <h1 style="margin: 0; color: #ffffff; font-size: 22px; font-weight: 800; line-height: 1.3;">${safeTitle}</h1>
-            </td>
-          </tr>
-
-          <tr>
-            <td style="padding: 32px;">
-              ${safeGreeting ? `<p style="margin: 0 0 18px 0; font-size: 16px; font-weight: 700; color: #0f172a;">${safeGreeting}</p>` : ""}
-              ${messageHtml}
-              ${highlightHtml}
-              ${ctaHtml}
-              ${
-                footerNote
-                  ? `<p style="margin: 24px 0 0 0; font-size: 13px; line-height: 1.6; color: #64748b; border-top: 1px solid #f1f5f9; padding-top: 16px;">${escapeHtml(footerNote)}</p>`
-                  : ""
-              }
-            </td>
-          </tr>
-
-          <tr>
-            <td style="background-color: #f8fafc; padding: 20px 32px; border-top: 1px solid #e2e8f0; text-align: center;">
-              <p style="margin: 0 0 6px 0; font-size: 12px; font-weight: 700; color: #475569;">
-                Jaystarbliss Studios &bull; Digital Education, Tech Academy &amp; Creative Agency
-              </p>
-              <p style="margin: 0; font-size: 11px; color: #94a3b8;">
-                Official Website: <a href="${publicUrl}" style="color: #dc2626; text-decoration: none;">${publicUrl.replace(/^https?:\/\//, "")}</a> &bull;
-                Support: <a href="mailto:${supportEmail}" style="color: #dc2626; text-decoration: none;">${supportEmail}</a>
-              </p>
-              <p style="margin: 8px 0 0 0; font-size: 11px; color: #94a3b8;">
-                &copy; ${year} Jaystarbliss Studios. All rights reserved.
-              </p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>
-  `.trim();
+  const publicAppUrl = resolvePublicAppUrl();
+  return renderJaystarblissEmailHtml({
+    title: params.title,
+    previewText: params.previewText,
+    eyebrow: params.eyebrow,
+    layoutVariant: params.layoutVariant || "editorial_hero",
+    heroImageUrl: params.heroImageUrl,
+    heroImageAlt: params.heroImageAlt,
+    accentColor: params.accentColor,
+    statusTone: params.statusTone,
+    greeting: params.greeting,
+    messageLines: params.messageLines,
+    highlightBox: params.highlightBox,
+    cta: params.cta
+      ? {
+          text: params.cta.text,
+          url: sanitizeSafeUrl(params.cta.url),
+        }
+      : undefined,
+    secondaryNote: params.secondaryNote,
+    footerNote: params.footerNote,
+    publicAppUrl,
+    logoUrl: resolveJaystarblissLogoUrl(publicAppUrl),
+    supportEmail: getReplyToEmail(),
+    unsubscribeUrl: params.unsubscribeUrl,
+  });
 }
-
 export function buildPlainTextEmail(params: BrandedEmailTemplateParams): string {
-  const lines: string[] = [];
-  lines.push(params.title);
-  lines.push("=".repeat(Math.min(60, Math.max(12, params.title.length))));
-  lines.push("");
-  if (params.greeting) {
-    lines.push(params.greeting);
-    lines.push("");
-  }
-  for (const l of params.messageLines || []) {
-    if (String(l ?? "").trim()) lines.push(String(l).trim());
-  }
-  if (params.highlightBox?.items?.length) {
-    lines.push("");
-    lines.push(`${params.highlightBox.title}:`);
-    for (const item of params.highlightBox.items) {
-      lines.push(`- ${item.label}: ${item.value}`);
-    }
-  }
-  if (params.cta?.url) {
-    lines.push("");
-    lines.push(`${params.cta.text}: ${sanitizeSafeUrl(params.cta.url)}`);
-  }
-  if (params.footerNote) {
-    lines.push("");
-    lines.push(params.footerNote);
-  }
-  lines.push("");
-  lines.push(`Jaystarbliss Studios | ${resolvePublicAppUrl()} | Support: ${getReplyToEmail()}`);
-  return lines.join("\n");
+  const publicAppUrl = resolvePublicAppUrl();
+  return renderJaystarblissEmailText({
+    title: params.title,
+    previewText: params.previewText,
+    eyebrow: params.eyebrow,
+    layoutVariant: params.layoutVariant,
+    greeting: params.greeting,
+    messageLines: params.messageLines,
+    highlightBox: params.highlightBox,
+    cta: params.cta
+      ? {
+          text: params.cta.text,
+          url: sanitizeSafeUrl(params.cta.url),
+        }
+      : undefined,
+    secondaryNote: params.secondaryNote,
+    footerNote: params.footerNote,
+    publicAppUrl,
+    supportEmail: getReplyToEmail(),
+  });
 }
 
 function getDbForTracking(options: SendEmailOptions): EmailDeliveryDbLike | null {
@@ -472,6 +558,8 @@ function buildSafeDeliveryMetadata(params: {
   relatedSubscriptionId?: string | null;
   idempotencyKey?: string | null;
   templateKey?: string | null;
+  templateName?: string | null;
+  attachmentNames?: string[];
   containsSensitiveCredentials?: boolean;
   retryable: boolean;
   retryTemplateData?: RetrySafeTemplateData | null;
@@ -479,7 +567,7 @@ function buildSafeDeliveryMetadata(params: {
   lastError?: string | null;
   acceptedAt?: string | null;
 }) {
-  // NEVER store passwords, reset links, temp credentials, API keys, or full raw HTML bodies
+  // NEVER store passwords, reset links, temp credentials, API keys, raw attachments, or full raw HTML bodies
   const safeRetryPayload =
     params.containsSensitiveCredentials || params.category === "account_security"
       ? null
@@ -507,6 +595,9 @@ function buildSafeDeliveryMetadata(params: {
     relatedSubscriptionId: params.relatedSubscriptionId || null,
     idempotencyKey: params.idempotencyKey || null,
     templateKey: params.templateKey || null,
+    templateName: params.templateName || null,
+    attachmentCount: params.attachmentNames ? params.attachmentNames.length : 0,
+    attachmentNames: params.attachmentNames && params.attachmentNames.length > 0 ? params.attachmentNames : [],
     containsSensitiveCredentials: Boolean(
       params.containsSensitiveCredentials || params.category === "account_security"
     ),
@@ -839,6 +930,24 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
       .catch(() => undefined);
   }
 
+  // 5b. Validate optional attachments (strict MIME allowlist & size cap; never persisted raw)
+  const attachmentCheck = validateEmailAttachments(options.attachments);
+  if (!attachmentCheck.valid) {
+    const attError = attachmentCheck.error || "Invalid email attachment.";
+    return {
+      success: false,
+      accepted: false,
+      deliveryId,
+      resendMessageId: null,
+      status: "FAILED",
+      recipient: recipientEmail,
+      category,
+      error: attError,
+      retryable: false,
+      attemptCount: existingAttemptCount,
+    };
+  }
+
   // 6. Send via Resend API with per-event Idempotency-Key & transient-only retry
   const fetchFn = options.fetchImpl || fetch;
   const maxRetries = Math.max(0, Math.min(3, options.maxTransientRetries ?? 2));
@@ -855,9 +964,15 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
     reply_to: replyTo,
   };
   if (options.text) payload.text = options.text;
+  if (attachmentCheck.sanitized.length > 0) {
+    payload.attachments = attachmentCheck.sanitized;
+  }
   const mergedTags = [
     ...(options.tags || []),
     { name: "category", value: category.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) },
+    ...(options.templateKey
+      ? [{ name: "template", value: String(options.templateKey).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64) }]
+      : []),
   ];
   payload.tags = mergedTags;
 
@@ -910,6 +1025,8 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
                   relatedSubscriptionId: options.relatedSubscriptionId,
                   idempotencyKey,
                   templateKey: options.templateKey,
+                  templateName: options.templateName || null,
+                  attachmentNames: attachmentCheck.names,
                   containsSensitiveCredentials: options.containsSensitiveCredentials,
                   retryable: false,
                   retryTemplateData: options.retryTemplateData,
@@ -989,6 +1106,8 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
             relatedSubscriptionId: options.relatedSubscriptionId,
             idempotencyKey,
             templateKey: options.templateKey,
+            templateName: options.templateName || null,
+            attachmentNames: attachmentCheck.names,
             containsSensitiveCredentials: options.containsSensitiveCredentials,
             retryable: lastRetryable && !options.containsSensitiveCredentials && category !== "account_security",
             retryTemplateData: options.retryTemplateData,
@@ -1312,6 +1431,10 @@ export async function sendPasswordResetEmailResend(params: {
 
   const templateParams: BrandedEmailTemplateParams = {
     title: "Reset Your Portal Password",
+    eyebrow: "ACCOUNT SECURITY",
+    layoutVariant: "transactional_minimal",
+    statusTone: "neutral",
+    accentColor: "#0F172A",
     previewText: "You requested a password reset for your Jaystarbliss Studios portal account.",
     greeting: recipientName ? `Hello ${recipientName},` : "Hello,",
     messageLines: [
@@ -1320,7 +1443,7 @@ export async function sendPasswordResetEmailResend(params: {
       "If you did not request a password reset, you can safely ignore this email — your account remains secure.",
     ],
     cta: {
-      text: "Reset Password Now",
+      text: "Set New Password",
       url: resetLink,
     },
     footerNote: `If you need assistance accessing your account, please reply to this email or contact ${getReplyToEmail()}.`,
@@ -1333,7 +1456,8 @@ export async function sendPasswordResetEmailResend(params: {
     text: buildPlainTextEmail(templateParams),
     category: "account_security",
     recipientUid: recipientUid || null,
-    templateKey: "password_reset",
+    templateKey: "account_security",
+    templateName: "Account Security & Password Reset",
     containsSensitiveCredentials: true,
     retryTemplateData: null,
     fetchImpl: params.fetchImpl,
@@ -1397,8 +1521,16 @@ export async function sendProgrammeAdmissionEmail(params: {
     messageLines.push(`Admissions Office Note: ${params.adminNotes.trim()}`);
   }
 
+  const resolvedTpl = await resolveAdminConfiguredTemplate("admission_approved", params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title: `Admission Approved — ${params.programTitle}`,
+    eyebrow: resolvedTpl.eyebrow || "ADMISSIONS OFFICE",
+    layoutVariant: resolvedTpl.layoutVariant || "editorial_hero",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
+    statusTone: "success",
     previewText: `Congratulations ${params.studentName}! Your application for ${params.programTitle} has been approved.`,
     greeting: `Dear ${params.studentName || "Student"},`,
     messageLines,
@@ -1407,10 +1539,12 @@ export async function sendProgrammeAdmissionEmail(params: {
       items: highlightItems,
     },
     cta: {
-      text: "Open Billing & Complete Payment",
+      text: resolvedTpl.ctaText || "Open Billing & Complete Payment",
       url: billingUrl,
     },
-    footerNote: `Need assistance with your enrolment or tuition? Reply to this email or contact ${getReplyToEmail()}.`,
+    footerNote:
+      resolvedTpl.footerNote ||
+      `Need assistance with your enrolment or tuition? Reply to this email or contact ${getReplyToEmail()}.`,
   };
 
   return sendResendEmail({
@@ -1423,7 +1557,8 @@ export async function sendProgrammeAdmissionEmail(params: {
     recipientRole: "student",
     notificationId: params.notificationId || null,
     idempotencyKey: params.idempotencyKey || `prog_admission_${params.enrollmentId}`,
-    templateKey: "programme_admission_approved",
+    templateKey: resolvedTpl.id || "admission_approved",
+    templateName: resolvedTpl.name || "Programme Admission Approval",
     retryTemplateData: {
       template: "programme_admission",
       ...templateParams,
@@ -1508,8 +1643,17 @@ export async function sendPaymentConfirmationEmail(params: {
     ? `Subscription Renewal Confirmed — ${params.programOrPlanName}`
     : `Payment Receipt & Confirmation — ${params.programOrPlanName}`;
 
+  const receiptEventKey: SystemEmailTemplateId = params.isRenewal
+    ? "subscription_renewed"
+    : "payment_receipt";
+  const resolvedTpl = await resolveAdminConfiguredTemplate(receiptEventKey, params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title,
+    eyebrow: resolvedTpl.eyebrow || (params.isRenewal ? "SUBSCRIPTION RENEWED" : "OFFICIAL RECEIPT"),
+    layoutVariant: resolvedTpl.layoutVariant || "transactional_minimal",
+    statusTone: "success",
+    accentColor: resolvedTpl.accentColor || "#15803D",
     previewText: `Your payment of ${totalFormatted} (Ref: ${params.reference}) has been verified.`,
     greeting: `Dear ${params.recipientName || "Valued Member"},`,
     messageLines: [
@@ -1523,7 +1667,7 @@ export async function sendPaymentConfirmationEmail(params: {
       items: highlightItems,
     },
     cta: {
-      text: "View Billing History & Receipts",
+      text: resolvedTpl.ctaText || "View Billing History & Receipts",
       url: sanitizeSafeUrl(billingPath),
     },
     footerNote: `Please retain reference ${params.reference} for your records. For billing support, reply to this email or contact ${getReplyToEmail()}.`,
@@ -1540,7 +1684,8 @@ export async function sendPaymentConfirmationEmail(params: {
     relatedPaymentId: params.reference,
     relatedSubscriptionId: params.relatedSubscriptionId || null,
     idempotencyKey: params.idempotencyKey || `payment_receipt_${params.reference}`,
-    templateKey: params.isRenewal ? "subscription_renewal_confirmed" : "payment_confirmation_receipt",
+    templateKey: resolvedTpl.id || receiptEventKey,
+    templateName: resolvedTpl.name || "Official Payment Receipt",
     retryTemplateData: {
       template: "payment_receipt",
       ...templateParams,
@@ -1597,8 +1742,14 @@ export async function sendPaymentFailedEmail(params: {
     ? `Action Required: Renewal Payment Failed — ${params.programOrPlanName}`
     : `Payment Unsuccessful — ${params.programOrPlanName}`;
 
+  const resolvedTpl = await resolveAdminConfiguredTemplate("payment_failed", params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title,
+    eyebrow: resolvedTpl.eyebrow || "PAYMENT UNSUCCESSFUL",
+    layoutVariant: resolvedTpl.layoutVariant || "transactional_minimal",
+    statusTone: "danger",
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
     previewText: `Your payment attempt (${params.reference}) could not be completed.`,
     greeting: `Dear ${params.recipientName || "Valued Member"},`,
     messageLines: [
@@ -1612,7 +1763,7 @@ export async function sendPaymentFailedEmail(params: {
       items: highlightItems,
     },
     cta: {
-      text: "Open Billing Center & Retry Payment",
+      text: resolvedTpl.ctaText || "Open Billing Center & Retry Payment",
       url: sanitizeSafeUrl(billingPath),
     },
     footerNote: `If your bank debited your account despite this notice, please reply with reference ${params.reference} so our Billing Team can assist promptly.`,
@@ -1629,7 +1780,8 @@ export async function sendPaymentFailedEmail(params: {
     relatedPaymentId: params.reference,
     relatedSubscriptionId: params.relatedSubscriptionId || null,
     idempotencyKey: params.idempotencyKey || `payment_failed_${params.reference}`,
-    templateKey: params.isRecurringRenewal ? "subscription_renewal_failed" : "payment_failed",
+    templateKey: resolvedTpl.id || "payment_failed",
+    templateName: resolvedTpl.name || "Failed Transaction Notice",
     retryTemplateData: {
       template: "payment_failed",
       ...templateParams,
@@ -1684,8 +1836,28 @@ export async function sendParentEnrollmentStatusEmail(params: {
           "You may reply to this email or contact our Admissions Desk if you would like to discuss alternative options.",
         ];
 
+  const enrollEventKey: SystemEmailTemplateId =
+    params.status === "approved"
+      ? "admission_approved"
+      : params.status === "rejected"
+      ? "admission_rejected"
+      : "enrollment_update";
+  const resolvedTpl = await resolveAdminConfiguredTemplate(enrollEventKey, params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title: statusTitles[params.status],
+    eyebrow: resolvedTpl.eyebrow || "ENROLLMENT UPDATE",
+    layoutVariant:
+      resolvedTpl.layoutVariant ||
+      (params.status === "rejected" ? "transactional_minimal" : "editorial_hero"),
+    heroImageUrl: params.status === "rejected" ? undefined : resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    statusTone:
+      params.status === "approved"
+        ? "success"
+        : params.status === "rejected"
+        ? "neutral"
+        : "info",
     previewText: `${params.studentName} — ${params.programName}: ${statusLabels[params.status]}`,
     greeting: `Dear ${params.parentName || "Parent / Guardian"},`,
     messageLines,
@@ -1714,7 +1886,8 @@ export async function sendParentEnrollmentStatusEmail(params: {
     recipientRole: "parent",
     notificationId: params.notificationId || null,
     idempotencyKey: params.idempotencyKey || `parent_enrollment_${params.requestId}_${params.status}`,
-    templateKey: `parent_enrollment_${params.status}`,
+    templateKey: resolvedTpl.id || enrollEventKey,
+    templateName: resolvedTpl.name || "Enrollment Status Update",
     retryTemplateData: {
       template: "branded_notice",
       ...templateParams,
@@ -1784,8 +1957,15 @@ export async function sendSchoolOnboardingEmail(params: {
     ? params.passwordSetupLink
     : sanitizeSafeUrl(params.portalPath || "/portal/school/payments");
 
+  const resolvedTpl = await resolveAdminConfiguredTemplate("school_onboarding", params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title: `School Partnership Ready — ${params.schoolName}`,
+    eyebrow: resolvedTpl.eyebrow || "INSTITUTIONAL PARTNERSHIP",
+    layoutVariant: resolvedTpl.layoutVariant || "editorial_hero",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
     previewText: `Your Jaystarbliss Studios School Portal for ${params.schoolName} is ready.`,
     greeting: `Dear ${params.contactName || "School Administrator"},`,
     messageLines,
@@ -1797,7 +1977,9 @@ export async function sendSchoolOnboardingEmail(params: {
       text: hasSetupLink ? "Set Your Password & Open Portal" : "Open School Portal",
       url: ctaUrl,
     },
-    footerNote: `Need help getting started? Reply directly to this email or contact ${getReplyToEmail()}.`,
+    footerNote:
+      resolvedTpl.footerNote ||
+      `Need help getting started? Reply directly to this email or contact ${getReplyToEmail()}.`,
   };
 
   return sendResendEmail({
@@ -1810,7 +1992,8 @@ export async function sendSchoolOnboardingEmail(params: {
     recipientRole: "school",
     notificationId: params.notificationId || null,
     idempotencyKey: params.idempotencyKey || `school_onboard_${params.schoolId}`,
-    templateKey: "school_onboarding_welcome",
+    templateKey: resolvedTpl.id || "school_onboarding",
+    templateName: resolvedTpl.name || "School Administrator Welcome",
     containsSensitiveCredentials: hasSetupLink,
     retryTemplateData: hasSetupLink
       ? null
@@ -2172,8 +2355,32 @@ export async function sendSubscriptionReminderEmail(params: {
       ? "parent"
       : "student";
 
+  const subEventKey: SystemEmailTemplateId =
+    params.stage === "PRE_DUE_7D"
+      ? "payment_reminder"
+      : params.stage === "DUE_TODAY"
+      ? "payment_due_today"
+      : "access_restriction";
+  const resolvedTpl = await resolveAdminConfiguredTemplate(subEventKey, params.dbOverride);
+
   const templateParams: BrandedEmailTemplateParams = {
     title: stageTitle,
+    eyebrow:
+      resolvedTpl.eyebrow ||
+      (params.stage === "LOCKDOWN_ACTIVATED"
+        ? "ACCESS RESTRICTION"
+        : params.stage === "DUE_TODAY"
+        ? "PAYMENT DUE TODAY"
+        : "BILLING REMINDER"),
+    layoutVariant:
+      resolvedTpl.layoutVariant ||
+      (params.stage === "LOCKDOWN_ACTIVATED" ? "transactional_minimal" : "billing_summary"),
+    statusTone:
+      params.stage === "LOCKDOWN_ACTIVATED"
+        ? "danger"
+        : params.stage === "DUE_TODAY"
+        ? "warning"
+        : "info",
     previewText: `${params.planOrProgrammeName} — ${amountFormatted} due ${params.dueDateFormatted}`,
     greeting: `Dear ${params.recipientName || "Valued Member"},`,
     messageLines,
@@ -2198,7 +2405,8 @@ export async function sendSubscriptionReminderEmail(params: {
     recipientRole,
     relatedSubscriptionId: params.relatedSubscriptionId || null,
     idempotencyKey: params.idempotencyKey || undefined,
-    templateKey: `subscription_reminder_${params.stage.toLowerCase()}`,
+    templateKey: resolvedTpl.id || subEventKey,
+    templateName: resolvedTpl.name || stageTitle,
     retryTemplateData: {
       template: "branded_notice",
       ...templateParams,
@@ -2262,6 +2470,233 @@ export async function retryEmailDeliveryFromRecord(params: {
 }
 
 // =============================================================================
+// BRANDED NEW-USER WELCOME SIGN-UP EMAIL (PARENT / STUDENT / TUTOR / SCHOOL)
+// =============================================================================
+export async function sendWelcomeSignupEmail(params: {
+  to: string;
+  uid: string;
+  recipientName: string;
+  role: "parent" | "student" | "tutor" | "school" | string;
+  username?: string;
+  programInterest?: string;
+  idempotencyKey?: string;
+  fetchImpl?: typeof fetch;
+  dbOverride?: EmailDeliveryDbLike | null;
+}) {
+  const normRole = String(params.role || "student").trim().toLowerCase();
+  const roleEventKey: SystemEmailTemplateId =
+    normRole === "parent"
+      ? "parent_onboarding"
+      : normRole === "tutor" || normRole === "staff"
+      ? "tutor_onboarding"
+      : normRole === "school"
+      ? "school_onboarding"
+      : "welcome_signup";
+
+  const resolvedTpl = await resolveAdminConfiguredTemplate(roleEventKey, params.dbOverride);
+
+  const roleLabel =
+    normRole === "parent"
+      ? "Parent / Guardian"
+      : normRole === "tutor" || normRole === "staff"
+      ? "Faculty / Tutor Applicant"
+      : normRole === "school"
+      ? "Partner School"
+      : "Independent Student";
+
+  const portalPath =
+    normRole === "parent"
+      ? "/portal/parent"
+      : normRole === "tutor" || normRole === "staff"
+      ? "/portal/staff"
+      : normRole === "school"
+      ? "/portal/school"
+      : "/portal/student";
+
+  const nextStepText =
+    normRole === "parent"
+      ? "Verify your email address, sign in to your Parent Portal, and add your child's profile to enrol in programmes."
+      : normRole === "tutor" || normRole === "staff"
+      ? "Our Academic Operations desk is reviewing your faculty credentials and will notify you once your teaching profile is verified."
+      : normRole === "school"
+      ? "Sign in to your School Portal to coordinate classes, track student progress, and view official academic reports."
+      : "Verify your email address and sign in to your Student Portal to follow your programme onboarding and upcoming sessions.";
+
+  const highlightItems: Array<{ label: string; value: string }> = [
+    { label: "Account Type", value: roleLabel },
+    { label: "Registered Email", value: params.to },
+    ...(params.username ? [{ label: "Username", value: `@${params.username}` }] : []),
+    ...(params.programInterest ? [{ label: "Programme Interest", value: params.programInterest }] : []),
+    { label: "Status", value: "Account Created" },
+  ];
+
+  const heading =
+    resolvedTpl.heading && !resolvedTpl.heading.includes("{{")
+      ? resolvedTpl.heading
+      : `Welcome to Jaystarbliss Studios, ${params.recipientName || "Friend"}`;
+
+  const templateParams: BrandedEmailTemplateParams = {
+    title: heading,
+    eyebrow: resolvedTpl.eyebrow || "WELCOME TO JAYSTARBLISS",
+    layoutVariant: resolvedTpl.layoutVariant || "editorial_hero",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
+    previewText:
+      resolvedTpl.previewText ||
+      `Thank you for signing up with Jaystarbliss Studios, ${params.recipientName || ""}!`.trim(),
+    greeting: `Hello ${params.recipientName || "there"},`,
+    messageLines: [
+      `Thank you for signing up with Jaystarbliss Studios! We are excited to welcome you as a ${roleLabel}.`,
+      nextStepText,
+      "Please check your inbox for your email verification link so your account remains secure and receives all important studio updates.",
+    ],
+    highlightBox: {
+      title: "Your Account Details",
+      items: highlightItems,
+    },
+    cta: {
+      text: resolvedTpl.ctaText || "Open Your Jaystarbliss Portal",
+      url: sanitizeSafeUrl(portalPath),
+    },
+    footerNote:
+      resolvedTpl.footerNote ||
+      `Welcome aboard! Reply directly to this email anytime or contact ${getReplyToEmail()}.`,
+  };
+
+  return sendResendEmail({
+    to: params.to,
+    subject:
+      resolvedTpl.subject && !resolvedTpl.subject.includes("{{")
+        ? resolvedTpl.subject
+        : `Welcome to Jaystarbliss Studios — Thank You for Signing Up`,
+    html: buildBrandedEmailHtml(templateParams),
+    text: buildPlainTextEmail(templateParams),
+    category: "admission",
+    recipientUid: params.uid,
+    recipientRole: normRole,
+    idempotencyKey: params.idempotencyKey || `welcome_signup_${params.uid}`,
+    templateKey: resolvedTpl.id || roleEventKey,
+    templateName: resolvedTpl.name || "Welcome Sign-Up Email",
+    retryTemplateData: {
+      template: "branded_notice",
+      ...templateParams,
+    },
+    fetchImpl: params.fetchImpl,
+    dbOverride: params.dbOverride,
+  });
+}
+
+// =============================================================================
+// ACADEMIC PERFORMANCE REPORT EMAIL DELIVERY (WITH OPTIONAL PDF ATTACHMENT)
+// =============================================================================
+export async function sendAcademicReportEmail(params: {
+  to: string;
+  recipientUid?: string | null;
+  recipientName: string;
+  recipientRole: "parent" | "student" | "school" | string;
+  reportType: "performance_report" | "school_report";
+  reportId: string;
+  reportRef: string;
+  studentName: string;
+  periodLabel: string;
+  programName?: string;
+  className?: string;
+  overallPercentage?: number | null;
+  overallGrade?: string | null;
+  classification?: string | null;
+  attendanceRate?: number | null;
+  tutorRemarks?: string | null;
+  portalPath: string;
+  attachment?: EmailAttachmentInput | null;
+  idempotencyKey?: string;
+  fetchImpl?: typeof fetch;
+  dbOverride?: EmailDeliveryDbLike | null;
+}) {
+  const eventKey: SystemEmailTemplateId =
+    params.reportType === "school_report" ? "school_report" : "performance_report";
+  const resolvedTpl = await resolveAdminConfiguredTemplate(eventKey, params.dbOverride);
+
+  const scoreSummary =
+    params.overallPercentage !== null && params.overallPercentage !== undefined
+      ? `${Number(params.overallPercentage).toFixed(1)}%${params.overallGrade ? ` (Grade ${params.overallGrade})` : ""}`
+      : "Recorded in Portal";
+
+  const highlightItems: Array<{ label: string; value: string }> = [
+    { label: "Report Reference", value: params.reportRef },
+    { label: "Learner", value: params.studentName },
+    { label: "Academic Period", value: params.periodLabel },
+    ...(params.programName ? [{ label: "Programme", value: params.programName }] : []),
+    ...(params.className ? [{ label: "Class / Cohort", value: params.className }] : []),
+    { label: "Overall Score & Grade", value: scoreSummary },
+    ...(params.classification ? [{ label: "Standing", value: params.classification }] : []),
+    ...(params.attendanceRate !== null && params.attendanceRate !== undefined
+      ? [{ label: "Attendance Rate", value: `${Number(params.attendanceRate).toFixed(0)}%` }]
+      : []),
+  ];
+
+  const messageLines: string[] = [
+    `An official academic performance report (${params.reportRef}) for ${params.studentName} covering ${params.periodLabel} has been issued by Jaystarbliss Dynamic Institute.`,
+    params.attachment
+      ? "A copy of the official PDF report is attached to this email, and you can also inspect the verified digital record anytime inside your authenticated portal."
+      : "Please sign in to your authenticated Jaystarbliss Studios portal using the secure button below to inspect the complete category breakdown and download the official PDF.",
+  ];
+
+  const title =
+    params.reportType === "school_report"
+      ? `Institutional Performance Report — ${params.studentName} (${params.periodLabel})`
+      : `Official Academic Performance Report — ${params.studentName}`;
+
+  const templateParams: BrandedEmailTemplateParams = {
+    title,
+    eyebrow: resolvedTpl.eyebrow || "OFFICIAL PERFORMANCE REPORT",
+    layoutVariant: resolvedTpl.layoutVariant || "academic_report",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#0F172A",
+    previewText: `Official academic report (${params.reportRef}) for ${params.studentName} — ${scoreSummary}.`,
+    greeting: `Dear ${params.recipientName || "Recipient"},`,
+    messageLines,
+    highlightBox: {
+      title: "Verified Academic Summary",
+      items: highlightItems,
+    },
+    secondaryNote: params.tutorRemarks
+      ? `Tutor Remarks: "${params.tutorRemarks.slice(0, 480)}"`
+      : undefined,
+    cta: {
+      text: resolvedTpl.ctaText || "View Official Report in Portal",
+      url: sanitizeSafeUrl(params.portalPath),
+    },
+    footerNote:
+      resolvedTpl.footerNote ||
+      "This academic record is confidential and shared only with authorized learners, parents/guardians, or partner school administrators.",
+  };
+
+  return sendResendEmail({
+    to: params.to,
+    subject: `${title} — Jaystarbliss Studios`,
+    html: buildBrandedEmailHtml(templateParams),
+    text: buildPlainTextEmail(templateParams),
+    attachments: params.attachment ? [params.attachment] : undefined,
+    category: "academic",
+    recipientUid: params.recipientUid || null,
+    recipientRole: params.recipientRole,
+    idempotencyKey:
+      params.idempotencyKey ||
+      `academic_report_${params.reportId}_${normalizeSuppressionKey(params.to).slice(0, 12)}`,
+    templateKey: resolvedTpl.id || eventKey,
+    templateName: resolvedTpl.name || "Academic Performance Report",
+    retryTemplateData: {
+      template: "branded_notice",
+      ...templateParams,
+    },
+    fetchImpl: params.fetchImpl,
+    dbOverride: params.dbOverride,
+  });
+}
+
+// =============================================================================
 // RETAINED: PUBLIC NEWSLETTER WELCOME EMAIL HELPER
 // =============================================================================
 export async function sendNewsletterWelcomeEmail(params: {
@@ -2269,8 +2704,14 @@ export async function sendNewsletterWelcomeEmail(params: {
   name?: string;
   unsubscribeUrl?: string;
 }) {
+  const resolvedTpl = await resolveAdminConfiguredTemplate("newsletter");
   const templateParams: BrandedEmailTemplateParams = {
     title: "Welcome to Jaystarbliss Studios Updates",
+    eyebrow: resolvedTpl.eyebrow || "JAYSTARBLISS DISPATCH",
+    layoutVariant: resolvedTpl.layoutVariant || "newsletter_feature",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
     previewText: "Thank you for subscribing to Jaystarbliss Studios news and STEM updates.",
     greeting: params.name ? `Hello ${params.name},` : "Hello,",
     messageLines: [
@@ -2280,6 +2721,7 @@ export async function sendNewsletterWelcomeEmail(params: {
     cta: params.unsubscribeUrl
       ? { text: "Manage Subscription", url: params.unsubscribeUrl }
       : { text: "Visit Jaystarbliss Studios", url: resolvePublicAppUrl() },
+    unsubscribeUrl: params.unsubscribeUrl,
     footerNote: `Sent with care by Jaystarbliss Studios (${getReplyToEmail()}).`,
   };
 
@@ -2289,7 +2731,8 @@ export async function sendNewsletterWelcomeEmail(params: {
     html: buildBrandedEmailHtml(templateParams),
     text: buildPlainTextEmail(templateParams),
     category: "general_broadcast",
-    templateKey: "newsletter_welcome",
+    templateKey: resolvedTpl.id || "newsletter",
+    templateName: resolvedTpl.name || "Editorial Newsletter & Showcase",
     retryTemplateData: {
       template: "branded_notice",
       ...templateParams,

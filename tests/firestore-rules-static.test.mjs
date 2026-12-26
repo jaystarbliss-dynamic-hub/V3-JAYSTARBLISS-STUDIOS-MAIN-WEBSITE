@@ -208,6 +208,8 @@ test('transactional email outbox, webhook events, and suppression collections de
     'match /emailDeliveries/{deliveryId} {',
     'match /resendWebhookEvents/{eventId} {',
     'match /emailSuppressions/{suppressionKey} {',
+    'match /emailTemplates/{templateId} {',
+    'match /emailTemplateSettings/{settingId} {',
   ]) {
     const block = extractMatchBlock(rules, header);
     assert.ok(block.includes('allow read, write: if false;'), `${header} must be strictly server-only`);

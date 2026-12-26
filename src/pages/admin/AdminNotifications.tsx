@@ -1,17 +1,51 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  collection, getDocs, deleteDoc, doc,
-  limit, query, where, orderBy
+  collection,
+  getDocs,
+  deleteDoc,
+  doc,
+  limit,
+  query,
+  where,
+  orderBy,
 } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import {
-  Bell, Send, Trash2, Clock, Mail,
-  CheckCheck, ShieldAlert, ExternalLink, RefreshCw,
-  RotateCcw, CheckCircle2, AlertTriangle, XCircle,
-  Search, ShieldCheck, X
+  BarChart3,
+  Send,
+  Layers,
+  Mail,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  X,
+  Image as ImageIcon,
+  Paperclip,
+  Trash2,
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  ExternalLink,
+  ChevronRight,
+  Loader2,
+  ShieldCheck,
 } from 'lucide-react';
-import type { AppNotification, NotificationPriority, NotificationCategory } from '../../types/notifications';
+import type {
+  AppNotification,
+  NotificationPriority,
+  NotificationCategory,
+} from '../../types/notifications';
+import {
+  type AutomatedEmailEventSlot,
+  type EmailLayoutVariant,
+  type EmailTemplateDefinition,
+  AUTOMATED_EMAIL_EVENT_SLOTS,
+  SYSTEM_EMAIL_TEMPLATES,
+} from '../../../api/_lib/email-templates';
+import { EmailPreviewFrame } from '../../components/admin/EmailPreviewFrame';
+import { EmailMediaPickerModal } from '../../components/admin/EmailMediaPickerModal';
+import { EmailTemplateStudio } from '../../components/admin/EmailTemplateStudio';
 
 interface AudienceEstimate {
   audienceLabel: string;
@@ -58,8 +92,18 @@ interface EmailDeliveryRecord {
   lastAttemptAt: string;
   acceptedAt: string | null;
   deliveredAt: string | null;
+  openedAt: string | null;
+  clickedAt: string | null;
+  openCount: number;
+  clickCount: number;
+  attachmentCount: number;
+  attachmentNames: string[];
+  bounceInfo: any;
+  complaintInfo: any;
   lastError: string | null;
   notificationId: string | null;
+  templateKey: string | null;
+  templateName: string | null;
   createdAt: string;
   canRetry: boolean;
   retryBlockedReason: string | null;
@@ -79,6 +123,54 @@ interface DeliverySummaryCounts {
   skippedNoEmail: number;
 }
 
+interface EmailAnalyticsData {
+  range: string;
+  totals: {
+    total: number;
+    accepted: number;
+    sent: number;
+    delivered: number;
+    delayed: number;
+    failed: number;
+    bounced: number;
+    complained: number;
+    suppressed: number;
+    skippedNoEmail: number;
+    retriedCount: number;
+    openedCount: number;
+    clickedCount: number;
+    openTrackingObserved: boolean;
+    clickTrackingObserved: boolean;
+  };
+  byCategory: Array<{
+    category: string;
+    total: number;
+    accepted: number;
+    delivered: number;
+    failed: number;
+    bounced: number;
+  }>;
+  byTemplate: Array<{
+    templateKey: string;
+    templateName: string;
+    total: number;
+    accepted: number;
+    delivered: number;
+    failed: number;
+  }>;
+  failureReasons: Array<{ reason: string; count: number }>;
+  dailySeries: Array<{ date: string; accepted: number; delivered: number; failed: number }>;
+}
+
+interface AttachmentDraft {
+  filename: string;
+  content: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+type WorkspaceTab = 'overview' | 'compose' | 'templates' | 'deliveries';
+
 const MULTI_RECIPIENT_TYPES = new Set([
   'all',
   'all_students',
@@ -89,87 +181,145 @@ const MULTI_RECIPIENT_TYPES = new Set([
   'school_students',
 ]);
 
-const STATUS_BADGE_MAP: Record<string, { label: string; className: string }> = {
+const ALLOWED_ATTACHMENT_TYPES = new Set([
+  'application/pdf',
+  'text/csv',
+  'image/png',
+  'image/jpeg',
+]);
+
+const STATUS_STYLE: Record<string, { label: string; dot: string; text: string }> = {
   DELIVERED: {
     label: 'Delivered',
-    className: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+    dot: 'bg-emerald-500',
+    text: 'text-emerald-700 dark:text-emerald-400',
   },
   SENT: {
-    label: 'Sent (Provider)',
-    className: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800',
+    label: 'Sent',
+    dot: 'bg-sky-500',
+    text: 'text-sky-700 dark:text-sky-400',
   },
   ACCEPTED: {
-    label: 'Accepted by Resend',
-    className: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
+    label: 'Accepted',
+    dot: 'bg-blue-500',
+    text: 'text-blue-700 dark:text-blue-400',
   },
   DELAYED: {
     label: 'Delayed',
-    className: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+    dot: 'bg-amber-500',
+    text: 'text-amber-700 dark:text-amber-400',
   },
   QUEUED: {
     label: 'Queued',
-    className: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-700',
+    dot: 'bg-slate-400',
+    text: 'text-slate-600 dark:text-slate-400',
   },
   PROCESSING: {
     label: 'Processing',
-    className: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-700',
+    dot: 'bg-slate-400',
+    text: 'text-slate-600 dark:text-slate-400',
   },
   FAILED: {
     label: 'Failed',
-    className: 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
+    dot: 'bg-red-500',
+    text: 'text-red-700 dark:text-red-400',
   },
   BOUNCED: {
     label: 'Bounced',
-    className: 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
+    dot: 'bg-rose-600',
+    text: 'text-rose-700 dark:text-rose-400',
   },
   COMPLAINED: {
     label: 'Complained',
-    className: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200 dark:bg-fuchsia-950/40 dark:text-fuchsia-300 dark:border-fuchsia-800',
+    dot: 'bg-fuchsia-600',
+    text: 'text-fuchsia-700 dark:text-fuchsia-400',
   },
   SUPPRESSED: {
     label: 'Suppressed',
-    className: 'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800',
+    dot: 'bg-orange-500',
+    text: 'text-orange-700 dark:text-orange-400',
   },
   SKIPPED_NO_EMAIL: {
     label: 'No Email',
-    className: 'bg-zinc-100 text-zinc-600 border-zinc-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-700',
+    dot: 'bg-slate-300',
+    text: 'text-slate-500 dark:text-slate-400',
   },
+};
+
+const formatDateShort = (iso?: string | null) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-NG', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 };
 
 const AdminNotifications: React.FC = () => {
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<'composer' | 'deliveries'>('composer');
-  const [loading, setLoading] = useState(true);
-  const [sending, setSending] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [loadingAudienceData, setLoadingAudienceData] = useState(true);
 
-  // Composer Form State
-  const [recipientType, setRecipientType] = useState<string>('all');
-  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('');
-  const [specificId, setSpecificId] = useState<string>('');
-  const [title, setTitle] = useState('');
-  const [message, setMessage] = useState('');
-  const [priority, setPriority] = useState<NotificationPriority>('normal');
-  const [category, setCategory] = useState<NotificationCategory>('broadcast');
-  const [deliveryChannel, setDeliveryChannel] = useState<'portal_and_email' | 'portal_only'>('portal_and_email');
-  const [link, setLink] = useState('');
-  const [linkText, setLinkText] = useState('');
-
-  // Broadcast Confirmation Modal & Dispatch Result State
-  const [estimating, setEstimating] = useState(false);
-  const [pendingEstimate, setPendingEstimate] = useState<AudienceEstimate | null>(null);
-  const [lastDispatchSummary, setLastDispatchSummary] = useState<DispatchSummary | null>(null);
-
-  // Dropdown lists
+  // Audience lookups + Broadcast history
   const [staffList, setStaffList] = useState<any[]>([]);
   const [studentList, setStudentList] = useState<any[]>([]);
   const [parentList, setParentList] = useState<any[]>([]);
   const [schoolList, setSchoolList] = useState<any[]>([]);
-
-  // Sent notifications list
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [historyFilter, setHistoryFilter] = useState<string>('all');
 
-  // Email Delivery Centre State
+  // Templates & automated defaults state
+  const [templates, setTemplates] = useState<EmailTemplateDefinition[]>(SYSTEM_EMAIL_TEMPLATES);
+  const [templateDefaults, setTemplateDefaults] = useState<Record<string, string>>({});
+  const [eventSlots, setEventSlots] = useState<AutomatedEmailEventSlot[]>(
+    AUTOMATED_EMAIL_EVENT_SLOTS
+  );
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+
+  // Overview analytics state
+  const [analyticsRange, setAnalyticsRange] = useState<'7d' | '30d' | '90d' | 'all'>('30d');
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analytics, setAnalytics] = useState<EmailAnalyticsData | null>(null);
+
+  // Composer state
+  const [recipientType, setRecipientType] = useState<string>('all');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string>('');
+  const [specificId, setSpecificId] = useState<string>('');
+  const [priority, setPriority] = useState<NotificationPriority>('normal');
+  const [category, setCategory] = useState<NotificationCategory>('broadcast');
+  const [deliveryChannel, setDeliveryChannel] = useState<'portal_and_email' | 'portal_only'>(
+    'portal_and_email'
+  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('general_announcement');
+  const [layoutVariant, setLayoutVariant] = useState<EmailLayoutVariant>('newsletter_feature');
+  const [eyebrow, setEyebrow] = useState<string>('STUDIO ANNOUNCEMENT');
+  const [title, setTitle] = useState<string>('');
+  const [previewText, setPreviewText] = useState<string>('');
+  const [greeting, setGreeting] = useState<string>('Dear {{recipientName}},');
+  const [message, setMessage] = useState<string>('');
+  const [heroImageUrl, setHeroImageUrl] = useState<string>(
+    SYSTEM_EMAIL_TEMPLATES.find((t) => t.id === 'general_announcement')?.heroImageUrl || ''
+  );
+  const [heroImageAlt, setHeroImageAlt] = useState<string>('Jaystarbliss Studios');
+  const [accentColor, setAccentColor] = useState<string>('#B91C1C');
+  const [link, setLink] = useState<string>('/portal');
+  const [linkText, setLinkText] = useState<string>('Open Jaystarbliss Portal');
+  const [footerNote, setFooterNote] = useState<string>(
+    'You are receiving this announcement from Jaystarbliss Studios Administration.'
+  );
+  const [attachments, setAttachments] = useState<AttachmentDraft[]>([]);
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+
+  // Dispatch flow state
+  const [estimating, setEstimating] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [pendingEstimate, setPendingEstimate] = useState<AudienceEstimate | null>(null);
+  const [lastDispatchSummary, setLastDispatchSummary] = useState<DispatchSummary | null>(null);
+
+  // Delivery Centre state
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [deliveries, setDeliveries] = useState<EmailDeliveryRecord[]>([]);
   const [deliverySummary, setDeliverySummary] = useState<DeliverySummaryCounts>({
@@ -187,9 +337,15 @@ const AdminNotifications: React.FC = () => {
   });
   const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<string>('ALL');
   const [deliveryCategoryFilter, setDeliveryCategoryFilter] = useState<string>('ALL');
+  const [deliveryRoleFilter, setDeliveryRoleFilter] = useState<string>('ALL');
   const [deliverySearch, setDeliverySearch] = useState<string>('');
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [selectedDelivery, setSelectedDelivery] = useState<EmailDeliveryRecord | null>(null);
+
+  // Test email modal state
+  const [testModalOpen, setTestModalOpen] = useState(false);
   const [testEmailTarget, setTestEmailTarget] = useState<string>('');
+  const [testTemplateId, setTestTemplateId] = useState<string>('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
   const callDispatchApi = useCallback(async (payload: Record<string, unknown>) => {
@@ -211,40 +367,52 @@ const AdminNotifications: React.FC = () => {
     return data;
   }, []);
 
-  const fetchNotificationData = useCallback(async () => {
-    setLoading(true);
+  const fetchAudienceAndHistory = useCallback(async () => {
+    setLoadingAudienceData(true);
     try {
       const staffSnap = await getDocs(
-        query(collection(db, 'users'), where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'INSTRUCTOR']), limit(200))
+        query(
+          collection(db, 'users'),
+          where('role', 'in', ['staff', 'tutor', 'STAFF', 'TUTOR', 'instructor', 'INSTRUCTOR']),
+          limit(200)
+        )
       ).catch(() => ({ docs: [] }));
-      setStaffList(staffSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      setStaffList(staffSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
       const [studSnap, indivSnap] = await Promise.all([
         getDocs(query(collection(db, 'students'), limit(400))).catch(() => ({ docs: [] })),
-        getDocs(query(collection(db, 'individualStudents'), limit(400))).catch(() => ({ docs: [] }))
+        getDocs(query(collection(db, 'individualStudents'), limit(400))).catch(() => ({
+          docs: [],
+        })),
       ]);
       const combinedStudents = new Map<string, any>();
-      studSnap.docs.forEach(d => combinedStudents.set(d.id, { id: d.id, ...d.data() }));
-      indivSnap.docs.forEach(d => combinedStudents.set(d.id, { id: d.id, ...d.data() }));
+      studSnap.docs.forEach((d) => combinedStudents.set(d.id, { id: d.id, ...d.data() }));
+      indivSnap.docs.forEach((d) => combinedStudents.set(d.id, { id: d.id, ...d.data() }));
       setStudentList(Array.from(combinedStudents.values()));
 
       const [parentSnap, parentUsersSnap] = await Promise.all([
         getDocs(query(collection(db, 'parents'), limit(300))).catch(() => ({ docs: [] })),
-        getDocs(query(collection(db, 'users'), where('role', 'in', ['parent', 'PARENT']), limit(300))).catch(() => ({ docs: [] }))
+        getDocs(query(collection(db, 'users'), where('role', 'in', ['parent', 'PARENT']), limit(300))).catch(
+          () => ({ docs: [] })
+        ),
       ]);
       const combinedParents = new Map<string, any>();
-      parentSnap.docs.forEach(d => combinedParents.set(d.id, { id: d.id, ...d.data() }));
-      parentUsersSnap.docs.forEach(d => combinedParents.set(d.id, { id: d.id, ...d.data() }));
+      parentSnap.docs.forEach((d) => combinedParents.set(d.id, { id: d.id, ...d.data() }));
+      parentUsersSnap.docs.forEach((d) => combinedParents.set(d.id, { id: d.id, ...d.data() }));
       setParentList(Array.from(combinedParents.values()));
 
-      const schoolSnap = await getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] }));
-      setSchoolList(schoolSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const schoolSnap = await getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({
+        docs: [],
+      }));
+      setSchoolList(schoolSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
 
-      const notifSnap = await getDocs(query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(150)))
-        .catch(() => getDocs(query(collection(db, 'notifications'), limit(150))));
+      const notifSnap = await getDocs(
+        query(collection(db, 'notifications'), orderBy('timestamp', 'desc'), limit(100))
+      ).catch(() => getDocs(query(collection(db, 'notifications'), limit(100))));
+
       const list = notifSnap.docs
-        .map(d => ({ id: d.id, ...d.data() } as AppNotification))
-        .filter(n => {
+        .map((d) => ({ id: d.id, ...d.data() } as AppNotification))
+        .filter((n) => {
           const anyN = n as any;
           const senderRole = String(anyN.senderRole || '').toLowerCase();
           return (
@@ -256,18 +424,51 @@ const AdminNotifications: React.FC = () => {
           );
         });
       list.sort((a, b) => {
-        const timeA = (a.timestamp?.toMillis ? a.timestamp.toMillis() : new Date(a.timestamp || 0).getTime()) || 0;
-        const timeB = (b.timestamp?.toMillis ? b.timestamp.toMillis() : new Date(b.timestamp || 0).getTime()) || 0;
+        const timeA =
+          (a.timestamp?.toMillis ? a.timestamp.toMillis() : new Date(a.timestamp || 0).getTime()) ||
+          0;
+        const timeB =
+          (b.timestamp?.toMillis ? b.timestamp.toMillis() : new Date(b.timestamp || 0).getTime()) ||
+          0;
         return timeB - timeA;
       });
       setNotifications(list);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setLoadingAudienceData(false);
+    }
+  }, []);
+
+  const fetchTemplates = useCallback(async () => {
+    setTemplatesLoading(true);
+    try {
+      const data = await callDispatchApi({ action: 'list_templates' });
+      if (Array.isArray(data.templates)) setTemplates(data.templates);
+      if (data.defaults) setTemplateDefaults(data.defaults);
+      if (Array.isArray(data.eventSlots)) setEventSlots(data.eventSlots);
     } catch (err: any) {
       console.error(err);
-      toast.error('Failed to load notification system records.');
     } finally {
-      setLoading(false);
+      setTemplatesLoading(false);
     }
-  }, [toast]);
+  }, [callDispatchApi]);
+
+  const fetchAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true);
+    try {
+      const data = await callDispatchApi({
+        action: 'get_email_analytics',
+        range: analyticsRange,
+      });
+      if (data.totals) setAnalytics(data as EmailAnalyticsData);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Could not load email analytics.');
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, [analyticsRange, callDispatchApi, toast]);
 
   const fetchEmailDeliveries = useCallback(async () => {
     setDeliveriesLoading(true);
@@ -276,6 +477,7 @@ const AdminNotifications: React.FC = () => {
         action: 'list_email_deliveries',
         statusFilter: deliveryStatusFilter,
         categoryFilter: deliveryCategoryFilter,
+        roleFilter: deliveryRoleFilter,
         search: deliverySearch.trim(),
         limit: 120,
       });
@@ -287,20 +489,117 @@ const AdminNotifications: React.FC = () => {
     } finally {
       setDeliveriesLoading(false);
     }
-  }, [callDispatchApi, deliveryCategoryFilter, deliverySearch, deliveryStatusFilter, toast]);
+  }, [
+    callDispatchApi,
+    deliveryCategoryFilter,
+    deliveryRoleFilter,
+    deliverySearch,
+    deliveryStatusFilter,
+    toast,
+  ]);
 
   useEffect(() => {
-    fetchNotificationData();
+    void fetchAudienceAndHistory();
+    void fetchTemplates();
     if (auth.currentUser?.email) {
       setTestEmailTarget(auth.currentUser.email);
     }
-  }, [fetchNotificationData]);
+  }, [fetchAudienceAndHistory, fetchTemplates]);
 
   useEffect(() => {
-    if (activeTab === 'deliveries') {
-      fetchEmailDeliveries();
+    if (activeTab === 'overview') void fetchAnalytics();
+    if (activeTab === 'deliveries') void fetchEmailDeliveries();
+    if (activeTab === 'templates') void fetchTemplates();
+  }, [activeTab, fetchAnalytics, fetchEmailDeliveries, fetchTemplates]);
+
+  const publishedTemplates = useMemo(
+    () => templates.filter((t) => t.status === 'PUBLISHED'),
+    [templates]
+  );
+
+  const applyTemplateToComposer = useCallback((tpl: EmailTemplateDefinition) => {
+    setSelectedTemplateId(tpl.id);
+    setLayoutVariant(tpl.layoutVariant);
+    setEyebrow(tpl.eyebrow || 'JAYSTARBLISS STUDIOS');
+    setAccentColor(tpl.accentColor || '#B91C1C');
+    setHeroImageUrl(tpl.heroImageUrl || '');
+    setHeroImageAlt(tpl.heroImageAlt || tpl.name);
+    setGreeting(tpl.greeting || 'Dear {{recipientName}},');
+    setFooterNote(tpl.footerNote || 'Sent by Jaystarbliss Studios Administration.');
+    if (tpl.ctaText) setLinkText(tpl.ctaText);
+    if (tpl.ctaUrl) setLink(tpl.ctaUrl);
+    if (!title.trim()) setTitle(tpl.heading);
+    if (!previewText.trim()) setPreviewText(tpl.previewText || '');
+    if (!message.trim()) setMessage((tpl.bodyParagraphs || []).join('\n\n'));
+  }, [message, previewText, title]);
+
+  const handleUseTemplateFromStudio = (tpl: EmailTemplateDefinition) => {
+    setSelectedTemplateId(tpl.id);
+    setLayoutVariant(tpl.layoutVariant);
+    setEyebrow(tpl.eyebrow || 'JAYSTARBLISS STUDIOS');
+    setAccentColor(tpl.accentColor || '#B91C1C');
+    setHeroImageUrl(tpl.heroImageUrl || '');
+    setHeroImageAlt(tpl.heroImageAlt || tpl.name);
+    setTitle(tpl.heading);
+    setPreviewText(tpl.previewText || '');
+    setGreeting(tpl.greeting || 'Dear {{recipientName}},');
+    setMessage((tpl.bodyParagraphs || []).join('\n\n'));
+    setLinkText(tpl.ctaText || 'Open Jaystarbliss Portal');
+    setLink(tpl.ctaUrl || '/portal');
+    setFooterNote(tpl.footerNote || 'Sent by Jaystarbliss Studios Administration.');
+    setActiveTab('compose');
+    toast.success(`Loaded "${tpl.name}" into Compose.`);
+  };
+
+  const handleAddAttachment = (file: File | null) => {
+    if (!file) return;
+    if (attachments.length >= 3) {
+      toast.error('A maximum of 3 attachments can be included per email.');
+      return;
     }
-  }, [activeTab, fetchEmailDeliveries]);
+    if (!ALLOWED_ATTACHMENT_TYPES.has(file.type)) {
+      toast.error('Only PDF, CSV, PNG, and JPEG attachments are supported.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('Each attachment must be 5 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      setAttachments((prev) => [
+        ...prev,
+        {
+          filename: file.name,
+          content: base64,
+          contentType: file.type,
+          sizeBytes: file.size,
+        },
+      ]);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const validateComposeForm = (): boolean => {
+    if (!title.trim() || !message.trim()) {
+      toast.error('Please enter both a subject/title and message body.');
+      return false;
+    }
+    if ((recipientType === 'school' || recipientType === 'school_students') && !selectedSchoolId) {
+      toast.error('Please select a target school.');
+      return false;
+    }
+    if (
+      ['specific_parent', 'specific_student', 'specific_staff'].includes(recipientType) &&
+      !specificId
+    ) {
+      toast.error('Please select a specific recipient.');
+      return false;
+    }
+    return true;
+  };
 
   const executeDispatch = async () => {
     setSending(true);
@@ -315,7 +614,8 @@ const AdminNotifications: React.FC = () => {
         action: 'dispatch_notification',
         recipientType,
         targetId,
-        schoolId: recipientType === 'school' || recipientType === 'school_students' ? selectedSchoolId : '',
+        schoolId:
+          recipientType === 'school' || recipientType === 'school_students' ? selectedSchoolId : '',
         title: title.trim(),
         message: message.trim(),
         priority,
@@ -324,6 +624,23 @@ const AdminNotifications: React.FC = () => {
         deliveryChannel,
         link: link.trim(),
         linkText: linkText.trim(),
+        templateId: selectedTemplateId || undefined,
+        layoutVariant,
+        eyebrow: eyebrow.trim() || undefined,
+        previewText: previewText.trim() || undefined,
+        greeting: greeting.trim() || undefined,
+        heroImageUrl: heroImageUrl.trim() || undefined,
+        heroImageAlt: heroImageAlt.trim() || undefined,
+        accentColor,
+        footerNote: footerNote.trim() || undefined,
+        attachments:
+          deliveryChannel === 'portal_and_email' && attachments.length > 0
+            ? attachments.map((a) => ({
+                filename: a.filename,
+                content: a.content,
+                contentType: a.contentType,
+              }))
+            : undefined,
       });
 
       const summary: DispatchSummary = {
@@ -343,79 +660,59 @@ const AdminNotifications: React.FC = () => {
       };
       setLastDispatchSummary(summary);
 
-      if (summary.deliveryChannel === 'portal_only') {
-        toast.success(`Portal notice posted to ${summary.audienceLabel} (Portal Only — no emails sent).`);
-      } else if (summary.emailsFailed > 0 || summary.emailsSuppressed > 0) {
-        toast.info(
-          `Portal notice posted. Emails accepted by Resend: ${summary.emailsAccepted}; Failed: ${summary.emailsFailed}; Suppressed: ${summary.emailsSuppressed}.`
+      if (deliveryChannel === 'portal_only') {
+        toast.success(`Portal notification saved for ${summary.audienceLabel}.`);
+      } else if (summary.emailsAccepted > 0 && summary.emailsFailed === 0) {
+        toast.success(
+          `Portal notice created & ${summary.emailsAccepted} email${summary.emailsAccepted === 1 ? '' : 's'} accepted by Resend.`
         );
       } else if (summary.emailsAccepted > 0) {
         toast.success(
-          `Portal notice posted and ${summary.emailsAccepted} email${summary.emailsAccepted === 1 ? '' : 's'} accepted by Resend.`
+          `${summary.emailsAccepted} accepted by Resend; ${summary.emailsFailed} failed. Review Delivery Centre.`
         );
       } else {
-        toast.info(
-          `Portal notice posted. No deliverable emails were sent (${summary.emailsSkippedNoEmail} missing email, ${summary.emailsSkippedOptOut} opted out).`
+        toast.error(
+          `Portal notice saved, but no emails were accepted (${summary.emailsFailed} failed, ${summary.emailsSkippedNoEmail} without email).`
         );
       }
 
       setTitle('');
       setMessage('');
-      setLink('');
-      setLinkText('');
-      setPriority('normal');
-      setCategory('broadcast');
-      setRecipientType('all');
-      setSelectedSchoolId('');
-      setSpecificId('');
-      fetchNotificationData();
+      setAttachments([]);
+      void fetchAudienceAndHistory();
     } catch (err: any) {
-      toast.error('Error dispatching notification: ' + (err?.message || 'Unknown error'));
+      toast.error(err?.message || 'Failed to dispatch notification.');
     } finally {
       setSending(false);
     }
   };
 
-  const handleBroadcastSubmit = async (e: React.FormEvent) => {
+  const handleComposeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !message.trim()) {
-      toast.error('Please enter a notification headline and message body.');
-      return;
-    }
+    if (!validateComposeForm()) return;
 
-    if ((recipientType === 'specific_staff' || recipientType === 'specific_student' || recipientType === 'specific_parent') && !specificId) {
-      toast.error('Please select the specific targeted user.');
-      return;
-    }
-
-    if ((recipientType === 'school' || recipientType === 'school_students') && !selectedSchoolId) {
-      toast.error('Please select the partner school.');
-      return;
-    }
-
-    // Require explicit audience preview confirmation for multi-recipient audiences
     if (MULTI_RECIPIENT_TYPES.has(recipientType)) {
       setEstimating(true);
       try {
+        const targetId =
+          recipientType === 'school' || recipientType === 'school_students'
+            ? selectedSchoolId
+            : specificId;
         const estimate = await callDispatchApi({
           action: 'estimate_audience',
           recipientType,
-          targetId: selectedSchoolId || specificId,
-          schoolId: selectedSchoolId,
+          targetId,
+          schoolId:
+            recipientType === 'school' || recipientType === 'school_students'
+              ? selectedSchoolId
+              : '',
           category,
+          type: category,
           deliveryChannel,
         });
-        setPendingEstimate({
-          audienceLabel: estimate.audienceLabel,
-          totalRecipients: Number(estimate.totalRecipients || 0),
-          deliverableEmailCount: Number(estimate.deliverableEmailCount || 0),
-          skippedNoEmailCount: Number(estimate.skippedNoEmailCount || 0),
-          optedOutOptionalCount: Number(estimate.optedOutOptionalCount || 0),
-          deliveryChannel: estimate.deliveryChannel,
-          category: estimate.category,
-        });
+        setPendingEstimate(estimate as AudienceEstimate);
       } catch (err: any) {
-        toast.error(err?.message || 'Could not calculate audience size before broadcast.');
+        toast.error(err?.message || 'Could not calculate recipient audience.');
       } finally {
         setEstimating(false);
       }
@@ -428,19 +725,19 @@ const AdminNotifications: React.FC = () => {
   const handleRetryDelivery = async (deliveryId: string) => {
     setRetryingId(deliveryId);
     try {
-      const data = await callDispatchApi({
+      const res = await callDispatchApi({
         action: 'retry_email_delivery',
         deliveryId,
       });
-      if (data.accepted) {
-        toast.success(`Retry accepted by Resend (ID: ${data.resendMessageId || deliveryId}).`);
-      } else {
-        toast.error(data.error || 'Retry attempt was not accepted.');
-      }
+      toast.success(
+        `Retry accepted by Resend (Message ID: ${res.resendMessageId || res.deliveryId}).`
+      );
       await fetchEmailDeliveries();
+      if (selectedDelivery?.deliveryId === deliveryId) {
+        setSelectedDelivery(null);
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Retry failed.');
-      await fetchEmailDeliveries();
     } finally {
       setRetryingId(null);
     }
@@ -448,19 +745,16 @@ const AdminNotifications: React.FC = () => {
 
   const handleSendTestEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    const target = testEmailTarget.trim();
-    if (!target) {
-      toast.error('Enter an approved administrator email address.');
-      return;
-    }
     setSendingTestEmail(true);
     try {
-      const data = await callDispatchApi({
+      const res = await callDispatchApi({
         action: 'send_test_email',
-        to: target,
+        to: testEmailTarget.trim(),
+        templateId: testTemplateId || undefined,
       });
-      toast.success(data.message || `Test email accepted by Resend for ${target}.`);
-      await fetchEmailDeliveries();
+      toast.success(res.message || 'Test email accepted by Resend.');
+      setTestModalOpen(false);
+      if (activeTab === 'deliveries') void fetchEmailDeliveries();
     } catch (err: any) {
       toast.error(err?.message || 'Test email failed.');
     } finally {
@@ -468,404 +762,504 @@ const AdminNotifications: React.FC = () => {
     }
   };
 
-  const handleDeleteNotification = async (id: string) => {
-    if (!window.confirm('Delete this broadcast from history?')) return;
+  const handleDeleteBroadcast = async (id: string) => {
     try {
       await deleteDoc(doc(db, 'notifications', id));
-      toast.success('Notification removed.');
-      fetchNotificationData();
-    } catch (err: any) {
-      toast.error('Failed to delete notification: ' + err.message);
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+      toast.success('Broadcast record removed from history.');
+    } catch {
+      toast.error('Failed to delete broadcast record.');
     }
   };
 
-  const getRecipientLabel = (n: AppNotification) => {
-    const id = n.recipientId || n.recipientType;
-    const targetRole = String(n.targetRole || '').trim().toLowerCase();
-    if (id === 'super_admins' || n.recipientType === 'super_admins' || targetRole === 'super_admin' || targetRole === 'superadmin') {
-      return 'Super Admin Only';
-    }
-    if (id === 'all_admins' || n.recipientType === 'all_admins' || targetRole === 'admin') {
-      return 'Platform Admins Only';
-    }
-    if (id === 'all' || n.recipientType === 'all') return 'Everyone (Universal)';
-    if (id === 'all_staff' || n.recipientType === 'all_staff') return 'All Faculty & Staff';
-    if (id === 'all_students' || n.recipientType === 'all_students') return 'All Students';
-    if (id === 'all_parents' || n.recipientType === 'all_parents') return 'All Parents';
-    if (id === 'all_schools' || n.recipientType === 'all_schools') return 'All Partner Schools';
+  const composePreviewParagraphs = useMemo(() => {
+    const lines = message
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return lines.length > 0
+      ? lines
+      : ['Your message body will appear here in real time as you type.'];
+  }, [message]);
 
-    if (n.recipientType === 'school_students' || String(id).startsWith('school_students_')) {
-      return `Students of ${n.schoolName || 'School'}`;
-    }
-    if (n.recipientType === 'school' || schoolList.some(s => s.id === id)) {
-      const sch = schoolList.find(s => s.id === id);
-      return `School: ${n.schoolName || sch?.name || id}`;
-    }
-
-    if (n.targetName) return n.targetName;
-
-    const staffObj = staffList.find(s => s.id === id || s.uid === id);
-    if (staffObj) return `Staff: ${staffObj.name || staffObj.email}`;
-
-    const studObj = studentList.find(s => s.id === id || s.uid === id);
-    if (studObj) return `Student: ${studObj.fullName || studObj.username}`;
-
-    const parObj = parentList.find(s => s.id === id || s.uid === id);
-    if (parObj) return `Parent: ${parObj.fullName || parObj.email}`;
-
-    return `Target: ${id}`;
-  };
-
-  const filteredHistory = notifications.filter(n => {
-    const targetRole = String(n.targetRole || '').trim().toLowerCase();
-    const isAdminOnly =
-      n.recipientType === 'all_admins' ||
-      n.recipientId === 'all_admins' ||
-      n.recipientType === 'super_admins' ||
-      n.recipientId === 'super_admins' ||
-      targetRole === 'admin' ||
-      targetRole === 'super_admin' ||
-      targetRole === 'superadmin';
-    if (historyFilter === 'all') return true;
-    if (historyFilter === 'urgent') return n.priority === 'urgent' || n.priority === 'high';
-    if (historyFilter === 'broadcast') return !isAdminOnly && (n.recipientType === 'all' || n.recipientId === 'all');
-    if (historyFilter === 'schools') return n.recipientType === 'school' || n.recipientType === 'school_students' || n.recipientType === 'all_schools';
-    if (historyFilter === 'students') return n.recipientType === 'all_students' || n.recipientType === 'specific_student';
-    if (historyFilter === 'parents') return n.recipientType === 'all_parents' || n.recipientType === 'specific_parent';
-    return true;
-  });
-
-  const formatTimestamp = (iso: string | null | undefined) => {
-    if (!iso) return '—';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime()) || d.getTime() === 0) return '—';
-    return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  };
+  const overviewAcceptedTotal = analytics
+    ? analytics.totals.accepted +
+      analytics.totals.sent +
+      analytics.totals.delivered +
+      analytics.totals.delayed
+    : 0;
+  const overviewAttentionTotal = analytics
+    ? analytics.totals.failed + analytics.totals.bounced + analytics.totals.complained
+    : 0;
+  const overviewSkippedTotal = analytics
+    ? analytics.totals.suppressed + analytics.totals.skippedNoEmail
+    : 0;
+  const maxDailyCount = useMemo(() => {
+    if (!analytics?.dailySeries?.length) return 1;
+    return Math.max(
+      1,
+      ...analytics.dailySeries.map((d) => d.accepted + d.failed)
+    );
+  }, [analytics]);
 
   return (
-    <div className="space-y-6">
-      {/* Top Integrated Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-zinc-800 pb-4">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('composer')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-              activeTab === 'composer'
-                ? 'bg-[#B91C1C] text-white shadow-xs'
-                : 'bg-slate-100 dark:bg-[#18181B] text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <Bell size={14} />
-            <span>Broadcasts &amp; Notices</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('deliveries')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
-              activeTab === 'deliveries'
-                ? 'bg-[#14284B] text-white shadow-xs'
-                : 'bg-slate-100 dark:bg-[#18181B] text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <Mail size={14} />
-            <span>Email Delivery Centre</span>
-            {deliverySummary.failed + deliverySummary.bounced + deliverySummary.complained > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-red-600 text-white">
-                {deliverySummary.failed + deliverySummary.bounced + deliverySummary.complained}
-              </span>
-            )}
-          </button>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      {/* Page Header — Calm, Minimalist */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Notifications &amp; Email Centre
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Manage transactional templates, automated defaults, studio broadcasts, and Resend delivery analytics.
+          </p>
         </div>
 
-        <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-          Server-verified portal notices &amp; individual Resend transactional email delivery
-        </p>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTestModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-slate-500" />
+            Send Test Email
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('compose')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 transition-opacity"
+          >
+            <Send className="w-3.5 h-3.5" />
+            New Broadcast
+          </button>
+        </div>
       </div>
 
-      {/* Audience Confirmation Modal */}
-      {pendingEstimate && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-[#111114] rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-black text-slate-900 dark:text-white">
-                  Confirm Audience Dispatch
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                  Review server-verified recipient counts before sending.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPendingEstimate(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
-              >
-                <X size={16} />
-              </button>
+      {/* Primary Top Navigation — Clean Hairline Tabs */}
+      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
+        {[
+          { id: 'overview' as WorkspaceTab, label: 'Overview', icon: BarChart3 },
+          { id: 'compose' as WorkspaceTab, label: 'Compose', icon: Send },
+          { id: 'templates' as WorkspaceTab, label: 'Templates & Defaults', icon: Layers },
+          { id: 'deliveries' as WorkspaceTab, label: 'Delivery Centre', icon: Mail },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${
+                active
+                  ? 'border-red-600 text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* =================================================================== */}
+      {/* TAB 1: OVERVIEW & EMAIL DELIVERY ANALYTICS                          */}
+      {/* =================================================================== */}
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          {/* Date Range Filter */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Live delivery metrics sourced from server-verified <span className="font-medium text-slate-700 dark:text-slate-300">emailDeliveries</span> and Resend webhooks.
             </div>
-
-            <div className="rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200 dark:border-zinc-800 p-4 space-y-2.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-zinc-400">Target Audience</span>
-                <span className="font-bold text-slate-900 dark:text-white">{pendingEstimate.audienceLabel}</span>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-0.5">
+                {(['7d', '30d', '90d', 'all'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setAnalyticsRange(r)}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                      analyticsRange === r
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {r === 'all' ? 'All Time' : `Last ${r}`}
+                  </button>
+                ))}
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-zinc-400">Delivery Channel</span>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {pendingEstimate.deliveryChannel === 'portal_only' ? 'Portal Only' : 'Portal + Individual Emails'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-zinc-400">Active Portal Recipients</span>
-                <span className="font-mono font-bold text-slate-900 dark:text-white">{pendingEstimate.totalRecipients}</span>
-              </div>
-              {pendingEstimate.deliveryChannel === 'portal_and_email' && (
-                <>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-zinc-400">Deliverable Email Addresses</span>
-                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
-                      {pendingEstimate.deliverableEmailCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-zinc-400">Missing / Synthetic Emails</span>
-                    <span className="font-mono font-semibold text-slate-600 dark:text-zinc-400">
-                      {pendingEstimate.skippedNoEmailCount}
-                    </span>
-                  </div>
-                  {pendingEstimate.optedOutOptionalCount > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-500 dark:text-zinc-400">Opted Out (Optional Notice)</span>
-                      <span className="font-mono font-semibold text-amber-600 dark:text-amber-400">
-                        {pendingEstimate.optedOutOptionalCount}
-                      </span>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {pendingEstimate.totalRecipients === 0 && (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                No active recipients were matched for this audience.
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setPendingEstimate(null)}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-800 cursor-pointer"
+                onClick={() => void fetchAnalytics()}
+                disabled={analyticsLoading}
+                className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                title="Refresh analytics"
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={sending || pendingEstimate.totalRecipients === 0}
-                onClick={executeDispatch}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#B91C1C] hover:bg-red-800 text-white disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Send size={13} />
-                <span>{sending ? 'Dispatching...' : 'Confirm & Dispatch'}</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${analyticsLoading ? 'animate-spin' : ''}`} />
               </button>
             </div>
           </div>
+
+          {analyticsLoading && !analytics ? (
+            <div className="py-20 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Loading email analytics...
+            </div>
+          ) : (
+            <>
+              {/* Clean Divided KPI Metric Strip (Zero Nested Cards) */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-100 dark:divide-slate-800/80">
+                <div className="p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Accepted by Resend
+                  </div>
+                  <div className="text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
+                    {overviewAcceptedTotal}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Out of {analytics?.totals.total ?? 0} total attempts
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Confirmed Delivered
+                  </div>
+                  <div className="text-2xl font-semibold text-emerald-700 dark:text-emerald-400 mt-1.5 tabular-nums">
+                    {analytics?.totals.delivered ?? 0}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Verified via Resend webhook
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Needs Attention
+                  </div>
+                  <div className="text-2xl font-semibold text-red-600 dark:text-red-400 mt-1.5 tabular-nums">
+                    {overviewAttentionTotal}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {analytics?.totals.failed ?? 0} failed · {analytics?.totals.bounced ?? 0} bounced
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Suppressed / Skipped
+                  </div>
+                  <div className="text-2xl font-semibold text-slate-800 dark:text-slate-200 mt-1.5 tabular-nums">
+                    {overviewSkippedTotal}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {analytics?.totals.retriedCount ?? 0} retried deliveries
+                  </div>
+                </div>
+
+                <div className="p-5 col-span-2 lg:col-span-1">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Opens &amp; Clicks
+                  </div>
+                  {analytics?.totals.openTrackingObserved || analytics?.totals.clickTrackingObserved ? (
+                    <>
+                      <div className="text-2xl font-semibold text-slate-900 dark:text-white mt-1.5 tabular-nums">
+                        {analytics.totals.openedCount}{' '}
+                        <span className="text-sm font-normal text-slate-400">
+                          / {analytics.totals.clickedCount} clicks
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Approximate (mail privacy proxies)
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="text-sm font-medium text-slate-700 dark:text-slate-300 mt-2">
+                        Awaiting webhook events
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                        Shown when Resend open/click events arrive
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Daily Delivery Volume Trend */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Daily Delivery Activity
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Accepted vs confirmed delivered vs failed emails across the selected timeframe.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4 text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-slate-800 dark:bg-slate-300" />
+                      Accepted
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      Delivered
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-red-500" />
+                      Failed
+                    </span>
+                  </div>
+                </div>
+
+                {analytics?.dailySeries && analytics.dailySeries.length > 0 ? (
+                  <div className="h-40 flex items-end gap-1.5 pt-4 overflow-x-auto">
+                    {analytics.dailySeries.map((day) => {
+                      const accH = Math.max(4, Math.round((day.accepted / maxDailyCount) * 116));
+                      const delH = day.delivered > 0 ? Math.max(4, Math.round((day.delivered / maxDailyCount) * 116)) : 0;
+                      const failH = day.failed > 0 ? Math.max(4, Math.round((day.failed / maxDailyCount) * 116)) : 0;
+                      return (
+                        <div
+                          key={day.date}
+                          className="flex-1 min-w-[20px] flex flex-col items-center gap-1.5 group"
+                          title={`${day.date}: ${day.accepted} accepted, ${day.delivered} delivered, ${day.failed} failed`}
+                        >
+                          <div className="w-full max-w-[22px] flex items-end justify-center gap-0.5 h-[120px]">
+                            <div
+                              style={{ height: `${accH}px` }}
+                              className="w-2 rounded-t-xs bg-slate-800 dark:bg-slate-300 opacity-85"
+                            />
+                            {delH > 0 && (
+                              <div
+                                style={{ height: `${delH}px` }}
+                                className="w-2 rounded-t-xs bg-emerald-500"
+                              />
+                            )}
+                            {failH > 0 && (
+                              <div
+                                style={{ height: `${failH}px` }}
+                                className="w-2 rounded-t-xs bg-red-500"
+                              />
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-400 tabular-nums">
+                            {day.date.slice(5)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="py-10 text-center text-xs text-slate-500">
+                    No email deliveries recorded in this date range yet.
+                  </div>
+                )}
+              </div>
+
+              {/* Clean Grouped Breakdown Lists (Category, Template, Failure Reasons) */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* By Category */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800/80 text-xs font-semibold text-slate-900 dark:text-white">
+                    Volume by Category
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {(analytics?.byCategory || []).length === 0 ? (
+                      <div className="p-5 text-xs text-slate-500">No category data yet.</div>
+                    ) : (
+                      analytics!.byCategory.map((row) => (
+                        <div
+                          key={row.category}
+                          className="flex items-center justify-between px-5 py-3 text-xs"
+                        >
+                          <span className="font-medium text-slate-700 dark:text-slate-300 capitalize">
+                            {row.category.replace(/_/g, ' ')}
+                          </span>
+                          <div className="flex items-center gap-3 tabular-nums text-slate-500">
+                            <span>{row.total} total</span>
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              {row.delivered} del
+                            </span>
+                            {row.failed + row.bounced > 0 && (
+                              <span className="text-red-600 dark:text-red-400">
+                                {row.failed + row.bounced} err
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* By Template */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800/80 text-xs font-semibold text-slate-900 dark:text-white">
+                    Top Templates Sent
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {(analytics?.byTemplate || []).length === 0 ? (
+                      <div className="p-5 text-xs text-slate-500">No template usage recorded yet.</div>
+                    ) : (
+                      analytics!.byTemplate.slice(0, 6).map((row) => (
+                        <div
+                          key={row.templateKey}
+                          className="flex items-center justify-between gap-3 px-5 py-3 text-xs"
+                        >
+                          <span className="font-medium text-slate-700 dark:text-slate-300 truncate">
+                            {row.templateName}
+                          </span>
+                          <span className="text-slate-500 tabular-nums shrink-0">
+                            {row.total} sent
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Top Failure / Bounce Diagnostics */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
+                  <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800/80 text-xs font-semibold text-slate-900 dark:text-white">
+                    Recent Failure &amp; Bounce Reasons
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {(analytics?.failureReasons || []).length === 0 ? (
+                      <div className="p-5 text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        No delivery failures or bounces in this period.
+                      </div>
+                    ) : (
+                      analytics!.failureReasons.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-start justify-between gap-3 px-5 py-3 text-xs"
+                        >
+                          <span className="text-slate-600 dark:text-slate-400 line-clamp-2">
+                            {item.reason}
+                          </span>
+                          <span className="font-semibold text-red-600 dark:text-red-400 tabular-nums shrink-0">
+                            {item.count}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
-      {/* TAB 1: BROADCAST COMPOSER & HISTORY */}
-      {activeTab === 'composer' && (
+      {/* =================================================================== */}
+      {/* TAB 2: COMPOSE BROADCAST & LIVE PREVIEW                             */}
+      {/* =================================================================== */}
+      {activeTab === 'compose' && (
         <div className="space-y-6">
-          {/* Accurate Per-Channel Dispatch Summary Banner */}
+          {/* Last Dispatch Summary Strip */}
           {lastDispatchSummary && (
-            <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-                    <CheckCircle2 size={16} className="text-emerald-600" />
-                    Latest Dispatch Summary — {lastDispatchSummary.audienceLabel}
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                    Note: &ldquo;Accepted by Resend&rdquo; means the provider accepted the email for delivery; final inbox confirmation updates in Email Delivery Centre via Resend webhooks.
-                  </p>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Broadcast Dispatched — {lastDispatchSummary.audienceLabel}
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('deliveries')}
-                    className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-200 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Open Delivery Centre
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLastDispatchSummary(null)}
-                    className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X size={15} />
-                  </button>
+                <div className="text-xs text-slate-600 dark:text-slate-400">
+                  Portal notice saved · {lastDispatchSummary.emailsAccepted} accepted by Resend ·{' '}
+                  {lastDispatchSummary.emailsFailed} failed ·{' '}
+                  {lastDispatchSummary.emailsSkippedNoEmail} without email
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-center">
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200/80 dark:border-zinc-800">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Portal Notices</div>
-                  <div className="text-base font-black font-mono text-slate-900 dark:text-white">
-                    {lastDispatchSummary.portalNotificationsCreated}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900">
-                  <div className="text-[10px] font-bold uppercase text-blue-700 dark:text-blue-300">Accepted</div>
-                  <div className="text-base font-black font-mono text-blue-800 dark:text-blue-200">
-                    {lastDispatchSummary.emailsAccepted}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200/70 dark:border-red-900">
-                  <div className="text-[10px] font-bold uppercase text-red-700 dark:text-red-300">Failed</div>
-                  <div className="text-base font-black font-mono text-red-800 dark:text-red-200">
-                    {lastDispatchSummary.emailsFailed}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200/70 dark:border-orange-900">
-                  <div className="text-[10px] font-bold uppercase text-orange-700 dark:text-orange-300">Suppressed</div>
-                  <div className="text-base font-black font-mono text-orange-800 dark:text-orange-200">
-                    {lastDispatchSummary.emailsSuppressed}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200/80 dark:border-zinc-800">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">No Email</div>
-                  <div className="text-base font-black font-mono text-slate-700 dark:text-zinc-300">
-                    {lastDispatchSummary.emailsSkippedNoEmail}
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#09090B] border border-slate-200/80 dark:border-zinc-800">
-                  <div className="text-[10px] font-bold uppercase text-slate-500">Opted Out</div>
-                  <div className="text-base font-black font-mono text-slate-700 dark:text-zinc-300">
-                    {lastDispatchSummary.emailsSkippedOptOut}
-                  </div>
-                </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('deliveries')}
+                  className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline"
+                >
+                  Inspect Delivery Log
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLastDispatchSummary(null)}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-
-              {lastDispatchSummary.failures.length > 0 && (
-                <div className="rounded-xl bg-red-50/60 dark:bg-red-950/20 border border-red-200 dark:border-red-900/60 p-3 space-y-1.5">
-                  <div className="text-[11px] font-bold text-red-800 dark:text-red-300">
-                    Email Delivery Exceptions ({lastDispatchSummary.failures.length})
-                  </div>
-                  <ul className="space-y-1 text-[11px] text-red-700 dark:text-red-300">
-                    {lastDispatchSummary.failures.map((f, idx) => (
-                      <li key={idx} className="font-mono">
-                        {f.recipientName} ({f.recipientEmail || 'no-email'}) — [{f.status}] {f.error}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            {/* Broadcast Form (5 cols) */}
-            <div className="lg:col-span-5 bg-white dark:bg-[#111114] p-6 rounded-2xl border border-slate-200 dark:border-zinc-800 shadow-xs space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-zinc-800">
-                <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <Send size={18} className="text-[#B91C1C]" />
-                  Dispatch Notification
-                </h2>
-                <span className="text-[11px] font-bold text-[#B91C1C] dark:text-red-400">
-                  Server-Verified
-                </span>
-              </div>
-
-              <form onSubmit={handleBroadcastSubmit} className="space-y-4">
-                {/* Target Audience */}
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                    Recipient Audience *
-                  </label>
-                  <select
-                    value={recipientType}
-                    onChange={(e) => {
-                      setRecipientType(e.target.value);
-                      setSelectedSchoolId('');
-                      setSpecificId('');
-                    }}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
-                  >
-                    <optgroup label="Global & Broad Groups">
-                      <option value="all">Everyone (All Active Users &amp; Portals)</option>
-                      <option value="all_students">All Enrolled Students</option>
-                      <option value="all_parents">All Registered Parents</option>
-                      <option value="all_staff">All Faculty, Tutors &amp; Mentors</option>
-                      <option value="all_schools">All Partner School Administrations</option>
-                    </optgroup>
-
-                    <optgroup label="Institutional / School-Specific">
-                      <option value="school">Specific School Administration</option>
-                      <option value="school_students">Students under Specific School</option>
-                    </optgroup>
-
-                    <optgroup label="Targeted Individuals">
-                      <option value="specific_student">Specific Student</option>
-                      <option value="specific_parent">Specific Parent / Guardian</option>
-                      <option value="specific_staff">Specific Faculty Member / Tutor</option>
-                    </optgroup>
-                  </select>
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            {/* Left Guided Form */}
+            <form
+              onSubmit={handleComposeSubmit}
+              className="xl:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 divide-y divide-slate-100 dark:divide-slate-800/80"
+            >
+              {/* Section 1: Audience & Channel */}
+              <div className="p-5 space-y-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  1 · Audience &amp; Delivery Channel
                 </div>
 
-                {/* Delivery Channel Selector */}
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                    Delivery Channel *
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryChannel('portal_and_email')}
-                      className={`px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                        deliveryChannel === 'portal_and_email'
-                          ? 'border-[#B91C1C] bg-red-50/70 dark:bg-red-950/30 text-[#B91C1C] dark:text-red-300'
-                          : 'border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-600 dark:text-zinc-400'
-                      }`}
-                    >
-                      <Mail size={13} />
-                      <span>Portal + Email</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeliveryChannel('portal_only')}
-                      className={`px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                        deliveryChannel === 'portal_only'
-                          ? 'border-[#14284B] bg-slate-100 dark:bg-zinc-800 text-[#14284B] dark:text-white'
-                          : 'border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-600 dark:text-zinc-400'
-                      }`}
-                    >
-                      <Bell size={13} />
-                      <span>Portal Only</span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
-                    {deliveryChannel === 'portal_and_email'
-                      ? 'Sends individual Resend emails per recipient (never CC/BCC) alongside the portal alert.'
-                      : 'Creates an in-app portal notification only; no emails will be dispatched.'}
-                  </p>
-                </div>
-
-                {/* School Selector */}
-                {(recipientType === 'school' || recipientType === 'school_students') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                      Select Partner School *
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Recipient Audience
                     </label>
                     <select
-                      required
+                      value={recipientType}
+                      onChange={(e) => {
+                        setRecipientType(e.target.value);
+                        setSelectedSchoolId('');
+                        setSpecificId('');
+                      }}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="all">Everyone (All Active Portal Users)</option>
+                      <option value="all_parents">All Parents &amp; Guardians</option>
+                      <option value="all_students">All Students</option>
+                      <option value="all_staff">All Staff &amp; Tutors</option>
+                      <option value="all_schools">All Partner Schools</option>
+                      <option value="school">Specific Partner School (Admin)</option>
+                      <option value="school_students">Students of Specific School</option>
+                      <option value="specific_parent">Specific Parent</option>
+                      <option value="specific_student">Specific Student</option>
+                      <option value="specific_staff">Specific Staff / Tutor</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Delivery Channel
+                    </label>
+                    <select
+                      value={deliveryChannel}
+                      onChange={(e) =>
+                        setDeliveryChannel(e.target.value as 'portal_and_email' | 'portal_only')
+                      }
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="portal_and_email">Portal Notification + Branded Email</option>
+                      <option value="portal_only">In-App Portal Notification Only</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(recipientType === 'school' || recipientType === 'school_students') && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Select Partner School
+                    </label>
+                    <select
                       value={selectedSchoolId}
                       onChange={(e) => setSelectedSchoolId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="">-- Choose Partner School --</option>
-                      {schoolList.map(s => (
+                      <option value="">Choose school...</option>
+                      {schoolList.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name || s.schoolName || s.id}
                         </option>
@@ -874,542 +1268,602 @@ const AdminNotifications: React.FC = () => {
                   </div>
                 )}
 
-                {/* Staff Selector */}
-                {recipientType === 'specific_staff' && (
-                  <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                      Select Faculty / Staff Member *
-                    </label>
-                    <select
-                      required
-                      value={specificId}
-                      onChange={(e) => setSpecificId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
-                    >
-                      <option value="">-- Choose Staff Member --</option>
-                      {staffList.map(s => (
-                        <option key={s.id} value={s.id}>
-                          {s.name || s.displayName || s.email} ({s.role || 'Staff'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {/* Student Selector */}
-                {recipientType === 'specific_student' && (
-                  <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                      Select Student *
-                    </label>
-                    <select
-                      required
-                      value={specificId}
-                      onChange={(e) => setSpecificId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
-                    >
-                      <option value="">-- Choose Student --</option>
-                      {studentList.map(s => (
-                        <option key={s.id} value={s.id}>
-                          {s.fullName || s.studentName || s.username} (@{s.username || s.id})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                {/* Parent Selector */}
                 {recipientType === 'specific_parent' && (
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                      Select Parent *
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Select Parent / Guardian
                     </label>
                     <select
-                      required
                       value={specificId}
                       onChange={(e) => setSpecificId(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="">-- Choose Parent --</option>
-                      {parentList.map(p => (
+                      <option value="">Choose parent...</option>
+                      {parentList.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.fullName || p.name || p.email} ({p.email || p.phone || 'Parent'})
+                          {p.fullName || p.name || p.email || p.id}
                         </option>
                       ))}
                     </select>
                   </div>
                 )}
 
-                {/* Priority & Category Grid */}
-                <div className="grid grid-cols-2 gap-3">
+                {recipientType === 'specific_student' && (
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                      Priority
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Select Student
                     </label>
                     <select
-                      value={priority}
-                      onChange={(e) => setPriority(e.target.value as NotificationPriority)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                      value={specificId}
+                      onChange={(e) => setSpecificId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="normal">Normal</option>
-                      <option value="high">High Priority</option>
-                      <option value="urgent">Urgent Alert</option>
+                      <option value="">Choose student...</option>
+                      {studentList.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.fullName || s.studentName || s.name || s.email || s.id}
+                        </option>
+                      ))}
                     </select>
                   </div>
+                )}
 
+                {recipientType === 'specific_staff' && (
                   <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Select Staff / Tutor
+                    </label>
+                    <select
+                      value={specificId}
+                      onChange={(e) => setSpecificId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">Choose staff member...</option>
+                      {staffList.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.fullName || st.name || st.email || st.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Category
                     </label>
                     <select
                       value={category}
                       onChange={(e) => setCategory(e.target.value as NotificationCategory)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="broadcast">Broadcast</option>
-                      <option value="academic">Academic &amp; Class</option>
-                      <option value="billing">Billing &amp; Finance</option>
-                      <option value="exam">Assessment &amp; Quiz</option>
-                      <option value="system">System Alert</option>
+                      <option value="broadcast">General Announcement</option>
+                      <option value="academic">Academic &amp; Classes</option>
+                      <option value="billing">Billing &amp; Payments</option>
+                      <option value="admission">Admissions &amp; Onboarding</option>
+                      <option value="system">System Notice</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Priority
+                    </label>
+                    <select
+                      value={priority}
+                      onChange={(e) => setPriority(e.target.value as NotificationPriority)}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="high">High (Important)</option>
+                      <option value="urgent">Urgent</option>
                     </select>
                   </div>
                 </div>
+              </div>
 
-                {/* Headline */}
+              {/* Section 2: Template & Visual Header (Email) */}
+              {deliveryChannel === 'portal_and_email' && (
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      2 · Email Template &amp; Visual Header
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMediaModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400 hover:underline"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      {heroImageUrl ? 'Change Header Photo' : 'Insert Header Photo'}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Starting Email Template
+                    </label>
+                    <select
+                      value={selectedTemplateId}
+                      onChange={(e) => {
+                        const found = publishedTemplates.find((t) => t.id === e.target.value);
+                        if (found) applyTemplateToComposer(found);
+                      }}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      {publishedTemplates.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} ({tpl.categoryLabel})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {heroImageUrl && (
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-2 bg-slate-50/70 dark:bg-slate-900/40">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={heroImageUrl}
+                          alt={heroImageAlt}
+                          className="w-20 h-12 rounded-md object-cover shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                            {heroImageAlt || 'Selected email header visual'}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Responsive 1200px email header
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHeroImageUrl('')}
+                        className="p-1.5 text-slate-400 hover:text-red-600"
+                        title="Remove header image"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Section 3: Message Content & Optional Attachment */}
+              <div className="p-5 space-y-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  {deliveryChannel === 'portal_and_email' ? '3 · Message Content' : '2 · Message Content'}
+                </div>
+
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                    Headline / Subject *
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Subject / Notification Title
                   </label>
                   <input
                     type="text"
                     required
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Schedule Update: Robotics & Coding Hackathon"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                    placeholder="e.g. New Term Schedule & Robotics Lab Opening"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                   />
                 </div>
 
-                {/* Message */}
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-1.5">
-                    Broadcast Body *
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Message Body
                   </label>
                   <textarea
-                    rows={4}
+                    rows={6}
                     required
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Write your message..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#B91C1C] leading-relaxed"
+                    placeholder="Write a clear, concise message for your recipients..."
+                    className="w-full px-3 py-2 text-xs leading-relaxed rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                   />
                 </div>
 
-                {/* Optional Action Link */}
-                <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100 dark:border-zinc-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                      Action Link (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={link}
-                      onChange={(e) => setLink(e.target.value)}
-                      placeholder="e.g. /portal/student/calendar"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                      Button Text (Optional)
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Action Button Label
                     </label>
                     <input
                       type="text"
                       value={linkText}
                       onChange={(e) => setLinkText(e.target.value)}
-                      placeholder="e.g. View Schedule"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-[#B91C1C]"
+                      placeholder="Open Jaystarbliss Portal"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Action Link
+                    </label>
+                    <input
+                      type="text"
+                      value={link}
+                      onChange={(e) => setLink(e.target.value)}
+                      placeholder="/portal"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                     />
                   </div>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={sending || estimating}
-                  className="w-full py-3.5 bg-[#B91C1C] hover:bg-red-800 text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 cursor-pointer"
-                >
-                  <Send size={15} />
-                  <span>
+                {/* Safe Attachments (Email only) */}
+                {deliveryChannel === 'portal_and_email' && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        Attachments <span className="text-slate-400 font-normal">(PDF, CSV, PNG, JPG · max 5 MB)</span>
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-red-600 cursor-pointer">
+                        <Paperclip className="w-3.5 h-3.5" />
+                        Attach File
+                        <input
+                          type="file"
+                          accept=".pdf,.csv,.png,.jpg,.jpeg"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAddAttachment(e.target.files?.[0] || null);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {attachments.length > 0 && (
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+                        {attachments.map((att, idx) => (
+                          <div
+                            key={`${att.filename}-${idx}`}
+                            className="flex items-center justify-between px-3 py-2 text-xs"
+                          >
+                            <span className="truncate text-slate-700 dark:text-slate-300">
+                              {att.filename}{' '}
+                              <span className="text-slate-400">
+                                ({Math.max(1, Math.round(att.sizeBytes / 1024))} KB)
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-slate-400 hover:text-red-600"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="pt-2 flex items-center justify-end gap-3">
+                  <button
+                    type="submit"
+                    disabled={sending || estimating}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {sending || estimating ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
                     {estimating
                       ? 'Calculating Audience...'
                       : sending
                       ? 'Dispatching...'
                       : MULTI_RECIPIENT_TYPES.has(recipientType)
-                      ? 'Preview Audience & Dispatch'
-                      : 'Transmit Notification'}
-                  </span>
-                </button>
-              </form>
-            </div>
-
-            {/* Sent History & Audit (7 cols) */}
-            <div className="lg:col-span-7 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>Broadcast Dispatch History</span>
-                  <span className="text-xs text-slate-500 dark:text-zinc-400 font-mono tabular-nums">
-                    ({notifications.length})
-                  </span>
-                </h2>
-
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                  {[
-                    { id: 'all', label: 'All' },
-                    { id: 'urgent', label: 'Urgent' },
-                    { id: 'broadcast', label: 'Global' },
-                    { id: 'schools', label: 'Schools' },
-                    { id: 'students', label: 'Students' },
-                    { id: 'parents', label: 'Parents' }
-                  ].map(f => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setHistoryFilter(f.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        historyFilter === f.id
-                          ? 'bg-[#B91C1C] text-white'
-                          : 'bg-slate-100 dark:bg-[#18181B] text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
+                      ? 'Review Audience & Send'
+                      : 'Send Notification'}
+                  </button>
                 </div>
               </div>
+            </form>
 
-              {loading ? (
-                <div className="py-16 text-center text-slate-400 dark:text-zinc-500 font-mono text-xs">
-                  Loading broadcast audit logs...
+            {/* Right Live Email Preview */}
+            <div className="xl:col-span-6 xl:sticky xl:top-6">
+              <EmailPreviewFrame
+                subject={title.trim() || 'Jaystarbliss Studios Announcement'}
+                compact
+                input={{
+                  layoutVariant,
+                  eyebrow: eyebrow.trim() || 'STUDIO ANNOUNCEMENT',
+                  title: title.trim() || 'Your Announcement Title',
+                  previewText: previewText.trim() || composePreviewParagraphs[0]?.slice(0, 120),
+                  greeting: greeting.replace('{{recipientName}}', 'Adaeze Okonkwo'),
+                  messageLines: composePreviewParagraphs,
+                  heroImageUrl: heroImageUrl || undefined,
+                  heroImageAlt: heroImageAlt || undefined,
+                  accentColor,
+                  cta: linkText.trim()
+                    ? { text: linkText.trim(), url: link.trim() || '/portal' }
+                    : undefined,
+                  footerNote: footerNote.trim() || undefined,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Collapsible Recent Broadcast History */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              className="w-full flex items-center justify-between px-5 py-3.5 text-left hover:bg-slate-50/70 dark:hover:bg-slate-900/40 transition-colors"
+            >
+              <div>
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Recent Broadcast History ({notifications.length})
                 </div>
-              ) : filteredHistory.length === 0 ? (
-                <div className="p-12 text-center bg-white dark:bg-[#111114] rounded-2xl border border-slate-200 dark:border-zinc-800 text-slate-400 dark:text-zinc-500 text-xs">
-                  No notifications matching current filter.
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Previously dispatched administrative portal announcements
                 </div>
-              ) : (
-                <div className="space-y-3 max-h-[700px] overflow-y-auto pr-1">
-                  {filteredHistory.map((n) => {
-                    const readCount = Array.isArray(n.readBy) ? n.readBy.length : (n.read ? 1 : 0);
-                    const emailSummary = (n as any).emailDispatchSummary;
+              </div>
+              <ChevronRight
+                className={`w-4 h-4 text-slate-400 transition-transform ${
+                  showHistory ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+
+            {showHistory && (
+              <div className="border-t border-slate-100 dark:divide-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800/80">
+                {loadingAudienceData ? (
+                  <div className="p-6 text-xs text-slate-500">Loading broadcast history...</div>
+                ) : notifications.length === 0 ? (
+                  <div className="p-6 text-xs text-slate-500">No broadcasts sent yet.</div>
+                ) : (
+                  notifications.slice(0, 20).map((item) => {
+                    const summary = (item as any).emailDispatchSummary;
+                    const createdIso = item.timestamp?.toDate
+                      ? item.timestamp.toDate().toISOString()
+                      : typeof item.timestamp === 'string'
+                      ? item.timestamp
+                      : null;
                     return (
                       <div
-                        key={n.id}
-                        className="p-5 rounded-2xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 transition-all flex items-start justify-between gap-4 group"
+                        key={item.id}
+                        className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs"
                       >
-                        <div className="space-y-2 flex-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-bold">
-                            <span className="text-[#14284B] dark:text-zinc-200 uppercase tracking-wider text-[10px]">
-                              {getRecipientLabel(n)}
-                            </span>
-
-                            {n.priority === 'urgent' && (
-                              <>
-                                <span className="text-slate-300 dark:text-zinc-700">·</span>
-                                <span className="text-[#B91C1C] dark:text-red-400 uppercase text-[10px] inline-flex items-center gap-1">
-                                  <ShieldAlert size={11} /> Urgent
-                                </span>
-                              </>
-                            )}
-
-                            <span className="text-slate-300 dark:text-zinc-700">·</span>
-                            <span className="text-slate-600 dark:text-zinc-400 inline-flex items-center gap-1 tabular-nums">
-                              <CheckCheck size={12} />
-                              <span>Read by {readCount} user{readCount === 1 ? '' : 's'}</span>
-                            </span>
-
-                            {emailSummary && (
-                              <>
-                                <span className="text-slate-300 dark:text-zinc-700">·</span>
-                                <span className="text-blue-700 dark:text-blue-400 inline-flex items-center gap-1 tabular-nums">
-                                  <Mail size={11} />
-                                  {emailSummary.deliveryChannel === 'portal_only'
-                                    ? 'Portal Only'
-                                    : `${emailSummary.emailsAccepted || 0} accepted${emailSummary.emailsFailed ? `, ${emailSummary.emailsFailed} failed` : ''}`}
-                                </span>
-                              </>
-                            )}
-
-                            <span className="text-xs text-slate-400 dark:text-zinc-500 font-mono flex items-center gap-1 ml-auto tabular-nums">
-                              <Clock size={11} />
-                              {n.timestamp?.toDate ? n.timestamp.toDate().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Recent'}
-                            </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-slate-900 dark:text-white truncate">
+                            {item.title}
                           </div>
-
-                          <h3 className="font-bold text-sm text-slate-900 dark:text-white leading-snug">
-                            {n.title}
-                          </h3>
-
-                          <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed whitespace-pre-wrap">
-                            {n.message}
-                          </p>
-
-                          {n.link && (
-                            <div className="text-[11px] text-[#B91C1C] dark:text-red-400 font-semibold flex items-center gap-1 pt-1">
-                              <ExternalLink size={12} />
-                              <span>Link: {n.linkText || n.link} ({n.link})</span>
-                            </div>
-                          )}
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
+                            <span>{(item as any).targetName || item.recipientType || 'Audience'}</span>
+                            <span>·</span>
+                            <span>{formatDateShort(createdIso)}</span>
+                            {summary && (
+                              <>
+                                <span>·</span>
+                                <span>
+                                  {summary.emailsAccepted ?? 0} email accepted
+                                  {summary.emailsFailed ? `, ${summary.emailsFailed} failed` : ''}
+                                </span>
+                              </>
+                            )}
+                          </div>
                         </div>
-
                         <button
-                          onClick={() => handleDeleteNotification(n.id)}
-                          className="text-slate-400 hover:text-[#B91C1C] dark:hover:text-red-400 transition-colors p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-zinc-900 shrink-0 opacity-80 group-hover:opacity-100 cursor-pointer"
-                          title="Delete Notification"
+                          type="button"
+                          onClick={() => void handleDeleteBroadcast(item.id)}
+                          className="p-1.5 text-slate-400 hover:text-red-600 transition-colors"
+                          title="Delete broadcast history record"
                         >
-                          <Trash2 size={16} />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     );
-                  })}
-                </div>
-              )}
-            </div>
+                  })
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* TAB 2: INTEGRATED EMAIL DELIVERY CENTRE */}
+      {/* =================================================================== */}
+      {/* TAB 3: TEMPLATES & AUTOMATED EMAIL DEFAULTS                         */}
+      {/* =================================================================== */}
+      {activeTab === 'templates' && (
+        <EmailTemplateStudio
+          templates={templates}
+          defaults={templateDefaults}
+          eventSlots={eventSlots}
+          loading={templatesLoading}
+          onRefresh={fetchTemplates}
+          onCallAction={(action, payload) => callDispatchApi({ action, ...(payload || {}) })}
+          onUseInCompose={handleUseTemplateFromStudio}
+          onNotify={(type, msg) => (type === 'success' ? toast.success(msg) : toast.error(msg))}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 4: EMAIL DELIVERY CENTRE                                        */}
+      {/* =================================================================== */}
       {activeTab === 'deliveries' && (
-        <div className="space-y-6">
-          {/* KPI Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Tracked Total</div>
-              <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-1 tabular-nums">{deliverySummary.total}</div>
-            </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-900/60">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Delivered</div>
-              <div className="text-2xl font-black font-mono text-emerald-700 dark:text-emerald-300 mt-1 tabular-nums">{deliverySummary.delivered}</div>
-            </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-blue-200/80 dark:border-blue-900/60">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">Accepted / Sent</div>
-              <div className="text-2xl font-black font-mono text-blue-700 dark:text-blue-300 mt-1 tabular-nums">
-                {deliverySummary.accepted + deliverySummary.sent}
+        <div className="space-y-5">
+          {/* Compact Inline Summary + Filters */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={deliverySearch}
+                  onChange={(e) => setDeliverySearch(e.target.value)}
+                  placeholder="Search email, subject, ID..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                />
               </div>
+
+              <select
+                value={deliveryStatusFilter}
+                onChange={(e) => setDeliveryStatusFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+              >
+                <option value="ALL">All Statuses ({deliverySummary.total})</option>
+                <option value="DELIVERED">Delivered ({deliverySummary.delivered})</option>
+                <option value="ACCEPTED_OR_SENT">
+                  Accepted / Sent ({deliverySummary.accepted + deliverySummary.sent})
+                </option>
+                <option value="FAILED">Failed ({deliverySummary.failed})</option>
+                <option value="BOUNCED">Bounced ({deliverySummary.bounced})</option>
+                <option value="COMPLAINED">Complained ({deliverySummary.complained})</option>
+                <option value="SUPPRESSED">Suppressed ({deliverySummary.suppressed})</option>
+                <option value="SKIPPED_NO_EMAIL">No Email ({deliverySummary.skippedNoEmail})</option>
+              </select>
+
+              <select
+                value={deliveryCategoryFilter}
+                onChange={(e) => setDeliveryCategoryFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="admission">Admissions &amp; Onboarding</option>
+                <option value="billing">Billing &amp; Payments</option>
+                <option value="academic">Academic &amp; Reports</option>
+                <option value="general">Announcements &amp; Test</option>
+                <option value="security">Security</option>
+              </select>
+
+              <select
+                value={deliveryRoleFilter}
+                onChange={(e) => setDeliveryRoleFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+              >
+                <option value="ALL">All Roles</option>
+                <option value="parent">Parent</option>
+                <option value="student">Student</option>
+                <option value="school">School</option>
+                <option value="staff">Staff / Tutor</option>
+                <option value="admin">Admin</option>
+              </select>
             </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-amber-200/80 dark:border-amber-900/60">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">Delayed / Queued</div>
-              <div className="text-2xl font-black font-mono text-amber-700 dark:text-amber-300 mt-1 tabular-nums">
-                {deliverySummary.delayed + deliverySummary.queued}
-              </div>
-            </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-red-200/80 dark:border-red-900/60">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-red-700 dark:text-red-400">Failed</div>
-              <div className="text-2xl font-black font-mono text-red-700 dark:text-red-300 mt-1 tabular-nums">{deliverySummary.failed}</div>
-            </div>
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-rose-200/80 dark:border-rose-900/60">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">Bounced / Spam</div>
-              <div className="text-2xl font-black font-mono text-rose-700 dark:text-rose-300 mt-1 tabular-nums">
-                {deliverySummary.bounced + deliverySummary.complained + deliverySummary.suppressed}
-              </div>
-            </div>
+
+            <button
+              type="button"
+              onClick={() => void fetchEmailDeliveries()}
+              disabled={deliveriesLoading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 self-start"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${deliveriesLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
           </div>
 
-          {/* Secure Admin Test Email Bar */}
-          <form
-            onSubmit={handleSendTestEmail}
-            className="p-4 rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="p-2 rounded-xl bg-[#14284B]/10 dark:bg-zinc-800 text-[#14284B] dark:text-zinc-200">
-                <ShieldCheck size={16} />
-              </div>
-              <div>
-                <div className="text-xs font-black text-slate-900 dark:text-white">
-                  Send Controlled Resend Verification Email
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Restricted to your verified admin email, support email, or EMAIL_TEST_ALLOWLIST.
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 flex-1 sm:flex-initial max-w-md w-full sm:w-auto">
-              <input
-                type="email"
-                value={testEmailTarget}
-                onChange={(e) => setTestEmailTarget(e.target.value)}
-                placeholder="admin@jaystarblissstudios.com"
-                className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#14284B]"
-              />
-              <button
-                type="submit"
-                disabled={sendingTestEmail}
-                className="px-4 py-2 rounded-xl bg-[#14284B] hover:bg-slate-800 text-white text-xs font-bold shrink-0 disabled:opacity-50 cursor-pointer"
-              >
-                {sendingTestEmail ? 'Sending...' : 'Send Test Email'}
-              </button>
-            </div>
-          </form>
-
-          {/* Filters & Search */}
-          <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  { id: 'ALL', label: 'All Statuses' },
-                  { id: 'DELIVERED', label: 'Delivered' },
-                  { id: 'ACCEPTED_OR_SENT', label: 'Accepted / Sent' },
-                  { id: 'FAILED', label: 'Failed' },
-                  { id: 'BOUNCED', label: 'Bounced' },
-                  { id: 'COMPLAINED', label: 'Complained' },
-                  { id: 'SUPPRESSED', label: 'Suppressed' },
-                ].map(item => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setDeliveryStatusFilter(item.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                      deliveryStatusFilter === item.id
-                        ? 'bg-[#B91C1C] text-white'
-                        : 'bg-slate-100 dark:bg-zinc-900 text-slate-600 dark:text-zinc-400 hover:bg-slate-200 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <select
-                  value={deliveryCategoryFilter}
-                  onChange={(e) => setDeliveryCategoryFilter(e.target.value)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-800 dark:text-zinc-200 text-xs font-semibold"
-                >
-                  <option value="ALL">All Categories</option>
-                  <option value="billing">Billing &amp; Payments</option>
-                  <option value="admission">Admissions &amp; Schools</option>
-                  <option value="academic">Academic</option>
-                  <option value="general">General / Broadcast</option>
-                  <option value="account_security">Account Security</option>
-                </select>
-
-                <div className="relative">
-                  <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={deliverySearch}
-                    onChange={(e) => setDeliverySearch(e.target.value)}
-                    placeholder="Search email, subject, ID..."
-                    className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-800 bg-white dark:bg-[#09090B] text-slate-900 dark:text-white text-xs w-48"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={fetchEmailDeliveries}
-                  disabled={deliveriesLoading}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-900 hover:bg-slate-200 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw size={13} className={deliveriesLoading ? 'animate-spin' : ''} />
-                  <span>Refresh</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Delivery Audit Table */}
+          {/* Clean Dense Delivery Table */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-zinc-800 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                    <th className="py-2.5 pr-3">Recipient</th>
-                    <th className="py-2.5 px-3">Subject &amp; Category</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Attempts / Provider ID</th>
-                    <th className="py-2.5 px-3">Last Update</th>
-                    <th className="py-2.5 pl-3 text-right">Action</th>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <th className="px-4 py-3">Recipient</th>
+                    <th className="px-4 py-3">Subject &amp; Template</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Attempts</th>
+                    <th className="px-4 py-3">Time</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80 text-xs">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
                   {deliveriesLoading ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400 font-mono text-xs">
-                        Loading transactional email delivery records...
+                      <td colSpan={6} className="px-4 py-12 text-center text-slate-500">
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Loading delivery records...
+                        </span>
                       </td>
                     </tr>
                   ) : deliveries.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
-                        No email delivery records match the current filter.
+                      <td colSpan={6} className="px-4 py-12 text-center text-slate-500">
+                        No email delivery records match your filters.
                       </td>
                     </tr>
                   ) : (
-                    deliveries.map((item) => {
-                      const badge = STATUS_BADGE_MAP[item.status] || {
-                        label: item.status,
-                        className: 'bg-slate-100 text-slate-700 border-slate-200',
+                    deliveries.map((rec) => {
+                      const st = STATUS_STYLE[rec.status] || {
+                        label: rec.status,
+                        dot: 'bg-slate-400',
+                        text: 'text-slate-600',
                       };
                       return (
-                        <tr key={item.deliveryId} className="hover:bg-slate-50/70 dark:hover:bg-zinc-900/40">
-                          <td className="py-3 pr-3 align-top">
-                            <div className="font-semibold text-slate-900 dark:text-white break-all">
-                              {item.recipientEmail || '—'}
+                        <tr
+                          key={rec.deliveryId}
+                          onClick={() => setSelectedDelivery(rec)}
+                          className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40 cursor-pointer transition-colors"
+                        >
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900 dark:text-white">
+                              {rec.recipientEmail || 'Missing email'}
                             </div>
-                            <div className="text-[10px] uppercase tracking-wider text-slate-500 dark:text-zinc-400 mt-0.5">
-                              {item.recipientRole || 'user'}
+                            <div className="text-[11px] text-slate-500 capitalize">
+                              {rec.recipientRole || 'user'} · {rec.category.replace(/_/g, ' ')}
                             </div>
                           </td>
-                          <td className="py-3 px-3 align-top max-w-xs">
-                            <div className="font-semibold text-slate-900 dark:text-white line-clamp-2">
-                              {item.subject || '(No subject)'}
+                          <td className="px-4 py-3 max-w-xs">
+                            <div className="text-slate-800 dark:text-slate-200 truncate font-medium">
+                              {rec.subject}
                             </div>
-                            <div className="text-[10px] text-slate-500 dark:text-zinc-400 mt-0.5 font-mono">
-                              {item.category}
+                            <div className="text-[11px] text-slate-500 truncate flex items-center gap-2">
+                              <span>{rec.templateName || rec.templateKey || 'Transactional'}</span>
+                              {rec.attachmentCount > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-slate-600 dark:text-slate-400">
+                                  <Paperclip className="w-3 h-3" />
+                                  {rec.attachmentCount}
+                                </span>
+                              )}
                             </div>
-                            {item.lastError && (
-                              <div className="text-[11px] text-red-600 dark:text-red-400 mt-1 flex items-start gap-1">
-                                <AlertTriangle size={12} className="shrink-0 mt-0.5" />
-                                <span className="line-clamp-2">{item.lastError}</span>
-                              </div>
-                            )}
                           </td>
-                          <td className="py-3 px-3 align-top whitespace-nowrap">
-                            <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.className}`}>
-                              {badge.label}
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span className={`inline-flex items-center gap-1.5 font-medium ${st.text}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
+                              {st.label}
                             </span>
-                            {item.deliveredAt && (
-                              <div className="text-[10px] text-emerald-700 dark:text-emerald-400 mt-1 font-mono">
-                                Confirmed {formatTimestamp(item.deliveredAt)}
+                            {rec.openCount > 0 && (
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                {rec.openCount} open{rec.openCount === 1 ? '' : 's'}
+                                {rec.clickCount > 0 ? ` · ${rec.clickCount} click` : ''}
                               </div>
                             )}
                           </td>
-                          <td className="py-3 px-3 align-top font-mono text-[11px] text-slate-600 dark:text-zinc-400">
-                            <div>Attempts: {item.attemptCount}</div>
-                            <div className="text-[10px] text-slate-400 truncate max-w-[160px]" title={item.resendMessageId || ''}>
-                              {item.resendMessageId ? `ID: ${item.resendMessageId}` : 'No Resend ID'}
-                            </div>
+                          <td className="px-4 py-3 tabular-nums text-slate-600 dark:text-slate-400">
+                            {rec.attemptCount}
                           </td>
-                          <td className="py-3 px-3 align-top font-mono text-[11px] text-slate-500 dark:text-zinc-400 whitespace-nowrap">
-                            {formatTimestamp(item.lastAttemptAt || item.createdAt)}
+                          <td className="px-4 py-3 whitespace-nowrap text-slate-500 tabular-nums">
+                            {formatDateShort(rec.lastAttemptAt || rec.createdAt)}
                           </td>
-                          <td className="py-3 pl-3 align-top text-right whitespace-nowrap">
-                            {item.canRetry ? (
+                          <td
+                            className="px-4 py-3 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {rec.canRetry ? (
                               <button
                                 type="button"
-                                disabled={retryingId === item.deliveryId}
-                                onClick={() => handleRetryDelivery(item.deliveryId)}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                disabled={retryingId === rec.deliveryId}
+                                onClick={() => void handleRetryDelivery(rec.deliveryId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
                               >
-                                <RotateCcw size={12} className={retryingId === item.deliveryId ? 'animate-spin' : ''} />
-                                <span>{retryingId === item.deliveryId ? 'Retrying...' : 'Retry'}</span>
+                                <RotateCcw
+                                  className={`w-3 h-3 ${
+                                    retryingId === rec.deliveryId ? 'animate-spin' : ''
+                                  }`}
+                                />
+                                Retry
                               </button>
                             ) : (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] text-slate-400 dark:text-zinc-500"
-                                title={item.retryBlockedReason || 'Not eligible for retry'}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedDelivery(rec)}
+                                className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white"
                               >
-                                <XCircle size={12} />
-                                <span>No Retry</span>
-                              </span>
+                                Inspect
+                              </button>
                             )}
                           </td>
                         </tr>
@@ -1422,6 +1876,283 @@ const AdminNotifications: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* =================================================================== */}
+      {/* AUDIENCE CONFIRMATION MODAL                                         */}
+      {/* =================================================================== */}
+      {pendingEstimate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-6 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Confirm Broadcast Audience
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {pendingEstimate.audienceLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingEstimate(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+              <div className="flex justify-between px-4 py-2.5">
+                <span className="text-slate-500">Matched portal recipients</span>
+                <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {pendingEstimate.totalRecipients}
+                </span>
+              </div>
+              <div className="flex justify-between px-4 py-2.5">
+                <span className="text-slate-500">Deliverable email addresses</span>
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {pendingEstimate.deliverableEmailCount}
+                </span>
+              </div>
+              <div className="flex justify-between px-4 py-2.5">
+                <span className="text-slate-500">Skipped (no valid email)</span>
+                <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                  {pendingEstimate.skippedNoEmailCount}
+                </span>
+              </div>
+              {pendingEstimate.optedOutOptionalCount > 0 && (
+                <div className="flex justify-between px-4 py-2.5">
+                  <span className="text-slate-500">Opted out of optional email</span>
+                  <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                    {pendingEstimate.optedOutOptionalCount}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingEstimate(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeDispatch()}
+                disabled={sending}
+                className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90"
+              >
+                Confirm &amp; Dispatch
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* DELIVERY DETAIL INSPECTION MODAL                                    */}
+      {/* =================================================================== */}
+      {selectedDelivery && (
+        <div className="fixed inset-0 z-50 flex items-center justify-end bg-slate-950/50">
+          <div className="w-full max-w-lg h-full bg-white dark:bg-slate-950 border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Delivery Record Details
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">{selectedDelivery.recipientEmail}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDelivery(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                {[
+                  ['Status', STATUS_STYLE[selectedDelivery.status]?.label || selectedDelivery.status],
+                  ['Subject', selectedDelivery.subject],
+                  ['Template', selectedDelivery.templateName || selectedDelivery.templateKey || '—'],
+                  ['Category', selectedDelivery.category],
+                  ['Recipient Role', selectedDelivery.recipientRole || '—'],
+                  ['Resend Message ID', selectedDelivery.resendMessageId || '—'],
+                  ['Attempts', String(selectedDelivery.attemptCount)],
+                  ['Accepted At', formatDateShort(selectedDelivery.acceptedAt)],
+                  ['Delivered At', formatDateShort(selectedDelivery.deliveredAt)],
+                  [
+                    'Engagement',
+                    selectedDelivery.openCount || selectedDelivery.clickCount
+                      ? `${selectedDelivery.openCount} opens · ${selectedDelivery.clickCount} clicks`
+                      : 'No open/click events recorded',
+                  ],
+                  [
+                    'Attachments',
+                    selectedDelivery.attachmentNames?.length
+                      ? selectedDelivery.attachmentNames.join(', ')
+                      : 'None',
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4 px-4 py-2.5">
+                    <span className="text-slate-500 shrink-0">{label}</span>
+                    <span className="text-slate-900 dark:text-slate-100 font-medium text-right break-all">
+                      {value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {selectedDelivery.lastError && (
+                <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 p-4 space-y-1">
+                  <div className="font-semibold text-red-700 dark:text-red-300 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Error / Diagnostic Detail
+                  </div>
+                  <p className="text-red-700 dark:text-red-300 break-words">
+                    {selectedDelivery.lastError}
+                  </p>
+                </div>
+              )}
+
+              {selectedDelivery.retryBlockedReason && !selectedDelivery.canRetry && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4 text-slate-600 dark:text-slate-400">
+                  <div className="font-medium text-slate-800 dark:text-slate-200 mb-1 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    Retry Guard
+                  </div>
+                  {selectedDelivery.retryBlockedReason}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
+              {selectedDelivery.canRetry && (
+                <button
+                  type="button"
+                  disabled={retryingId === selectedDelivery.deliveryId}
+                  onClick={() => void handleRetryDelivery(selectedDelivery.deliveryId)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Retry Delivery
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedDelivery(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TEST EMAIL MODAL                                                    */}
+      {/* =================================================================== */}
+      {testModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <form
+            onSubmit={handleSendTestEmail}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                  Send Verification Test Email
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sends via Resend to your verified admin address or configured allowlist.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTestModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Recipient Email
+              </label>
+              <input
+                type="email"
+                required
+                value={testEmailTarget}
+                onChange={(e) => setTestEmailTarget(e.target.value)}
+                placeholder="admin@jaystarblissstudios.com"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Template to Preview (Optional)
+              </label>
+              <select
+                value={testTemplateId}
+                onChange={(e) => setTestTemplateId(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+              >
+                <option value="">System Verification Template</option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setTestModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingTestEmail}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50"
+              >
+                {sendingTestEmail ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ExternalLink className="w-3.5 h-3.5" />
+                )}
+                {sendingTestEmail ? 'Sending...' : 'Send Test'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* PowerPoint-style Email Media Picker Modal */}
+      <EmailMediaPickerModal
+        isOpen={mediaModalOpen}
+        onClose={() => setMediaModalOpen(false)}
+        currentUrl={heroImageUrl}
+        currentAlt={heroImageAlt}
+        onSelect={(img) => {
+          setHeroImageUrl(img.url);
+          setHeroImageAlt(img.alt);
+        }}
+        onRemove={() => {
+          setHeroImageUrl('');
+          setHeroImageAlt('');
+        }}
+      />
     </div>
   );
 };

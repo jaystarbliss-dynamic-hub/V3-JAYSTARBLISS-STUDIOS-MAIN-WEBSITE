@@ -10,14 +10,28 @@ import {
 import {
   buildBrandedEmailHtml,
   buildPlainTextEmail,
+  type EmailAttachmentInput,
   type EmailDeliveryDbLike,
   type EmailSendResult,
   getReplyToEmail,
   RESEND_CONFIG,
   retryEmailDeliveryFromRecord,
   sendResendEmail,
+  validateEmailAttachments,
   validateRecipientEmail,
 } from "../../api/_lib/email.ts";
+import {
+  AUTOMATED_EMAIL_EVENT_SLOTS,
+  type EmailLayoutVariant,
+  type EmailTemplateCategoryGroup,
+  type EmailTemplateDefinition,
+  interpolateTemplateTokens,
+  sanitizeEmailImageUrl,
+  SYSTEM_EMAIL_TEMPLATES,
+  SYSTEM_EMAIL_TEMPLATES_BY_ID,
+  type SystemEmailTemplateId,
+  validateDefaultTemplateAssignment,
+} from "../../api/_lib/email-templates.ts";
 import {
   canRetryDeliveryRecord,
   type DeliveryChannelPreference,
@@ -114,6 +128,127 @@ function toIsoSafe(val: any): string {
     }
   }
   return new Date(0).toISOString();
+}
+
+const VALID_LAYOUT_VARIANTS = new Set<EmailLayoutVariant>([
+  "editorial_hero",
+  "transactional_minimal",
+  "billing_summary",
+  "academic_report",
+  "newsletter_feature",
+]);
+
+const CATEGORY_GROUP_LABELS: Record<EmailTemplateCategoryGroup, string> = {
+  onboarding: "Onboarding & Welcome",
+  admissions: "Admissions & Enrollment",
+  billing: "Billing & Payments",
+  academic: "Academic & Reports",
+  announcements: "Announcements & Broadcasts",
+  security: "Security & Authentication",
+};
+
+async function loadMergedTemplatesAndDefaults(db: EmailDeliveryDbLike): Promise<{
+  templates: EmailTemplateDefinition[];
+  templatesById: Record<string, EmailTemplateDefinition>;
+  defaults: Record<string, string>;
+}> {
+  const [tplSnap, defaultsSnap] = await Promise.all([
+    db.collection("emailTemplates").limit(200).get().catch(() => ({ docs: [] })),
+    db.collection("emailTemplateSettings").doc("defaults").get().catch(() => null),
+  ]);
+
+  const byId: Record<string, EmailTemplateDefinition> = {};
+  for (const sys of SYSTEM_EMAIL_TEMPLATES) {
+    byId[sys.id] = { ...sys };
+  }
+
+  for (const d of tplSnap.docs || []) {
+    const raw = d.data() || {};
+    const existingSys = SYSTEM_EMAIL_TEMPLATES_BY_ID[d.id];
+    const merged: EmailTemplateDefinition = existingSys
+      ? {
+          ...existingSys,
+          ...raw,
+          id: existingSys.id,
+          systemKey: existingSys.systemKey,
+          isSystem: true,
+          lockedFromOverride: existingSys.lockedFromOverride,
+          // Never allow security template to be downgraded to DRAFT or re-categorized
+          status: existingSys.lockedFromOverride
+            ? "PUBLISHED"
+            : raw.status === "DRAFT"
+            ? "DRAFT"
+            : "PUBLISHED",
+          categoryGroup: existingSys.categoryGroup,
+          categoryLabel: existingSys.categoryLabel,
+        }
+      : {
+          id: d.id,
+          name: clean(raw.name || "Untitled Template", 120),
+          categoryGroup: (CATEGORY_GROUP_LABELS[raw.categoryGroup as EmailTemplateCategoryGroup]
+            ? raw.categoryGroup
+            : "announcements") as EmailTemplateCategoryGroup,
+          categoryLabel:
+            CATEGORY_GROUP_LABELS[raw.categoryGroup as EmailTemplateCategoryGroup] ||
+            "Announcements & Broadcasts",
+          layoutVariant: VALID_LAYOUT_VARIANTS.has(raw.layoutVariant)
+            ? raw.layoutVariant
+            : "editorial_hero",
+          recipientTypes: Array.isArray(raw.recipientTypes)
+            ? raw.recipientTypes.map((r: any) => clean(r, 40)).filter(Boolean).slice(0, 6)
+            : ["All"],
+          description: clean(raw.description || "", 260),
+          status: raw.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
+          isSystem: false,
+          version: Math.max(1, Number(raw.version || 1)),
+          subject: clean(raw.subject || "Update from Jaystarbliss Studios", 180),
+          previewText: clean(raw.previewText || "", 180),
+          eyebrow: clean(raw.eyebrow || "JAYSTARBLISS STUDIOS", 60),
+          heading: clean(raw.heading || "Important Update", 180),
+          greeting: clean(raw.greeting || "Dear {{recipientName}},", 120),
+          bodyParagraphs: Array.isArray(raw.bodyParagraphs)
+            ? raw.bodyParagraphs.map((p: any) => clean(p, 1500)).filter(Boolean).slice(0, 10)
+            : [],
+          heroImageUrl: sanitizeEmailImageUrl(raw.heroImageUrl) || undefined,
+          heroImageAlt: clean(raw.heroImageAlt || "", 160) || undefined,
+          accentColor: /^#[0-9a-fA-F]{6}$/.test(String(raw.accentColor || ""))
+            ? String(raw.accentColor)
+            : "#B91C1C",
+          ctaText: clean(raw.ctaText || "", 80) || undefined,
+          ctaUrl: clean(raw.ctaUrl || "", 240) || undefined,
+          secondaryNote: clean(raw.secondaryNote || "", 400) || undefined,
+          footerNote: clean(raw.footerNote || "Sent by Jaystarbliss Studios.", 300),
+          updatedAt: raw.updatedAt ? toIsoSafe(raw.updatedAt) : undefined,
+          updatedBy: clean(raw.updatedBy || "", 120) || undefined,
+        };
+
+    byId[merged.id] = merged;
+  }
+
+  const rawDefaults =
+    defaultsSnap?.exists && typeof defaultsSnap.data()?.defaults === "object"
+      ? (defaultsSnap.data()?.defaults as Record<string, string>)
+      : {};
+
+  const effectiveDefaults: Record<string, string> = {};
+  for (const slot of AUTOMATED_EMAIL_EVENT_SLOTS) {
+    if (slot.lockedSystemOnly) {
+      effectiveDefaults[slot.eventKey] = slot.defaultTemplateId;
+      continue;
+    }
+    const candidateId = rawDefaults[slot.eventKey] || slot.defaultTemplateId;
+    const candidate = byId[candidateId];
+    const check = validateDefaultTemplateAssignment(slot.eventKey, candidate);
+    effectiveDefaults[slot.eventKey] = check.valid && candidate ? candidate.id : slot.defaultTemplateId;
+  }
+
+  const orderedSystemIds = SYSTEM_EMAIL_TEMPLATES.map((t) => t.id);
+  const customTemplates = Object.values(byId)
+    .filter((t) => !t.isSystem)
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const templates = [...orderedSystemIds.map((id) => byId[id]), ...customTemplates];
+
+  return { templates, templatesById: byId, defaults: effectiveDefaults };
 }
 
 export function isApprovedAdminTestRecipient(
@@ -607,6 +742,38 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
         }> = [];
         const deliveryIds: string[] = [];
 
+        const selectedTemplateId = clean(body.templateId || "", 100);
+        const requestedLayout = clean(body.layoutVariant || "", 40) as EmailLayoutVariant;
+        const requestedEyebrow = clean(body.eyebrow || "", 80);
+        const requestedPreviewText = clean(body.previewText || "", 180);
+        const requestedGreeting = clean(body.greeting || "", 140);
+        const requestedHeroImageUrl = sanitizeEmailImageUrl(body.heroImageUrl) || undefined;
+        const requestedHeroImageAlt = clean(body.heroImageAlt || "", 160) || undefined;
+        const requestedAccentColor = /^#[0-9a-fA-F]{6}$/.test(String(body.accentColor || ""))
+          ? String(body.accentColor)
+          : undefined;
+        const requestedFooterNote = clean(body.footerNote || "", 320);
+        const requestedSecondaryNote = clean(body.secondaryNote || "", 400);
+
+        let validatedAttachments: EmailAttachmentInput[] = [];
+        if (Array.isArray(body.attachments) && body.attachments.length > 0) {
+          const attCheck = validateEmailAttachments(body.attachments);
+          if (!attCheck.valid) {
+            return json(400, { error: attCheck.error || "Invalid email attachment." });
+          }
+          validatedAttachments = attCheck.sanitized.map((a) => ({
+            filename: a.filename,
+            content: a.content,
+            contentType: a.content_type,
+          }));
+        }
+
+        let resolvedTemplate: EmailTemplateDefinition | null = null;
+        if (selectedTemplateId) {
+          const { templatesById } = await loadMergedTemplatesAndDefaults(db);
+          resolvedTemplate = templatesById[selectedTemplateId] || null;
+        }
+
         if (deliveryChannel === "portal_and_email") {
           const paragraphs = message
             .split(/\n+/)
@@ -614,6 +781,20 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
             .filter(Boolean);
           const priorityPrefix =
             priority === "urgent" ? "[URGENT] " : priority === "high" ? "[Important] " : "";
+
+          const effectiveLayout: EmailLayoutVariant = VALID_LAYOUT_VARIANTS.has(requestedLayout)
+            ? requestedLayout
+            : resolvedTemplate?.layoutVariant || "editorial_hero";
+          const effectiveEyebrow =
+            requestedEyebrow || resolvedTemplate?.eyebrow || "STUDIO ANNOUNCEMENT";
+          const effectiveHeroUrl = requestedHeroImageUrl ?? resolvedTemplate?.heroImageUrl;
+          const effectiveHeroAlt =
+            requestedHeroImageAlt || resolvedTemplate?.heroImageAlt || "Jaystarbliss Studios";
+          const effectiveAccent = requestedAccentColor || resolvedTemplate?.accentColor || "#B91C1C";
+          const effectiveFooter =
+            requestedFooterNote ||
+            resolvedTemplate?.footerNote ||
+            "You are receiving this announcement from Jaystarbliss Studios Administration.";
 
           for (const rec of resolved.recipients) {
             const policy = evaluateNotificationDeliveryPolicy({
@@ -630,12 +811,29 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
               continue;
             }
 
+            const tokenCtx = {
+              recipientName: rec.name || "Member",
+              schoolName: rec.schoolName || "",
+            };
             const recipientIdemKey = `${dispatchId}_${rec.uid}`;
+            const greetingText = requestedGreeting
+              ? interpolateTemplateTokens(requestedGreeting, tokenCtx)
+              : `Dear ${rec.name || "Member"},`;
+            const personalizedParagraphs = paragraphs.map((p) =>
+              interpolateTemplateTokens(p, tokenCtx)
+            );
+
             const templateParams = {
-              title,
-              previewText: paragraphs[0]?.slice(0, 120) || title,
-              greeting: `Dear ${rec.name || "Member"},`,
-              messageLines: paragraphs,
+              title: interpolateTemplateTokens(title, tokenCtx),
+              eyebrow: effectiveEyebrow,
+              layoutVariant: effectiveLayout,
+              heroImageUrl: effectiveHeroUrl,
+              heroImageAlt: effectiveHeroAlt,
+              accentColor: effectiveAccent,
+              previewText:
+                requestedPreviewText || personalizedParagraphs[0]?.slice(0, 120) || title,
+              greeting: greetingText,
+              messageLines: personalizedParagraphs,
               highlightBox: {
                 title: "Notice Details",
                 items: [
@@ -644,26 +842,28 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
                   { label: "Sent By", value: callerName },
                 ],
               },
+              secondaryNote: requestedSecondaryNote || resolvedTemplate?.secondaryNote,
               cta: {
-                text: linkText || "Open Jaystarbliss Portal",
-                url: link || `${RESEND_CONFIG.portalUrl}`,
+                text: linkText || resolvedTemplate?.ctaText || "Open Jaystarbliss Portal",
+                url: link || resolvedTemplate?.ctaUrl || `${RESEND_CONFIG.portalUrl}`,
               },
-              footerNote:
-                "You are receiving this announcement from Jaystarbliss Studios Administration.",
+              footerNote: effectiveFooter,
             };
 
             emailsAttempted += 1;
             const res: EmailSendResult = await sendResendEmail({
               to: rec.email || "",
-              subject: `${priorityPrefix}${title} — Jaystarbliss Studios`,
+              subject: `${priorityPrefix}${interpolateTemplateTokens(title, tokenCtx)} — Jaystarbliss Studios`,
               html: buildBrandedEmailHtml(templateParams),
               text: buildPlainTextEmail(templateParams),
+              attachments: validatedAttachments.length > 0 ? validatedAttachments : undefined,
               category,
               recipientUid: rec.uid,
               recipientRole: rec.role,
               notificationId: notifDocId,
               idempotencyKey: recipientIdemKey,
-              templateKey: "admin_broadcast_notification",
+              templateKey: resolvedTemplate?.id || "admin_broadcast_notification",
+              templateName: resolvedTemplate?.name || "Admin Broadcast Announcement",
               retryTemplateData: {
                 template: "branded_notice",
                 ...templateParams,
@@ -751,10 +951,14 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
       if (action === "list_email_deliveries") {
         const statusFilter = clean(body.statusFilter || "ALL", 40).toUpperCase();
         const categoryFilter = clean(body.categoryFilter || "ALL", 40).toLowerCase();
+        const roleFilter = clean(body.roleFilter || "ALL", 40).toLowerCase();
+        const templateFilter = clean(body.templateFilter || "ALL", 80).toLowerCase();
+        const dateFrom = clean(body.dateFrom || "", 40);
+        const dateTo = clean(body.dateTo || "", 40);
         const searchTerm = clean(body.search || "", 120).toLowerCase();
         const limitNum = Math.min(200, Math.max(10, Number(body.limit || 100)));
 
-        const snap = await db.collection("emailDeliveries").limit(350).get();
+        const snap = await db.collection("emailDeliveries").limit(450).get();
         const allDocs = (snap.docs || []).map((d: any) => ({
           id: d.id,
           ...(d.data() || {}),
@@ -797,6 +1001,10 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
         const filtered = allDocs.filter((item: any) => {
           const st = String(item.status || "").toUpperCase();
           const cat = String(item.category || "").toLowerCase();
+          const role = String(item.recipientRole || "").toLowerCase();
+          const tpl = String(item.templateKey || "").toLowerCase();
+          const createdIso = toIsoSafe(item.createdAt || item.lastAttemptAt);
+
           if (statusFilter !== "ALL") {
             if (statusFilter === "ACCEPTED_OR_SENT") {
               if (st !== "ACCEPTED" && st !== "SENT") return false;
@@ -815,8 +1023,17 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
               return false;
             }
           }
+          if (roleFilter !== "all" && roleFilter !== "") {
+            if (role !== roleFilter) return false;
+          }
+          if (templateFilter !== "all" && templateFilter !== "") {
+            if (tpl !== templateFilter) return false;
+          }
+          if (dateFrom && createdIso < `${dateFrom}T00:00:00.000Z`) return false;
+          if (dateTo && createdIso > `${dateTo}T23:59:59.999Z`) return false;
+
           if (searchTerm) {
-            const hay = `${item.recipientEmail || ""} ${item.subject || ""} ${item.resendMessageId || ""} ${item.category || ""} ${item.recipientRole || ""} ${item.lastError || ""}`.toLowerCase();
+            const hay = `${item.recipientEmail || ""} ${item.subject || ""} ${item.resendMessageId || ""} ${item.category || ""} ${item.recipientRole || ""} ${item.templateKey || ""} ${item.templateName || ""} ${item.lastError || ""}`.toLowerCase();
             if (!hay.includes(searchTerm)) return false;
           }
           return true;
@@ -838,6 +1055,12 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
             lastAttemptAt: toIsoSafe(item.lastAttemptAt || item.createdAt),
             acceptedAt: item.acceptedAt ? toIsoSafe(item.acceptedAt) : null,
             deliveredAt: item.deliveredAt ? toIsoSafe(item.deliveredAt) : null,
+            openedAt: item.openedAt ? toIsoSafe(item.openedAt) : null,
+            clickedAt: item.clickedAt ? toIsoSafe(item.clickedAt) : null,
+            openCount: Number(item.openCount || 0),
+            clickCount: Number(item.clickCount || 0),
+            attachmentCount: Number(item.attachmentCount || 0),
+            attachmentNames: Array.isArray(item.attachmentNames) ? item.attachmentNames : [],
             bounceInfo: item.bounceInfo || null,
             complaintInfo: item.complaintInfo || null,
             lastError: item.lastError || null,
@@ -845,6 +1068,10 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
             relatedPaymentId: item.relatedPaymentId || null,
             relatedSubscriptionId: item.relatedSubscriptionId || null,
             templateKey: item.templateKey || null,
+            templateName:
+              item.templateName ||
+              (item.templateKey && SYSTEM_EMAIL_TEMPLATES_BY_ID[item.templateKey]?.name) ||
+              null,
             createdAt: toIsoSafe(item.createdAt),
             canRetry: retryCheck.eligible,
             retryBlockedReason: retryCheck.eligible ? null : retryCheck.reason || null,
@@ -929,45 +1156,87 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
           return json(403, { error: allowCheck.reason });
         }
 
+        const requestedTemplateId = clean(body.templateId || "", 100);
+        let testTpl: EmailTemplateDefinition | null = null;
+        if (requestedTemplateId) {
+          const { templatesById } = await loadMergedTemplatesAndDefaults(db);
+          testTpl = templatesById[requestedTemplateId] || null;
+        }
+
         const nowLabel = new Date().toLocaleString("en-NG", {
           dateStyle: "medium",
           timeStyle: "short",
           timeZone: "Africa/Lagos",
         });
 
-        const templateParams = {
-          title: "Jaystarbliss Studios Email System Verification",
-          previewText: "Production Resend transactional email configuration verified.",
-          greeting: `Hello ${callerName},`,
-          messageLines: [
-            "This test email confirms that your Jaystarbliss Studios server-side Resend integration is connected and accepting transactional mail.",
-            "Delivery lifecycle updates (sent, delivered, bounced, complained) will automatically synchronize in your Email Delivery Centre once the Resend webhook is configured.",
-          ],
-          highlightBox: {
-            title: "Verification Details",
-            items: [
-              { label: "Triggered By", value: callerEmail || callerUid },
-              { label: "Recipient", value: requestedTo },
-              { label: "Timestamp (Lagos)", value: nowLabel },
-              { label: "Portal URL", value: RESEND_CONFIG.portalUrl },
-            ],
-          },
-          cta: {
-            text: "Open Admin Notifications",
-            url: `${RESEND_CONFIG.publicAppUrl}/admin/notifications`,
-          },
-          footerNote: "Automated verification test sent from the Jaystarbliss Studios Admin Portal.",
-        };
+        const tokenCtx = { recipientName: callerName, schoolName: "Jaystarbliss Partner Academy" };
+        const templateParams = testTpl
+          ? {
+              title: interpolateTemplateTokens(testTpl.heading, tokenCtx),
+              eyebrow: testTpl.eyebrow,
+              layoutVariant: testTpl.layoutVariant,
+              heroImageUrl: testTpl.heroImageUrl,
+              heroImageAlt: testTpl.heroImageAlt,
+              accentColor: testTpl.accentColor,
+              previewText: interpolateTemplateTokens(testTpl.previewText || testTpl.subject, tokenCtx),
+              greeting: interpolateTemplateTokens(testTpl.greeting, tokenCtx),
+              messageLines: testTpl.bodyParagraphs.map((p) => interpolateTemplateTokens(p, tokenCtx)),
+              highlightBox: testTpl.highlightBox || {
+                title: "Test Preview Metadata",
+                items: [
+                  { label: "Template", value: testTpl.name },
+                  { label: "Triggered By", value: callerEmail || callerUid },
+                  { label: "Timestamp (Lagos)", value: nowLabel },
+                ],
+              },
+              secondaryNote: testTpl.secondaryNote,
+              cta: testTpl.ctaText
+                ? {
+                    text: testTpl.ctaText,
+                    url: testTpl.ctaUrl || `${RESEND_CONFIG.publicAppUrl}/admin/notifications`,
+                  }
+                : undefined,
+              footerNote: `${testTpl.footerNote} (Admin Preview Test)`,
+            }
+          : {
+              title: "Jaystarbliss Studios Email System Verification",
+              eyebrow: "SYSTEM VERIFICATION",
+              layoutVariant: "transactional_minimal" as EmailLayoutVariant,
+              previewText: "Production Resend transactional email configuration verified.",
+              greeting: `Hello ${callerName},`,
+              messageLines: [
+                "This test email confirms that your Jaystarbliss Studios server-side Resend integration is connected and accepting transactional mail.",
+                "Delivery lifecycle updates (sent, delivered, bounced, complained) will automatically synchronize in your Email Delivery Centre once the Resend webhook is configured.",
+              ],
+              highlightBox: {
+                title: "Verification Details",
+                items: [
+                  { label: "Triggered By", value: callerEmail || callerUid },
+                  { label: "Recipient", value: requestedTo },
+                  { label: "Timestamp (Lagos)", value: nowLabel },
+                  { label: "Portal URL", value: RESEND_CONFIG.portalUrl },
+                ],
+              },
+              cta: {
+                text: "Open Admin Notifications",
+                url: `${RESEND_CONFIG.publicAppUrl}/admin/notifications`,
+              },
+              footerNote:
+                "Automated verification test sent from the Jaystarbliss Studios Admin Portal.",
+            };
 
         const result = await sendResendEmail({
           to: requestedTo,
-          subject: "Resend Email System Test — Jaystarbliss Studios",
+          subject: testTpl
+            ? `[TEST] ${interpolateTemplateTokens(testTpl.subject, tokenCtx)}`
+            : "Resend Email System Test — Jaystarbliss Studios",
           html: buildBrandedEmailHtml(templateParams),
           text: buildPlainTextEmail(templateParams),
           category: "test",
           recipientUid: callerUid,
           recipientRole: "admin",
-          templateKey: "admin_test_email",
+          templateKey: testTpl?.id || "admin_test_email",
+          templateName: testTpl?.name || "Admin Test Email",
           fetchImpl: deps.fetchImpl,
           dbOverride: db,
         });
@@ -990,6 +1259,446 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
           status: result.status,
           recipient: result.recipient,
           message: `Test email accepted by Resend for ${result.recipient} (Message ID: ${result.resendMessageId}).`,
+        });
+      }
+
+      // =======================================================================
+      // ACTION 6: LIST EMAIL TEMPLATES & AUTOMATED DEFAULTS
+      // =======================================================================
+      if (action === "list_templates") {
+        const { templates, defaults } = await loadMergedTemplatesAndDefaults(db);
+        return json(200, {
+          success: true,
+          templates,
+          defaults,
+          eventSlots: AUTOMATED_EMAIL_EVENT_SLOTS,
+        });
+      }
+
+      // =======================================================================
+      // ACTION 7: SAVE (CREATE / UPDATE / DUPLICATE) STRUCTURED EMAIL TEMPLATE
+      // =======================================================================
+      if (action === "save_template") {
+        const rawTpl = body.template && typeof body.template === "object" ? body.template : body;
+        const requestedId = clean(rawTpl.id || "", 80)
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]/g, "_");
+        const isExistingSystem = Boolean(requestedId && SYSTEM_EMAIL_TEMPLATES_BY_ID[requestedId]);
+        const sysBase = isExistingSystem ? SYSTEM_EMAIL_TEMPLATES_BY_ID[requestedId] : null;
+
+        if (sysBase?.lockedFromOverride) {
+          return json(403, {
+            error:
+              "The Account Security & Password Reset template is protected by system policy and cannot be modified.",
+          });
+        }
+
+        const name = clean(rawTpl.name || "", 120);
+        const subject = clean(rawTpl.subject || "", 180);
+        const heading = clean(rawTpl.heading || "", 180);
+        if (!name || !subject || !heading) {
+          return json(400, {
+            error: "Template name, subject line, and main heading are required.",
+          });
+        }
+
+        const rawCategory = clean(rawTpl.categoryGroup || "announcements", 40) as EmailTemplateCategoryGroup;
+        const categoryGroup: EmailTemplateCategoryGroup = sysBase
+          ? sysBase.categoryGroup
+          : CATEGORY_GROUP_LABELS[rawCategory] && rawCategory !== "security"
+          ? rawCategory
+          : "announcements";
+
+        const rawLayout = clean(rawTpl.layoutVariant || "editorial_hero", 40) as EmailLayoutVariant;
+        const layoutVariant: EmailLayoutVariant = VALID_LAYOUT_VARIANTS.has(rawLayout)
+          ? rawLayout
+          : sysBase?.layoutVariant || "editorial_hero";
+
+        const bodyParagraphs: string[] = Array.isArray(rawTpl.bodyParagraphs)
+          ? rawTpl.bodyParagraphs.map((p: any) => clean(p, 1500)).filter(Boolean).slice(0, 10)
+          : String(rawTpl.bodyText || "")
+              .split(/\n+/)
+              .map((p) => clean(p, 1500))
+              .filter(Boolean)
+              .slice(0, 10);
+
+        if (bodyParagraphs.length === 0) {
+          return json(400, { error: "Template must contain at least one body paragraph." });
+        }
+
+        const rawHeroUrl = clean(rawTpl.heroImageUrl || "", 600);
+        let heroImageUrl: string | undefined;
+        if (rawHeroUrl) {
+          const safeHero = sanitizeEmailImageUrl(rawHeroUrl);
+          if (!safeHero) {
+            return json(400, {
+              error: "Hero image URL must be a valid public HTTPS image link.",
+            });
+          }
+          heroImageUrl = safeHero;
+        }
+
+        const templateId =
+          requestedId ||
+          `custom_${name
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "_")
+            .replace(/^_|_$/g, "")
+            .slice(0, 36)}_${randomUUID().slice(0, 6)}`;
+
+        const existingSnap = await db.collection("emailTemplates").doc(templateId).get().catch(() => null);
+        const prevVersion = existingSnap?.exists
+          ? Number(existingSnap.data()?.version || sysBase?.version || 1)
+          : sysBase?.version || 0;
+
+        const nowIso = new Date().toISOString();
+        const savedRecord: EmailTemplateDefinition = {
+          id: templateId,
+          ...(sysBase?.systemKey ? { systemKey: sysBase.systemKey } : {}),
+          name,
+          categoryGroup,
+          categoryLabel: CATEGORY_GROUP_LABELS[categoryGroup],
+          layoutVariant,
+          recipientTypes: Array.isArray(rawTpl.recipientTypes)
+            ? rawTpl.recipientTypes.map((r: any) => clean(r, 40)).filter(Boolean).slice(0, 6)
+            : sysBase?.recipientTypes || ["All"],
+          description: clean(rawTpl.description || sysBase?.description || "", 260),
+          status: rawTpl.status === "DRAFT" ? "DRAFT" : "PUBLISHED",
+          isSystem: Boolean(sysBase),
+          version: prevVersion + 1,
+          subject,
+          previewText: clean(rawTpl.previewText || "", 180),
+          eyebrow: clean(rawTpl.eyebrow || sysBase?.eyebrow || "JAYSTARBLISS STUDIOS", 60),
+          heading,
+          greeting: clean(rawTpl.greeting || "Dear {{recipientName}},", 120),
+          bodyParagraphs,
+          ...(heroImageUrl ? { heroImageUrl } : {}),
+          ...(heroImageUrl ? { heroImageAlt: clean(rawTpl.heroImageAlt || name, 160) } : {}),
+          accentColor: /^#[0-9a-fA-F]{6}$/.test(String(rawTpl.accentColor || ""))
+            ? String(rawTpl.accentColor)
+            : sysBase?.accentColor || "#B91C1C",
+          ...(clean(rawTpl.ctaText || "", 80)
+            ? {
+                ctaText: clean(rawTpl.ctaText, 80),
+                ctaUrl: clean(rawTpl.ctaUrl || "/portal", 240),
+              }
+            : {}),
+          ...(clean(rawTpl.secondaryNote || "", 400)
+            ? { secondaryNote: clean(rawTpl.secondaryNote, 400) }
+            : {}),
+          footerNote: clean(
+            rawTpl.footerNote || sysBase?.footerNote || "Sent by Jaystarbliss Studios.",
+            300
+          ),
+          updatedAt: nowIso,
+          updatedBy: callerEmail || callerName,
+        };
+
+        // Prevent unpublishing a template that is currently active as an automated default
+        if (savedRecord.status === "DRAFT") {
+          const { defaults } = await loadMergedTemplatesAndDefaults(db);
+          const inUseSlot = Object.entries(defaults).find(([, tplId]) => tplId === templateId);
+          if (inUseSlot) {
+            return json(400, {
+              error: `Cannot set this template to Draft while it is the active default for "${inUseSlot[0]}". Reassign that default first.`,
+            });
+          }
+        }
+
+        await db.collection("emailTemplates").doc(templateId).set(savedRecord);
+        await db
+          .collection("adminAuditLogs")
+          .add({
+            action: "ADMIN_EMAIL_TEMPLATE_SAVED",
+            actorUid: callerUid,
+            actorEmail: callerEmail,
+            actorName: callerName,
+            templateId,
+            templateName: savedRecord.name,
+            version: savedRecord.version,
+            status: savedRecord.status,
+            createdAt: nowIso,
+          })
+          .catch(() => undefined);
+
+        return json(200, {
+          success: true,
+          template: savedRecord,
+        });
+      }
+
+      // =======================================================================
+      // ACTION 8: SET TEMPLATE STATUS (PUBLISHED / DRAFT)
+      // =======================================================================
+      if (action === "set_template_status") {
+        const templateId = clean(body.templateId || "", 100);
+        const nextStatus = clean(body.status || "", 20).toUpperCase() === "DRAFT" ? "DRAFT" : "PUBLISHED";
+        if (!templateId) {
+          return json(400, { error: "templateId is required." });
+        }
+        const { templatesById, defaults } = await loadMergedTemplatesAndDefaults(db);
+        const target = templatesById[templateId];
+        if (!target) {
+          return json(404, { error: "Template not found." });
+        }
+        if (target.lockedFromOverride) {
+          return json(403, { error: "Protected security templates must remain Published." });
+        }
+        if (nextStatus === "DRAFT") {
+          const inUseSlot = Object.entries(defaults).find(([, tplId]) => tplId === templateId);
+          if (inUseSlot) {
+            return json(400, {
+              error: `This template is currently assigned as the default for "${inUseSlot[0]}". Choose another default first before moving it to Draft.`,
+            });
+          }
+        }
+
+        const updated: EmailTemplateDefinition = {
+          ...target,
+          status: nextStatus,
+          version: (target.version || 1) + 1,
+          updatedAt: new Date().toISOString(),
+          updatedBy: callerEmail || callerName,
+        };
+        await db.collection("emailTemplates").doc(templateId).set(updated);
+        return json(200, { success: true, template: updated });
+      }
+
+      // =======================================================================
+      // ACTION 9: DELETE CUSTOM TEMPLATE (SYSTEM TEMPLATES ARE PROTECTED)
+      // =======================================================================
+      if (action === "delete_custom_template") {
+        const templateId = clean(body.templateId || "", 100);
+        if (!templateId) {
+          return json(400, { error: "templateId is required." });
+        }
+        if (SYSTEM_EMAIL_TEMPLATES_BY_ID[templateId]) {
+          return json(400, {
+            error: "System email templates cannot be deleted. You may customize or duplicate them instead.",
+          });
+        }
+        const { defaults } = await loadMergedTemplatesAndDefaults(db);
+        const inUseSlot = Object.entries(defaults).find(([, tplId]) => tplId === templateId);
+        if (inUseSlot) {
+          return json(400, {
+            error: `Cannot delete this template while it is assigned as the default for "${inUseSlot[0]}". Reassign that default first.`,
+          });
+        }
+        const ref = db.collection("emailTemplates").doc(templateId) as any;
+        if (typeof ref.delete === "function") {
+          await ref.delete();
+        } else {
+          await ref.set({ deleted: true, status: "DRAFT", updatedAt: new Date().toISOString() }, { merge: true });
+        }
+        return json(200, { success: true, deletedId: templateId });
+      }
+
+      // =======================================================================
+      // ACTION 10: SET AUTOMATED DEFAULT TEMPLATE FOR A WORKFLOW SLOT
+      // =======================================================================
+      if (action === "set_template_default") {
+        const eventKey = clean(body.eventKey || "", 80) as SystemEmailTemplateId;
+        const templateId = clean(body.templateId || "", 100);
+        if (!eventKey || !templateId) {
+          return json(400, { error: "eventKey and templateId are required." });
+        }
+        const { templatesById, defaults } = await loadMergedTemplatesAndDefaults(db);
+        const candidate = templatesById[templateId];
+        const validation = validateDefaultTemplateAssignment(eventKey, candidate);
+        if (!validation.valid) {
+          return json(400, { error: validation.reason || "Invalid template default assignment." });
+        }
+
+        const nextDefaults = { ...defaults, [eventKey]: templateId };
+        const nowIso = new Date().toISOString();
+        await db.collection("emailTemplateSettings").doc("defaults").set(
+          {
+            defaults: nextDefaults,
+            updatedAt: nowIso,
+            updatedBy: callerEmail || callerName,
+          },
+          { merge: true }
+        );
+
+        await db
+          .collection("adminAuditLogs")
+          .add({
+            action: "ADMIN_EMAIL_DEFAULT_TEMPLATE_UPDATED",
+            actorUid: callerUid,
+            actorEmail: callerEmail,
+            actorName: callerName,
+            eventKey,
+            templateId,
+            templateName: candidate?.name || templateId,
+            createdAt: nowIso,
+          })
+          .catch(() => undefined);
+
+        return json(200, {
+          success: true,
+          eventKey,
+          templateId,
+          defaults: nextDefaults,
+        });
+      }
+
+      // =======================================================================
+      // ACTION 11: EMAIL REPORTING & ANALYTICS (REAL EMAIL DELIVERIES DATA)
+      // =======================================================================
+      if (action === "get_email_analytics") {
+        const range = clean(body.range || "30d", 16).toLowerCase();
+        const nowMs = Date.now();
+        const daysMap: Record<string, number> = { "7d": 7, "30d": 30, "90d": 90 };
+        const cutoffMs = daysMap[range] ? nowMs - daysMap[range] * 86400_000 : 0;
+
+        const snap = await db.collection("emailDeliveries").limit(1000).get();
+        const rawDocs = (snap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) }));
+
+        const docs = rawDocs.filter((doc: any) => {
+          if (!cutoffMs) return true;
+          const ts = Date.parse(toIsoSafe(doc.createdAt || doc.lastAttemptAt));
+          return !Number.isNaN(ts) && ts >= cutoffMs;
+        });
+
+        const totals = {
+          total: docs.length,
+          accepted: 0,
+          sent: 0,
+          delivered: 0,
+          delayed: 0,
+          failed: 0,
+          bounced: 0,
+          complained: 0,
+          suppressed: 0,
+          skippedNoEmail: 0,
+          retriedCount: 0,
+          openedCount: 0,
+          clickedCount: 0,
+          openTrackingObserved: false,
+          clickTrackingObserved: false,
+        };
+
+        const categoryMap = new Map<
+          string,
+          { category: string; total: number; accepted: number; delivered: number; failed: number; bounced: number }
+        >();
+        const templateMap = new Map<
+          string,
+          { templateKey: string; templateName: string; total: number; accepted: number; delivered: number; failed: number }
+        >();
+        const reasonMap = new Map<string, number>();
+        const dailyMap = new Map<string, { date: string; accepted: number; delivered: number; failed: number }>();
+
+        for (const item of docs) {
+          const st = String(item.status || "").toUpperCase();
+          const isAcceptedOrBetter = ["ACCEPTED", "SENT", "DELIVERED", "DELAYED"].includes(st);
+          const isFailedLike = ["FAILED", "BOUNCED", "COMPLAINED"].includes(st);
+
+          if (st === "ACCEPTED") totals.accepted += 1;
+          else if (st === "SENT") totals.sent += 1;
+          else if (st === "DELIVERED") totals.delivered += 1;
+          else if (st === "DELAYED") totals.delayed += 1;
+          else if (st === "FAILED") totals.failed += 1;
+          else if (st === "BOUNCED") totals.bounced += 1;
+          else if (st === "COMPLAINED") totals.complained += 1;
+          else if (st === "SUPPRESSED") totals.suppressed += 1;
+          else if (st === "SKIPPED_NO_EMAIL") totals.skippedNoEmail += 1;
+
+          if (Number(item.attemptCount || 0) > 1) totals.retriedCount += 1;
+          if (Number(item.openCount || 0) > 0 || item.openedAt) {
+            totals.openedCount += 1;
+            totals.openTrackingObserved = true;
+          }
+          if (Number(item.clickCount || 0) > 0 || item.clickedAt) {
+            totals.clickedCount += 1;
+            totals.clickTrackingObserved = true;
+          }
+
+          // Category bucket
+          const cat = String(item.category || "general_broadcast").toLowerCase();
+          const catEntry = categoryMap.get(cat) || {
+            category: cat,
+            total: 0,
+            accepted: 0,
+            delivered: 0,
+            failed: 0,
+            bounced: 0,
+          };
+          catEntry.total += 1;
+          if (isAcceptedOrBetter) catEntry.accepted += 1;
+          if (st === "DELIVERED") catEntry.delivered += 1;
+          if (st === "FAILED") catEntry.failed += 1;
+          if (st === "BOUNCED" || st === "COMPLAINED") catEntry.bounced += 1;
+          categoryMap.set(cat, catEntry);
+
+          // Template bucket
+          const tplKey = String(item.templateKey || "unspecified");
+          const tplName =
+            item.templateName ||
+            SYSTEM_EMAIL_TEMPLATES_BY_ID[tplKey]?.name ||
+            tplKey.replace(/_/g, " ");
+          const tplEntry = templateMap.get(tplKey) || {
+            templateKey: tplKey,
+            templateName: tplName,
+            total: 0,
+            accepted: 0,
+            delivered: 0,
+            failed: 0,
+          };
+          tplEntry.total += 1;
+          if (isAcceptedOrBetter) tplEntry.accepted += 1;
+          if (st === "DELIVERED") tplEntry.delivered += 1;
+          if (isFailedLike) tplEntry.failed += 1;
+          templateMap.set(tplKey, tplEntry);
+
+          // Failure / bounce reasons
+          if (isFailedLike || st === "SUPPRESSED") {
+            const rawReason = clean(
+              item.lastError ||
+                (typeof item.bounceInfo === "object" ? item.bounceInfo?.message : item.bounceInfo) ||
+                st,
+              120
+            );
+            reasonMap.set(rawReason, (reasonMap.get(rawReason) || 0) + 1);
+          }
+
+          // Daily time series
+          const iso = toIsoSafe(item.createdAt || item.lastAttemptAt);
+          const dateKey = iso.slice(0, 10);
+          if (dateKey && dateKey !== "1970-01-01") {
+            const day = dailyMap.get(dateKey) || {
+              date: dateKey,
+              accepted: 0,
+              delivered: 0,
+              failed: 0,
+            };
+            if (isAcceptedOrBetter) day.accepted += 1;
+            if (st === "DELIVERED") day.delivered += 1;
+            if (isFailedLike) day.failed += 1;
+            dailyMap.set(dateKey, day);
+          }
+        }
+
+        const byCategory = Array.from(categoryMap.values()).sort((a, b) => b.total - a.total);
+        const byTemplate = Array.from(templateMap.values())
+          .sort((a, b) => b.total - a.total)
+          .slice(0, 12);
+        const failureReasons = Array.from(reasonMap.entries())
+          .map(([reason, count]) => ({ reason, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 8);
+        const dailySeries = Array.from(dailyMap.values())
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .slice(-30);
+
+        return json(200, {
+          success: true,
+          range,
+          totals,
+          byCategory,
+          byTemplate,
+          failureReasons,
+          dailySeries,
         });
       }
 

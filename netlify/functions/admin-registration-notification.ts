@@ -1,16 +1,19 @@
 import type { Handler } from "@netlify/functions";
-import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin.ts";
 import { FieldValue } from "firebase-admin/firestore";
-import { sendActionableNotificationEmail } from "../../api/_lib/email";
+import {
+  sendActionableNotificationEmail,
+  sendWelcomeSignupEmail,
+} from "../../api/_lib/email.ts";
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
   headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-  body: JSON.stringify(body)
+  body: JSON.stringify(body),
 });
 const normalise = (value: unknown) => String(value || "").trim().toLowerCase();
 
-export const handler: Handler = async event => {
+export const handler: Handler = async (event) => {
   applyRequestDatabaseHeader(event.headers as Record<string, string | undefined>);
   if (event.httpMethod !== "POST") return json(405, { error: "Method not allowed." });
   try {
@@ -21,7 +24,9 @@ export const handler: Handler = async event => {
     if (!userSnap.exists) return json(403, { error: "Portal profile not found." });
     const user = userSnap.data() || {};
     const role = normalise(user.role);
-    if (!["parent", "student"].includes(role)) return json(403, { error: "This registration type is not eligible for this notification." });
+    if (!["parent", "student", "tutor", "staff"].includes(role)) {
+      return json(403, { error: "This registration type is not eligible for this notification." });
+    }
 
     const adminSnap = await adminDb
       .collection("users")
@@ -30,62 +35,119 @@ export const handler: Handler = async event => {
       .get();
     const recipients = adminSnap.docs;
     const registrantName = String(user.name || user.fullName || user.email || "A new user");
-    const registrantEmail = String(user.email || decoded.email || "");
-    const title = role === "parent" ? "New parent registration" : "New student registration";
-    const message = `${registrantName} registered for a ${role} portal account and may require approval.`;
-    const actionPath = role === "student" ? "/admin/approvals?tab=students" : "/admin/parents";
-    const actionText = role === "student" ? "Review Student Request" : "Open Parents Directory";
+    const registrantEmail = String(user.email || decoded.email || "").trim().toLowerCase();
+    const username = String(user.username || "").trim();
+    const programInterest = String(
+      user.programOfInterest || user.preselectedProgram || user.primarySpecialization || ""
+    ).trim();
+
+    const isTutor = role === "tutor" || role === "staff";
+    const title =
+      role === "parent"
+        ? "New parent registration"
+        : isTutor
+        ? "New tutor application"
+        : "New student registration";
+    const message = isTutor
+      ? `${registrantName} submitted a faculty/tutor application and requires verification.`
+      : `${registrantName} registered for a ${role} portal account and may require approval.`;
+    const actionPath =
+      role === "student"
+        ? "/admin/approvals?tab=students"
+        : isTutor
+        ? "/admin/approvals?tab=tutors"
+        : "/admin/parents";
+    const actionText =
+      role === "student"
+        ? "Review Student Request"
+        : isTutor
+        ? "Review Tutor Application"
+        : "Open Parents Directory";
 
     if (recipients.length) {
       const batch = adminDb.batch();
       const now = FieldValue.serverTimestamp();
       for (const admin of recipients) {
         const ref = adminDb.collection("notifications").doc(`registration-${decoded.uid}-${admin.id}`);
-        batch.set(ref, {
-          recipientId: admin.id,
-          recipientType: "specific_user",
-          type: "registration",
-          priority: "high",
-          title,
-          message,
-          link: actionPath,
-          actionUrl: actionPath,
-          linkText: actionText,
-          actionText,
-          registeredUserId: decoded.uid,
-          targetRole: role,
-          targetName: registrantName,
-          registeredEmail: registrantEmail,
-          readBy: [],
-          read: false,
-          timestamp: now,
-          createdAt: now,
-          senderName: "Jaystarbliss Central",
-          senderRole: "System"
-        }, { merge: true });
+        batch.set(
+          ref,
+          {
+            recipientId: admin.id,
+            recipientType: "specific_user",
+            type: "registration",
+            priority: "high",
+            title,
+            message,
+            link: actionPath,
+            actionUrl: actionPath,
+            linkText: actionText,
+            actionText,
+            registeredUserId: decoded.uid,
+            targetRole: role,
+            targetName: registrantName,
+            registeredEmail: registrantEmail,
+            readBy: [],
+            read: false,
+            timestamp: now,
+            createdAt: now,
+            senderName: "Jaystarbliss Central",
+            senderRole: "System",
+          },
+          { merge: true }
+        );
       }
       await batch.commit();
     }
 
+    // 1. Send branded Welcome Sign-Up Email to the newly registered user (idempotent per UID)
+    const welcomeResult = registrantEmail
+      ? await sendWelcomeSignupEmail({
+          to: registrantEmail,
+          uid: decoded.uid,
+          recipientName: registrantName,
+          role,
+          username: username || undefined,
+          programInterest: programInterest || undefined,
+          idempotencyKey: `welcome_signup_${decoded.uid}`,
+        }).catch((err) => {
+          console.warn("Welcome sign-up email warning:", err);
+          return null;
+        })
+      : null;
+
+    // 2. Notify platform administrators
     await sendActionableNotificationEmail({
       title,
       message,
-      category: role === "parent" ? "Parent Registration" : "Student Registration",
+      category:
+        role === "parent"
+          ? "Parent Registration"
+          : isTutor
+          ? "Tutor Registration"
+          : "Student Registration",
       priority: "high",
       details: [
         { label: "Name", value: registrantName },
         { label: "Email", value: registrantEmail || "—" },
         { label: "Role", value: role.toUpperCase() },
+        ...(programInterest ? [{ label: "Focus / Programme", value: programInterest }] : []),
       ],
       actionPath,
       actionText,
       notifyPlatformAdmins: true,
       replyTo: registrantEmail || undefined,
+      idempotencyKeyPrefix: `admin_reg_${decoded.uid}`,
     }).catch((err) => console.warn("Registration admin email alert warning:", err));
 
-    return json(200, { ok: true, notified: recipients.length });
+    return json(200, {
+      ok: true,
+      notified: recipients.length,
+      welcomeEmailAccepted: Boolean(welcomeResult?.accepted),
+      welcomeEmailStatus: welcomeResult?.status || null,
+    });
   } catch (error) {
     console.error("Admin registration notification failed:", error);
     return json(500, { error: "Unable to notify administration." });
   }
 };
+

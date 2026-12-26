@@ -18,7 +18,6 @@ import SEO from '../components/ui/SEO';
 import { JaystarblissIcon } from '../components/common/JaystarblissLogo';
 import { useStandalonePWA } from '../utils/pwa';
 import { useToast } from '../contexts/ToastContext';
-import CyberLiquidButton from '../components/portal/CyberLiquidButton';
 import portalWallpaper from '../assets/jdi login bg.png';
 import {
   type ProgramRecord,
@@ -755,6 +754,8 @@ const Register: React.FC = () => {
               fullName: cleanName,
               email: cleanEmail,
             });
+            await sendEmailVerification(cred.user).catch(() => null);
+            await notifyAdminsOfRegistration(cred.user);
           } catch (authErr: any) {
             if (authErr?.code !== 'auth/email-already-in-use') {
               console.warn('Tutor auth account creation notice:', authErr);
@@ -845,338 +846,472 @@ const Register: React.FC = () => {
   };
 
   const currentStep = steps[Math.min(currentStepIndex, steps.length - 1)];
+  const isDark = theme === 'dark';
+
+  const inputBaseClass =
+    'w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 transition-colors focus:outline-none focus:border-slate-900 dark:focus:border-slate-300 focus:ring-2 focus:ring-slate-900/10 dark:focus:ring-white/10';
+  const labelBaseClass =
+    'block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5';
+
+  const roleOptions: Array<{
+    id: RegisterMode;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: 'parent',
+      title: 'I am a parent or guardian',
+      subtitle: 'Enrol your children, follow class schedules, and review reports.',
+      icon: <Users className="w-4 h-4" />,
+    },
+    {
+      id: 'student',
+      title: 'I am an independent student (18+)',
+      subtitle: 'Join coding, robotics, design, or STEM cohorts directly.',
+      icon: <GraduationCap className="w-4 h-4" />,
+    },
+    {
+      id: 'tutor',
+      title: 'I am an instructor applying to teach',
+      subtitle: 'Apply to mentor learners and partner schools across our programmes.',
+      icon: <Award className="w-4 h-4" />,
+    },
+  ];
+
+  const handleRoleContinue = () => {
+    setSlideDirection('forward');
+    setError('');
+    setCurrentStepIndex(1);
+  };
+
+  const progressPercent = Math.round(((currentStepIndex + 1) / steps.length) * 100);
 
   return (
-    <div className={`jdh-portal ${theme === 'dark' ? 'dark' : 'light'}`}>
-      <div className="jdh-portal-bg-viewport" aria-hidden="true">
-        <img src={portalWallpaper} alt="" />
-        <div className="bg-overlay" />
-      </div>
-      
-      <SEO 
-        title="Account Registration | Jaystarbliss Studios" 
-        description="Register for coding programs, software engineering tracks, robotics courses, and academic curricula at Jaystarbliss Studios." 
+    <div
+      className={`min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors duration-200 ${
+        isDark ? 'dark' : ''
+      }`}
+    >
+      <SEO
+        title="Account Registration | Jaystarbliss Studios"
+        description="Register for coding programs, software engineering tracks, robotics courses, and academic curricula at Jaystarbliss Studios."
       />
-      <div className="scanlines" />
-      
-      <div className="card glass-modal-card register-modal-card max-w-xl mx-auto">
-        {/* TOP BRAND HEADER - Clean without 'JAYSTARBLISS' text, logo beside 'Create your account' */}
-        <div className="glass-header text-center pt-3 pb-4">
-          <div className="flex items-center justify-center gap-3 select-none mx-auto mb-2">
-            {isStandalone ? (
-              <span className="inline-flex items-center">
-                <JaystarblissIcon className="w-8 h-8 rounded-xl shrink-0 shadow-md" />
-              </span>
-            ) : (
-              <Link
-                to="/"
-                title="Back to main website"
-                aria-label="Back to main website"
-                className="inline-flex items-center cursor-pointer hover:opacity-85 transition-opacity"
-              >
-                <JaystarblissIcon className="w-8 h-8 rounded-xl shrink-0 shadow-md" />
-              </Link>
-            )}
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-              Create your account
-            </h1>
-          </div>
-          <p className="text-xs text-slate-300 font-medium max-w-md mx-auto">
-            {currentStep.key === 'role' && 'Select your profile below to begin your personalized learning journey.'}
-            {currentStep.key === 'basic' && `Fill in your basic information to set up your ${mode === 'parent' ? 'parent' : mode === 'student' ? 'independent student' : 'instructor'} account.`}
-            {currentStep.key === 'details' && `Select your programmes, curriculum focus, and learning preferences.`}
-            {currentStep.key === 'security' && `Set your secure credentials and finish account creation.`}
-          </p>
-        </div>
 
-        {/* STEP PROGRESS INDICATOR */}
-        {currentStepIndex > 0 && (
-          <div className="px-6 py-2 border-b border-white/10 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBack}
-                className="p-1 rounded-lg bg-white/10 hover:bg-white/20 text-white transition flex items-center gap-1 text-[11px] font-bold"
-              >
-                <ArrowLeft size={13} /> Back
-              </button>
-              <span className="text-[11px] font-bold text-brand-red uppercase tracking-wider">
-                Step 0{currentStepIndex + 1} of 0{steps.length}
+      {/* LEFT PANEL: Clean, Minimalistic Registration Workspace */}
+      <div className="w-full lg:w-[56%] xl:w-[54%] min-h-screen flex flex-col justify-between">
+        {/* Top Minimal Header */}
+        <header className="w-full px-6 sm:px-10 py-6 flex items-center justify-between">
+          {isStandalone ? (
+            <div className="inline-flex items-center gap-2.5 select-none">
+              <JaystarblissIcon className="w-8 h-8 rounded-lg shrink-0" />
+              <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                Jaystarbliss Studios
               </span>
             </div>
-            <span className="text-xs font-semibold text-slate-300">
-              {currentStep.title} ({mode.toUpperCase()})
-            </span>
-          </div>
-        )}
-
-        {/* SELECTED PROGRAMME INTEREST BANNER */}
-        {preselectedProgram && (
-          <div className="mx-6 mt-3 p-3 rounded-xl bg-red-950/55 border border-red-500/35 text-xs flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[10px] font-black uppercase tracking-wider text-red-300">
-                Selected Programme Interest
-              </div>
-              <div className="font-bold text-white truncate">{preselectedProgram.title}</div>
-              {preselectedBreadcrumb && (
-                <div className="text-[10px] text-slate-300 truncate">{preselectedBreadcrumb}</div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setPreselectedProgram(null);
-                setPreselectedBreadcrumb('');
-              }}
-              className="text-[10px] font-bold text-slate-300 hover:text-white underline shrink-0 cursor-pointer"
+          ) : (
+            <Link
+              to="/"
+              title="Back to Jaystarbliss Studios"
+              aria-label="Back to main website"
+              className="inline-flex items-center gap-2.5 hover:opacity-85 transition-opacity"
             >
-              Clear
-            </button>
-          </div>
-        )}
-
-        {/* FEEDBACK BANNERS */}
-        {error && (
-          <div className="mx-6 mt-4 p-3.5 rounded-2xl bg-red-950/80 border border-red-500/50 text-red-200 text-xs flex items-center gap-2.5 animate-in fade-in">
-            <AlertCircle size={16} className="text-red-400 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-        {success && (
-          <div className="mx-6 mt-4 p-3.5 rounded-2xl bg-emerald-950/80 border border-emerald-500/50 text-emerald-200 text-xs flex items-center gap-2.5 animate-in fade-in">
-            <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-            <span>{success}</span>
-          </div>
-        )}
-
-        {/* INTERACTIVE FORM BODY */}
-        <div className="p-6">
-          {/* STEP 1: INTERACTIVE ROLE SELECTION */}
-          {currentStep.key === 'role' && (
-            <div className="space-y-3 animate-in fade-in slide-in-from-right duration-300">
-              <div className="text-center mb-4">
-                <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400">
-                  Step 1 • Choose Your Role
-                </span>
-                <h2 className="text-lg font-bold text-white mt-1">
-                  How will you be using the portal?
-                </h2>
-              </div>
-
-              {/* Parent Card */}
-              <button
-                type="button"
-                onClick={() => handleSelectRole('parent')}
-                className="w-full text-left p-4 sm:p-4.5 rounded-2xl border border-white/15 bg-white/5 hover:bg-white/10 hover:border-brand-red transition-all group relative overflow-hidden flex items-center justify-between gap-4 shadow-sm"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-red-500/20 text-brand-red border border-red-500/30 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                    <Users size={22} />
-                  </div>
-                  <h3 className="font-bold text-sm sm:text-base text-white group-hover:text-red-400 transition-colors">
-                    Parent or guardian account
-                  </h3>
-                </div>
-                <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center text-slate-300 group-hover:bg-brand-red group-hover:text-white transition-all shrink-0">
-                  <ArrowRight size={15} />
-                </div>
-              </button>
-
-              {/* Student Card */}
-              <button
-                type="button"
-                onClick={() => handleSelectRole('student')}
-                className="w-full text-left p-4 sm:p-4.5 rounded-2xl border border-white/15 bg-white/5 hover:bg-white/10 hover:border-brand-red transition-all group relative overflow-hidden flex items-center justify-between gap-4 shadow-sm"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-blue-500/20 text-blue-400 border border-blue-500/30 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                    <GraduationCap size={22} />
-                  </div>
-                  <h3 className="font-bold text-sm sm:text-base text-white group-hover:text-blue-400 transition-colors">
-                    Independent student
-                  </h3>
-                </div>
-                <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center text-slate-300 group-hover:bg-brand-red group-hover:text-white transition-all shrink-0">
-                  <ArrowRight size={15} />
-                </div>
-              </button>
-
-              {/* Tutor Card */}
-              <button
-                type="button"
-                onClick={() => handleSelectRole('tutor')}
-                className="w-full text-left p-4 sm:p-4.5 rounded-2xl border border-white/15 bg-white/5 hover:bg-white/10 hover:border-brand-red transition-all group relative overflow-hidden flex items-center justify-between gap-4 shadow-sm"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-11 h-11 rounded-xl bg-purple-500/20 text-purple-400 border border-purple-500/30 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                    <Award size={22} />
-                  </div>
-                  <h3 className="font-bold text-sm sm:text-base text-white group-hover:text-purple-400 transition-colors">
-                    Tutor application
-                  </h3>
-                </div>
-                <div className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center text-slate-300 group-hover:bg-brand-red group-hover:text-white transition-all shrink-0">
-                  <ArrowRight size={15} />
-                </div>
-              </button>
-            </div>
+              <JaystarblissIcon className="w-8 h-8 rounded-lg shrink-0" />
+              <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                Jaystarbliss Studios
+              </span>
+            </Link>
           )}
 
-          {/* STEP 2: BASIC INFO (NAME, EMAIL, PHONE, DOB) */}
-          {currentStep.key === 'basic' && (
-            <div className={`space-y-4 animate-in fade-in ${slideDirection === 'forward' ? 'slide-in-from-right' : 'slide-in-from-left'} duration-300`}>
-              <div className="mb-2">
-                <h2 className="text-base font-bold text-white">Basic Information</h2>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Enter your official name and contact information.
-                </p>
-              </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${isDark ? 'light' : 'dark'} theme`}
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <Link
+              to="/portal"
+              className="text-xs sm:text-sm font-medium text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white transition-colors"
+            >
+              Sign in
+            </Link>
+          </div>
+        </header>
 
-              <div className="field">
-                <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                  {mode === 'parent' ? 'Parent / Guardian Full Name' : mode === 'student' ? 'Student Full Name' : 'Instructor Full Name'}
-                </label>
-                <div className="input-wrap relative flex items-center">
-                  <span className="input-icon absolute left-3 text-slate-400"><User size={15} /></span>
-                  <input 
-                    type="text" 
-                    required 
-                    value={fullName} 
-                    onChange={e => {
-                      const val = e.target.value;
-                      setFullName(val);
-                      if (!usernameEdited) {
-                        setUsername(normalizeUsername(val));
-                      }
-                    }} 
-                    placeholder="e.g. Adebayo Ogunlesi" 
-                    className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
+        {/* Main Centered Form Content */}
+        <main className="flex-1 flex flex-col justify-center px-6 sm:px-10 py-6 sm:py-10">
+          <div className="w-full max-w-[460px] mx-auto">
+            {/* Minimal Step Progress */}
+            {currentStepIndex > 0 && (
+              <div className="mb-8">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-2.5">
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back
+                  </button>
+                  <span className="tabular-nums font-medium">
+                    Step {currentStepIndex + 1} of {steps.length} &middot; {currentStep.title}
+                  </span>
+                </div>
+                <div className="h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#B91C1C] transition-all duration-300 rounded-full"
+                    style={{ width: `${progressPercent}%` }}
                   />
                 </div>
               </div>
+            )}
 
-              <div className="field">
-                <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                  Unique Portal Username
-                </label>
-                <div className="input-wrap relative flex items-center">
-                  <span className="input-icon absolute left-3 text-slate-400 font-mono text-xs font-bold">@</span>
-                  <input 
-                    type="text" 
-                    required 
-                    value={username} 
-                    onChange={e => {
-                      setUsernameEdited(true);
-                      setUsername(normalizeUsername(e.target.value));
-                    }} 
-                    placeholder="e.g. adebayo_ogunlesi" 
-                    className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm font-mono text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                  />
-                </div>
-                <span className="text-[10px] text-slate-400 mt-1 block">
-                  Must be unique across the entire portal. Lowercase letters, numbers, dots, and underscores.
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="field">
-                  <label className="text-xs font-bold text-slate-300 block mb-1.5">Email Address</label>
-                  <div className="input-wrap relative flex items-center">
-                    <span className="input-icon absolute left-3 text-slate-400"><Mail size={15} /></span>
-                    <input 
-                      type="email" 
-                      required 
-                      value={email} 
-                      onChange={e => {
-                        const val = e.target.value;
-                        setEmail(val);
-                        if (!usernameEdited && !fullName.trim() && val.includes('@')) {
-                          setUsername(normalizeUsername(val.split('@')[0]));
-                        }
-                      }} 
-                      placeholder="you@example.com" 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                    />
+            {/* Selected Programme Interest Strip */}
+            {preselectedProgram && (
+              <div className="mb-6 flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <BookOpen className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Applying for programme
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {preselectedProgram.title}
+                    </p>
+                    {preselectedBreadcrumb && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {preselectedBreadcrumb}
+                      </p>
+                    )}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreselectedProgram(null);
+                    setPreselectedBreadcrumb('');
+                  }}
+                  className="text-xs font-medium text-slate-400 hover:text-slate-800 dark:hover:text-white underline shrink-0 cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
 
-                <div className="field">
-                  <label className="text-xs font-bold text-slate-300 block mb-1.5">Phone Number</label>
-                  <div className="input-wrap relative flex items-center">
-                    <span className="input-icon absolute left-3 text-slate-400"><Phone size={15} /></span>
-                    <input 
-                      type="tel" 
-                      required 
-                      value={phone} 
-                      onChange={e => setPhone(e.target.value)} 
-                      placeholder="+234 800 000 0000" 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                    />
+            {/* Feedback Banners */}
+            {error && (
+              <div
+                role="alert"
+                className="mb-6 flex items-start gap-2.5 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-xs sm:text-sm text-red-700 dark:text-red-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
+              </div>
+            )}
+
+            {success && (
+              <div
+                role="status"
+                className="mb-6 flex items-start gap-2.5 px-4 py-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 text-xs sm:text-sm text-emerald-800 dark:text-emerald-200"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="leading-relaxed">{success}</span>
+              </div>
+            )}
+
+            {/* ── STEP 1: ROLE SELECTION ── */}
+            {currentStep.key === 'role' && (
+              <div key={`step-role-${slideDirection}`}>
+                <div className="text-center mb-8">
+                  <div className="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 mb-5">
+                    <JaystarblissIcon className="w-6 h-6 rounded-md" />
                   </div>
+                  <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-slate-950 dark:text-white leading-tight">
+                    What brings you to Jaystarbliss?
+                  </h1>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+                    Select the account type that best fits your journey.
+                  </p>
+                </div>
+
+                <div className="space-y-3" role="radiogroup" aria-label="Account type">
+                  {roleOptions.map((opt) => {
+                    const selected = mode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          setMode(opt.id);
+                          setError('');
+                        }}
+                        onDoubleClick={() => handleSelectRole(opt.id)}
+                        className={`w-full text-left flex items-start gap-3.5 px-4 py-3.5 rounded-xl border transition-all cursor-pointer ${
+                          selected
+                            ? 'border-slate-950 dark:border-white bg-slate-50/70 dark:bg-slate-900/80 ring-1 ring-slate-950/10 dark:ring-white/10'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-transparent hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                            selected
+                              ? 'border-[#B91C1C] bg-[#B91C1C]'
+                              : 'border-slate-300 dark:border-slate-600'
+                          }`}
+                        >
+                          {selected && <span className="h-2 w-2 rounded-full bg-white" />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-sm font-semibold text-slate-900 dark:text-white">
+                            {opt.title}
+                          </span>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                            {opt.subtitle}
+                          </p>
+                        </div>
+                        <span
+                          className={`mt-0.5 shrink-0 ${
+                            selected ? 'text-[#B91C1C]' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {opt.icon}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-7">
+                  <button
+                    type="button"
+                    onClick={handleRoleContinue}
+                    className="w-full py-3.5 px-6 rounded-full bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    Continue
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="mt-6 text-center space-y-2">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Already have a portal account?{' '}
+                    <Link
+                      to="/portal"
+                      className="font-semibold text-slate-900 dark:text-white underline underline-offset-4 hover:text-[#B91C1C]"
+                    >
+                      Sign in
+                    </Link>
+                  </p>
+                  <p className="text-xs text-slate-400 dark:text-slate-500">
+                    Partnering as a school?{' '}
+                    <Link
+                      to="/contact"
+                      className="font-medium text-slate-600 dark:text-slate-300 hover:underline underline-offset-4"
+                    >
+                      Contact institutional admissions
+                    </Link>
+                  </p>
                 </div>
               </div>
+            )}
 
-              {mode === 'student' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Date of Birth
+            {/* ── STEP 2: BASIC INFO ── */}
+            {currentStep.key === 'basic' && (
+              <div key={`step-basic-${slideDirection}`} className="space-y-5">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+                    {mode === 'parent'
+                      ? 'Parent or guardian details'
+                      : mode === 'student'
+                      ? 'Tell us about yourself'
+                      : 'Instructor profile details'}
+                  </h1>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    {mode === 'parent'
+                      ? 'We will send your welcome email and portal verification here.'
+                      : mode === 'student'
+                      ? 'Independent student accounts require learners to be 18 or older.'
+                      : 'Share your contact details to begin your faculty application.'}
+                  </p>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <label htmlFor="reg-fullname" className={labelBaseClass}>
+                      {mode === 'parent'
+                        ? 'Parent / Guardian full name'
+                        : mode === 'student'
+                        ? 'Student full name'
+                        : 'Instructor full name'}
                     </label>
-                    <div className="input-wrap relative flex items-center">
-                      <span className="input-icon absolute left-3 text-slate-400"><Calendar size={15} /></span>
-                      <input 
-                        type="date" 
-                        required 
-                        value={dateOfBirth} 
-                        max={new Date().toISOString().split('T')[0]}
-                        onChange={e => setDateOfBirth(e.target.value)} 
-                        className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red dark:[color-scheme:dark]"
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="reg-fullname"
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFullName(val);
+                          if (!usernameEdited) {
+                            setUsername(normalizeUsername(val));
+                          }
+                        }}
+                        placeholder="e.g. Adebayo Ogunlesi"
+                        className={`${inputBaseClass} pl-10`}
                       />
                     </div>
                   </div>
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Parent / Guardian Phone (Optional)
+
+                  <div>
+                    <label htmlFor="reg-username" className={labelBaseClass}>
+                      Unique portal username
                     </label>
-                    <div className="input-wrap relative flex items-center">
-                      <span className="input-icon absolute left-3 text-slate-400"><Phone size={15} /></span>
-                      <input 
-                        type="tel" 
-                        value={parentPhone} 
-                        onChange={e => setParentPhone(e.target.value)} 
-                        placeholder="+234 800 000 0000" 
-                        className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
+                    <div className="relative">
+                      <span className="text-xs font-semibold text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                        @
+                      </span>
+                      <input
+                        id="reg-username"
+                        type="text"
+                        required
+                        value={username}
+                        onChange={(e) => {
+                          setUsernameEdited(true);
+                          setUsername(normalizeUsername(e.target.value));
+                        }}
+                        placeholder="adebayo_ogunlesi"
+                        className={`${inputBaseClass} pl-8 font-mono text-xs sm:text-sm`}
                       />
                     </div>
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                      Lowercase letters, numbers, dots, and underscores.
+                    </p>
                   </div>
-                </div>
-              )}
 
-              {mode === 'tutor' && (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div className="field">
-                      <label className="text-xs font-bold text-slate-300 block mb-1.5">City / Location</label>
-                      <div className="input-wrap relative flex items-center">
-                        <span className="input-icon absolute left-3 text-slate-400"><MapPin size={15} /></span>
-                        <input 
-                          type="text" 
-                          value={location} 
-                          onChange={e => setLocation(e.target.value)} 
-                          placeholder="e.g. Lagos, Abuja, or Remote" 
-                          className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label htmlFor="reg-email" className={labelBaseClass}>
+                        Email address
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="reg-email"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEmail(val);
+                            if (!usernameEdited && !fullName.trim() && val.includes('@')) {
+                              setUsername(normalizeUsername(val.split('@')[0]));
+                            }
+                          }}
+                          placeholder="you@example.com"
+                          className={`${inputBaseClass} pl-10`}
                         />
                       </div>
                     </div>
 
-                    <div className="field">
-                      <label className="text-xs font-bold text-slate-300 block mb-1.5">Teaching Experience</label>
-                      <div className="input-wrap relative flex items-center">
-                        <span className="input-icon absolute left-3 text-slate-400"><Clock size={15} /></span>
-                        <select 
-                          value={experienceYears} 
-                          onChange={e => setExperienceYears(e.target.value)}
-                          className="w-full bg-slate-900 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-brand-red"
+                    <div>
+                      <label htmlFor="reg-phone" className={labelBaseClass}>
+                        Phone / WhatsApp
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="reg-phone"
+                          type="tel"
+                          required
+                          value={phone}
+                          onChange={(e) => setPhone(e.target.value)}
+                          placeholder="+234 800 000 0000"
+                          className={`${inputBaseClass} pl-10`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {mode === 'student' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div>
+                        <label htmlFor="reg-dob" className={labelBaseClass}>
+                          Date of birth (18+ required)
+                        </label>
+                        <div className="relative">
+                          <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="reg-dob"
+                            type="date"
+                            required
+                            max={new Date().toISOString().split('T')[0]}
+                            value={dateOfBirth}
+                            onChange={(e) => setDateOfBirth(e.target.value)}
+                            className={`${inputBaseClass} pl-10`}
+                          />
+                        </div>
+                        {dateOfBirth && calculateAge(dateOfBirth) < 18 && (
+                          <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                            Under 18 learners must be registered via a Parent account.
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label htmlFor="reg-guardian-phone" className={labelBaseClass}>
+                          Emergency phone (optional)
+                        </label>
+                        <div className="relative">
+                          <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="reg-guardian-phone"
+                            type="tel"
+                            value={parentPhone}
+                            onChange={(e) => setParentPhone(e.target.value)}
+                            placeholder="+234 800 000 0000"
+                            className={`${inputBaseClass} pl-10`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {mode === 'tutor' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                      <div>
+                        <label htmlFor="reg-location" className={labelBaseClass}>
+                          City / Location
+                        </label>
+                        <div className="relative">
+                          <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="reg-location"
+                            type="text"
+                            value={location}
+                            onChange={(e) => setLocation(e.target.value)}
+                            placeholder="e.g. Lagos, Abuja, or Remote"
+                            className={`${inputBaseClass} pl-10`}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="reg-exp" className={labelBaseClass}>
+                          Teaching experience
+                        </label>
+                        <select
+                          id="reg-exp"
+                          value={experienceYears}
+                          onChange={(e) => setExperienceYears(e.target.value)}
+                          className={inputBaseClass}
                         >
                           <option value="Less than 1 Year">Less than 1 Year</option>
                           <option value="1–3 Years">1–3 Years</option>
@@ -1185,617 +1320,614 @@ const Register: React.FC = () => {
                         </select>
                       </div>
                     </div>
-                  </div>
-                </>
-              )}
+                  )}
+                </div>
 
-              {/* Continue Button */}
-              <div className="pt-3">
-                <button
-                  type="button"
-                  disabled={checkingUsername}
-                  onClick={() => void handleNext()}
-                  className="w-full inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-brand-red text-white text-xs font-black uppercase tracking-wider hover:bg-red-700 shadow-md transition-all disabled:opacity-50"
-                >
-                  {checkingUsername ? 'Verifying Username Availability…' : <>Continue to Step 03 <ArrowRight size={14} /></>}
-                </button>
+                <div className="pt-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleNext()}
+                    disabled={checkingUsername}
+                    className="w-full py-3.5 px-6 rounded-full bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {checkingUsername ? 'Checking username...' : 'Continue'}
+                    {!checkingUsername && <ArrowRight className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* STEP 3: DETAILS (STUDENT & TUTOR CUSTOMIZATION) */}
-          {currentStep.key === 'details' && (
-            <div className={`space-y-4 animate-in fade-in ${slideDirection === 'forward' ? 'slide-in-from-right' : 'slide-in-from-left'} duration-300`}>
-              {/* STUDENT DETAILS */}
-              {mode === 'student' && (
-                <>
-                  <div className="mb-2">
-                    <h2 className="text-base font-bold text-white">Academic Stage &amp; Learning Goals</h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Select your current educational level, desired programmes, and primary learning goal.
-                    </p>
-                  </div>
+            {/* ── STEP 3: PROGRAMMES / SPECIALIZATION ── */}
+            {currentStep.key === 'details' && (
+              <div key={`step-details-${slideDirection}`} className="space-y-5">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+                    {mode === 'student'
+                      ? 'Academic stage & programmes'
+                      : 'Specialization & availability'}
+                  </h1>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    {mode === 'student'
+                      ? 'Select your educational level and the programmes you want to master.'
+                      : 'Choose the tracks you teach along with your schedule and rate.'}
+                  </p>
+                </div>
 
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Educational Level
+                {mode === 'student' && (
+                  <div>
+                    <label htmlFor="reg-level" className={labelBaseClass}>
+                      Educational level
                     </label>
-                    <div className="input-wrap relative flex items-center">
-                      <span className="input-icon absolute left-3 text-slate-400"><BookOpen size={15} /></span>
-                      <select 
-                        value={studentClass} 
-                        onChange={e => setStudentClass(e.target.value)}
-                        className="w-full bg-slate-900 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-brand-red"
-                      >
-                        {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map(level => (
-                          <option key={level} value={level}>{level}</option>
-                        ))}
-                      </select>
-                    </div>
+                    <select
+                      id="reg-level"
+                      value={studentClass}
+                      onChange={(e) => setStudentClass(e.target.value)}
+                      className={inputBaseClass}
+                    >
+                      {INDEPENDENT_STUDENT_EDUCATION_LEVELS.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl}
+                        </option>
+                      ))}
+                    </select>
                   </div>
+                )}
 
-                  <div className="field">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-bold text-slate-300 block">
-                        Select Programmes You Would Like to Master
-                      </label>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        {selectedCategories.length} {selectedCategories.length === 1 ? 'programme' : 'programmes'}
-                      </span>
-                    </div>
+                {mode === 'tutor' && (
+                  <div>
+                    <label htmlFor="reg-qualification" className={labelBaseClass}>
+                      Academic qualification
+                    </label>
+                    <select
+                      id="reg-qualification"
+                      value={qualification}
+                      onChange={(e) => setQualification(e.target.value)}
+                      className={inputBaseClass}
+                    >
+                      {QUALIFICATIONS.map((q) => (
+                        <option key={q} value={q}>
+                          {q}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-                    {/* Equal 4-category programme selector */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
-                        const isCatSelected = selectedCategories.includes(cat.id);
-                        return (
+                {/* Clean Grouped Programme List */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className={labelBaseClass}>
+                      {mode === 'student'
+                        ? 'Select programmes'
+                        : 'Programmes & tracks you teach'}
+                    </span>
+                    <span className="text-[11px] tabular-nums text-slate-400">
+                      {selectedCategories.length} selected
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
+                      const isSelected = selectedCategories.includes(cat.id);
+                      return (
+                        <div key={cat.id} className="bg-white dark:bg-slate-900/50">
                           <button
-                            key={cat.id}
                             type="button"
                             onClick={() => handleCategoryToggle(cat.id)}
-                            className={`text-left p-3 rounded-xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
-                              isCatSelected
-                                ? 'bg-brand-red/20 border-brand-red text-white shadow-xs'
-                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                            }`}
+                            className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
                           >
                             <div className="min-w-0">
-                              <span className="block text-xs font-bold">{cat.label}</span>
-                              <span className="block text-[10px] text-slate-300/80 leading-snug mt-0.5">
+                              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                                {cat.label}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                                 {cat.tagline}
-                              </span>
+                              </div>
                             </div>
-                            {isCatSelected && <CheckCircle2 size={15} className="shrink-0 text-emerald-400 mt-0.5" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Focused sub-tracks inside chosen programmes */}
-                    {selectedCategories.length > 0 && (
-                      <div className="mt-3 space-y-2.5 max-h-44 overflow-y-auto pr-1">
-                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id)).map((cat) => (
-                          <div key={cat.id} className="space-y-1.5">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                              {cat.label} Focus Areas (Optional)
+                            <span
+                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                                isSelected
+                                  ? 'border-[#B91C1C] bg-[#B91C1C] text-white'
+                                  : 'border-slate-300 dark:border-slate-600'
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3.5 h-3.5" />}
                             </span>
-                            <div className="subject-grid">
-                              {cat.tracks.map((subj) => {
-                                const selected = selectedSubjects.includes(subj);
+                          </button>
+
+                          {isSelected && (
+                            <div className="px-4 pb-3.5 pt-2 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap gap-1.5 border-t border-slate-100 dark:border-slate-800/80">
+                              {cat.tracks.map((track) => {
+                                const active = selectedSubjects.includes(track);
                                 return (
                                   <button
-                                    key={subj}
+                                    key={track}
                                     type="button"
-                                    onClick={() => handleSubjectToggle(subj)}
-                                    className={`subject-chip ${selected ? 'selected' : ''}`}
+                                    onClick={() => handleSubjectToggle(track)}
+                                    className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white'
+                                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                                    }`}
                                   >
-                                    <span>{subj}</span>
-                                    {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
+                                    {track}
                                   </button>
                                 );
                               })}
                             </div>
-                          </div>
-                        ))}
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {mode === 'student' && (
+                  <div className="space-y-2">
+                    <label htmlFor="reg-goals" className={labelBaseClass}>
+                      Primary learning goal (optional)
+                    </label>
+                    <textarea
+                      id="reg-goals"
+                      rows={2}
+                      value={studentGoals}
+                      onChange={(e) => setStudentGoals(e.target.value)}
+                      placeholder={goalGuidance.placeholder}
+                      className={inputBaseClass}
+                    />
+                    {goalGuidance.suggestedGoals.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {goalGuidance.suggestedGoals.map((goal) => {
+                          const isChosen = studentGoals.trim() === goal;
+                          return (
+                            <button
+                              key={goal}
+                              type="button"
+                              onClick={() => setStudentGoals(goal)}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer text-left ${
+                                isChosen
+                                  ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white'
+                                  : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400'
+                              }`}
+                            >
+                              {goal}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {mode === 'tutor' && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="reg-days" className={labelBaseClass}>
+                          Weekly availability
+                        </label>
+                        <select
+                          id="reg-days"
+                          value={daysPerWeek}
+                          onChange={(e) => setDaysPerWeek(e.target.value)}
+                          className={inputBaseClass}
+                        >
+                          {DAYS_OPTIONS.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="reg-timeslot" className={labelBaseClass}>
+                          Preferred time slot
+                        </label>
+                        <div className="relative">
+                          <Clock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <select
+                            id="reg-timeslot"
+                            value={timeSlot}
+                            onChange={(e) => setTimeSlot(e.target.value)}
+                            className={`${inputBaseClass} pl-10`}
+                          >
+                            {TIME_SLOTS.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label htmlFor="reg-salary" className={labelBaseClass}>
+                          Expected monthly / hourly rate
+                        </label>
+                        <input
+                          id="reg-salary"
+                          type="text"
+                          required
+                          value={expectedSalary}
+                          onChange={(e) => setExpectedSalary(e.target.value)}
+                          placeholder="e.g. ₦150,000 / month"
+                          className={inputBaseClass}
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="reg-cv" className={labelBaseClass}>
+                          CV / Portfolio link (optional)
+                        </label>
+                        <input
+                          id="reg-cv"
+                          type="url"
+                          value={cvUrl}
+                          onChange={(e) => setCvUrl(e.target.value)}
+                          placeholder="https://..."
+                          className={inputBaseClass}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label htmlFor="reg-bio" className={labelBaseClass}>
+                        Short teaching bio (optional)
+                      </label>
+                      <textarea
+                        id="reg-bio"
+                        rows={2}
+                        value={tutorBio}
+                        onChange={(e) => setTutorBio(e.target.value)}
+                        placeholder="Summarize your teaching background or notable projects..."
+                        className={inputBaseClass}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleNext()}
+                    className="w-full py-3.5 px-6 rounded-full bg-slate-950 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-200 text-white dark:text-slate-950 text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    Continue to security
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ── STEP 4: PASSWORD, CONSENT & FINISH ── */}
+            {currentStep.key === 'security' && (
+              <div key={`step-security-${slideDirection}`} className="space-y-5">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+                    {mode === 'tutor' ? 'Review & set password' : 'Secure your account'}
+                  </h1>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    Create a strong password and confirm our terms to finish registration.
+                  </p>
+                </div>
+
+                {/* Quiet Profile Review Strip */}
+                <div className="px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs grid grid-cols-2 gap-y-2 gap-x-4">
+                  <div>
+                    <span className="block text-[11px] text-slate-400">Name</span>
+                    <span className="font-semibold text-slate-900 dark:text-white">{fullName}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] text-slate-400">Username</span>
+                    <span className="font-mono font-semibold text-slate-900 dark:text-white">@{username}</span>
+                  </div>
+                  <div className="truncate">
+                    <span className="block text-[11px] text-slate-400">Email</span>
+                    <span className="font-medium text-slate-700 dark:text-slate-200">{email}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] text-slate-400">Role</span>
+                    <span className="font-semibold uppercase text-[#B91C1C]">{mode}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  <div>
+                    <label htmlFor="reg-password" className={labelBaseClass}>
+                      Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="reg-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="At least 8 characters"
+                        className={`${inputBaseClass} pl-10 pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+
+                    {password.length > 0 && (
+                      <div className="mt-2">
+                        <div className="flex gap-1.5 h-1">
+                          {[0, 1, 2, 3].map((idx) => (
+                            <div
+                              key={idx}
+                              className="flex-1 rounded-full transition-colors"
+                              style={{
+                                backgroundColor:
+                                  idx < pwScore
+                                    ? pwColors[Math.max(0, pwScore - 1)]
+                                    : isDark
+                                    ? '#1e293b'
+                                    : '#e2e8f0',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                          Strength:{' '}
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            {pwLabels[Math.max(0, pwScore - 1)]}
+                          </span>
+                        </p>
                       </div>
                     )}
                   </div>
 
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      What is your primary goal?
+                  <div>
+                    <label htmlFor="reg-confirm-password" className={labelBaseClass}>
+                      Confirm password
                     </label>
-                    <textarea 
-                      rows={2} 
-                      value={studentGoals} 
-                      onChange={e => setStudentGoals(e.target.value)} 
-                      placeholder={goalGuidance.placeholder} 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl p-3 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                    />
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {goalGuidance.suggestedGoals.map((goal) => {
-                        const isChosen = studentGoals.trim() === goal;
-                        return (
-                          <button
-                            key={goal}
-                            type="button"
-                            onClick={() => setStudentGoals(goal)}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition-colors cursor-pointer text-left ${
-                              isChosen
-                                ? 'bg-brand-red/25 border-brand-red text-white'
-                                : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10 hover:text-white'
-                            }`}
-                          >
-                            {goal}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {/* TUTOR DETAILS */}
-              {mode === 'tutor' && (
-                <>
-                  <div className="mb-2">
-                    <h2 className="text-base font-bold text-white">Teaching Specialization &amp; Availability</h2>
-                    <p className="text-xs text-slate-300 mt-0.5">
-                      Select the programmes and tracks you can teach along with your weekly availability.
-                    </p>
-                  </div>
-
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">Academic Qualification</label>
-                    <div className="input-wrap relative flex items-center">
-                      <span className="input-icon absolute left-3 text-slate-400"><Award size={15} /></span>
-                      <select 
-                        value={qualification} 
-                        onChange={e => setQualification(e.target.value)}
-                        className="w-full bg-slate-900 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-brand-red"
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="reg-confirm-password"
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your password"
+                        className={`${inputBaseClass} pl-10 pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        aria-label={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                       >
-                        {QUALIFICATIONS.map(q => (
-                          <option key={q} value={q}>{q}</option>
-                        ))}
-                      </select>
+                        {showConfirmPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
                     </div>
                   </div>
+                </div>
 
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">
-                      Programmes &amp; Tracks You Teach
+                {/* Clean Consent Checkboxes */}
+                <div className="pt-3 space-y-3 border-t border-slate-200 dark:border-slate-800">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={agreeTerms}
+                      onChange={(e) => setAgreeTerms(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-[#B91C1C]"
+                    />
+                    <span className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      I have read and agree to the{' '}
+                      <Link to="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-medium underline text-slate-900 dark:text-white">
+                        Terms of Service
+                      </Link>
+                      ,{' '}
+                      <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-medium underline text-slate-900 dark:text-white">
+                        Privacy Policy
+                      </Link>
+                      , and{' '}
+                      <Link to="/refund-policy" target="_blank" rel="noopener noreferrer" className="font-medium underline text-slate-900 dark:text-white">
+                        Refund Policy
+                      </Link>{' '}
+                      (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          setShowTermsModal(true);
+                        }}
+                        className="text-slate-500 hover:text-slate-900 dark:hover:text-white underline cursor-pointer"
+                      >
+                        summary
+                      </button>
+                      ).
+                    </span>
+                  </label>
+
+                  {mode === 'parent' && (
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={guardianAuthorityAttested}
+                        onChange={(e) => setGuardianAuthorityAttested(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-[#B91C1C]"
+                      />
+                      <span className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        I confirm that I am the parent or legally authorised guardian of any minor child I enrol under this account.
+                      </span>
                     </label>
-                    <div className="grid grid-cols-2 gap-2 mb-2">
-                      {REGISTRATION_PROGRAM_CATEGORIES.map((cat) => {
-                        const isCatSelected = selectedCategories.includes(cat.id);
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => handleCategoryToggle(cat.id)}
-                            className={`text-left px-3 py-2 rounded-xl border text-xs font-bold transition-all flex items-center justify-between gap-2 cursor-pointer ${
-                              isCatSelected
-                                ? 'bg-brand-red/20 border-brand-red text-white'
-                                : 'bg-white/5 border-white/15 text-slate-200 hover:bg-white/10'
-                            }`}
-                          >
-                            <span>{cat.label}</span>
-                            {isCatSelected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {selectedCategories.length > 0 && (
-                      <div className="subject-grid max-h-36 overflow-y-auto pr-1">
-                        {REGISTRATION_PROGRAM_CATEGORIES.filter((c) => selectedCategories.includes(c.id))
-                          .flatMap((c) => c.tracks)
-                          .map((subj) => {
-                            const selected = selectedSubjects.includes(subj);
-                            return (
-                              <button
-                                key={subj}
-                                type="button"
-                                onClick={() => handleSubjectToggle(subj)}
-                                className={`subject-chip ${selected ? 'selected' : ''}`}
-                              >
-                                <span>{subj}</span>
-                                {selected && <CheckCircle2 size={13} className="shrink-0 text-emerald-400" />}
-                              </button>
-                            );
-                          })}
-                      </div>
+                  )}
+
+                  {(mode === 'parent' || mode === 'student') && (
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={studentMediaOptIn}
+                        onChange={(e) => setStudentMediaOptIn(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-[#B91C1C]"
+                      />
+                      <span className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                        Optional: Allow approved student showcase projects to be featured publicly (revocable anytime).
+                      </span>
+                    </label>
+                  )}
+
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-700 accent-[#B91C1C]"
+                    />
+                    <span className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Optional: Send me programme openings and newsletter updates from Jaystarbliss Studios.
+                    </span>
+                  </label>
+                </div>
+
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={handleSubmit}
+                    disabled={loading}
+                    className="w-full py-3.5 px-6 rounded-full bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <span>Creating your account...</span>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>
+                          {mode === 'parent'
+                            ? 'Create Parent Account'
+                            : mode === 'student'
+                            ? 'Create Student Account'
+                            : 'Submit Instructor Application'}
+                        </span>
+                      </>
                     )}
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="field">
-                      <label className="text-xs font-bold text-slate-300 block mb-1.5">Availability</label>
-                      <select 
-                        value={daysPerWeek} 
-                        onChange={e => setDaysPerWeek(e.target.value)}
-                        className="w-full bg-slate-900 border border-white/20 rounded-xl p-2.5 text-xs text-white focus:outline-none focus:border-brand-red"
-                      >
-                        {DAYS_OPTIONS.map(d => (
-                          <option key={d} value={d}>{d}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="field">
-                      <label className="text-xs font-bold text-slate-300 block mb-1.5">Expected Monthly / Hourly Rate</label>
-                      <input 
-                        type="text" 
-                        required 
-                        value={expectedSalary} 
-                        onChange={e => setExpectedSalary(e.target.value)} 
-                        placeholder="e.g. ₦150,000 / month" 
-                        className="w-full bg-white/10 border border-white/20 rounded-xl p-2.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label className="text-xs font-bold text-slate-300 block mb-1.5">CV / Portfolio Link (Optional)</label>
-                    <input 
-                      type="url" 
-                      value={cvUrl} 
-                      onChange={e => setCvUrl(e.target.value)} 
-                      placeholder="https://linkedin.com/in/... or Google Drive URL" 
-                      className="w-full bg-white/10 border border-white/20 rounded-xl p-2.5 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* Continue to Step 4 */}
-              <div className="pt-3">
-                <button
-                  type="button"
-                  onClick={handleNext}
-                  className="w-full inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-brand-red text-white text-xs font-black uppercase tracking-wider hover:bg-red-700 shadow-md transition-all"
-                >
-                  Continue to Step 04 <ArrowRight size={14} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 4: SECURITY & FINAL ACCOUNT CREATION */}
-          {currentStep.key === 'security' && (
-            <div className={`space-y-4 animate-in fade-in ${slideDirection === 'forward' ? 'slide-in-from-right' : 'slide-in-from-left'} duration-300`}>
-              <div className="mb-2">
-                <h2 className="text-base font-bold text-white">
-                  {mode === 'tutor' ? 'Review & Set Password' : 'Set Portal Password'}
-                </h2>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Create a strong password for your secure portal access.
-                </p>
-              </div>
-
-              {/* Account Summary review box */}
-              <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 text-xs">
-                <div className="flex items-center justify-between pb-2 border-b border-white/10 mb-2 font-mono text-[10px] uppercase text-slate-400">
-                  <span>Profile Overview</span>
-                  <span className="text-brand-red font-bold">{mode.toUpperCase()}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Name</span>
-                    <strong className="text-white">{fullName}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Username</span>
-                    <strong className="text-emerald-400 font-mono">@{username}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Email</span>
-                    <strong className="text-white truncate block">{email}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px]">Phone</span>
-                    <strong className="text-white">{phone}</strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Confirm Unique Username when setting password */}
-              <div className="field">
-                <label className="text-xs font-bold text-slate-300 block mb-1.5">Confirm Unique Username</label>
-                <div className="input-wrap relative flex items-center">
-                  <span className="input-icon absolute left-3 text-slate-400 font-mono text-xs font-bold">@</span>
-                  <input 
-                    type="text" 
-                    required 
-                    value={username} 
-                    onChange={e => {
-                      setUsernameEdited(true);
-                      setUsername(normalizeUsername(e.target.value));
-                    }} 
-                    placeholder="Choose a unique username" 
-                    className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-3 py-2.5 text-sm font-mono text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                  />
-                </div>
-              </div>
-
-              {/* Password Fields */}
-              <div className="field">
-                <label className="text-xs font-bold text-slate-300 block mb-1.5">Create Password</label>
-                <div className="input-wrap relative flex items-center">
-                  <span className="input-icon absolute left-3 text-slate-400"><Lock size={15} /></span>
-                  <input 
-                    type={showPassword ? 'text' : 'password'} 
-                    required 
-                    value={password} 
-                    onChange={e => setPassword(e.target.value)} 
-                    placeholder="At least 8 characters" 
-                    className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-10 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                  />
-                  <button 
-                    type="button" 
-                    className="absolute right-3 text-slate-400 hover:text-white" 
-                    onClick={() => setShowPassword(v => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-                {password && (
-                  <div className="pw-strength-wrap mt-2">
-                    <div className="pw-strength-bar bg-white/10 h-1.5 rounded-full overflow-hidden">
-                      <div 
-                        className="h-full transition-all" 
-                        style={{ 
-                          width: `${(pwScore / 4) * 100}%`, 
-                          backgroundColor: pwColors[Math.max(0, pwScore - 1)] || '#ef4444' 
-                        }} 
-                      />
-                    </div>
-                    <span style={{ fontSize: '0.65rem', color: pwColors[Math.max(0, pwScore - 1)] || '#ef4444' }} className="font-mono mt-1 block">
-                      Strength: {pwLabels[Math.max(0, pwScore - 1)] || 'Too Weak'}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="field">
-                <label className="text-xs font-bold text-slate-300 block mb-1.5">Confirm Password</label>
-                <div className="input-wrap relative flex items-center">
-                  <span className="input-icon absolute left-3 text-slate-400"><Lock size={15} /></span>
-                  <input 
-                    type={showConfirmPassword ? 'text' : 'password'} 
-                    required 
-                    value={confirmPassword} 
-                    onChange={e => setConfirmPassword(e.target.value)} 
-                    placeholder="Repeat password" 
-                    className="w-full bg-white/10 border border-white/20 rounded-xl pl-9 pr-10 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none focus:border-brand-red"
-                  />
-                  <button 
-                    type="button" 
-                    className="absolute right-3 text-slate-400 hover:text-white" 
-                    onClick={() => setShowConfirmPassword(v => !v)}
-                    aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                  >
-                    {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                   </button>
                 </div>
               </div>
-
-              {/* Required Legal Acceptance */}
-              <div className="space-y-2.5 pt-1">
-                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-300 select-none leading-relaxed">
-                  <input
-                    type="checkbox"
-                    checked={agreeTerms}
-                    onChange={e => setAgreeTerms(e.target.checked)}
-                    className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
-                  />
-                  <span>
-                    I have read and agree to the Jaystarbliss Studios{' '}
-                    <Link
-                      to="/terms-of-service"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white underline hover:text-red-400 font-semibold"
-                    >
-                      Terms of Service
-                    </Link>
-                    ,{' '}
-                    <Link
-                      to="/privacy-policy"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white underline hover:text-red-400 font-semibold"
-                    >
-                      Privacy Policy
-                    </Link>
-                    , and{' '}
-                    <Link
-                      to="/refund-policy"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-white underline hover:text-red-400 font-semibold"
-                    >
-                      Refund Policy
-                    </Link>{' '}
-                    (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        setShowTermsModal(true);
-                      }}
-                      className="text-slate-200 underline hover:text-white font-medium cursor-pointer"
-                    >
-                      quick summary
-                    </button>
-                    ). <span className="text-red-400">*</span>
-                  </span>
-                </label>
-
-                {mode === 'parent' && (
-                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-300 select-none leading-relaxed">
-                    <input
-                      type="checkbox"
-                      checked={guardianAuthorityAttested}
-                      onChange={e => setGuardianAuthorityAttested(e.target.checked)}
-                      className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
-                    />
-                    <span>
-                      I confirm that I am the parent or legally authorised guardian of any minor child I enrol under this account.{' '}
-                      <span className="text-red-400">*</span>
-                    </span>
-                  </label>
-                )}
-
-                {(mode === 'parent' || mode === 'student') && (
-                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-400 select-none leading-relaxed">
-                    <input
-                      type="checkbox"
-                      checked={studentMediaOptIn}
-                      onChange={e => setStudentMediaOptIn(e.target.checked)}
-                      className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
-                    />
-                    <span>
-                      <strong className="text-slate-200">Optional:</strong> I opt in to allow approved student showcase projects or class photos to be featured publicly (never required for enrolment; revocable anytime).
-                    </span>
-                  </label>
-                )}
-
-                <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-400 select-none leading-relaxed">
-                  <input
-                    type="checkbox"
-                    checked={marketingOptIn}
-                    onChange={e => setMarketingOptIn(e.target.checked)}
-                    className="mt-0.5 rounded border-white/20 bg-white/10 accent-[#B91C1C] focus:ring-brand-red shrink-0"
-                  />
-                  <span>
-                    <strong className="text-slate-200">Optional:</strong> Send me programme openings and newsletter updates from Jaystarbliss Studios (unsubscribe anytime).
-                  </span>
-                </label>
-              </div>
-
-              {/* Submit Button */}
-              <div className="pt-2">
-                <CyberLiquidButton 
-                  type="button" 
-                  onClick={handleSubmit} 
-                  loading={loading}
-                >
-                  {mode === 'parent' ? 'CREATE PARENT ACCOUNT →' : mode === 'student' ? 'CREATE STUDENT ACCOUNT →' : 'SUBMIT INSTRUCTOR APPLICATION →'}
-                </CyberLiquidButton>
-              </div>
-            </div>
-          )}
-
-          {/* SIGN IN LINK (HIGH CONTRAST & CLEAR READABILITY) */}
-          <div className="mt-6 pt-4 border-t border-white/15 text-center text-xs text-slate-200">
-            Already registered?{' '}
-            <Link to="/portal" className="font-bold text-white underline hover:text-red-400 transition-colors ml-1">
-              Sign In to Portal Hub →
-            </Link>
+            )}
           </div>
-          {!isStandalone && (
-            <div className="text-center pt-2">
-              <Link
-                to="/"
-                className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white hover:underline transition-colors"
-              >
-                <ArrowLeft size={13} />
-                <span>Back to main website</span>
-              </Link>
-            </div>
-          )}
-        </div>
+        </main>
 
-        {/* FOOTER */}
-        <div className="glass-footer flex items-center justify-between px-6 py-4 border-t border-white/10 text-xs text-slate-400">
-          {isStandalone ? (
-            <Link to="/portal" className="back-link inline-flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors">
-              <ArrowLeft size={14} /> Portal Login
+        {/* Quiet Footer */}
+        <footer className="px-6 sm:px-10 py-5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+          <span>&copy; {new Date().getFullYear()} Jaystarbliss Studios</span>
+          <div className="flex items-center gap-4">
+            <Link to="/privacy-policy" className="hover:text-slate-700 dark:hover:text-slate-300">
+              Privacy
             </Link>
-          ) : (
-            <Link to="/" className="back-link inline-flex items-center gap-1.5 text-slate-300 hover:text-white transition-colors">
-              <ArrowLeft size={14} /> Back to main website
+            <Link to="/terms-of-service" className="hover:text-slate-700 dark:hover:text-slate-300">
+              Terms
             </Link>
-          )}
-          
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              Secure 256-bit Portal
-            </span>
-            <button 
-              type="button" 
-              className="theme-btn p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-all" 
-              onClick={toggleTheme} 
-              title="Toggle theme"
+            <Link
+              to="/contact"
+              className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-300"
             >
-              {theme === 'dark' ? <Moon size={14} /> : <Sun size={14} />}
-            </button>
+              <HelpCircle className="w-3 h-3" />
+              Help
+            </Link>
           </div>
-        </div>
+        </footer>
       </div>
 
+      {/* RIGHT PANEL: Full-Bleed Editorial Studio Visual (Desktop Only) */}
+      <aside className="hidden lg:flex lg:w-[44%] xl:w-[46%] lg:sticky lg:top-0 lg:h-screen relative overflow-hidden bg-[#0B1220]">
+        <img
+          src={portalWallpaper}
+          alt="Jaystarbliss Studios Digital Learning & Innovation"
+          className="absolute inset-0 w-full h-full object-cover object-center opacity-90"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#090D16]/90 via-[#090D16]/25 to-[#090D16]/20" />
+        <div className="relative z-10 mt-auto p-10 xl:p-12 max-w-lg">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-red-300 mb-3">
+            Jaystarbliss Dynamic Institute
+          </p>
+          <h2 className="text-2xl xl:text-3xl font-semibold text-white tracking-tight leading-snug">
+            Modern coding, robotics, and creative engineering for ambitious learners and partner schools.
+          </h2>
+          <p className="text-xs text-slate-300/85 mt-4 leading-relaxed">
+            Trusted by families, independent students, and partner schools across our live academy and interactive Coding Lab.
+          </p>
+        </div>
+      </aside>
+
+      {/* Clean Policy Summary Modal */}
       {showTermsModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="register-terms-title"
           onClick={() => setShowTermsModal(false)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-white/15 bg-slate-900 text-slate-100 shadow-2xl p-6 space-y-4"
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <h3 id="register-terms-title" className="text-base font-bold text-white">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+              <h3 id="register-terms-title" className="text-base font-bold text-slate-900 dark:text-white">
                 Legal &amp; Privacy Summary (v{LEGAL_POLICY_VERSION})
               </h3>
               <button
                 type="button"
                 onClick={() => setShowTermsModal(false)}
-                className="text-xs font-semibold text-slate-400 hover:text-white px-2 py-1 rounded-lg bg-white/5 cursor-pointer"
+                className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 Close
               </button>
             </div>
-            <div className="space-y-3 text-xs leading-relaxed text-slate-300 max-h-[60vh] overflow-y-auto pr-1 custom-scrollbar">
+            <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2.5 leading-relaxed max-h-[55vh] overflow-y-auto pr-1">
               <p>
                 By creating a Jaystarbliss Studios account, you confirm that your registration information is accurate and authorised for yourself, your ward, or your teaching profile under Nigerian law and the NDPA 2023.
               </p>
               <p>
-                <strong className="text-white">Portal Access &amp; Conduct:</strong> Account credentials are personal and must not be shared. Enrolment in paid programmes requires administrative approval and confirmed payment.
+                <strong className="text-slate-900 dark:text-white">Portal Access &amp; Conduct:</strong> Account credentials are personal and must not be shared. Enrolment in paid programmes requires administrative approval and confirmed payment.
               </p>
               <p>
-                <strong className="text-white">Data Protection &amp; Student Media:</strong> Personal and academic data are processed strictly to deliver education, guardian reporting, and billing. Public student photos or showcase features are strictly opt-in only.
+                <strong className="text-slate-900 dark:text-white">Data Protection &amp; Student Media:</strong> Personal and academic data are processed strictly to deliver education, guardian reporting, and billing. Public student showcase features are strictly opt-in only.
               </p>
               <p>
-                <strong className="text-white">Refunds:</strong> Eligible tuition qualifies for a 100% refund up to 7 days before programme start under our{' '}
-                <Link to="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-red-400 underline">
+                <strong className="text-slate-900 dark:text-white">Refunds:</strong> Eligible tuition qualifies for a 100% refund up to 7 days before programme start under our{' '}
+                <Link to="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-[#B91C1C] underline">
                   Refund &amp; Cancellation Policy
                 </Link>
                 .
               </p>
-              <div className="flex flex-wrap gap-4 pt-2 border-t border-white/10">
-                <Link to="/terms-of-service" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+              <div className="flex flex-wrap gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <Link to="/terms-of-service" target="_blank" rel="noopener noreferrer" className="font-semibold underline text-slate-900 dark:text-white">
                   Full Terms of Service
                 </Link>
-                <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+                <Link to="/privacy-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline text-slate-900 dark:text-white">
                   Full Privacy Policy
                 </Link>
-                <Link to="/cookie-policy" target="_blank" rel="noopener noreferrer" className="text-white underline hover:text-red-400 font-semibold">
+                <Link to="/cookie-policy" target="_blank" rel="noopener noreferrer" className="font-semibold underline text-slate-900 dark:text-white">
                   Cookie Policy
                 </Link>
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-white/10">
+            <div className="pt-2 flex justify-end">
               <button
                 type="button"
                 onClick={() => {
                   setAgreeTerms(true);
                   setShowTermsModal(false);
                 }}
-                className="px-4 py-2 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer"
               >
                 Accept &amp; Continue
               </button>
@@ -1808,3 +1940,4 @@ const Register: React.FC = () => {
 };
 
 export default Register;
+

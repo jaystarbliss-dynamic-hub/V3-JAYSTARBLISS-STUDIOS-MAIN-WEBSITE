@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { AlertTriangle, X, Radio, ArrowRight, ShieldAlert, Info, CheckCircle2 } from 'lucide-react';
@@ -17,7 +17,7 @@ export interface BannerConfig {
 }
 
 const DEFAULT_BANNER: BannerConfig = {
-  enabled: true,
+  enabled: false,
   message: '⚡ Live System Notice: The website is currently undergoing active maintenance and progressive feature rollouts. Some modules, links, and resources may be dynamically updated in real-time. Thank you for learning and building with Jaystarbliss Studios!',
   badgeText: 'SYSTEM NOTICE',
   variant: 'maintenance',
@@ -30,56 +30,45 @@ const DEFAULT_BANNER: BannerConfig = {
 export const MARQUEE_BANNER_CACHE_KEY = 'jaystar_banner_cache_v1';
 
 export const MarqueeBanner: React.FC = () => {
-  const [config, setConfig] = useState<BannerConfig>(DEFAULT_BANNER);
+  // Start unresolved and hidden so the banner NEVER flashes on screen when admin mode is OFF.
+  const [config, setConfig] = useState<BannerConfig | null>(null);
+  const [isResolved, setIsResolved] = useState(false);
   const [isDismissed, setIsDismissed] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
 
   useEffect(() => {
-    const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
-
-    let hasFreshCache = false;
-    try {
-      const raw = sessionStorage.getItem(MARQUEE_BANNER_CACHE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const ageMs = Date.now() - Number(parsed?.ts || 0);
-        if (parsed && parsed.data && ageMs < CACHE_TTL_MS) {
-          hasFreshCache = true;
-          setConfig(prev => ({ ...prev, ...parsed.data }));
-          logBannerDiagnostic('MarqueeBanner', 'cache_seeded', {
-            cacheKey: MARQUEE_BANNER_CACHE_KEY,
-            ageMs,
-            enabled: parsed.data.enabled,
-            variant: parsed.data.variant,
-            messagePreview: String(parsed.data.message || '').slice(0, 80),
-          });
-        } else {
-          logBannerDiagnostic('MarqueeBanner', 'cache_expired', {
-            cacheKey: MARQUEE_BANNER_CACHE_KEY,
-            ageMs,
-          });
-        }
-      } else {
-        logBannerDiagnostic('MarqueeBanner', 'cache_miss', {
-          cacheKey: MARQUEE_BANNER_CACHE_KEY,
-        });
-      }
-    } catch {
-      // Ignore storage parse issues
-    }
-
-    if (hasFreshCache) {
-      return;
-    }
-
     let active = true;
     const bannerRef = doc(db, 'settings', 'banner');
-    getDoc(bannerRef)
-      .then((snap) => {
+
+    const unsubscribe = onSnapshot(
+      bannerRef,
+      { includeMetadataChanges: true },
+      (snap) => {
         if (!active) return;
+
         if (snap.exists()) {
-          const data = snap.data() as BannerConfig;
-          setConfig(prev => ({ ...prev, ...data }));
+          const data = snap.data() as Partial<BannerConfig>;
+          const resolved: BannerConfig = {
+            ...DEFAULT_BANNER,
+            ...data,
+            enabled: data.enabled === true,
+          };
+
+          // Never flash a stale IndexedDB cached "enabled: true" banner before the live
+          // server confirms it is still active. If admin switched it OFF, wait for server
+          // confirmation so the banner never appears and then disappears.
+          if (resolved.enabled && snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
+            logBannerDiagnostic('MarqueeBanner', 'awaiting_server_confirmation', {
+              docPath: 'settings/banner',
+              fromCache: true,
+              cachedEnabled: true,
+            });
+            return;
+          }
+
+          setConfig(resolved);
+          setIsResolved(true);
+
           logBannerDiagnostic(
             'MarqueeBanner',
             'snapshot_received',
@@ -88,23 +77,32 @@ export const MarqueeBanner: React.FC = () => {
               exists: true,
               fromCache: snap.metadata.fromCache,
               hasPendingWrites: snap.metadata.hasPendingWrites,
-              enabled: data.enabled,
-              variant: data.variant || 'maintenance',
-              speed: data.speed || 'normal',
-              linkUrl: data.linkUrl || null,
-              messagePreview: String(data.message || '').slice(0, 80),
+              enabled: resolved.enabled,
+              variant: resolved.variant || 'maintenance',
+              speed: resolved.speed || 'normal',
+              linkUrl: resolved.linkUrl || null,
+              messagePreview: String(resolved.message || '').slice(0, 80),
             },
-            data.enabled === false ? 'warn' : 'info'
+            resolved.enabled === false ? 'warn' : 'info'
           );
+
           try {
             sessionStorage.setItem(
               MARQUEE_BANNER_CACHE_KEY,
-              JSON.stringify({ ts: Date.now(), data })
+              JSON.stringify({ ts: Date.now(), data: resolved })
             );
           } catch {
             // Ignore quota errors
           }
         } else {
+          if (snap.metadata.fromCache) {
+            // Keep hidden while waiting for authoritative server response
+            setConfig({ ...DEFAULT_BANNER, enabled: false });
+            setIsResolved(false);
+            return;
+          }
+          setConfig({ ...DEFAULT_BANNER, enabled: false });
+          setIsResolved(true);
           logBannerDiagnostic(
             'MarqueeBanner',
             'snapshot_missing',
@@ -112,14 +110,16 @@ export const MarqueeBanner: React.FC = () => {
               docPath: 'settings/banner',
               exists: false,
               fromCache: snap.metadata.fromCache,
-              usingFallbackDefault: true,
+              enabled: false,
             },
             'warn'
           );
         }
-      })
-      .catch((err: any) => {
+      },
+      (err: any) => {
         if (!active) return;
+        setConfig({ ...DEFAULT_BANNER, enabled: false });
+        setIsResolved(true);
         logBannerDiagnostic(
           'MarqueeBanner',
           'snapshot_error',
@@ -127,32 +127,36 @@ export const MarqueeBanner: React.FC = () => {
             docPath: 'settings/banner',
             code: err?.code || 'unknown',
             message: err?.message || String(err),
-            usingFallbackDefault: true,
+            enabled: false,
           },
           'error'
         );
-      });
+      }
+    );
 
     return () => {
       active = false;
+      unsubscribe();
     };
   }, []);
 
   useEffect(() => {
-    if (!config.enabled || isDismissed) {
+    if (!isResolved) return;
+    if (!config?.enabled || isDismissed) {
       logBannerDiagnostic(
         'MarqueeBanner',
         'not_rendering',
         {
-          enabled: config.enabled,
+          resolved: isResolved,
+          enabled: Boolean(config?.enabled),
           isDismissed,
         },
         'warn'
       );
     }
-  }, [config.enabled, isDismissed]);
+  }, [isResolved, config?.enabled, isDismissed]);
 
-  if (!config.enabled || isDismissed) {
+  if (!isResolved || !config || !config.enabled || isDismissed) {
     return null;
   }
 

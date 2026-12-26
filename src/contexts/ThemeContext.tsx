@@ -4,8 +4,14 @@ import React, { createContext, useState, useEffect, useCallback, useMemo } from 
 export type Theme = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
 
+export const THEME_STORAGE_KEY = 'jaystarbliss_theme';
+export const THEME_SOURCE_STORAGE_KEY = 'jaystarbliss_theme_source';
+
 export interface ThemeContextType {
+  /** Active effective theme ('light' | 'dark') so all icons and toggles stay accurate even in system mode */
   theme: Theme;
+  /** Stored preference ('system' until the user explicitly selects a theme) */
+  themePreference: Theme;
   resolvedTheme: ResolvedTheme;
   isDark: boolean;
   isHighContrast: boolean;
@@ -17,6 +23,7 @@ export interface ThemeContextType {
 
 export const ThemeContext = createContext<ThemeContextType>({
   theme: 'light',
+  themePreference: 'system',
   resolvedTheme: 'light',
   isDark: false,
   isHighContrast: false,
@@ -28,18 +35,33 @@ export const ThemeContext = createContext<ThemeContextType>({
 
 export const useTheme = () => React.useContext(ThemeContext);
 
-export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    try {
-      const savedTheme = localStorage.getItem('jaystarbliss_theme') || localStorage.getItem('theme');
+function readInitialThemePreference(): Theme {
+  try {
+    const source = localStorage.getItem(THEME_SOURCE_STORAGE_KEY);
+    if (source === 'user') {
+      const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || localStorage.getItem('theme');
       if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
-        return savedTheme as Theme;
+        return savedTheme;
       }
-    } catch {
-      // ignore storage access errors
     }
-    return 'light';
-  });
+  } catch {
+    // ignore storage access errors
+  }
+  return 'system';
+}
+
+function persistUserThemePreference(nextTheme: Theme): void {
+  try {
+    localStorage.setItem(THEME_SOURCE_STORAGE_KEY, 'user');
+    localStorage.setItem(THEME_STORAGE_KEY, nextTheme);
+    localStorage.setItem('theme', nextTheme);
+  } catch {
+    // ignore storage write errors
+  }
+}
+
+export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [themePreference, setThemePreference] = useState<Theme>(readInitialThemePreference);
 
   const [isHighContrast, setIsHighContrastState] = useState<boolean>(() => {
     try {
@@ -57,11 +79,14 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return false;
   });
 
-  // Listen for system theme changes
+  // Listen live for OS / browser system theme changes
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    
+
+    // Sync immediately in case system theme changed before hydration
+    setSystemIsDark(mediaQuery.matches);
+
     const handleChange = (e: MediaQueryListEvent) => {
       setSystemIsDark(e.matches);
     };
@@ -77,23 +102,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const resolvedTheme: ResolvedTheme = useMemo(() => {
-    if (theme === 'system') {
+    if (themePreference === 'system') {
       return systemIsDark ? 'dark' : 'light';
     }
-    return theme;
-  }, [theme, systemIsDark]);
+    return themePreference;
+  }, [themePreference, systemIsDark]);
 
   const isDark = resolvedTheme === 'dark';
 
-  // Apply dark mode class and attributes
+  // Apply dark mode class and attributes to DOM without overwriting user-override storage
   useEffect(() => {
-    try {
-      localStorage.setItem('jaystarbliss_theme', theme);
-      localStorage.setItem('theme', theme);
-    } catch {
-      // ignore storage write errors
-    }
-
     const root = document.documentElement;
     if (isDark) {
       root.classList.add('dark');
@@ -111,7 +129,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.head.appendChild(metaThemeColor);
     }
     metaThemeColor.setAttribute('content', isDark ? '#0f172a' : '#ffffff');
-  }, [theme, isDark]);
+  }, [isDark]);
 
   // Apply high-contrast mode class and attribute
   useEffect(() => {
@@ -132,15 +150,15 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [isHighContrast]);
 
   const setTheme = useCallback((newTheme: Theme) => {
-    setThemeState(newTheme);
+    setThemePreference(newTheme);
+    persistUserThemePreference(newTheme);
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setThemeState(prev => {
-      if (prev === 'dark') return 'light';
-      return 'dark';
-    });
-  }, []);
+    const nextTheme: ResolvedTheme = isDark ? 'light' : 'dark';
+    setThemePreference(nextTheme);
+    persistUserThemePreference(nextTheme);
+  }, [isDark]);
 
   const toggleHighContrast = useCallback(() => {
     setIsHighContrastState(prev => !prev);
@@ -151,7 +169,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const contextValue = useMemo(() => ({
-    theme,
+    theme: resolvedTheme,
+    themePreference,
     resolvedTheme,
     isDark,
     isHighContrast,
@@ -159,7 +178,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     toggleTheme,
     toggleHighContrast,
     setHighContrast
-  }), [theme, resolvedTheme, isDark, isHighContrast, setTheme, toggleTheme, toggleHighContrast, setHighContrast]);
+  }), [resolvedTheme, themePreference, isDark, isHighContrast, setTheme, toggleTheme, toggleHighContrast, setHighContrast]);
 
   return (
     <ThemeContext.Provider value={contextValue}>
@@ -167,4 +186,5 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     </ThemeContext.Provider>
   );
 };
+
 
