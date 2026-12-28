@@ -20,13 +20,11 @@ import {
   History,
   Save,
   Send,
-  CheckCircle2,
   Loader2,
   ChevronDown,
   FileText,
   Code2,
   FileType,
-  LayoutTemplate,
   Settings,
   ZoomIn,
   ZoomOut,
@@ -62,7 +60,7 @@ import {
   type PaperSize,
 } from '../../lib/documents/paginationEngine';
 import { isDocumentBodyEmpty } from '../../lib/documents/manualReportWorkflow';
-import { DocumentRibbon } from './DocumentRibbon';
+import { DocumentRibbon, type RibbonTabId } from './DocumentRibbon';
 import { OfficialA4PageFrame } from './OfficialA4PageFrame';
 import { TemplateSelector } from './TemplateSelector';
 import { FullPagePreviewModal } from './FullPagePreviewModal';
@@ -119,6 +117,13 @@ export interface DocumentStudioProps {
   onToggleMarginGuides?: () => void;
   paperTheme?: 'light' | 'dark';
   onTogglePaperTheme?: () => void;
+  /** Render edge-to-edge without outer card chrome (used when opening editor as a full page) */
+  fullPage?: boolean;
+  /** Optional inline Settings tab panel rendered cleanly inside the editor workspace */
+  settingsTabContent?: React.ReactNode;
+  activeRibbonTab?: RibbonTabId;
+  onActiveRibbonTabChange?: (nextTab: RibbonTabId) => void;
+  settingsAttention?: boolean;
 }
 
 interface PendingTemplateInsert {
@@ -177,7 +182,13 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   onToggleMarginGuides,
   paperTheme: controlledPaperTheme,
   onTogglePaperTheme,
+  fullPage = false,
+  settingsTabContent,
+  activeRibbonTab: controlledRibbonTab,
+  onActiveRibbonTabChange,
+  settingsAttention = false,
 }) => {
+  const [internalRibbonTab, setInternalRibbonTab] = useState<RibbonTabId>('home');
   const [showPreview, setShowPreview] = useState(false);
   const [showVersions, setShowVersions] = useState(false);
   const [showTemplateSelector, setShowTemplateSelector] = useState(false);
@@ -186,6 +197,26 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   const [autosaveState, setAutosaveState] = useState<'idle' | 'unsaved' | 'saving' | 'saved'>('idle');
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const [exporting, setExporting] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeRibbonTab = controlledRibbonTab ?? internalRibbonTab;
+  const handleActiveRibbonTabChange = (nextTab: RibbonTabId) => {
+    if (onActiveRibbonTabChange) onActiveRibbonTabChange(nextTab);
+    else setInternalRibbonTab(nextTab);
+  };
+  const hasSettingsTab = Boolean(settingsTabContent);
+  const isSettingsTabActive = hasSettingsTab && activeRibbonTab === 'settings';
+
+  useEffect(() => {
+    if (!showExportMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setShowExportMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showExportMenu]);
 
   // Layout settings (support both controlled via ReportSettingsDrawer and standalone internal state)
   const [internalPaperTheme, setInternalPaperTheme] = useState<'light' | 'dark'>('light');
@@ -633,53 +664,70 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
   ]);
 
   return (
-    <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] overflow-hidden flex flex-col shadow-sm">
-      {/* Clean, Focused Single-Row Top Studio Bar */}
-      <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+    <div
+      className={
+        fullPage
+          ? 'flex-1 min-h-0 w-full bg-white dark:bg-[#111114] flex flex-col overflow-hidden'
+          : 'rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] overflow-hidden flex flex-col'
+      }
+    >
+      {/* Clean Single-Row Document Header Bar */}
+      <div className="px-3 sm:px-5 py-2 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
           {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 shrink-0"
-              title={backLabel}
-            >
-              <ArrowLeft size={14} />
-              <span className="hidden md:inline">{backLabel}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onBack}
+                className="h-8 px-2.5 rounded-md text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+                title={backLabel}
+              >
+                <ArrowLeft size={14} />
+                <span className="hidden md:inline">{backLabel}</span>
+              </button>
+              <span className="w-px h-5 bg-slate-200 dark:bg-zinc-800 shrink-0" />
+            </>
           )}
 
-          <div className="w-7 h-7 rounded-lg bg-[#0C2340] text-white flex items-center justify-center shrink-0">
-            <FileText size={14} />
-          </div>
-
-          <div className="flex-1 min-w-[140px]">
+          <div className="flex-1 min-w-0 max-w-xl">
             <input
               type="text"
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
-              placeholder={`Enter ${meta.shortLabel} title...`}
+              placeholder={`Untitled ${meta.shortLabel}`}
               className="w-full text-sm font-bold text-slate-900 dark:text-white bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-zinc-700 focus:border-[#991B1B] focus:outline-none py-0.5 truncate"
             />
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums truncate">
               {settingsSummaryBadge && (
-                <span className="font-semibold text-slate-700 dark:text-zinc-300 truncate max-w-[260px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasSettingsTab) handleActiveRibbonTabChange('settings');
+                    else onOpenSettings?.();
+                  }}
+                  className={`truncate max-w-[280px] text-left transition-colors ${
+                    hasSettingsTab || onOpenSettings
+                      ? 'hover:text-slate-900 dark:hover:text-white cursor-pointer'
+                      : ''
+                  }`}
+                  title="Edit learner & recipient in Settings"
+                >
                   {settingsSummaryBadge}
-                </span>
+                </button>
               )}
-              {settingsSummaryBadge && <span>·</span>}
+              {settingsSummaryBadge && <span aria-hidden="true">·</span>}
               <span>v{versionNumber}</span>
-              <span>·</span>
-              <span>{statusLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="capitalize">{statusLabel.toLowerCase()}</span>
               {autosaveState === 'saving' ? (
-                <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 font-semibold">
-                  <span>·</span>
+                <span className="text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 font-medium">
+                  <span aria-hidden="true">·</span>
                   <Loader2 size={10} className="animate-spin" />
-                  <span>Saving...</span>
+                  <span>Saving</span>
                 </span>
               ) : displayDirty ? (
-                <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                  · Unsaved changes
+                <span className="text-amber-600 dark:text-amber-400 font-medium">
+                  · Unsaved
                 </span>
               ) : displaySavedTime ? (
                 <span className="text-emerald-600 dark:text-emerald-400 font-medium">
@@ -694,7 +742,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
               aria-label="Document assignment category"
               value={category}
               onChange={(e) => onCategoryChange(e.target.value as OfficialDocumentCategory)}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-xs font-bold text-[#0C2340] dark:text-zinc-200 focus:outline-none focus:border-[#991B1B]"
+              className="h-7 px-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-xs font-semibold text-[#0C2340] dark:text-zinc-200 focus:outline-none focus:border-[#991B1B] shrink-0"
             >
               {allowedCategories.map((cat) => (
                 <option key={cat} value={cat}>
@@ -705,37 +753,27 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
           )}
         </div>
 
-        {/* Focused Action Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {onOpenSettings && (
+        {/* Ordered, Minimal Action Controls */}
+        <div className="flex items-center gap-1 shrink-0">
+          {!hasSettingsTab && onOpenSettings && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-[#0C2340] dark:text-zinc-200 inline-flex items-center gap-1.5"
-              title="Open Report Settings (Learner, Recipient, Details & Page Layout)"
+              className="h-8 px-2.5 rounded-md text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              title="Open Report Settings"
             >
-              <Settings size={13} className="text-[#991B1B] dark:text-red-400" />
-              <span>Settings</span>
+              <Settings size={14} />
+              <span className="hidden lg:inline">Settings</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => setShowTemplateSelector(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
-            title="Open Template Gallery"
-          >
-            <LayoutTemplate size={13} className="text-[#0C2340] dark:text-sky-400" />
-            <span className="hidden lg:inline">Templates</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setShowPreview(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5"
+            className="h-8 px-2.5 rounded-md text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             title="Full-Page Print Preview"
           >
-            <Eye size={13} />
+            <Eye size={14} />
             <span className="hidden sm:inline">Preview</span>
           </button>
 
@@ -743,39 +781,41 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
             <button
               type="button"
               onClick={() => setShowVersions(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 tabular-nums"
+              className="h-8 px-2.5 rounded-md text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 tabular-nums whitespace-nowrap cursor-pointer"
+              title="Version History"
             >
-              <History size={13} />
-              <span className="hidden xl:inline">Versions ({versions.length})</span>
+              <History size={14} />
+              <span className="hidden xl:inline">History ({versions.length})</span>
             </button>
           )}
 
           {/* Export Dropdown */}
-          <div className="relative">
+          <div className="relative" ref={exportMenuRef}>
             <button
               type="button"
               disabled={exporting}
               onClick={() => setShowExportMenu((prev) => !prev)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1"
+              className="h-8 px-2.5 rounded-md text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              title="Export Document"
             >
-              {exporting ? <Loader2 size={13} className="animate-spin" /> : <FileDown size={13} />}
+              {exporting ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} />}
               <span className="hidden sm:inline">Export</span>
               <ChevronDown size={12} />
             </button>
             {showExportMenu && (
-              <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-[#18181B] border border-slate-200 dark:border-zinc-700 shadow-xl py-1.5 z-40">
+              <div className="absolute right-0 mt-1.5 w-52 rounded-lg bg-white dark:bg-[#18181B] border border-slate-200 dark:border-zinc-700 shadow-lg py-1 z-40">
                 <button
                   type="button"
                   onClick={() => void handleExport('pdf')}
-                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  className="w-full px-3 py-2 text-left text-xs font-medium text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
                 >
                   <FileDown size={14} className="text-[#991B1B] dark:text-red-400" />
-                  Official Jaystarbliss PDF
+                  Official PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExport('docx')}
-                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  className="w-full px-3 py-2 text-left text-xs font-medium text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
                 >
                   <FileText size={14} className="text-[#0C2340] dark:text-sky-400" />
                   Word Document (.docx)
@@ -783,7 +823,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleExport('html')}
-                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  className="w-full px-3 py-2 text-left text-xs font-medium text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
                 >
                   <Code2 size={14} className="text-slate-500" />
                   Standalone HTML
@@ -791,7 +831,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleExport('txt')}
-                  className="w-full px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2"
+                  className="w-full px-3 py-2 text-left text-xs font-medium text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
                 >
                   <FileType size={14} className="text-slate-500" />
                   Plain Text (.txt)
@@ -799,6 +839,10 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
               </div>
             )}
           </div>
+
+          {(onSaveDraft || onPrimarySubmit) && (
+            <span className="w-px h-5 bg-slate-200 dark:bg-zinc-800 mx-1 hidden sm:inline-block" />
+          )}
 
           {onSaveDraft && (
             <button
@@ -823,7 +867,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
                   isManualSavingRef.current = false;
                 }
               }}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-bold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+              className="h-8 px-3 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-semibold text-slate-800 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <Save size={13} />
               <span>{saveDraftLabel}</span>
@@ -841,7 +885,7 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
                 }
                 void onPrimarySubmit(sanitizeDocumentHtml(editor ? editor.getHTML() : contentHtml));
               }}
-              className="px-3.5 py-1.5 rounded-lg bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+              className="h-8 px-3.5 rounded-md bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer"
             >
               {isBusy ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
               <span>{primarySubmitLabel}</span>
@@ -852,12 +896,12 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
 
       {/* Optional Metadata Controls Slot (preserved for AgreementsCenter compatibility) */}
       {headerSlot && (
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#0D0D10]">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#0D0D10] shrink-0">
           {headerSlot}
         </div>
       )}
 
-      {/* Compact Tabbed Rich-Text Formatting Ribbon */}
+      {/* Ordered Tabbed Formatting Ribbon + Integrated Settings Tab */}
       <DocumentRibbon
         editor={editor}
         authorName={authorName}
@@ -874,13 +918,28 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         zoom={zoom}
         onZoomChange={setZoom}
         onOpenTemplates={() => setShowTemplateSelector(true)}
+        activeTab={activeRibbonTab}
+        onActiveTabChange={handleActiveRibbonTabChange}
+        hasSettingsTab={hasSettingsTab}
+        settingsAttention={settingsAttention}
       />
 
-      {/* Centered Document Paper Canvas (Primary Workspace Focus) */}
+      {/* Inline Settings Tab Panel (when active) */}
+      {isSettingsTabActive && settingsTabContent}
+
+      {/* Centered Document Paper Canvas (kept mounted while Settings tab is open to preserve undo history & layout) */}
       <div
-        className={`bg-slate-200/85 dark:bg-[#09090B] overflow-auto flex justify-center ${
-          compact ? 'p-3 sm:p-5 max-h-[68vh]' : 'p-4 sm:p-7 min-h-[72vh]'
-        }`}
+        className={
+          isSettingsTabActive
+            ? 'hidden'
+            : `bg-[#ECEFF3] dark:bg-[#09090B] overflow-auto flex justify-center ${
+                fullPage
+                  ? 'flex-1 min-h-0 px-4 sm:px-8 py-6 sm:py-8'
+                  : compact
+                  ? 'p-3 sm:p-5 max-h-[68vh]'
+                  : 'p-4 sm:p-7 min-h-[72vh]'
+              }`
+        }
       >
         <OfficialA4PageFrame
           institutionTitle={JDI_INSTITUTION_NAME}
@@ -912,45 +971,45 @@ export const DocumentStudio: React.FC<DocumentStudioProps> = ({
         </OfficialA4PageFrame>
       </div>
 
-      {/* Bottom Live Document Metrics Bar */}
-      <div className="px-4 py-2 border-t border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-[#141418] flex flex-wrap items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-zinc-400 select-none">
-        <div className="flex flex-wrap items-center gap-3 tabular-nums">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[#0C2340] dark:text-slate-200">
-            <CheckCircle2 size={12} className="text-[#991B1B] dark:text-red-400" />
-            Official Jaystarbliss Document Standard
-          </span>
-          <span>•</span>
+      {/* Minimal Bottom Status Bar */}
+      <div className="px-4 sm:px-5 py-1.5 border-t border-slate-200 dark:border-zinc-800 bg-white dark:bg-[#111114] flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-zinc-400 select-none shrink-0">
+        <div className="flex items-center gap-2.5 tabular-nums truncate">
           <span className="font-semibold text-slate-700 dark:text-zinc-200">
             Page {Math.min(activePageNumber, estimatedPages)} of {estimatedPages}
           </span>
-          <span>•</span>
+          <span aria-hidden="true">·</span>
           <span>{wordCount.toLocaleString()} words</span>
-          <span className="hidden sm:inline">•</span>
+          <span className="hidden sm:inline" aria-hidden="true">·</span>
           <span className="hidden sm:inline">{charCount.toLocaleString()} characters</span>
-          <span className="hidden md:inline">•</span>
-          <span className="hidden md:inline font-mono text-[10px]">REF: {refNo}</span>
+          <span className="hidden md:inline" aria-hidden="true">·</span>
+          <span className="hidden md:inline">{geo.dimensionLabel}</span>
         </div>
 
-        <div className="flex items-center gap-2 tabular-nums">
-          <span className="hidden sm:inline text-[10px] uppercase tracking-wider font-semibold">
-            {geo.dimensionLabel}
+        <div className="flex items-center gap-3 tabular-nums shrink-0">
+          <span className="hidden lg:inline font-mono text-[10px] text-slate-400 dark:text-zinc-500">
+            {refNo}
           </span>
-          <div className="inline-flex items-center gap-1 bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-700 rounded-md px-1.5 py-0.5">
+          <div className="inline-flex items-center gap-1">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(75, z - 10))}
-              className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               title="Zoom Out"
             >
               <ZoomOut size={12} />
             </button>
-            <span className="font-bold text-slate-700 dark:text-zinc-200 min-w-[34px] text-center">
+            <button
+              type="button"
+              onClick={() => setZoom(100)}
+              className="font-semibold text-slate-700 dark:text-zinc-200 min-w-[36px] text-center hover:text-[#991B1B] cursor-pointer"
+              title="Reset Zoom to 100%"
+            >
               {zoom}%
-            </span>
+            </button>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(140, z + 10))}
-              className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               title="Zoom In"
             >
               <ZoomIn size={12} />

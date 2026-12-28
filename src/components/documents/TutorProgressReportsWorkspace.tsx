@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileText,
   Plus,
@@ -50,6 +51,7 @@ import type {
   PaperSize,
 } from '../../lib/documents/paginationEngine';
 import { DocumentStudio } from './DocumentStudio';
+import type { RibbonTabId } from './DocumentRibbon';
 import { FullPagePreviewModal } from './FullPagePreviewModal';
 import {
   ManualReportWizard,
@@ -173,7 +175,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [lastSavedLabel, setLastSavedLabel] = useState<string>('');
   const [saving, setSaving] = useState(false);
-  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [activeEditorTab, setActiveEditorTab] = useState<RibbonTabId>('home');
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [showGuidedOverwriteConfirm, setShowGuidedOverwriteConfirm] = useState(false);
   const [showSendConfirm, setShowSendConfirm] = useState(false);
@@ -185,6 +187,16 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   useEffect(() => {
     onEditingChange?.(workspaceMode !== 'list');
   }, [workspaceMode, onEditingChange]);
+
+  // Lock background page scroll while the full-page document editor is open
+  useEffect(() => {
+    if (workspaceMode !== 'editor' || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [workspaceMode]);
 
   useEffect(() => {
     activeReportIdRef.current = activeReportId;
@@ -259,7 +271,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
   // Start guided creation wizard (ZERO Firestore writes!)
   const startNewReportWizard = (preselectedLearner?: AuthorizedLearnerOption) => {
     setWizardInitialLearner(preselectedLearner || null);
-    setShowSettingsDrawer(false);
+    setActiveEditorTab('home');
     setShowLeaveConfirm(false);
     setShowSendConfirm(false);
     setWorkspaceMode('wizard');
@@ -298,7 +310,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     setAmendmentNote('');
     setLastSavedLabel('');
     setHasUnsavedChanges(false);
-    setShowSettingsDrawer(false);
+    setActiveEditorTab('home');
     setWorkspaceMode('editor');
   };
 
@@ -342,7 +354,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     setAmendmentNote('');
     setLastSavedLabel('');
     setHasUnsavedChanges(false);
-    setShowSettingsDrawer(false);
+    setActiveEditorTab('home');
     setWorkspaceMode('editor');
   };
 
@@ -435,7 +447,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
     setContentHtml(nextHtml);
     setHasUnsavedChanges(true);
     setShowGuidedOverwriteConfirm(false);
-    setShowSettingsDrawer(false);
+    setActiveEditorTab('home');
     toast.success('Guided sections inserted into the document.');
   };
 
@@ -652,7 +664,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
       setShowLeaveConfirm(true);
       return;
     }
-    setShowSettingsDrawer(false);
+    setActiveEditorTab('home');
     setWorkspaceMode('list');
   };
 
@@ -701,9 +713,75 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
         verifiedRecipientInfo.options.some((o) => o.scope === recipientScope)
     );
 
-    return (
-      <div className="space-y-3">
+    const inlineSettingsPanel = (
+      <ReportSettingsDrawer
+        mode="inline"
+        isOpen={true}
+        onClose={() => setActiveEditorTab('home')}
+        onReturnToDocument={() => setActiveEditorTab('home')}
+        learners={learners}
+        schools={schools}
+        selectedLearner={selectedLearner}
+        learnerType={learnerCategory}
+        selectedSchoolId={selectedSchoolId}
+        selectedClass={selectedClass}
+        recipientScope={recipientScope}
+        title={title}
+        subjectOrProgramme={subjectOrProgramme}
+        reportingPeriod={reportingPeriod}
+        reportDate={reportDate}
+        guidedSections={structuredSections}
+        paperSize={paperSize}
+        orientation={orientation}
+        marginPreset={marginPreset}
+        showMarginGuides={showMarginGuides}
+        paperTheme={paperTheme}
+        onLearnerTypeChange={handleSettingsLearnerTypeChange}
+        onSchoolChange={handleSettingsSchoolChange}
+        onClassChange={(next) => {
+          setSelectedClass(next);
+          setHasUnsavedChanges(true);
+        }}
+        onSelectLearner={handleSettingsSelectLearner}
+        onRecipientScopeChange={(next) => {
+          setRecipientScope(next);
+          setHasUnsavedChanges(true);
+        }}
+        onTitleChange={(next) => {
+          setTitle(next);
+          setHasUnsavedChanges(true);
+        }}
+        onSubjectChange={(next) => {
+          setSubjectOrProgramme(next);
+          setHasUnsavedChanges(true);
+        }}
+        onReportingPeriodChange={(next) => {
+          setReportingPeriod(next);
+          setHasUnsavedChanges(true);
+        }}
+        onReportDateChange={(next) => {
+          setReportDate(next);
+          setHasUnsavedChanges(true);
+        }}
+        onGuidedSectionsChange={(next) => {
+          setStructuredSections(next);
+          setHasUnsavedChanges(true);
+        }}
+        onInsertGuidedSections={handleRequestInsertGuidedSections}
+        onPaperSizeChange={setPaperSize}
+        onOrientationChange={setOrientation}
+        onMarginPresetChange={setMarginPreset}
+        onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
+        onTogglePaperTheme={() =>
+          setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
+        }
+      />
+    );
+
+    const fullPageEditor = (
+      <div className="fixed inset-0 z-[70] flex flex-col bg-[#ECEFF3] dark:bg-[#0B0C10] overflow-hidden">
         <DocumentStudio
+          fullPage={true}
           documentId={activeReportId}
           referenceNumber={activeReferenceNumber}
           title={title}
@@ -751,27 +829,30 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
           lastSavedLabel={lastSavedLabel}
           onBack={handleRequestLeaveEditor}
           backLabel="Back to Reports"
-          onOpenSettings={() => setShowSettingsDrawer(true)}
           settingsSummaryBadge={settingsSummaryBadge}
+          activeRibbonTab={activeEditorTab}
+          onActiveRibbonTabChange={setActiveEditorTab}
+          settingsTabContent={inlineSettingsPanel}
+          settingsAttention={!canPublish}
           onSaveDraft={(html) => handleManualSaveDraft(html)}
           onPrimarySubmit={async (html) => {
             if (!selectedLearner) {
               toast.error('Please select a verified learner in Settings before publishing.');
-              setShowSettingsDrawer(true);
+              setActiveEditorTab('settings');
               return;
             }
             if (!canPublish) {
               toast.error(
-                'No verified Parent/Guardian or School Administrator recipient is selected. Open Settings to verify.'
+                'No verified Parent/Guardian or School Administrator recipient is selected. Review the Settings tab.'
               );
-              setShowSettingsDrawer(true);
+              setActiveEditorTab('settings');
               return;
             }
             setContentHtml(html);
             setShowSendConfirm(true);
           }}
           primarySubmitLabel={
-            activeStatus === 'SENT' ? 'Publish Amended Report' : 'Publish & Send Report'
+            activeStatus === 'SENT' ? 'Publish Amended' : 'Publish & Send'
           }
           primarySubmitDisabled={!canPublish}
           saveDraftLabel={activeStatus === 'SENT' ? 'Save Revision' : 'Save Draft'}
@@ -784,68 +865,6 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
           showMarginGuides={showMarginGuides}
           onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
           paperTheme={paperTheme}
-          onTogglePaperTheme={() =>
-            setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
-          }
-        />
-
-        {/* Dedicated Report Settings Drawer */}
-        <ReportSettingsDrawer
-          isOpen={showSettingsDrawer}
-          onClose={() => setShowSettingsDrawer(false)}
-          learners={learners}
-          schools={schools}
-          selectedLearner={selectedLearner}
-          learnerType={learnerCategory}
-          selectedSchoolId={selectedSchoolId}
-          selectedClass={selectedClass}
-          recipientScope={recipientScope}
-          title={title}
-          subjectOrProgramme={subjectOrProgramme}
-          reportingPeriod={reportingPeriod}
-          reportDate={reportDate}
-          guidedSections={structuredSections}
-          paperSize={paperSize}
-          orientation={orientation}
-          marginPreset={marginPreset}
-          showMarginGuides={showMarginGuides}
-          paperTheme={paperTheme}
-          onLearnerTypeChange={handleSettingsLearnerTypeChange}
-          onSchoolChange={handleSettingsSchoolChange}
-          onClassChange={(next) => {
-            setSelectedClass(next);
-            setHasUnsavedChanges(true);
-          }}
-          onSelectLearner={handleSettingsSelectLearner}
-          onRecipientScopeChange={(next) => {
-            setRecipientScope(next);
-            setHasUnsavedChanges(true);
-          }}
-          onTitleChange={(next) => {
-            setTitle(next);
-            setHasUnsavedChanges(true);
-          }}
-          onSubjectChange={(next) => {
-            setSubjectOrProgramme(next);
-            setHasUnsavedChanges(true);
-          }}
-          onReportingPeriodChange={(next) => {
-            setReportingPeriod(next);
-            setHasUnsavedChanges(true);
-          }}
-          onReportDateChange={(next) => {
-            setReportDate(next);
-            setHasUnsavedChanges(true);
-          }}
-          onGuidedSectionsChange={(next) => {
-            setStructuredSections(next);
-            setHasUnsavedChanges(true);
-          }}
-          onInsertGuidedSections={handleRequestInsertGuidedSections}
-          onPaperSizeChange={setPaperSize}
-          onOrientationChange={setOrientation}
-          onMarginPresetChange={setMarginPreset}
-          onToggleMarginGuides={() => setShowMarginGuides((prev) => !prev)}
           onTogglePaperTheme={() =>
             setPaperTheme((prev) => (prev === 'light' ? 'dark' : 'light'))
           }
@@ -934,7 +953,7 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
                   type="button"
                   onClick={() => {
                     setShowLeaveConfirm(false);
-                    setShowSettingsDrawer(false);
+                    setActiveEditorTab('home');
                     setHasUnsavedChanges(false);
                     setWorkspaceMode('list');
                   }}
@@ -1016,6 +1035,10 @@ export const TutorProgressReportsWorkspace: React.FC<TutorProgressReportsWorkspa
         )}
       </div>
     );
+
+    return typeof document !== 'undefined'
+      ? createPortal(fullPageEditor, document.body)
+      : fullPageEditor;
   }
 
   /* ==========================================================================

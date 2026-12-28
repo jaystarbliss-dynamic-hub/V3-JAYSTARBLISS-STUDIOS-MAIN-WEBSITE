@@ -7,13 +7,12 @@ import {
   Building2,
   User,
   Search,
-  ShieldCheck,
   Check,
   AlertTriangle,
   Sun,
   Moon,
   Ruler,
-  Sparkles,
+  ArrowLeft,
 } from 'lucide-react';
 import type { PerformanceReportStructuredSections } from '../../lib/documents/documentTemplates';
 import {
@@ -36,6 +35,9 @@ type SettingsSectionTab = 'learner' | 'report' | 'layout';
 export interface ReportSettingsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  /** 'inline' renders cleanly inside the Editor's Settings tab; 'drawer' preserves legacy slide-over mode */
+  mode?: 'drawer' | 'inline';
+  onReturnToDocument?: () => void;
   learners: AuthorizedLearnerOption[];
   schools?: AuthorizedSchoolOption[];
   selectedLearner: AuthorizedLearnerOption | null;
@@ -74,6 +76,8 @@ export interface ReportSettingsDrawerProps {
 export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
   isOpen,
   onClose,
+  mode = 'drawer',
+  onReturnToDocument,
   learners,
   schools = [],
   selectedLearner,
@@ -160,6 +164,348 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
 
   if (!isOpen) return null;
 
+  const inputClass =
+    'w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0C2340] dark:focus:border-zinc-500';
+  const labelClass = 'block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1.5';
+
+  /* ==========================================================================
+   * CLEAN INLINE SETTINGS TAB VIEW (Flat, ordered, zero card-within-card clutter)
+   * ========================================================================== */
+  if (mode === 'inline') {
+    const returnHandler = onReturnToDocument || onClose;
+    return (
+      <div className="flex-1 min-h-0 overflow-y-auto bg-white dark:bg-[#111114]">
+        <div className="max-w-3xl mx-auto px-5 sm:px-8 py-6 sm:py-8 space-y-8">
+          {/* Header Row */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-zinc-800">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                Document &amp; Recipient Settings
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                Changes stay in this draft without affecting your document text until you click Save Draft or Publish.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={returnHandler}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowLeft size={13} />
+              <span>Return to Document</span>
+            </button>
+          </div>
+
+          {/* Section 1: Learner & Authorized Recipient */}
+          <section className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Learner &amp; Recipient
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Choose the assigned learner and verify who receives this report.
+                </p>
+              </div>
+              <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => onLearnerTypeChange('SCHOOL')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    learnerType === 'SCHOOL'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Building2 size={13} />
+                  <span>School Learner</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onLearnerTypeChange('PRIVATE')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    learnerType === 'PRIVATE'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <User size={13} />
+                  <span>Private Learner</span>
+                </button>
+              </div>
+            </div>
+
+            {learnerType === 'SCHOOL' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className={labelClass}>Assigned School</label>
+                  <select
+                    value={selectedSchoolId}
+                    onChange={(e) => onSchoolChange(e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">All Schools</option>
+                    {availableSchools.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>Class / Grade</label>
+                  <select
+                    value={selectedClass}
+                    onChange={(e) => onClassChange(e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">All Classes</option>
+                    {availableClasses.map((cls) => (
+                      <option key={cls} value={cls}>
+                        {cls}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+              {/* Left Column: Learner Selection */}
+              <div className="space-y-2.5">
+                <label className={labelClass}>Assigned Learner</label>
+                <div className="relative">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search assigned learners..."
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0C2340] dark:focus:border-zinc-500"
+                  />
+                </div>
+                <div className="max-h-56 overflow-y-auto border border-slate-200 dark:border-zinc-800 rounded-lg divide-y divide-slate-100 dark:divide-zinc-800">
+                  {filteredLearners.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500 dark:text-zinc-400 text-center">
+                      No matching learners found.
+                    </div>
+                  ) : (
+                    filteredLearners.map((learner) => {
+                      const active = selectedLearner?.id === learner.id;
+                      return (
+                        <button
+                          key={learner.id}
+                          type="button"
+                          onClick={() => onSelectLearner(learner)}
+                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-red-50/70 dark:bg-red-950/25'
+                              : 'hover:bg-slate-50 dark:hover:bg-zinc-900/70'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {learner.name}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                              {[learner.schoolName || 'Private Learner', learner.className]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          {active && <Check size={14} className="text-[#991B1B] dark:text-red-400 shrink-0" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: Authorized Recipient */}
+              <div className="space-y-2.5">
+                <label className={labelClass}>Authorized Report Recipient</label>
+                {recipientInfo.options.length === 0 ? (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/20 p-3.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
+                    <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    <span>
+                      No verified recipient is linked to the selected learner. Publishing requires a verified guardian, individual learner account, or assigned school link.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 dark:border-zinc-800 rounded-lg divide-y divide-slate-100 dark:divide-zinc-800">
+                    {recipientInfo.options.map((opt) => {
+                      const active = recipientScope === opt.scope;
+                      return (
+                        <button
+                          key={opt.scope}
+                          type="button"
+                          onClick={() => onRecipientScopeChange(opt.scope)}
+                          className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-red-50/60 dark:bg-red-950/20'
+                              : 'hover:bg-slate-50 dark:hover:bg-zinc-900/70'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {opt.label}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                              {opt.description}
+                            </p>
+                          </div>
+                          {active && <Check size={14} className="text-[#991B1B] dark:text-red-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Section 2: Report Metadata */}
+          <section className="pt-7 border-t border-slate-200 dark:border-zinc-800 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Report Details</h3>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                These details appear in the official header of your document and exported PDF.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelClass}>Report Title</label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => onTitleChange(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Subject / Programme Covered</label>
+                <input
+                  type="text"
+                  value={subjectOrProgramme}
+                  onChange={(e) => onSubjectChange(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Reporting Period</label>
+                <input
+                  type="text"
+                  value={reportingPeriod}
+                  onChange={(e) => onReportingPeriodChange(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Report Date</label>
+                <input
+                  type="date"
+                  value={reportDate}
+                  onChange={(e) => onReportDateChange(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Section 3: Guided Performance Sections */}
+          <section className="pt-7 border-t border-slate-200 dark:border-zinc-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Guided Performance Notes
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Optional structured prompts you can insert directly into the document body.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onInsertGuidedSections}
+                className="px-3.5 py-2 rounded-lg bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                Insert Notes into Document
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className={labelClass}>Learning Objectives Covered</label>
+                <textarea
+                  rows={3}
+                  value={guidedSections.learningObjectivesCovered || ''}
+                  onChange={(e) =>
+                    onGuidedSectionsChange({
+                      ...guidedSections,
+                      learningObjectivesCovered: e.target.value,
+                    })
+                  }
+                  placeholder="One objective per line..."
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Key Strengths</label>
+                <textarea
+                  rows={3}
+                  value={guidedSections.keyStrengths || ''}
+                  onChange={(e) =>
+                    onGuidedSectionsChange({
+                      ...guidedSections,
+                      keyStrengths: e.target.value,
+                    })
+                  }
+                  placeholder="One strength per line..."
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Areas for Improvement</label>
+                <textarea
+                  rows={3}
+                  value={guidedSections.areasForImprovement || ''}
+                  onChange={(e) =>
+                    onGuidedSectionsChange({
+                      ...guidedSections,
+                      areasForImprovement: e.target.value,
+                    })
+                  }
+                  placeholder="One growth area per line..."
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Tutor Observations &amp; Recommendations</label>
+                <textarea
+                  rows={3}
+                  value={guidedSections.tutorObservations || ''}
+                  onChange={(e) =>
+                    onGuidedSectionsChange({
+                      ...guidedSections,
+                      tutorObservations: e.target.value,
+                    })
+                  }
+                  placeholder="Narrative comments & next steps..."
+                  className={inputClass}
+                />
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  /* ==========================================================================
+   * LEGACY SLIDE-OVER DRAWER MODE (preserved for backward compatibility)
+   * ========================================================================== */
   return (
     <div
       className="fixed inset-0 z-[75] flex justify-end bg-slate-950/50 backdrop-blur-[2px]"
@@ -170,7 +516,6 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
       <div className="flex-1" onClick={onClose} />
 
       <aside className="w-full max-w-lg bg-white dark:bg-[#111114] border-l border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col h-full overflow-hidden">
-        {/* Drawer Header */}
         <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3 bg-[#0C2340] text-white shrink-0">
           <div>
             <h2 className="text-sm font-extrabold tracking-tight">Report Settings</h2>
@@ -181,14 +526,13 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
             aria-label="Close report settings"
           >
             <X size={18} />
           </button>
         </div>
 
-        {/* Section Tabs */}
         <div className="px-5 pt-3 border-b border-slate-200 dark:border-zinc-800 flex items-center gap-1 bg-slate-50/70 dark:bg-[#16161B] shrink-0">
           {(
             [
@@ -204,7 +548,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                className={`px-3 py-2 text-xs font-bold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   active
                     ? 'border-[#991B1B] text-[#991B1B] dark:text-red-400'
                     : 'border-transparent text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
@@ -217,20 +561,14 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
           })}
         </div>
 
-        {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 custom-scrollbar">
-          {/* TAB 1: LEARNER & RECIPIENT */}
           {activeTab === 'learner' && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-sky-200/80 dark:border-sky-900/50 bg-sky-50/60 dark:bg-sky-950/20 px-3.5 py-2.5 text-[11px] text-sky-900 dark:text-sky-200">
-                Switching learner or school revalidates authorized recipients automatically while preserving your document body text.
-              </div>
-
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => onLearnerTypeChange('SCHOOL')}
-                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     learnerType === 'SCHOOL'
                       ? 'border-[#0C2340] bg-[#0C2340] text-white'
                       : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-900'
@@ -242,7 +580,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                 <button
                   type="button"
                   onClick={() => onLearnerTypeChange('PRIVATE')}
-                  className={`px-3 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`px-3 py-2 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     learnerType === 'PRIVATE'
                       ? 'border-[#0C2340] bg-[#0C2340] text-white'
                       : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-900'
@@ -256,13 +594,11 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
               {learnerType === 'SCHOOL' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                      Assigned School
-                    </label>
+                    <label className={labelClass}>Assigned School</label>
                     <select
                       value={selectedSchoolId}
                       onChange={(e) => onSchoolChange(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                      className={inputClass}
                     >
                       <option value="">All Schools</option>
                       {availableSchools.map((sc) => (
@@ -273,13 +609,11 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                      Class / Grade
-                    </label>
+                    <label className={labelClass}>Class / Grade</label>
                     <select
                       value={selectedClass}
                       onChange={(e) => onClassChange(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                      className={inputClass}
                     >
                       <option value="">All Classes</option>
                       {availableClasses.map((cls) => (
@@ -293,9 +627,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
               )}
 
               <div className="space-y-2">
-                <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400">
-                  Assigned Learner
-                </label>
+                <label className={labelClass}>Assigned Learner</label>
                 <div className="relative">
                   <Search
                     size={13}
@@ -306,10 +638,10 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter learners..."
-                    className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className="w-full pl-8 pr-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
-                <div className="max-h-44 overflow-y-auto border border-slate-200 dark:border-zinc-800 rounded-xl divide-y divide-slate-100 dark:divide-zinc-800 custom-scrollbar">
+                <div className="max-h-44 overflow-y-auto border border-slate-200 dark:border-zinc-800 rounded-lg divide-y divide-slate-100 dark:divide-zinc-800 custom-scrollbar">
                   {filteredLearners.length === 0 ? (
                     <div className="p-3 text-xs text-slate-500 dark:text-zinc-400 text-center">
                       No matching learners found.
@@ -322,14 +654,14 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                           key={learner.id}
                           type="button"
                           onClick={() => onSelectLearner(learner)}
-                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             active
                               ? 'bg-red-50/70 dark:bg-red-950/25'
                               : 'hover:bg-slate-50 dark:hover:bg-zinc-900/60'
                           }`}
                         >
                           <div className="min-w-0">
-                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                               {learner.name}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
@@ -347,20 +679,16 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
               </div>
 
               <div className="space-y-2 pt-1">
-                <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-zinc-300 flex items-center gap-1.5">
-                  <ShieldCheck size={13} className="text-[#991B1B]" />
-                  <span>Authorized Report Recipient</span>
-                </label>
-
+                <label className={labelClass}>Authorized Report Recipient</label>
                 {recipientInfo.options.length === 0 ? (
-                  <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/25 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/25 p-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
                     <AlertTriangle size={14} className="shrink-0 mt-0.5" />
                     <span>
                       No verified recipient is linked to the selected learner. Publishing requires a verified guardian, individual learner account, or assigned school link.
                     </span>
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="border border-slate-200 dark:border-zinc-800 rounded-lg divide-y divide-slate-100 dark:divide-zinc-800">
                     {recipientInfo.options.map((opt) => {
                       const active = recipientScope === opt.scope;
                       return (
@@ -368,14 +696,14 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                           key={opt.scope}
                           type="button"
                           onClick={() => onRecipientScopeChange(opt.scope)}
-                          className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${
+                          className={`w-full p-3 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             active
-                              ? 'border-[#991B1B] bg-red-50/50 dark:bg-red-950/20'
-                              : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
+                              ? 'bg-red-50/50 dark:bg-red-950/20'
+                              : 'hover:bg-slate-50 dark:hover:bg-zinc-900/60'
                           }`}
                         >
                           <div className="min-w-0">
-                            <p className="text-xs font-bold text-slate-900 dark:text-white">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
                               {opt.label}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-zinc-400">
@@ -392,73 +720,58 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
             </div>
           )}
 
-          {/* TAB 2: REPORT INFORMATION */}
           {activeTab === 'report' && (
             <div className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                  Report Title
-                </label>
+                <label className={labelClass}>Report Title</label>
                 <input
                   type="text"
                   value={title}
                   onChange={(e) => onTitleChange(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                  className={inputClass}
                 />
               </div>
-
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                  Subject / Programme Covered
-                </label>
+                <label className={labelClass}>Subject / Programme Covered</label>
                 <input
                   type="text"
                   value={subjectOrProgramme}
                   onChange={(e) => onSubjectChange(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                  className={inputClass}
                 />
               </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                    Reporting Period
-                  </label>
+                  <label className={labelClass}>Reporting Period</label>
                   <input
                     type="text"
                     value={reportingPeriod}
                     onChange={(e) => onReportingPeriodChange(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                    Report Date
-                  </label>
+                  <label className={labelClass}>Report Date</label>
                   <input
                     type="date"
                     value={reportDate}
                     onChange={(e) => onReportDateChange(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
               </div>
 
-              {/* Optional Guided Performance Notes Builder */}
               <div className="pt-3 border-t border-slate-200 dark:border-zinc-800 space-y-3">
                 <div>
-                  <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">
                     Optional Guided Performance Sections
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-zinc-400">
                     Draft structured observations here and explicitly insert them into your document when ready.
                   </p>
                 </div>
-
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                    Learning Objectives Covered
-                  </label>
+                  <label className={labelClass}>Learning Objectives Covered</label>
                   <textarea
                     rows={2}
                     value={guidedSections.learningObjectivesCovered || ''}
@@ -469,14 +782,11 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       })
                     }
                     placeholder="One objective per line..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
-
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                    Key Strengths
-                  </label>
+                  <label className={labelClass}>Key Strengths</label>
                   <textarea
                     rows={2}
                     value={guidedSections.keyStrengths || ''}
@@ -487,14 +797,11 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       })
                     }
                     placeholder="One strength per line..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
-
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                    Areas for Improvement
-                  </label>
+                  <label className={labelClass}>Areas for Improvement</label>
                   <textarea
                     rows={2}
                     value={guidedSections.areasForImprovement || ''}
@@ -505,14 +812,11 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       })
                     }
                     placeholder="One growth area per line..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
-
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-zinc-400 mb-1">
-                    Tutor Observations &amp; Recommendations
-                  </label>
+                  <label className={labelClass}>Tutor Observations &amp; Recommendations</label>
                   <textarea
                     rows={2}
                     value={guidedSections.tutorObservations || ''}
@@ -523,29 +827,24 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       })
                     }
                     placeholder="Narrative comments & next steps..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs text-slate-900 dark:text-white"
+                    className={inputClass}
                   />
                 </div>
-
                 <button
                   type="button"
                   onClick={onInsertGuidedSections}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-semibold cursor-pointer"
                 >
-                  <Sparkles size={13} />
-                  <span>Insert Guided Sections into Document</span>
+                  Insert Guided Sections into Document
                 </button>
               </div>
             </div>
           )}
 
-          {/* TAB 3: DOCUMENT LAYOUT */}
           {activeTab === 'layout' && (
             <div className="space-y-5">
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300">
-                  Paper Size
-                </label>
+                <label className={labelClass}>Paper Size</label>
                 <div className="grid grid-cols-2 gap-2.5">
                   {(
                     [
@@ -557,25 +856,21 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       key={size.id}
                       type="button"
                       onClick={() => onPaperSizeChange(size.id)}
-                      className={`p-3 rounded-xl border text-left transition-colors ${
+                      className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                         paperSize === size.id
                           ? 'border-[#991B1B] bg-red-50/50 dark:bg-red-950/20'
                           : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
                       }`}
                     >
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">{size.label}</p>
-                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">
-                        {size.sub}
-                      </p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">{size.label}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400 tabular-nums">{size.sub}</p>
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300">
-                  Page Orientation
-                </label>
+                <label className={labelClass}>Page Orientation</label>
                 <div className="grid grid-cols-2 gap-2.5">
                   {(
                     [
@@ -587,13 +882,13 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => onOrientationChange(opt.id)}
-                      className={`p-3 rounded-xl border text-left transition-colors ${
+                      className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                         orientation === opt.id
                           ? 'border-[#991B1B] bg-red-50/50 dark:bg-red-950/20'
                           : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
                       }`}
                     >
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">{opt.label}</p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">{opt.label}</p>
                       <p className="text-[11px] text-slate-500 dark:text-zinc-400">{opt.sub}</p>
                     </button>
                   ))}
@@ -601,9 +896,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
               </div>
 
               <div className="space-y-2">
-                <label className="block text-xs font-bold text-slate-700 dark:text-zinc-300">
-                  Page Margins
-                </label>
+                <label className={labelClass}>Page Margins</label>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
@@ -616,32 +909,30 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() => onMarginPresetChange(m.id)}
-                      className={`p-2.5 rounded-xl border text-center transition-colors ${
+                      className={`p-2.5 rounded-lg border text-center transition-colors cursor-pointer ${
                         marginPreset === m.id
                           ? 'border-[#991B1B] bg-red-50/50 dark:bg-red-950/20'
                           : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
                       }`}
                     >
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">{m.label}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 tabular-nums">
-                        {m.sub}
-                      </p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-white">{m.label}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-zinc-400 tabular-nums">{m.sub}</p>
                     </button>
                   ))}
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2.5">
+              <div className="pt-2 border-t border-slate-200 dark:border-zinc-800 space-y-2">
                 <button
                   type="button"
                   onClick={onToggleMarginGuides}
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-zinc-900"
+                  className="w-full p-3 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-zinc-900 cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-800 dark:text-zinc-200">
                     <Ruler size={14} className="text-[#0C2340] dark:text-sky-400" />
                     <span>Show Print Margin Guides</span>
                   </span>
-                  <span className="font-bold text-[#991B1B] dark:text-red-400">
+                  <span className="font-semibold text-[#991B1B] dark:text-red-400">
                     {showMarginGuides ? 'On' : 'Off'}
                   </span>
                 </button>
@@ -649,7 +940,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onTogglePaperTheme}
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-zinc-900"
+                  className="w-full p-3 rounded-lg border border-slate-200 dark:border-zinc-800 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-zinc-900 cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2 font-semibold text-slate-800 dark:text-zinc-200">
                     {paperTheme === 'light' ? (
@@ -659,7 +950,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
                     )}
                     <span>Canvas Paper Appearance</span>
                   </span>
-                  <span className="font-bold text-slate-600 dark:text-zinc-300 capitalize">
+                  <span className="font-semibold text-slate-600 dark:text-zinc-300 capitalize">
                     {paperTheme} Paper
                   </span>
                 </button>
@@ -672,7 +963,7 @@ export const ReportSettingsDrawer: React.FC<ReportSettingsDrawerProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-bold"
+            className="px-4 py-2 rounded-lg bg-[#0C2340] hover:bg-[#193B68] text-white text-xs font-semibold cursor-pointer"
           >
             Done
           </button>
