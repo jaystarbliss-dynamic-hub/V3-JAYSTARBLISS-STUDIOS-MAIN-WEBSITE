@@ -263,35 +263,153 @@ test('evaluateUnifiedGoogleSignIn permits explicitly linked accounts across all 
   }
 });
 
-test('evaluateUnifiedGoogleSignIn blocks unlinked email match without auto-merging and flags silent popup attach for unlink', () => {
-  const unlinkedPopup = evaluateUnifiedGoogleSignIn({
-    uid: 'u_pw_only',
-    tokenEmail: 'tutor.unlinked@gmail.com',
+test('evaluateUnifiedGoogleSignIn allows existing Google-linked Group A accounts (Admin, Tutor, School Tutor, Parent) even when password+google exist without legacy googleAuthLinked flag', () => {
+  const groupACases = [
+    {
+      label: 'Super Admin (johnrufai242@gmail.com)',
+      uid: 'u_super_admin',
+      email: 'johnrufai242@gmail.com',
+      userDoc: { role: 'SUPER_ADMIN', status: 'ACTIVE', email: 'johnrufai242@gmail.com' },
+      expectedWorkspace: 'admin',
+    },
+    {
+      label: 'CMS Sub-Admin',
+      uid: 'u_cms_admin',
+      email: 'cms@jaystarbliss.com',
+      userDoc: { role: 'CMS_ADMIN', status: 'ACTIVE', email: 'cms@jaystarbliss.com' },
+      expectedWorkspace: 'admin',
+    },
+    {
+      label: 'Tutor',
+      uid: 'u_tutor_legacy',
+      email: 'tutor.legacy@gmail.com',
+      userDoc: { role: 'TUTOR', status: 'ACTIVE', email: 'tutor.legacy@gmail.com' },
+      expectedWorkspace: 'staff',
+    },
+    {
+      label: 'School Tutor',
+      uid: 'u_school_tutor_legacy',
+      email: 'schooltutor.legacy@gmail.com',
+      userDoc: { role: 'SCHOOL_TUTOR', status: 'ACTIVE', email: 'schooltutor.legacy@gmail.com' },
+      expectedWorkspace: 'staff',
+    },
+    {
+      label: 'Parent',
+      uid: 'u_parent_legacy',
+      email: 'parent.legacy@gmail.com',
+      userDoc: { role: 'PARENT', status: 'ACTIVE', email: 'parent.legacy@gmail.com' },
+      expectedWorkspace: 'parent',
+    },
+  ];
+
+  for (const c of groupACases) {
+    const res = evaluateUnifiedGoogleSignIn({
+      uid: c.uid,
+      tokenEmail: c.email,
+      tokenEmailVerified: true,
+      viaOneTap: false,
+      providerData: [
+        { providerId: 'password', email: c.email },
+        { providerId: 'google.com', email: c.email },
+      ],
+      userDoc: c.userDoc,
+    });
+    assert.equal(res.allowed, true, `${c.label} should be allowed directly`);
+    if (res.allowed) {
+      assert.equal(res.resolution.workspaces[0].type, c.expectedWorkspace);
+      assert.equal(res.shouldSyncLegacyGoogleLink, true, `${c.label} should backfill googleAuthLinked metadata`);
+    }
+  }
+
+  // Group A account that explicitly disconnected Google (googleAuthLinked === false) must NOT be allowed via Google
+  const disconnectedAdmin = evaluateUnifiedGoogleSignIn({
+    uid: 'u_admin_disconnected',
+    tokenEmail: 'admin.disconnected@gmail.com',
     tokenEmailVerified: true,
     viaOneTap: false,
     providerData: [
-      { providerId: 'password', email: 'tutor.unlinked@gmail.com' },
-      { providerId: 'google.com', email: 'tutor.unlinked@gmail.com' },
+      { providerId: 'password', email: 'admin.disconnected@gmail.com' },
+      { providerId: 'google.com', email: 'admin.disconnected@gmail.com' },
     ],
     userDoc: {
-      role: 'TUTOR',
+      role: 'ADMIN',
       status: 'ACTIVE',
-      email: 'tutor.unlinked@gmail.com',
-      // Never explicitly linked Google
+      email: 'admin.disconnected@gmail.com',
+      googleAuthLinked: false,
     },
   });
-  assert.equal(unlinkedPopup.allowed, false);
-  if (!unlinkedPopup.allowed) {
-    assert.equal(unlinkedPopup.code, 'GOOGLE_NOT_CONNECTED');
-    assert.equal(unlinkedPopup.error, UNIFIED_AUTH_MESSAGES.GOOGLE_NOT_LINKED);
-    assert.equal(unlinkedPopup.shouldUnlinkSilentGoogleProvider, true);
-    assert.equal(unlinkedPopup.shouldDeleteOrphanAuthUser, false);
+  assert.equal(disconnectedAdmin.allowed, false);
+  if (!disconnectedAdmin.allowed) {
+    assert.equal(disconnectedAdmin.code, 'GOOGLE_NOT_CONNECTED');
+    assert.equal(disconnectedAdmin.shouldUnlinkSilentGoogleProvider, false);
   }
 });
 
-test('evaluateUnifiedGoogleSignIn rejects unknown Google users and marks freshly created popup orphans for deletion (never One Tap)', () => {
+test('evaluateUnifiedGoogleSignIn blocks unlinked Group B accounts (Student & password-only School Admin) without destructive silent unlinking', () => {
+  const unlinkedSchoolAdmin = evaluateUnifiedGoogleSignIn({
+    uid: 'u_school_pw_only',
+    tokenEmail: 'principal@crestview.edu',
+    tokenEmailVerified: true,
+    viaOneTap: false,
+    providerData: [
+      { providerId: 'password', email: 'principal@crestview.edu' },
+      { providerId: 'google.com', email: 'principal@crestview.edu' },
+    ],
+    userDoc: {
+      role: 'SCHOOL',
+      schoolId: 'sch_01',
+      status: 'ACTIVE',
+      email: 'principal@crestview.edu',
+    },
+    schoolDoc: {
+      id: 'sch_01',
+      name: 'Crestview Academy',
+      adminUid: 'u_school_pw_only',
+      status: 'ACTIVE',
+    },
+  });
+  assert.equal(unlinkedSchoolAdmin.allowed, false);
+  if (!unlinkedSchoolAdmin.allowed) {
+    assert.equal(unlinkedSchoolAdmin.code, 'GOOGLE_NOT_CONNECTED');
+    assert.equal(unlinkedSchoolAdmin.error, UNIFIED_AUTH_MESSAGES.GOOGLE_NOT_LINKED);
+    assert.equal(unlinkedSchoolAdmin.shouldUnlinkSilentGoogleProvider, false);
+    assert.equal(unlinkedSchoolAdmin.shouldDeleteOrphanAuthUser, false);
+  }
+
+  // Explicitly linked School Admin IS allowed
+  const linkedSchoolAdmin = evaluateUnifiedGoogleSignIn({
+    uid: 'u_school_linked',
+    tokenEmail: 'principal@crestview.edu',
+    tokenEmailVerified: true,
+    viaOneTap: false,
+    providerData: [
+      { providerId: 'password', email: 'principal@crestview.edu' },
+      { providerId: 'google.com', email: 'principal@crestview.edu' },
+    ],
+    userDoc: {
+      role: 'SCHOOL',
+      schoolId: 'sch_01',
+      status: 'ACTIVE',
+      email: 'principal@crestview.edu',
+      googleAuthLinked: true,
+      googleEmail: 'principal@crestview.edu',
+    },
+    schoolDoc: {
+      id: 'sch_01',
+      name: 'Crestview Academy',
+      adminUid: 'u_school_linked',
+      status: 'ACTIVE',
+    },
+  });
+  assert.equal(linkedSchoolAdmin.allowed, true);
+  if (linkedSchoolAdmin.allowed) {
+    assert.equal(linkedSchoolAdmin.resolution.workspaces[0].type, 'school');
+  }
+});
+
+test('evaluateUnifiedGoogleSignIn rejects unknown Google users and marks freshly created redirect orphans for deletion (never One Tap)', () => {
   const now = Date.parse('2026-12-27T12:00:00Z');
-  const popupOrphan = evaluateUnifiedGoogleSignIn({
+  const redirectOrphan = evaluateUnifiedGoogleSignIn({
     uid: 'orphan_1',
     tokenEmail: 'brandnew@gmail.com',
     tokenEmailVerified: true,
@@ -302,10 +420,10 @@ test('evaluateUnifiedGoogleSignIn rejects unknown Google users and marks freshly
     userDoc: null,
     nowMs: now,
   });
-  assert.equal(popupOrphan.allowed, false);
-  if (!popupOrphan.allowed) {
-    assert.equal(popupOrphan.code, 'GOOGLE_NOT_CONNECTED');
-    assert.equal(popupOrphan.shouldDeleteOrphanAuthUser, true);
+  assert.equal(redirectOrphan.allowed, false);
+  if (!redirectOrphan.allowed) {
+    assert.equal(redirectOrphan.code, 'GOOGLE_NOT_CONNECTED');
+    assert.equal(redirectOrphan.shouldDeleteOrphanAuthUser, true);
   }
 
   const oneTapUnknown = evaluateUnifiedGoogleSignIn({
@@ -344,6 +462,9 @@ test('evaluateUnifiedGoogleSignIn preserves legacy Google-only non-student accou
     studentDoc: { id: 'stu_9', status: 'ACTIVE' },
   });
   assert.equal(unlinkedStudent.allowed, false);
+  if (!unlinkedStudent.allowed) {
+    assert.equal(unlinkedStudent.shouldUnlinkSilentGoogleProvider, false);
+  }
 });
 
 // ============================================================================
@@ -511,3 +632,32 @@ test('Logout suppresses Google One Tap auto-select and synchronizes across open 
   assert.ok(timeoutCtx.includes('broadcastMultiTabLogout'));
   assert.ok(protectedRoute.includes('LOGOUT_BROADCAST_KEY'));
 });
+
+test('Regression guards: non-destructive verify_google_session, verifyBeforeUpdateEmail, and Super-Admin read-only auth diagnostic', () => {
+  const backendSrc = readSource('netlify/functions/unified-google-auth.ts');
+  const portalSettingsSrc = readSource('src/pages/portal/PortalSettings.tsx');
+
+  // verify_google_session must NEVER silently unlink google.com from existing accounts
+  const verifySessionStart = backendSrc.indexOf('if (action === "verify_google_session")');
+  const verifySessionEnd = backendSrc.indexOf('if (action === "get_google_link_status")');
+  assert.ok(verifySessionStart > 0 && verifySessionEnd > verifySessionStart);
+  const verifySessionBlock = backendSrc.slice(verifySessionStart, verifySessionEnd);
+  assert.ok(
+    !verifySessionBlock.includes('providersToUnlink'),
+    'verify_google_session must never strip google.com from existing accounts'
+  );
+
+  // sync_google_link rollback only runs on explicit new link attempts when another sign-in method exists
+  assert.ok(backendSrc.includes('isNewLinkAttempt'));
+  assert.ok(backendSrc.includes('collectSelfOwnedIds'));
+
+  // Super-Admin read-only diagnostic action exists with masked output
+  assert.ok(backendSrc.includes('action === "diagnose_account_auth"'));
+  assert.ok(backendSrc.includes('maskUid'));
+  assert.ok(backendSrc.includes('maskEmail'));
+
+  // PortalSettings uses verifyBeforeUpdateEmail instead of deprecated updateEmail
+  assert.ok(portalSettingsSrc.includes('verifyBeforeUpdateEmail'));
+  assert.ok(!/\bupdateEmail\s*\(/.test(portalSettingsSrc), 'Deprecated updateEmail() must not be called in PortalSettings.tsx');
+});
+

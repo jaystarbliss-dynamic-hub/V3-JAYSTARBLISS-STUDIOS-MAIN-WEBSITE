@@ -20,11 +20,24 @@ export interface StorageLike {
 }
 
 export const GOOGLE_REDIRECT_CONTEXT_KEY = 'jbs_google_auth_redirect_ctx_v1';
+export const GOOGLE_REDIRECT_INTENT_KEY = 'jbs_unified_google_redirect_intent_v1';
 export const GOOGLE_REDIRECT_CONTEXT_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_FUTURE_SKEW_MS = 60 * 1000;
 
+export type GoogleRedirectIntentMode = 'signin' | 'link' | 'reauth_disconnect';
+
+export interface GoogleRedirectIntent {
+  mode: GoogleRedirectIntentMode;
+  returnTo: string | null;
+  programId: string | null;
+  programSlug: string | null;
+  expectedEmail: string | null;
+  initiatedAt: number;
+}
+
 const VALID_PORTAL_MODES = new Set<GoogleRedirectPortalMode>(['institute', 'client']);
 const VALID_INSTITUTE_ROLES = new Set<GoogleRedirectInstituteRole>(['student', 'school', 'staff']);
+const VALID_INTENT_MODES = new Set<GoogleRedirectIntentMode>(['signin', 'link', 'reauth_disconnect']);
 
 function resolveSessionStorage(override?: StorageLike | null): StorageLike | null {
   if (override) return override;
@@ -50,8 +63,8 @@ function sanitizeOptionalQueryParam(value: unknown, maxLength = 160): string | n
  */
 export function saveGoogleRedirectContext(
   input: {
-    portalMode: GoogleRedirectPortalMode;
-    instituteTab: GoogleRedirectInstituteRole;
+    portalMode?: GoogleRedirectPortalMode;
+    instituteTab?: GoogleRedirectInstituteRole;
     returnTo?: string | null;
     programId?: string | null;
     programSlug?: string | null;
@@ -59,12 +72,14 @@ export function saveGoogleRedirectContext(
   storageOverride?: StorageLike | null,
   nowMs: number = Date.now()
 ): GoogleRedirectContext | null {
-  const portalMode: GoogleRedirectPortalMode = VALID_PORTAL_MODES.has(input.portalMode)
-    ? input.portalMode
-    : 'institute';
-  const instituteTab: GoogleRedirectInstituteRole = VALID_INSTITUTE_ROLES.has(input.instituteTab)
-    ? input.instituteTab
-    : 'student';
+  const portalMode: GoogleRedirectPortalMode =
+    input.portalMode && VALID_PORTAL_MODES.has(input.portalMode)
+      ? input.portalMode
+      : 'institute';
+  const instituteTab: GoogleRedirectInstituteRole =
+    input.instituteTab && VALID_INSTITUTE_ROLES.has(input.instituteTab)
+      ? input.instituteTab
+      : 'student';
 
   const context: GoogleRedirectContext = {
     portalMode,
@@ -155,6 +170,111 @@ export function clearGoogleRedirectContext(storageOverride?: StorageLike | null)
   }
 }
 
+/**
+ * Persists a lightweight same-tab Google redirect intent (`signin`, `link`, or `reauth_disconnect`)
+ * so full-page `signInWithRedirect` / `linkWithRedirect` / `reauthenticateWithRedirect` returns
+ * are handled cleanly once without racing AuthContext or dropping return destinations.
+ */
+export function saveGoogleRedirectIntent(
+  input: {
+    mode: GoogleRedirectIntentMode;
+    returnTo?: string | null;
+    programId?: string | null;
+    programSlug?: string | null;
+    expectedEmail?: string | null;
+  },
+  storageOverride?: StorageLike | null,
+  nowMs: number = Date.now()
+): GoogleRedirectIntent | null {
+  const mode: GoogleRedirectIntentMode = VALID_INTENT_MODES.has(input.mode) ? input.mode : 'signin';
+  const intent: GoogleRedirectIntent = {
+    mode,
+    returnTo: validateSameOriginReturnPath(input.returnTo),
+    programId: sanitizeOptionalQueryParam(input.programId),
+    programSlug: sanitizeOptionalQueryParam(input.programSlug),
+    expectedEmail: sanitizeOptionalQueryParam(
+      typeof input.expectedEmail === 'string' ? input.expectedEmail.toLowerCase() : null,
+      180
+    ),
+    initiatedAt: Number.isFinite(nowMs) ? nowMs : Date.now(),
+  };
+
+  const storage = resolveSessionStorage(storageOverride);
+  if (!storage) return intent;
+
+  try {
+    storage.setItem(GOOGLE_REDIRECT_INTENT_KEY, JSON.stringify(intent));
+  } catch {
+    // ignore storage restrictions
+  }
+  return intent;
+}
+
+export function readGoogleRedirectIntent(
+  storageOverride?: StorageLike | null,
+  nowMs: number = Date.now()
+): GoogleRedirectIntent | null {
+  const storage = resolveSessionStorage(storageOverride);
+  if (!storage) return null;
+
+  try {
+    const raw = storage.getItem(GOOGLE_REDIRECT_INTENT_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      storage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+      return null;
+    }
+
+    const initiatedAt = Number(parsed.initiatedAt);
+    const ageMs = nowMs - initiatedAt;
+    if (
+      !Number.isFinite(initiatedAt) ||
+      ageMs > GOOGLE_REDIRECT_CONTEXT_TTL_MS ||
+      ageMs < -MAX_FUTURE_SKEW_MS
+    ) {
+      storage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+      return null;
+    }
+
+    const mode = parsed.mode as GoogleRedirectIntentMode;
+    if (!VALID_INTENT_MODES.has(mode)) {
+      storage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+      return null;
+    }
+
+    return {
+      mode,
+      returnTo: validateSameOriginReturnPath(parsed.returnTo),
+      programId: sanitizeOptionalQueryParam(parsed.programId),
+      programSlug: sanitizeOptionalQueryParam(parsed.programSlug),
+      expectedEmail: sanitizeOptionalQueryParam(
+        typeof parsed.expectedEmail === 'string' ? parsed.expectedEmail.toLowerCase() : null,
+        180
+      ),
+      initiatedAt,
+    };
+  } catch {
+    try {
+      storage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+    } catch {
+      // ignore cleanup error
+    }
+    return null;
+  }
+}
+
+export function clearGoogleRedirectIntent(storageOverride?: StorageLike | null): void {
+  const storage = resolveSessionStorage(storageOverride);
+  if (!storage) return;
+  try {
+    storage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+  } catch {
+    // ignore storage cleanup errors
+  }
+}
+
 const PRESERVED_PORTAL_ERROR_PATTERNS = [
   'no active portal profile was found',
   'not registered as a school administrator',
@@ -164,11 +284,14 @@ const PRESERVED_PORTAL_ERROR_PATTERNS = [
   'account is suspended',
   'account is banned',
   'has not been connected to an existing student account',
+  'has not yet been connected to an existing jaystarbliss account',
   'not connected to a student account',
   'does not match the verified email on your student profile',
   'already linked to another account',
+  'already connected to your',
   'currently unavailable. please contact the platform administrator',
   'google account email is not verified',
+  'temporary activation password has expired',
 ];
 
 /**
@@ -231,6 +354,26 @@ export function mapGoogleRedirectAuthError(error: unknown): string {
   // Account exists with another sign-in provider
   if (rawCode === 'auth/account-exists-with-different-credential') {
     return 'An account already exists for this email address using a different sign-in method. Please sign in with your email and password.';
+  }
+
+  // Credential or email already linked to a different Firebase Auth UID
+  if (rawCode === 'auth/credential-already-in-use' || rawCode === 'auth/email-already-in-use') {
+    return 'This Google account is already linked to another existing account. Sign in with that account directly or contact an administrator if you need help.';
+  }
+
+  // Provider already linked to the current Firebase Auth UID
+  if (rawCode === 'auth/provider-already-linked') {
+    return 'This Google account is already connected to your account.';
+  }
+
+  // Invalid or expired OAuth credential
+  if (rawCode === 'auth/invalid-credential') {
+    return 'Your Google sign-in credential could not be verified or has expired. Please try again.';
+  }
+
+  // Recent authentication required for sensitive account change
+  if (rawCode === 'auth/requires-recent-login') {
+    return 'For your security, please sign in again before completing this Google account change.';
   }
 
   // Network connectivity failures

@@ -17,11 +17,31 @@ import {
   validateGoogleLinkIdentity,
 } from "../../api/_lib/student-google-auth-core";
 import {
+  DIRECT_GOOGLE_WORKSPACE_TYPES,
   UNIFIED_AUTH_MESSAGES,
   evaluateUnifiedGoogleSignIn,
   resolveAuthorizedWorkspaces,
   userHasAlternativeSignInMethod,
 } from "../../api/_lib/unified-auth-core";
+
+const SUPER_ADMIN_EMAILS_SET = new Set([
+  "johnrufai242@gmail.com",
+  "admin@jaystarbliss.com",
+  "admin@jaystarbliss-studios.name.ng",
+]);
+
+function maskUid(uid: string): string {
+  const clean = String(uid || "").trim();
+  if (clean.length <= 8) return clean ? `${clean.slice(0, 2)}***` : "";
+  return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+}
+
+function maskEmail(email: string): string {
+  const clean = normalizeStudentEmail(email);
+  const at = clean.indexOf("@");
+  if (at <= 1) return clean ? `***${clean.slice(at)}` : "";
+  return `${clean.slice(0, 2)}***${clean.slice(at)}`;
+}
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -248,7 +268,10 @@ interface CanonicalAccountBundle {
   schoolDoc: (Record<string, any> & { id: string }) | null;
 }
 
-async function loadCanonicalAccountByUid(uid: string): Promise<CanonicalAccountBundle> {
+async function loadCanonicalAccountByUid(
+  uid: string,
+  verifiedAuthEmail?: string | null
+): Promise<CanonicalAccountBundle> {
   const [userSnap, parentSnap, tutorSnap, staffSnap] = await Promise.all([
     adminDb.collection("users").doc(uid).get().catch(() => null),
     adminDb.collection("parents").doc(uid).get().catch(() => null),
@@ -256,10 +279,67 @@ async function loadCanonicalAccountByUid(uid: string): Promise<CanonicalAccountB
     adminDb.collection("staff").doc(uid).get().catch(() => null),
   ]);
 
-  const userDoc = userSnap?.exists ? { id: userSnap.id, ...(userSnap.data() || {}) } : null;
+  let userDoc: Record<string, any> | null = userSnap?.exists
+    ? { id: userSnap.id, ...(userSnap.data() || {}) }
+    : null;
   const parentDoc = parentSnap?.exists ? { id: parentSnap.id, ...(parentSnap.data() || {}) } : null;
-  const tutorDoc = tutorSnap?.exists ? { id: tutorSnap.id, ...(tutorSnap.data() || {}) } : null;
-  const staffDoc = staffSnap?.exists ? { id: staffSnap.id, ...(staffSnap.data() || {}) } : null;
+  let tutorDoc: Record<string, any> | null = tutorSnap?.exists
+    ? { id: tutorSnap.id, ...(tutorSnap.data() || {}) }
+    : null;
+  let staffDoc: Record<string, any> | null = staffSnap?.exists
+    ? { id: staffSnap.id, ...(staffSnap.data() || {}) }
+    : null;
+
+  // Support legacy tutor / school tutor / staff documents keyed by auto-ID with firebaseUid/userId == uid
+  if (!tutorDoc) {
+    for (const uidField of ["firebaseUid", "userId", "uid"] as const) {
+      const qSnap = await adminDb
+        .collection("tutors")
+        .where(uidField, "==", uid)
+        .limit(1)
+        .get()
+        .catch(() => null);
+      if (qSnap && !qSnap.empty) {
+        tutorDoc = { id: qSnap.docs[0].id, ...(qSnap.docs[0].data() || {}) };
+        break;
+      }
+    }
+  }
+  if (!staffDoc) {
+    for (const uidField of ["firebaseUid", "userId", "uid"] as const) {
+      const qSnap = await adminDb
+        .collection("staff")
+        .where(uidField, "==", uid)
+        .limit(1)
+        .get()
+        .catch(() => null);
+      if (qSnap && !qSnap.empty) {
+        staffDoc = { id: qSnap.docs[0].id, ...(qSnap.docs[0].data() || {}) };
+        break;
+      }
+    }
+  }
+
+  // Non-destructive read-time resolution for configured Super Admin accounts if users/{uid} lacks role
+  const cleanVerifiedEmail = normalizeStudentEmail(verifiedAuthEmail);
+  if (cleanVerifiedEmail && SUPER_ADMIN_EMAILS_SET.has(cleanVerifiedEmail)) {
+    if (!userDoc) {
+      userDoc = {
+        id: uid,
+        uid,
+        email: cleanVerifiedEmail,
+        role: "SUPER_ADMIN",
+        accountStatus: "ACTIVE",
+        status: "ACTIVE",
+        _ephemeralSuperAdminBootstrap: true,
+      };
+    } else if (!String(userDoc.role || "").trim()) {
+      userDoc = {
+        ...userDoc,
+        role: "SUPER_ADMIN",
+      };
+    }
+  }
 
   // Resolve School Administrator doc strictly by schoolId on users/{uid} OR adminUid/userId == uid
   let schoolDoc: (Record<string, any> & { id: string }) | null = null;
@@ -402,13 +482,34 @@ async function persistAccountAuthMetadata(
   await Promise.all(writes);
 }
 
+function collectSelfOwnedIds(bundle: CanonicalAccountBundle): string[] {
+  return Array.from(
+    new Set(
+      [
+        bundle.uid,
+        bundle.studentDocId,
+        bundle.schoolDoc?.id,
+        bundle.userDoc?.schoolId,
+        bundle.tutorDoc?.id,
+        bundle.staffDoc?.id,
+        bundle.parentDoc?.id,
+      ]
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    )
+  );
+}
+
 async function isEmailClaimedByAnotherAccount(
   cleanEmail: string,
   ownerUid: string,
-  ownerStudentDocId?: string | null
+  additionalSelfIds: Array<string | null | undefined> = []
 ): Promise<boolean> {
-  const allowedOwnerIds = new Set([ownerUid, ownerStudentDocId || ""].filter(Boolean));
+  const allowedOwnerIds = new Set(
+    [ownerUid, ...additionalSelfIds].map((v) => String(v || "").trim()).filter(Boolean)
+  );
 
+  // 1. Authoritative Firebase Auth UID ownership check
   try {
     const authUser = await adminAuth.getUserByEmail(cleanEmail);
     if (authUser && !allowedOwnerIds.has(authUser.uid)) {
@@ -420,6 +521,7 @@ async function isEmailClaimedByAnotherAccount(
     }
   }
 
+  // 2. Email registry ownership check (conflict ONLY if claimed by a different UID)
   const regSnap = await adminDb
     .collection("emailRegistry")
     .doc(emailToDocKey(cleanEmail))
@@ -429,17 +531,35 @@ async function isEmailClaimedByAnotherAccount(
     const regData = regSnap.data() || {};
     const regOwnerUid = String(regData.uid || regData.ownerUid || "").trim();
     const regOwnerDocId = String(regData.docId || "").trim();
-    if (
-      (regOwnerUid && !allowedOwnerIds.has(regOwnerUid)) ||
-      (regOwnerDocId && !allowedOwnerIds.has(regOwnerDocId))
-    ) {
+    if (regOwnerUid && !allowedOwnerIds.has(regOwnerUid)) {
+      return true;
+    }
+    if (!regOwnerUid && regOwnerDocId && !allowedOwnerIds.has(regOwnerDocId)) {
       return true;
     }
   }
 
-  const checks = [
-    { col: "users", field: "email" },
-    { col: "users", field: "googleEmail" },
+  // 3. Canonical users/{uid} documents: doc.id IS the Firebase Auth UID
+  const userEmailChecks = await Promise.all([
+    adminDb.collection("users").where("email", "==", cleanEmail).limit(3).get().catch(() => null),
+    adminDb.collection("users").where("googleEmail", "==", cleanEmail).limit(3).get().catch(() => null),
+  ]);
+  for (const snap of userEmailChecks) {
+    if (!snap || snap.empty) continue;
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      const linkedUids = [d.id, data.uid, data.firebaseUid, data.userId, data.studentDocId]
+        .map((v) => String(v || "").trim())
+        .filter(Boolean);
+      const belongsToSelf = linkedUids.some((id) => allowedOwnerIds.has(id));
+      if (!belongsToSelf) return true;
+    }
+  }
+
+  // 4. Role profile collections: treat as conflict ONLY when the matching doc
+  //    explicitly belongs to a DIFFERENT UID (never falsely block a school admin
+  //    whose schools/{schoolId} lacks adminUid, or an admin listed as contactEmail).
+  const roleDocChecks = [
     { col: "individualStudents", field: "email" },
     { col: "students", field: "email" },
     { col: "parents", field: "email" },
@@ -450,7 +570,7 @@ async function isEmailClaimedByAnotherAccount(
   ];
 
   const results = await Promise.all(
-    checks.map((c) =>
+    roleDocChecks.map((c) =>
       adminDb
         .collection(c.col)
         .where(c.field, "==", cleanEmail)
@@ -464,11 +584,16 @@ async function isEmailClaimedByAnotherAccount(
     if (!snap || snap.empty) continue;
     for (const d of snap.docs) {
       const data = d.data() || {};
-      const linkedUids = [d.id, data.uid, data.firebaseUid, data.userId, data.studentDocId, data.adminUid]
+      const explicitOwners = [data.uid, data.firebaseUid, data.userId, data.adminUid]
         .map((v) => String(v || "").trim())
         .filter(Boolean);
-      const belongsToSelf = linkedUids.some((id) => allowedOwnerIds.has(id));
-      if (!belongsToSelf) return true;
+      if (allowedOwnerIds.has(d.id) || explicitOwners.some((id) => allowedOwnerIds.has(id))) {
+        continue;
+      }
+      // Only treat as owned by another user if it explicitly declares another UID
+      if (explicitOwners.length > 0) {
+        return true;
+      }
     }
   }
 
@@ -583,7 +708,10 @@ export const handler: Handler = async (event) => {
       });
     }
 
-    const bundle = await loadCanonicalAccountByUid(existingAuthUser.uid);
+    const bundle = await loadCanonicalAccountByUid(
+      existingAuthUser.uid,
+      googlePayload.email || existingAuthUser.email
+    );
     const evaluation = evaluateUnifiedGoogleSignIn({
       uid: existingAuthUser.uid,
       tokenEmail: googlePayload.email || existingAuthUser.email,
@@ -607,6 +735,15 @@ export const handler: Handler = async (event) => {
         code: evaluation.code,
         error: evaluation.error,
       });
+    }
+
+    // Non-destructively sync Google metadata for legacy already-linked accounts
+    if (evaluation.shouldSyncLegacyGoogleLink && !bundle.userDoc?._ephemeralSuperAdminBootstrap) {
+      await persistAccountAuthMetadata(bundle, {
+        googleAuthLinked: true,
+        googleEmail: evaluation.googleEmail,
+        googleProviderId: "google.com",
+      }).catch(() => undefined);
     }
 
     const customToken = await adminAuth.createCustomToken(existingAuthUser.uid, {
@@ -660,7 +797,11 @@ export const handler: Handler = async (event) => {
     return json(404, { ok: false, error: "Authenticated account not found." });
   }
 
-  const bundle = await loadCanonicalAccountByUid(uid);
+  const verifiedCallerEmail =
+    decodedToken.email_verified === true || authUser.emailVerified === true
+      ? decodedToken.email || authUser.email || null
+      : null;
+  const bundle = await loadCanonicalAccountByUid(uid, verifiedCallerEmail);
 
   // --------------------------------------------------------------------------
   // ACTION 1: RESOLVE AUTHORIZED WORKSPACES (Used on login, restore, multi-tab)
@@ -703,7 +844,7 @@ export const handler: Handler = async (event) => {
   }
 
   // --------------------------------------------------------------------------
-  // ACTION 2: VERIFY STANDARD GOOGLE POPUP / REDIRECT SESSION (ALL ROLES)
+  // ACTION 2: VERIFY STANDARD GOOGLE REDIRECT SESSION (ALL ROLES)
   // --------------------------------------------------------------------------
   if (action === "verify_google_session") {
     const evaluation = evaluateUnifiedGoogleSignIn({
@@ -724,22 +865,27 @@ export const handler: Handler = async (event) => {
     });
 
     if (!evaluation.allowed) {
+      // Only delete a confirmed brand-new Google-only orphan that has ZERO Firestore records.
+      // NEVER automatically unlink providers from an existing account during sign-in.
       if (evaluation.shouldDeleteOrphanAuthUser) {
         await adminAuth.deleteUser(uid).catch((delErr) => {
           console.warn("[unified-google-auth] Orphan Auth cleanup skipped:", delErr?.code || "unknown");
         });
-      } else if (evaluation.shouldUnlinkSilentGoogleProvider) {
-        await adminAuth
-          .updateUser(uid, { providersToUnlink: ["google.com"] })
-          .catch((unlinkErr) => {
-            console.warn("[unified-google-auth] Silent Google provider unlink skipped:", unlinkErr?.code || "unknown");
-          });
       }
       return json(evaluation.code === "ACCOUNT_RESTRICTED" ? 403 : 404, {
         ok: false,
         code: evaluation.code,
         error: evaluation.error,
       });
+    }
+
+    // Non-destructively backfill Google linkage metadata on existing verified accounts
+    if (evaluation.shouldSyncLegacyGoogleLink && !bundle.userDoc?._ephemeralSuperAdminBootstrap) {
+      await persistAccountAuthMetadata(bundle, {
+        googleAuthLinked: true,
+        googleEmail: evaluation.googleEmail,
+        googleProviderId: "google.com",
+      }).catch(() => undefined);
     }
 
     return json(200, {
@@ -796,13 +942,32 @@ export const handler: Handler = async (event) => {
     const googleProviderEmail = normalizeStudentEmail(googleProvider?.email);
     const explicitlyLinked =
       bundle.userDoc?.googleAuthLinked === true || bundle.studentDoc?.googleAuthLinked === true;
-    const isGoogleConnected = Boolean(googleProvider) && (explicitlyLinked || (authUser.providerData || []).length === 1);
+    const explicitlyDisconnected =
+      bundle.userDoc?.googleAuthLinked === false || bundle.studentDoc?.googleAuthLinked === false;
+    const hasDirectGoogleRole = accountResolution.workspaces.some((w) =>
+      DIRECT_GOOGLE_WORKSPACE_TYPES.has(w.type)
+    );
+
+    const isGoogleConnected =
+      Boolean(googleProvider) &&
+      !explicitlyDisconnected &&
+      (explicitlyLinked || hasDirectGoogleRole || (authUser.providerData || []).length === 1);
+
+    const effectiveProfileEmail = emailState.profileEmail || googleProviderEmail || "";
+    const effectiveEmailVerified =
+      emailState.isVerified ||
+      (Boolean(googleProvider) &&
+        Boolean(googleProviderEmail) &&
+        (!emailState.profileEmail || emailState.profileEmail === googleProviderEmail));
+
     const needsAttention =
       (explicitlyLinked && !googleProvider) ||
+      (Boolean(googleProvider) && !isGoogleConnected && !explicitlyDisconnected) ||
       (Boolean(googleProvider) &&
-        emailState.isVerified &&
+        effectiveEmailVerified &&
         Boolean(googleProviderEmail) &&
-        googleProviderEmail !== emailState.profileEmail);
+        Boolean(effectiveProfileEmail) &&
+        googleProviderEmail !== effectiveProfileEmail);
 
     const hasAlternativeSignIn = userHasAlternativeSignInMethod({
       providerData: authUser.providerData || [],
@@ -820,9 +985,13 @@ export const handler: Handler = async (event) => {
           label: w.label,
           route: w.route,
         })),
-        profileEmail: emailState.profileEmail,
-        emailVerified: emailState.isVerified,
-        verificationSource: emailState.verificationSource,
+        profileEmail: effectiveProfileEmail,
+        emailVerified: effectiveEmailVerified,
+        verificationSource: emailState.isVerified
+          ? emailState.verificationSource
+          : effectiveEmailVerified
+          ? "firebase_auth"
+          : "none",
         pendingEmail: emailState.pendingEmail,
         googleConnected: isGoogleConnected,
         googleProviderLinkedInAuth: Boolean(googleProvider),
@@ -854,7 +1023,7 @@ export const handler: Handler = async (event) => {
     const claimedByOther = await isEmailClaimedByAnotherAccount(
       requestedEmail,
       uid,
-      bundle.studentDocId
+      collectSelfOwnedIds(bundle)
     );
     if (claimedByOther) {
       return json(409, {
@@ -1009,7 +1178,7 @@ export const handler: Handler = async (event) => {
     const claimedByOther = await isEmailClaimedByAnotherAccount(
       requestedEmail,
       uid,
-      bundle.studentDocId
+      collectSelfOwnedIds(bundle)
     );
     if (claimedByOther) {
       return json(409, {
@@ -1081,17 +1250,34 @@ export const handler: Handler = async (event) => {
     }
 
     const googleProviderEmail = normalizeStudentEmail(googleProvider.email);
+    const effectiveProfileEmail = emailState.profileEmail || googleProviderEmail;
+    const effectiveEmailVerified =
+      emailState.isVerified ||
+      (Boolean(googleProviderEmail) &&
+        (!emailState.profileEmail || emailState.profileEmail === googleProviderEmail));
+
     const identityCheck = validateGoogleLinkIdentity({
-      verifiedProfileEmail: emailState.profileEmail,
-      profileEmailIsVerified: emailState.isVerified,
+      verifiedProfileEmail: effectiveProfileEmail,
+      profileEmailIsVerified: effectiveEmailVerified,
       googleProviderEmail,
       googleEmailVerified: true,
     });
 
+    const isFreshLinkAttempt = body.isNewLinkAttempt === true;
+    const hasAlternativeSignIn = userHasAlternativeSignInMethod({
+      providerData: authUser.providerData || [],
+      userDoc: bundle.userDoc,
+      studentDoc: bundle.studentDoc,
+    });
+
     if (!identityCheck.ok) {
-      await adminAuth
-        .updateUser(uid, { providersToUnlink: ["google.com"] })
-        .catch(() => undefined);
+      // Only roll back a brand-new link attempt where the user selected a mismatched Google account
+      // AND has another active sign-in method. Never strip pre-existing Google links automatically.
+      if (isFreshLinkAttempt && hasAlternativeSignIn) {
+        await adminAuth
+          .updateUser(uid, { providersToUnlink: ["google.com"] })
+          .catch(() => undefined);
+      }
       return json(400, {
         ok: false,
         code: identityCheck.code,
@@ -1102,12 +1288,14 @@ export const handler: Handler = async (event) => {
     const claimedByOther = await isEmailClaimedByAnotherAccount(
       identityCheck.googleEmail,
       uid,
-      bundle.studentDocId
+      collectSelfOwnedIds(bundle)
     );
     if (claimedByOther) {
-      await adminAuth
-        .updateUser(uid, { providersToUnlink: ["google.com"] })
-        .catch(() => undefined);
+      if (isFreshLinkAttempt && hasAlternativeSignIn) {
+        await adminAuth
+          .updateUser(uid, { providersToUnlink: ["google.com"] })
+          .catch(() => undefined);
+      }
       return json(409, {
         ok: false,
         code: "ALREADY_LINKED_TO_OTHER",
@@ -1210,6 +1398,81 @@ export const handler: Handler = async (event) => {
     return json(200, {
       ok: true,
       message: "Google has been disconnected from your account. Your existing sign-in method remains active.",
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // ACTION 8: READ-ONLY SUPER-ADMIN ACCOUNT DIAGNOSTIC (MASKED IDENTIFIERS)
+  // --------------------------------------------------------------------------
+  if (action === "diagnose_account_auth") {
+    const isCallerSuperAdmin =
+      accountResolution.workspaces.some(
+        (w) => w.type === "admin" && (w.role === "SUPER_ADMIN" || w.role === "ADMIN")
+      ) ||
+      (verifiedCallerEmail ? SUPER_ADMIN_EMAILS_SET.has(normalizeStudentEmail(verifiedCallerEmail)) : false);
+
+    if (!isCallerSuperAdmin) {
+      return json(403, { ok: false, code: "FORBIDDEN", error: "Super Admin authorization required." });
+    }
+
+    const targetEmail = normalizeStudentEmail(body.email);
+    if (!isValidRealStudentEmail(targetEmail)) {
+      return json(400, { ok: false, code: "INVALID_EMAIL", error: "Provide a valid email to inspect." });
+    }
+
+    let targetAuthUser: any = null;
+    try {
+      targetAuthUser = await adminAuth.getUserByEmail(targetEmail);
+    } catch {
+      targetAuthUser = null;
+    }
+
+    const matchingUserDocsSnap = await adminDb
+      .collection("users")
+      .where("email", "==", targetEmail)
+      .limit(5)
+      .get()
+      .catch(() => null);
+    const matchingGoogleDocsSnap = await adminDb
+      .collection("users")
+      .where("googleEmail", "==", targetEmail)
+      .limit(5)
+      .get()
+      .catch(() => null);
+
+    const seenDocIds = new Set<string>();
+    const firestoreProfiles: Array<Record<string, unknown>> = [];
+    for (const snap of [matchingUserDocsSnap, matchingGoogleDocsSnap]) {
+      if (!snap || snap.empty) continue;
+      for (const d of snap.docs) {
+        if (seenDocIds.has(d.id)) continue;
+        seenDocIds.add(d.id);
+        const data = d.data() || {};
+        firestoreProfiles.push({
+          maskedUid: maskUid(d.id),
+          matchesAuthUid: Boolean(targetAuthUser && d.id === targetAuthUser.uid),
+          role: String(data.role || "").toUpperCase() || null,
+          status: String(data.accountStatus || data.status || "ACTIVE").toUpperCase(),
+          googleAuthLinked: data.googleAuthLinked ?? null,
+          hasGoogleEmail: Boolean(data.googleEmail),
+          profileEmailVerified: data.profileEmailVerified ?? null,
+        });
+      }
+    }
+
+    return json(200, {
+      ok: true,
+      diagnostic: {
+        maskedEmail: maskEmail(targetEmail),
+        authRecordFound: Boolean(targetAuthUser),
+        maskedAuthUid: targetAuthUser ? maskUid(targetAuthUser.uid) : null,
+        emailVerified: Boolean(targetAuthUser?.emailVerified),
+        disabled: Boolean(targetAuthUser?.disabled),
+        providers: (targetAuthUser?.providerData || []).map((p: any) => String(p.providerId || "")),
+        firestoreUserCount: firestoreProfiles.length,
+        firestoreProfiles,
+        hasMultipleUserDocs: firestoreProfiles.length > 1,
+      },
     });
   }
 

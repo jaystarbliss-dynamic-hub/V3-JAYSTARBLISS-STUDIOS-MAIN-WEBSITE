@@ -221,14 +221,17 @@ test('Scenario 6: Unknown Google user attempts student login -> rejected & fresh
 
 test('Scenario 7 & 8: Cancelled Google auth & network failure handled gracefully on login and linking', () => {
   const loginSrc = readSource('src/pages/SecurePortalLogin.tsx');
+  const redirectHelperSrc = readSource('src/lib/googleAuthRedirect.ts');
   const linkSrc = readSource('src/components/portal/AccountSignInMethods.tsx');
 
-  assert.ok(loginSrc.includes('auth/popup-closed-by-user'));
-  assert.ok(loginSrc.includes('auth/network-request-failed'));
-  assert.ok(loginSrc.includes('auth/popup-blocked'));
-  assert.ok(linkSrc.includes('auth/popup-closed-by-user'));
-  assert.ok(linkSrc.includes('auth/network-request-failed'));
+  assert.ok(loginSrc.includes('signInWithRedirect'));
+  assert.ok(loginSrc.includes('mapGoogleRedirectAuthError'));
+  assert.ok(redirectHelperSrc.includes('auth/redirect-cancelled-by-user'));
+  assert.ok(redirectHelperSrc.includes('auth/network-request-failed'));
+  assert.ok(redirectHelperSrc.includes('auth/missing-initial-state'));
   assert.ok(linkSrc.includes('linkWithRedirect'));
+  assert.ok(linkSrc.includes('auth/redirect-cancelled-by-user'));
+  assert.ok(linkSrc.includes('auth/network-request-failed'));
 });
 
 test('Scenario 9, 10 & 11: Parent, Tutor/Staff, School, and Admin Google accounts denied Student portal access without deleting their accounts', () => {

@@ -24,6 +24,7 @@ import {
   resolveDestinationForWorkspace,
   type AuthorizedWorkspace,
 } from "../../api/_lib/unified-auth-core";
+import { readGoogleRedirectIntent } from "../lib/googleAuthRedirect";
 
 interface AuthContextValue {
   firebaseUser: User | null;
@@ -180,6 +181,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (preCommittedUidRef.current === user.uid) {
           setAuthLoading(false);
           return;
+        }
+
+        // If the browser just returned to /portal from a full-page signInWithRedirect,
+        // let SecurePortalLogin's authoritative getRedirectResult + verify_google_session
+        // flow finish first so AuthContext never races or prematurely redirects.
+        if (typeof window !== "undefined") {
+          const pendingIntent = readGoogleRedirectIntent();
+          const onLoginRoute = window.location.pathname === "/portal";
+          if (onLoginRoute && pendingIntent?.mode === "signin") {
+            setAuthLoading(false);
+            return;
+          }
         }
 
         setAuthLoading(true);

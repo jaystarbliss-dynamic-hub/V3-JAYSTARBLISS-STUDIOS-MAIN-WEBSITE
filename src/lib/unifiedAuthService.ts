@@ -901,9 +901,45 @@ export async function authenticateWithStandardGoogle(
       getDoc(doc(db, "tutors", user.uid)).catch(() => null),
       getDoc(doc(db, "staff", user.uid)).catch(() => null),
     ]);
-    const userDoc: Record<string, any> | null = userSnap?.exists()
+    let userDoc: Record<string, any> | null = userSnap?.exists()
       ? { id: userSnap.id, ...(userSnap.data() || {}) }
       : null;
+    const emailLower = String(user.email || "").trim().toLowerCase();
+    if (!userDoc && emailLower && user.emailVerified && SUPER_ADMIN_EMAILS.has(emailLower)) {
+      userDoc = {
+        id: user.uid,
+        uid: user.uid,
+        email: emailLower,
+        name: user.displayName || "Super Admin",
+        role: "SUPER_ADMIN",
+        accountStatus: "ACTIVE",
+        status: "ACTIVE",
+      };
+    }
+
+    let schoolDoc: (Record<string, any> & { id: string }) | null = null;
+    const declaredRoleUpper = String(userDoc?.role || "").toUpperCase();
+    const isDeclaredSchool = ["SCHOOL", "SCHOOL_ADMIN", "SCHOOLADMIN", "PARTNER_SCHOOL", "INSTITUTION"].includes(
+      declaredRoleUpper
+    );
+    if (isDeclaredSchool && userDoc?.schoolId) {
+      const sSnap = await getDoc(doc(db, "schools", String(userDoc.schoolId))).catch(() => null);
+      if (sSnap?.exists()) {
+        schoolDoc = { id: sSnap.id, ...(sSnap.data() || {}) };
+      }
+    }
+    if (!schoolDoc) {
+      for (const field of ["adminUid", "userId"] as const) {
+        const qSnap = await getDocs(
+          query(collection(db, "schools"), where(field, "==", user.uid), limit(1))
+        ).catch(() => null);
+        if (qSnap && !qSnap.empty) {
+          schoolDoc = { id: qSnap.docs[0].id, ...(qSnap.docs[0].data() || {}) };
+          break;
+        }
+      }
+    }
+
     const studentId = String(userDoc?.studentDocId || user.uid).trim();
     const [indSnap, stdSnap] = await Promise.all([
       getDoc(doc(db, "individualStudents", studentId)).catch(() => null),
@@ -927,6 +963,7 @@ export async function authenticateWithStandardGoogle(
       parentDoc: parentSnap?.exists() ? parentSnap.data() : null,
       tutorDoc: tutorSnap?.exists() ? tutorSnap.data() : null,
       staffDoc: staffSnap?.exists() ? staffSnap.data() : null,
+      schoolDoc,
       viaOneTap: false,
     });
 

@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { auth, db } from '../../lib/firebase';
-import { sendEmailVerification, signOut, updateProfile, updateEmail } from 'firebase/auth';
+import { sendEmailVerification, signOut, updateProfile, verifyBeforeUpdateEmail } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -851,6 +851,7 @@ export const PortalSettings: React.FC<PortalSettingsProps> = ({
       }
 
       // Only mutate Firebase Auth user profile when NOT masquerading
+      let emailChangePendingOrSkipped = false;
       if (!isMasquerading) {
         await updateProfile(user, {
           displayName: cleanName,
@@ -861,12 +862,32 @@ export const PortalSettings: React.FC<PortalSettingsProps> = ({
 
         if (role !== 'student' && cleanEmail && cleanEmail !== (user.email || '').toLowerCase()) {
           try {
-            await updateEmail(user, cleanEmail);
+            await verifyBeforeUpdateEmail(user, cleanEmail);
+            emailChangePendingOrSkipped = true;
+            toast.info(
+              `Verification link sent to ${cleanEmail}. Confirm it from your inbox to complete updating your sign-in email.`
+            );
           } catch (authError: any) {
-            if (authError?.code === 'auth/requires-recent-login') {
-              toast.info('Your profile email was saved, but changing the Firebase login email requires a recent sign-in.');
-            } else throw authError;
+            const authCode = String(authError?.code || '').toLowerCase();
+            if (authCode === 'auth/requires-recent-login') {
+              emailChangePendingOrSkipped = true;
+              toast.info(
+                'Your profile details were saved, but changing your login email requires a recent sign-in. Sign out and sign in again to update your email.'
+              );
+            } else if (authCode === 'auth/email-already-in-use') {
+              throw new Error('This email address is already registered to another account.');
+            } else if (authCode === 'auth/operation-not-allowed') {
+              emailChangePendingOrSkipped = true;
+              toast.info(
+                'Use the Account & Sign-in Methods section below to verify your updated email address before changing your sign-in email.'
+              );
+            } else {
+              throw authError;
+            }
           }
+        }
+        if (emailChangePendingOrSkipped && user.email) {
+          setEmail(user.email);
         }
       }
       sessionStorage.setItem('userName', cleanName);
@@ -906,7 +927,7 @@ export const PortalSettings: React.FC<PortalSettingsProps> = ({
               ...(!(role === 'student' && isSchoolOnboardedStudent) && isValidTutorPhotoUrl(cleanPhoto)
                 ? { photoURL: cleanPhoto }
                 : {}),
-              ...(role !== 'student' ? { email: cleanEmail } : {}),
+              ...(role !== 'student' && !emailChangePendingOrSkipped ? { email: cleanEmail } : {}),
               phone: cleanPhone,
               whatsapp: cleanWhatsapp,
               whatsappContact: cleanWhatsapp,
@@ -944,8 +965,7 @@ export const PortalSettings: React.FC<PortalSettingsProps> = ({
 
       if (role === 'school' && schoolId) {
         await updateDoc(doc(db, 'schools', schoolId), {
-          contactEmail: cleanEmail,
-          email: cleanEmail,
+          ...(!emailChangePendingOrSkipped ? { contactEmail: cleanEmail, email: cleanEmail } : {}),
           contactName: cleanName,
           phone: cleanPhone,
           whatsapp: cleanWhatsapp,

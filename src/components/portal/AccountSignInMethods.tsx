@@ -10,12 +10,11 @@ import {
 import {
   GoogleAuthProvider,
   getRedirectResult,
-  linkWithPopup,
   linkWithRedirect,
-  reauthenticateWithPopup,
+  reauthenticateWithRedirect,
   unlink,
 } from "firebase/auth";
-import { auth, browserPopupRedirectResolver, getDatabaseHeaders } from "../../lib/firebase";
+import { auth, getDatabaseHeaders } from "../../lib/firebase";
 import { useToast } from "../../contexts/ToastContext";
 import {
   STUDENT_GOOGLE_ERROR_MESSAGES,
@@ -24,6 +23,12 @@ import {
   normalizeStudentEmail,
 } from "../../../api/_lib/student-google-auth-core";
 import { UNIFIED_AUTH_MESSAGES } from "../../../api/_lib/unified-auth-core";
+import {
+  clearGoogleRedirectIntent,
+  mapGoogleRedirectAuthError,
+  readGoogleRedirectIntent,
+  saveGoogleRedirectIntent,
+} from "../../lib/googleAuthRedirect";
 
 interface AccountGoogleLinkStatus {
   uid: string;
@@ -45,8 +50,6 @@ export interface AccountSignInMethodsProps {
   onEmailUpdated?: (verifiedEmail: string) => void;
   roleLabel?: string;
 }
-
-const LINK_REDIRECT_FLAG_KEY = "jbs_unified_google_link_redirect_v1";
 
 export const GoogleBrandIcon: React.FC<{ className?: string }> = ({
   className = "w-4 h-4",
@@ -95,6 +98,7 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
     text: string;
   } | null>(null);
   const redirectCheckedRef = useRef(false);
+  const redirectStartingRef = useRef(false);
 
   const callUnifiedGoogleApi = useCallback(async (payload: Record<string, unknown>) => {
     const user = auth.currentUser;
@@ -185,13 +189,21 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
     if (code === "email_mismatch" || msg.includes("does not match the verified email")) {
       return STUDENT_GOOGLE_ERROR_MESSAGES.EMAIL_MISMATCH;
     }
-    if (code === "auth/credential-already-in-use" || code === "auth/email-already-in-use") {
+    if (
+      code === "auth/credential-already-in-use" ||
+      code === "auth/email-already-in-use" ||
+      code === "already_linked_to_other"
+    ) {
       return STUDENT_GOOGLE_ERROR_MESSAGES.ALREADY_LINKED_TO_OTHER;
     }
     if (code === "auth/provider-already-linked") {
       return STUDENT_GOOGLE_ERROR_MESSAGES.ALREADY_LINKED_TO_SELF;
     }
-    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+    if (
+      code === "auth/redirect-cancelled-by-user" ||
+      code === "auth/popup-closed-by-user" ||
+      code === "auth/cancelled-popup-request"
+    ) {
       return UNIFIED_AUTH_MESSAGES.GOOGLE_CANCELLED;
     }
     if (code === "auth/network-request-failed") {
@@ -200,68 +212,168 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
     if (code === "auth/requires-recent-login") {
       return "Please sign out and sign in again before changing your Google connection.";
     }
+    if (code === "auth/account-exists-with-different-credential") {
+      return "An account already exists for this email address using a different sign-in method. Please sign in with that account directly or contact support.";
+    }
+    if (code === "auth/invalid-credential") {
+      return "Your Google sign-in credential could not be verified or has expired. Please try again.";
+    }
+    if (code === "auth/redirect-operation-pending") {
+      return "A Google sign-in or linking request is already in progress. Please wait a moment and try again.";
+    }
     if (code === "auth/operation-not-allowed" || code === "auth/unauthorized-domain") {
       return STUDENT_GOOGLE_ERROR_MESSAGES.CONNECTION_UNAVAILABLE;
     }
-    return msg || STUDENT_GOOGLE_ERROR_MESSAGES.CONNECTION_UNAVAILABLE;
+    return msg || mapGoogleRedirectAuthError(err) || STUDENT_GOOGLE_ERROR_MESSAGES.CONNECTION_UNAVAILABLE;
   };
 
-  const finalizeServerGoogleLink = useCallback(async () => {
-    const user = auth.currentUser;
-    if (!user) return;
-    await user.reload().catch(() => undefined);
-    const data = await callUnifiedGoogleApi({ action: "sync_google_link" });
-    const msg = data?.message || UNIFIED_AUTH_MESSAGES.GOOGLE_CONNECTED;
-    setFeedback({ type: "success", text: msg });
-    toast.success(msg);
-    await loadStatus();
-  }, [callUnifiedGoogleApi, loadStatus, toast]);
+  const finalizeServerGoogleLink = useCallback(
+    async (isNewLinkAttempt = false) => {
+      const user = auth.currentUser;
+      if (!user) return;
+      await user.reload().catch(() => undefined);
+      const data = await callUnifiedGoogleApi({
+        action: "sync_google_link",
+        isNewLinkAttempt,
+      });
+      const msg = data?.message || UNIFIED_AUTH_MESSAGES.GOOGLE_CONNECTED;
+      setFeedback({ type: "success", text: msg });
+      toast.success(msg);
+      await loadStatus();
+    },
+    [callUnifiedGoogleApi, loadStatus, toast]
+  );
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
 
-  // Complete linkWithRedirect return on mobile / restricted-popup browsers
+  // Complete full-page same-tab linkWithRedirect / reauthenticateWithRedirect return
   useEffect(() => {
     if (redirectCheckedRef.current) return;
     redirectCheckedRef.current = true;
 
-    let wasRedirectLink = false;
-    try {
-      wasRedirectLink = sessionStorage.getItem(LINK_REDIRECT_FLAG_KEY) === "1";
-      if (wasRedirectLink) sessionStorage.removeItem(LINK_REDIRECT_FLAG_KEY);
-    } catch {
-      wasRedirectLink = false;
+    const intent = readGoogleRedirectIntent();
+    if (!intent || (intent.mode !== "link" && intent.mode !== "reauth_disconnect")) {
+      return;
     }
-    if (!wasRedirectLink) return;
 
-    const completeRedirectLink = async () => {
-      setConnectingGoogle(true);
+    const completeRedirectAction = async () => {
+      if (intent.mode === "link") {
+        setConnectingGoogle(true);
+      } else {
+        setDisconnectingGoogle(true);
+      }
       setFeedback(null);
+
       try {
+        if (typeof (auth as any).authStateReady === "function") {
+          await Promise.race([
+            (auth as any).authStateReady(),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        }
+
         const result = await getRedirectResult(auth);
-        if (!result?.user) {
+
+        if (intent.mode === "reauth_disconnect") {
+          clearGoogleRedirectIntent();
+          if (!result?.user) {
+            setFeedback({ type: "info", text: UNIFIED_AUTH_MESSAGES.GOOGLE_CANCELLED });
+            await loadStatus();
+            return;
+          }
+          const retryData = await callUnifiedGoogleApi({ action: "disconnect_google" });
+          await auth.currentUser?.reload().catch(() => undefined);
+          setConfirmDisconnect(false);
+          const msg =
+            retryData?.message ||
+            "Google has been disconnected from your account. Your existing sign-in method remains active.";
+          setFeedback({ type: "success", text: msg });
+          toast.success(msg);
           await loadStatus();
           return;
         }
-        await finalizeServerGoogleLink();
-      } catch (err: any) {
-        const user = auth.currentUser;
-        if (user && user.providerData.some((p) => p.providerId === "google.com")) {
-          if (err?.code === "EMAIL_MISMATCH" || err?.code === "UNVERIFIED_GOOGLE_EMAIL") {
-            await unlink(user, "google.com").catch(() => undefined);
+
+        // intent.mode === "link"
+        const activeUser = result?.user || auth.currentUser;
+        if (!result?.user) {
+          const alreadyHasGoogle = Boolean(
+            activeUser?.providerData?.some((p) => p.providerId === "google.com")
+          );
+          clearGoogleRedirectIntent();
+          if (alreadyHasGoogle) {
+            await finalizeServerGoogleLink(true);
+          } else {
+            setFeedback({ type: "info", text: UNIFIED_AUTH_MESSAGES.GOOGLE_CANCELLED });
+            await loadStatus();
           }
+          return;
+        }
+
+        const linkedGoogle = result.user.providerData.find(
+          (p) => p.providerId === "google.com"
+        );
+        const linkedEmail = normalizeStudentEmail(linkedGoogle?.email || "");
+        const expectedEmail = normalizeStudentEmail(intent.expectedEmail || "");
+        const hasAnotherProvider = result.user.providerData.some(
+          (p) => p.providerId !== "google.com"
+        );
+
+        if (expectedEmail && linkedEmail && linkedEmail !== expectedEmail) {
+          if (hasAnotherProvider) {
+            await unlink(result.user, "google.com").catch(() => undefined);
+          }
+          clearGoogleRedirectIntent();
+          setFeedback({ type: "error", text: STUDENT_GOOGLE_ERROR_MESSAGES.EMAIL_MISMATCH });
+          toast.error(STUDENT_GOOGLE_ERROR_MESSAGES.EMAIL_MISMATCH);
+          await loadStatus();
+          return;
+        }
+
+        clearGoogleRedirectIntent();
+        await finalizeServerGoogleLink(true);
+      } catch (err: any) {
+        clearGoogleRedirectIntent();
+        const code = String(err?.code || "").toLowerCase();
+        if (code === "auth/provider-already-linked") {
+          try {
+            await finalizeServerGoogleLink(false);
+            return;
+          } catch (syncErr: any) {
+            const msg = mapLinkError(syncErr);
+            setFeedback({ type: "error", text: msg });
+            toast.error(msg);
+            await loadStatus();
+            return;
+          }
+        }
+        const user = auth.currentUser;
+        const hasAnotherProvider = Boolean(
+          user?.providerData?.some((p) => p.providerId !== "google.com")
+        );
+        if (
+          intent.mode === "link" &&
+          user &&
+          hasAnotherProvider &&
+          user.providerData.some((p) => p.providerId === "google.com") &&
+          (err?.code === "EMAIL_MISMATCH" || err?.code === "UNVERIFIED_GOOGLE_EMAIL")
+        ) {
+          await unlink(user, "google.com").catch(() => undefined);
         }
         const msg = mapLinkError(err);
         setFeedback({ type: "error", text: msg });
         toast.error(msg);
         await loadStatus();
       } finally {
+        redirectStartingRef.current = false;
         setConnectingGoogle(false);
+        setDisconnectingGoogle(false);
       }
     };
-    void completeRedirectLink();
-  }, [finalizeServerGoogleLink, loadStatus, toast]);
+
+    void completeRedirectAction();
+  }, [callUnifiedGoogleApi, finalizeServerGoogleLink, loadStatus, toast]);
 
   const handleSendEmailCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,7 +445,7 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
 
   const handleConnectGoogle = async () => {
     const user = auth.currentUser;
-    if (!user || !status) return;
+    if (!user || !status || connectingGoogle || redirectStartingRef.current) return;
     setFeedback(null);
 
     if (!status.emailVerified || !status.profileEmail) {
@@ -344,10 +456,11 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
       return;
     }
 
-    if (status.googleProviderLinkedInAuth && status.needsAttention) {
+    // If Firebase Auth already has google.com attached to THIS exact UID, confirm metadata directly
+    if (status.googleProviderLinkedInAuth && !status.googleConnected) {
       setConnectingGoogle(true);
       try {
-        await finalizeServerGoogleLink();
+        await finalizeServerGoogleLink(false);
       } catch (err: any) {
         const msg = mapLinkError(err);
         setFeedback({ type: "error", text: msg });
@@ -364,6 +477,7 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
       return;
     }
 
+    redirectStartingRef.current = true;
     setConnectingGoogle(true);
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({
@@ -371,40 +485,21 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
       login_hint: status.profileEmail,
     });
 
+    saveGoogleRedirectIntent({
+      mode: "link",
+      expectedEmail: status.profileEmail,
+    });
+
     try {
-      const result = await linkWithPopup(user, provider, browserPopupRedirectResolver);
-      const linkedGoogle = result.user.providerData.find(
-        (p) => p.providerId === "google.com"
-      );
-      const linkedEmail = normalizeStudentEmail(linkedGoogle?.email || "");
-
-      if (!linkedEmail || linkedEmail !== normalizeStudentEmail(status.profileEmail)) {
-        await unlink(result.user, "google.com").catch(() => undefined);
-        setFeedback({ type: "error", text: STUDENT_GOOGLE_ERROR_MESSAGES.EMAIL_MISMATCH });
-        toast.error(STUDENT_GOOGLE_ERROR_MESSAGES.EMAIL_MISMATCH);
-        await loadStatus();
-        return;
-      }
-
-      await finalizeServerGoogleLink();
+      await linkWithRedirect(user, provider);
+      // Browser redirects full-page in the same tab to Google and returns to this settings page.
     } catch (err: any) {
+      clearGoogleRedirectIntent();
+      redirectStartingRef.current = false;
       const code = String(err?.code || "").toLowerCase();
-      if (
-        code === "auth/popup-blocked" ||
-        code === "auth/operation-not-supported-in-this-environment"
-      ) {
-        try {
-          sessionStorage.setItem(LINK_REDIRECT_FLAG_KEY, "1");
-        } catch {
-          // ignore
-        }
-        await linkWithRedirect(user, provider);
-        return;
-      }
-
       if (code === "auth/provider-already-linked") {
         try {
-          await finalizeServerGoogleLink();
+          await finalizeServerGoogleLink(false);
           return;
         } catch (syncErr: any) {
           const msg = mapLinkError(syncErr);
@@ -412,20 +507,21 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
           toast.error(msg);
           await loadStatus();
           return;
+        } finally {
+          setConnectingGoogle(false);
         }
       }
 
       const msg = mapLinkError(err);
       setFeedback({ type: "error", text: msg });
       toast.error(msg);
-    } finally {
       setConnectingGoogle(false);
     }
   };
 
   const handleDisconnectGoogle = async () => {
     const user = auth.currentUser;
-    if (!user || !status) return;
+    if (!user || !status || disconnectingGoogle || redirectStartingRef.current) return;
     setFeedback(null);
 
     if (!status.hasAlternativeSignIn) {
@@ -448,22 +544,25 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
     } catch (err: any) {
       if (err?.code === "RECENT_AUTH_REQUIRED") {
         try {
+          redirectStartingRef.current = true;
           const provider = new GoogleAuthProvider();
           if (status.googleEmail) {
-            provider.setCustomParameters({ login_hint: status.googleEmail });
+            provider.setCustomParameters({
+              prompt: "select_account",
+              login_hint: status.googleEmail,
+            });
+          } else {
+            provider.setCustomParameters({ prompt: "select_account" });
           }
-          await reauthenticateWithPopup(user, provider, browserPopupRedirectResolver);
-          const retryData = await callUnifiedGoogleApi({ action: "disconnect_google" });
-          await user.reload().catch(() => undefined);
-          setConfirmDisconnect(false);
-          const msg =
-            retryData?.message ||
-            "Google has been disconnected from your account. Your existing sign-in method remains active.";
-          setFeedback({ type: "success", text: msg });
-          toast.success(msg);
-          await loadStatus();
+          saveGoogleRedirectIntent({
+            mode: "reauth_disconnect",
+            expectedEmail: status.googleEmail || status.profileEmail || null,
+          });
+          await reauthenticateWithRedirect(user, provider);
           return;
         } catch (reauthErr: any) {
+          clearGoogleRedirectIntent();
+          redirectStartingRef.current = false;
           const msg = mapLinkError(reauthErr);
           setFeedback({ type: "error", text: msg });
           toast.error(msg);
@@ -474,7 +573,9 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
       setFeedback({ type: "error", text: msg });
       toast.error(msg);
     } finally {
-      setDisconnectingGoogle(false);
+      if (!redirectStartingRef.current) {
+        setDisconnectingGoogle(false);
+      }
     }
   };
 
@@ -495,7 +596,7 @@ export const AccountSignInMethods: React.FC<AccountSignInMethodsProps> = ({
             Account &amp; Sign-in Methods
           </h2>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Verify your email and connect your Google account to use Continue with Google and Google One Tap on your existing account.
+            Update or verify your account email independently, then optionally connect Google sign-in on your existing account without changing your account ID or records.
           </p>
         </div>
         <ShieldCheck size={20} className="text-[#14284B] dark:text-zinc-300 shrink-0 mt-0.5" />

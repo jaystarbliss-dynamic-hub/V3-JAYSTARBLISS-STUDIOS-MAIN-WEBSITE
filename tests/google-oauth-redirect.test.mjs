@@ -274,42 +274,60 @@ test('mapGoogleRedirectAuthError handles OAuth redirect failures cleanly without
 // 5. SecurePortalLogin.tsx redirect migration & regression invariants
 // ---------------------------------------------------------------------------
 
-test('SecurePortalLogin uses signInWithRedirect + getRedirectResult and removes popup auth', () => {
+test('SecurePortalLogin and AccountSignInMethods use full-page redirect auth without popup regression', () => {
   const src = readRepoFile('src/pages/SecurePortalLogin.tsx');
+  const linkSrc = readRepoFile('src/components/portal/AccountSignInMethods.tsx');
+  const authCtxSrc = readRepoFile('src/contexts/AuthContext.tsx');
+  const authSvcSrc = readRepoFile('src/lib/unifiedAuthService.ts');
+  const coreSrc = readRepoFile('api/_lib/unified-auth-core.ts');
+  const backendSrc = readRepoFile('netlify/functions/unified-google-auth.ts');
 
-  // Popup sign-in removed from portal login
+  // Popup sign-in / linking removed from login and account settings
   assert.doesNotMatch(src, /\bsignInWithPopup\b/);
   assert.doesNotMatch(src, /\bbrowserPopupRedirectResolver\b/);
+  assert.doesNotMatch(linkSrc, /\blinkWithPopup\b/);
+  assert.doesNotMatch(linkSrc, /\breauthenticateWithPopup\b/);
+  assert.doesNotMatch(linkSrc, /\bbrowserPopupRedirectResolver\b/);
 
-  // Redirect sign-in implemented
+  // Full-page redirect sign-in implemented
   assert.match(src, /\bsignInWithRedirect\b/);
   assert.match(src, /\bgetRedirectResult\b/);
   assert.match(src, /prompt:\s*'select_account'/);
   assert.match(src, /redirectHandledRef/);
-  assert.match(src, /processGoogleSignIn/);
   assert.match(src, /saveGoogleRedirectContext/);
   assert.match(src, /readGoogleRedirectContext/);
   assert.match(src, /clearGoogleRedirectContext/);
+  assert.match(src, /saveGoogleRedirectIntent/);
+  assert.match(src, /readGoogleRedirectIntent/);
   assert.match(src, /mapGoogleRedirectAuthError/);
 
-  // Account verification, role checks, and blocked-account enforcement preserved
-  assert.match(src, /johnrufai242@gmail\.com/);
-  assert.match(src, /admin@jaystarbliss\.com/);
-  assert.match(src, /admin@jaystarbliss-studios\.name\.ng/);
-  assert.match(src, /contactEmail/);
-  assert.match(src, /adminEmail/);
-  assert.match(src, /adminUid/);
-  assert.match(src, /userId/);
-  assert.match(src, /'parents'/);
-  assert.match(src, /'tutors'/);
-  assert.match(src, /'staff'/);
-  assert.match(src, /'tutor_applications'/);
-  assert.match(src, /'DISABLED',\s*'SUSPENDED',\s*'BANNED'/);
-  assert.match(src, /googleAllowed/);
+  // Full-page redirect linking and reauthentication implemented
+  assert.match(linkSrc, /\blinkWithRedirect\b/);
+  assert.match(linkSrc, /\breauthenticateWithRedirect\b/);
+  assert.match(linkSrc, /\bgetRedirectResult\b/);
+  assert.match(linkSrc, /saveGoogleRedirectIntent/);
+
+  // AuthContext defers resolution during active Google redirect handshake on /portal
+  assert.match(authCtxSrc, /readGoogleRedirectIntent/);
+
+  // Account verification, super-admin emails, role checks, and blocked-account enforcement preserved in unified auth layer
+  assert.match(backendSrc, /johnrufai242@gmail\.com/);
+  assert.match(backendSrc, /admin@jaystarbliss\.com/);
+  assert.match(backendSrc, /admin@jaystarbliss-studios\.name\.ng/);
+  assert.match(backendSrc, /contactEmail/);
+  assert.match(backendSrc, /adminUid/);
+  assert.match(backendSrc, /"parents"/);
+  assert.match(backendSrc, /"tutors"/);
+  assert.match(backendSrc, /"staff"/);
+  const studentCoreSrc = readRepoFile('api/_lib/student-google-auth-core.ts');
+  assert.match(coreSrc, /isAccountBlockedOrDisabled/);
+  assert.match(studentCoreSrc, /DISABLED/);
+  assert.match(studentCoreSrc, /SUSPENDED/);
+  assert.match(studentCoreSrc, /BANNED/);
 
   // Non-Google login flows preserved
-  assert.match(src, /signInWithEmailAndPassword/);
-  assert.match(src, /signInWithCustomToken/);
+  assert.match(authSvcSrc, /signInWithEmailAndPassword/);
+  assert.match(authSvcSrc, /signInWithCustomToken/);
   assert.match(src, /sendPasswordResetEmail/);
 });
 

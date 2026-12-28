@@ -15,10 +15,9 @@ import {
   GoogleAuthProvider,
   getRedirectResult,
   sendPasswordResetEmail,
-  signInWithPopup,
   signInWithRedirect,
 } from "firebase/auth";
-import { auth, browserPopupRedirectResolver } from "../lib/firebase";
+import { auth } from "../lib/firebase";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -53,11 +52,18 @@ import {
 } from "../lib/sharing";
 import { readPendingProgrammeSelection } from "../lib/pendingProgrammeSelection";
 import { getFriendlyErrorMessage, logInternalDiagnostic } from "../utils/friendlyErrors";
-
-const GOOGLE_REDIRECT_PENDING_KEY = "jbs_unified_google_redirect_v1";
+import {
+  clearGoogleRedirectContext,
+  clearGoogleRedirectIntent,
+  mapGoogleRedirectAuthError,
+  readGoogleRedirectContext,
+  readGoogleRedirectIntent,
+  saveGoogleRedirectContext,
+  saveGoogleRedirectIntent,
+} from "../lib/googleAuthRedirect";
 
 const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: "select_account" });
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 const SecurePortalLogin: React.FC = () => {
   const navigate = useNavigate();
@@ -93,13 +99,17 @@ const SecurePortalLogin: React.FC = () => {
   const [credential, setCredential] = useState("");
   const [showCredential, setShowCredential] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState<boolean>(() => {
+    const intent = readGoogleRedirectIntent();
+    return intent?.mode === "signin" || Boolean(readGoogleRedirectContext());
+  });
   const [resetBusy, setResetBusy] = useState(false);
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
   const [showWorkspacePicker, setShowWorkspacePicker] = useState(false);
 
   const redirectHandledRef = useRef(false);
+  const redirectStartingRef = useRef(false);
 
   // Persist validated internal return destination across login/OAuth redirects
   useEffect(() => {
@@ -229,44 +239,83 @@ const SecurePortalLogin: React.FC = () => {
     navigate,
   ]);
 
-  // Complete standard Continue with Google redirect result (mobile / restricted popups)
+  // Complete full-page same-tab Google signInWithRedirect return (single-flight, StrictMode safe)
   useEffect(() => {
     if (redirectHandledRef.current) return;
     redirectHandledRef.current = true;
 
-    let hadPendingRedirect = false;
-    try {
-      hadPendingRedirect = sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === "1";
-      if (hadPendingRedirect) {
-        sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    const pendingIntent = readGoogleRedirectIntent();
+    const pendingCtx = readGoogleRedirectContext();
+    const hadPendingSignInRedirect =
+      pendingIntent?.mode === "signin" || Boolean(pendingCtx);
+
+    const processGoogleSignIn = async () => {
+      if (hadPendingSignInRedirect) {
+        setGoogleBusy(true);
+        setError("");
+        setNotice("");
       }
-    } catch {
-      hadPendingRedirect = false;
-    }
 
-    if (!hadPendingRedirect) return;
-
-    const finishRedirect = async () => {
-      setGoogleBusy(true);
-      setError("");
-      setNotice("");
       try {
+        if (typeof (auth as any).authStateReady === "function") {
+          await Promise.race([
+            (auth as any).authStateReady(),
+            new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        }
+
         const result = await getRedirectResult(auth);
-        if (!result?.user) return;
-        const { user, account: resolved } = await authenticateWithStandardGoogle(result.user);
+        let redirectUser = result?.user ?? null;
+
+        // If Firebase already hydrated the Google redirect session into auth.currentUser
+        // before getRedirectResult resolved, verify that exact user cleanly.
+        if (
+          !redirectUser &&
+          hadPendingSignInRedirect &&
+          auth.currentUser &&
+          (auth.currentUser.providerData || []).some((p) => p.providerId === "google.com")
+        ) {
+          redirectUser = auth.currentUser;
+        }
+
+        if (!redirectUser) {
+          if (hadPendingSignInRedirect) {
+            clearGoogleRedirectIntent();
+            clearGoogleRedirectContext();
+            setError(UNIFIED_AUTH_MESSAGES.GOOGLE_CANCELLED);
+          }
+          return;
+        }
+
+        const savedReturn =
+          pendingIntent?.returnTo ||
+          pendingCtx?.returnTo ||
+          validateSameOriginReturnPath(rawReturnTo) ||
+          readPortalReturnDestination();
+        if (savedReturn) {
+          savePortalReturnDestination(savedReturn);
+        }
+
+        setGoogleBusy(true);
+        const { user, account: resolved } = await authenticateWithStandardGoogle(redirectUser);
+        clearGoogleRedirectIntent();
+        clearGoogleRedirectContext();
         commitAuthenticatedAccount(user, resolved);
         toast.success(`Welcome back, ${resolved.displayName.split(" ")[0]}.`);
         completeWorkspaceNavigation(resolved);
       } catch (err: any) {
+        clearGoogleRedirectIntent();
+        clearGoogleRedirectContext();
         logInternalDiagnostic("SecurePortalLogin::googleRedirect", err);
-        setError(err?.message || UNIFIED_AUTH_MESSAGES.GOOGLE_NOT_LINKED);
+        setError(mapGoogleRedirectAuthError(err));
       } finally {
+        redirectStartingRef.current = false;
         setGoogleBusy(false);
       }
     };
 
-    void finishRedirect();
-  }, [commitAuthenticatedAccount, completeWorkspaceNavigation, toast]);
+    void processGoogleSignIn();
+  }, [commitAuthenticatedAccount, completeWorkspaceNavigation, rawReturnTo, toast]);
 
   // Official Google Identity Services (Google One Tap) prompt on unauthenticated visit
   useEffect(() => {
@@ -354,47 +403,37 @@ const SecurePortalLogin: React.FC = () => {
   };
 
   const handleContinueWithGoogle = async () => {
+    if (googleBusy || submitting || redirectStartingRef.current) return;
+    redirectStartingRef.current = true;
     cancelGoogleOneTap();
     setError("");
     setNotice("");
     setGoogleBusy(true);
 
+    const safeReturn =
+      validateSameOriginReturnPath(rawReturnTo) || readPortalReturnDestination();
+    saveGoogleRedirectIntent({
+      mode: "signin",
+      returnTo: safeReturn,
+      programId: queryProgramId,
+      programSlug: queryProgramSlug,
+    });
+    saveGoogleRedirectContext({
+      returnTo: safeReturn,
+      programId: queryProgramId,
+      programSlug: queryProgramSlug,
+    });
+
     try {
-      const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
-      const { user, account: resolved } = await authenticateWithStandardGoogle(result.user);
-      commitAuthenticatedAccount(user, resolved);
-      toast.success(`Welcome back, ${resolved.displayName.split(" ")[0]}.`);
-      completeWorkspaceNavigation(resolved);
+      await signInWithRedirect(auth, googleProvider);
+      // Browser navigates full-page in the same tab to Google OAuth and returns to /portal.
     } catch (err: any) {
-      const code = String(err?.code || "").toLowerCase();
-
-      if (
-        code === "auth/popup-blocked" ||
-        code === "auth/operation-not-supported-in-this-environment"
-      ) {
-        try {
-          sessionStorage.setItem(GOOGLE_REDIRECT_PENDING_KEY, "1");
-        } catch {
-          // ignore
-        }
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      }
-
-      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-        setError(UNIFIED_AUTH_MESSAGES.GOOGLE_CANCELLED);
-        return;
-      }
-
-      if (code === "auth/network-request-failed") {
-        setError(UNIFIED_AUTH_MESSAGES.NETWORK_FAILURE);
-        return;
-      }
-
-      logInternalDiagnostic("SecurePortalLogin::continueWithGoogle", err);
-      setError(err?.message || UNIFIED_AUTH_MESSAGES.UNABLE_TO_VERIFY);
-    } finally {
+      clearGoogleRedirectIntent();
+      clearGoogleRedirectContext();
+      redirectStartingRef.current = false;
       setGoogleBusy(false);
+      logInternalDiagnostic("SecurePortalLogin::continueWithGoogle", err);
+      setError(mapGoogleRedirectAuthError(err));
     }
   };
 

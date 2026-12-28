@@ -84,10 +84,17 @@ export const UNIFIED_AUTH_MESSAGES = {
 
 export const ADMIN_ROLE_SET = new Set([
   "SUPER_ADMIN",
+  "SUPERADMIN",
   "ADMIN",
+  "CMS_ADMIN",
   "FINANCE_ADMIN",
+  "BILLING_ADMIN",
   "ACADEMIC_ADMIN",
+  "ACADEMIC_SUPPORT_ADMIN",
+  "EDUCATION_ADMIN",
   "CONTENT_ADMIN",
+  "SERVICES_ADMIN",
+  "MARKETING_ADMIN",
   "SUPPORT_ADMIN",
   "ADMINISTRATOR",
 ]);
@@ -103,12 +110,25 @@ export const SCHOOL_ROLE_SET = new Set([
 export const STAFF_ROLE_SET = new Set([
   "STAFF",
   "TUTOR",
+  "SCHOOL_TUTOR",
   "INSTRUCTOR",
   "FACULTY",
   "MENTOR",
+  "TEACHER",
 ]);
 
 export const PARENT_ROLE_SET = new Set(["PARENT", "GUARDIAN"]);
+
+/**
+ * Workspaces that historically supported direct Google sign-in before the
+ * explicit `googleAuthLinked` metadata flag was introduced for students and
+ * newly onboarded school administrators.
+ */
+export const DIRECT_GOOGLE_WORKSPACE_TYPES = new Set<WorkspaceType>([
+  "admin",
+  "staff",
+  "parent",
+]);
 
 /**
  * Classifies a raw login identifier submitted on the unified login form.
@@ -586,6 +606,7 @@ export function evaluateUnifiedGoogleSignIn(input: {
       allowed: true;
       resolution: UnifiedAccountResolutionResult;
       googleEmail: string;
+      shouldSyncLegacyGoogleLink: boolean;
     }
   | {
       allowed: false;
@@ -601,7 +622,6 @@ export function evaluateUnifiedGoogleSignIn(input: {
     } {
   const providers = Array.isArray(input.providerData) ? input.providerData : [];
   const googleEntry = providers.find((p) => String(p?.providerId || "") === "google.com");
-  const hasPasswordProvider = providers.some((p) => String(p?.providerId || "") === "password");
   const hasOnlyGoogleProvider =
     providers.length > 0 && providers.every((p) => String(p?.providerId || "") === "google.com");
   const googleEmail = normalizeStudentEmail(googleEntry?.email || input.tokenEmail);
@@ -635,7 +655,7 @@ export function evaluateUnifiedGoogleSignIn(input: {
       allowed: false,
       code: "GOOGLE_NOT_CONNECTED",
       error: UNIFIED_AUTH_MESSAGES.GOOGLE_NOT_LINKED,
-      // Only delete when confirmed to be a brand-new Google-only orphan created by popup/redirect
+      // Only clean up when confirmed to be a brand-new Google-only orphan with zero Firestore profile
       shouldDeleteOrphanAuthUser:
         !input.viaOneTap && hasOnlyGoogleProvider && (isFreshlyCreated || creationMatchesSignIn),
       shouldUnlinkSilentGoogleProvider: false,
@@ -669,32 +689,42 @@ export function evaluateUnifiedGoogleSignIn(input: {
     };
   }
 
-  // Case D: Prevent silent Firebase "one account per email" auto-attachment for accounts
-  // that registered with email/password and never explicitly linked Google in their profile.
-  // - If the user explicitly linked Google (`googleAuthLinked === true`), ALLOW.
-  // - If the account is a legacy Google-only user (created before this upgrade, has NO password
-  //   provider and NO student access-code-only origin, and has an existing canonical Firestore record),
-  //   ALLOW so we never lock out existing Google-registered parents/tutors/admins!
-  // - If the user ALSO has a `password` provider OR is a student account without `googleAuthLinked === true`,
-  //   REQUIRE explicit `googleAuthLinked === true` so unlinked email matches are NEVER silently auto-merged!
+  // Case D: Role-aware Google linkage verification.
+  // - Group A (Existing Google-linked roles: Administrators, Tutors, School Tutors/Staff, Parents):
+  //   If Firebase Auth has `google.com` on this existing account's UID and the user did NOT
+  //   explicitly disconnect Google (`googleAuthLinked !== false`), ALLOW directly regardless of
+  //   whether `password` is also linked or whether `googleAuthLinked` was ever backfilled.
+  // - One Tap (`viaOneTap: true`): `getUserByProviderUid("google.com", sub)` ONLY resolves
+  //   accounts whose Firebase Auth UID ALREADY had `google.com` linked before this request;
+  //   for non-student accounts with `googleAuthLinked !== false`, ALLOW directly.
+  // - Group B (Students and password-only School Administrators):
+  //   Allow if explicitly linked (`googleAuthLinked === true`) OR (for non-student accounts)
+  //   if Google is their sole auth provider and they did not explicitly disconnect it.
+  //   Otherwise deny cleanly WITHOUT automatically unlinking any provider in Firebase Auth.
   const explicitlyLinked =
     input.userDoc?.googleAuthLinked === true || input.studentDoc?.googleAuthLinked === true;
+  const explicitlyDisconnected =
+    input.userDoc?.googleAuthLinked === false || input.studentDoc?.googleAuthLinked === false;
   const isStudentOnly =
     resolution.workspaces.length === 1 && resolution.workspaces[0].type === "student";
+  const hasDirectGoogleRole = resolution.workspaces.some((w) =>
+    DIRECT_GOOGLE_WORKSPACE_TYPES.has(w.type)
+  );
 
-  const hasLegacyGoogleOnlyOrigin =
-    hasOnlyGoogleProvider &&
+  const hasExistingDirectGoogleAccess =
     Boolean(googleEntry) &&
-    !isStudentOnly &&
-    input.userDoc?.googleAuthLinked !== false;
+    !explicitlyDisconnected &&
+    (hasDirectGoogleRole ||
+      (!isStudentOnly && (hasOnlyGoogleProvider || Boolean(input.viaOneTap))));
 
-  if (!explicitlyLinked && !hasLegacyGoogleOnlyOrigin) {
+  if (!explicitlyLinked && !hasExistingDirectGoogleAccess) {
     return {
       allowed: false,
       code: "GOOGLE_NOT_CONNECTED",
       error: UNIFIED_AUTH_MESSAGES.GOOGLE_NOT_LINKED,
       shouldDeleteOrphanAuthUser: false,
-      shouldUnlinkSilentGoogleProvider: !input.viaOneTap && Boolean(googleEntry) && hasPasswordProvider,
+      // CRITICAL: Never automatically unlink providers from an existing Firebase Auth account during sign-in.
+      shouldUnlinkSilentGoogleProvider: false,
     };
   }
 
@@ -716,6 +746,7 @@ export function evaluateUnifiedGoogleSignIn(input: {
     allowed: true,
     resolution,
     googleEmail,
+    shouldSyncLegacyGoogleLink: Boolean(googleEntry) && !explicitlyLinked && !explicitlyDisconnected,
   };
 }
 
